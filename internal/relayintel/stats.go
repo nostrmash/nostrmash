@@ -21,7 +21,13 @@ var ErrStatsFresh = errors.New("relay intelligence statistics were refreshed rec
 // RefreshStats rebuilds role aggregates from relay_role_memberships.
 // A positive minInterval skips the rebuild when the shared snapshot is newer than that.
 // A non-positive interval forces the rebuild. excludePubkey drops one extra probe identity.
-func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string, minInterval time.Duration) error {
+func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string, minInterval time.Duration) (err error) {
+	phase := "setup"
+	defer func() {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, ErrStatsBusy) && !errors.Is(err, ErrStatsFresh) {
+			metrics.IncRelayIntelStatsRefreshFailure(phase)
+		}
+	}()
 	if pool == nil {
 		return fmt.Errorf("pool is required")
 	}
@@ -60,62 +66,31 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	}
 	started := time.Now()
 
+	phase = "memberships"
+	// Evaluate the canonical membership view once for all three rollups.
+	// The temporary table is private to this refresh and dropped on commit.
+	if _, err := tx.Exec(ctx, refreshMembershipsSQL, excludePubkey); err != nil {
+		return fmt.Errorf("stage effective relay memberships: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `ANALYZE pg_temp.relay_stats_input`); err != nil {
+		return fmt.Errorf("analyze staged relay memberships: %w", err)
+	}
+
+	phase = "rankings"
 	if _, err := tx.Exec(ctx, `DELETE FROM relay_role_stats`); err != nil {
 		return fmt.Errorf("clear relay role stats: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO relay_role_stats (
-			url_key, role, endpoint_url, endpoint_type,
-			distinct_users, trust_weighted, active_users,
-			modern_users, legacy_users, net_user_delta_7d, computed_at
-		)
-		SELECT
-			base.url_key,
-			base.role,
-			min(base.endpoint_url),
-			min(base.endpoint_type),
-			count(*),
-			COALESCE(sum(LEAST(GREATEST(ts.score, 0), 1)), 0),
-			count(*) FILTER (WHERE EXISTS (
-				SELECT 1 FROM author_activity_daily activity
-				WHERE activity.pubkey = base.pubkey
-				  AND activity.activity_date >= CURRENT_DATE - 30
-				  AND activity.post_count > 0
-			)),
-			count(*) FILTER (WHERE base.modern),
-			count(*) FILTER (WHERE base.legacy),
-			0,
-			now()
-		FROM (
-			SELECT url_key, role, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type, pubkey,
-			       bool_or(declaration_source = 'modern') AS modern,
-			       bool_or(declaration_source = 'legacy') AS legacy
-			FROM relay_effective_memberships
-			WHERE public_safe AND endpoint_url <> ''
-			  AND ($1 = '' OR pubkey <> $1)
-			  AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)
-			GROUP BY url_key, role, pubkey
-		) base
-		LEFT JOIN trust_scores_global ts ON ts.pubkey = base.pubkey
-		GROUP BY base.url_key, base.role
-	`, excludePubkey); err != nil {
+	if _, err := tx.Exec(ctx, refreshRankingsSQL); err != nil {
 		return fmt.Errorf("insert relay role stats: %w", err)
 	}
+	phase = "adoption"
 	if _, err := tx.Exec(ctx, `DELETE FROM relay_endpoint_adoption`); err != nil {
 		return fmt.Errorf("clear endpoint adoption: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at)
-		SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now()
-		FROM relay_effective_memberships
-		WHERE public_safe AND endpoint_url <> ''
-		  AND role <> $2
-		  AND ($1 = '' OR pubkey <> $1)
-		  AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)
-		GROUP BY url_key
-	`, excludePubkey, RoleBlocked); err != nil {
+	if _, err := tx.Exec(ctx, refreshAdoptionSQL, RoleBlocked); err != nil {
 		return fmt.Errorf("insert endpoint adoption: %w", err)
 	}
+	phase = "history"
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO relay_role_adoption_daily (day, url_key, role, distinct_users)
 		SELECT CURRENT_DATE, url_key, role, distinct_users
@@ -148,6 +123,7 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 		return fmt.Errorf("prune adoption daily: %w", err)
 	}
 
+	phase = "snapshot"
 	kindCounts := map[string]int64{}
 	rows, err := tx.Query(ctx, `
 		SELECT source_kind::text, count(*)
@@ -170,14 +146,9 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	phase = "declarers"
 	roleCounts := map[string]int64{}
-	rows, err = tx.Query(ctx, `
-		SELECT role, count(DISTINCT pubkey)
-		FROM relay_effective_memberships
-		WHERE public_safe AND endpoint_url <> '' AND ($1 = '' OR pubkey <> $1)
-		  AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)
-		GROUP BY role
-	`, excludePubkey)
+	rows, err = tx.Query(ctx, refreshDeclarersSQL)
 	if err != nil {
 		return err
 	}
@@ -189,12 +160,12 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 			return err
 		}
 		roleCounts[role] = count
-		metrics.SetRelayIntelDeclarers(role, float64(count))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	phase = "snapshot"
 	kindJSON, _ := json.Marshal(kindCounts)
 	roleJSON, _ := json.Marshal(roleCounts)
 	if _, err := tx.Exec(ctx, `
@@ -212,9 +183,70 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	for role, count := range roleCounts {
+		metrics.SetRelayIntelDeclarers(role, float64(count))
+	}
 	metrics.SetRelayIntelStatsAge(0)
 	return nil
 }
+
+const refreshMembershipFilter = `public_safe AND endpoint_url <> ''
+	AND ($1 = '' OR pubkey <> $1)
+	AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)`
+
+const refreshMembershipsSQL = `
+CREATE TEMP TABLE relay_stats_input ON COMMIT DROP AS
+SELECT url_key, role, endpoint_url, endpoint_type, pubkey, declaration_source
+FROM relay_effective_memberships
+WHERE ` + refreshMembershipFilter
+
+const refreshRankingsSQL = `
+INSERT INTO relay_role_stats (
+	url_key, role, endpoint_url, endpoint_type,
+	distinct_users, trust_weighted, active_users,
+	modern_users, legacy_users, net_user_delta_7d, computed_at
+)
+SELECT
+	base.url_key,
+	base.role,
+	min(base.endpoint_url),
+	min(base.endpoint_type),
+	count(*),
+	COALESCE(sum(LEAST(GREATEST(ts.score, 0), 1)), 0),
+	count(*) FILTER (WHERE active.pubkey IS NOT NULL),
+	count(*) FILTER (WHERE base.modern),
+	count(*) FILTER (WHERE base.legacy),
+	0,
+	now()
+FROM (
+	SELECT url_key, role, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type, pubkey,
+	       bool_or(declaration_source = 'modern') AS modern,
+	       bool_or(declaration_source = 'legacy') AS legacy
+	FROM pg_temp.relay_stats_input
+	GROUP BY url_key, role, pubkey
+) base
+LEFT JOIN trust_scores_global ts ON ts.pubkey = base.pubkey
+LEFT JOIN (
+	SELECT DISTINCT pubkey
+	FROM author_activity_daily
+	WHERE activity_date >= CURRENT_DATE - 30 AND post_count > 0
+) active ON active.pubkey = base.pubkey
+GROUP BY base.url_key, base.role
+`
+
+const refreshAdoptionSQL = `
+INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at)
+SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now()
+FROM pg_temp.relay_stats_input
+WHERE role <> $1
+GROUP BY url_key
+`
+
+const refreshDeclarersSQL = `
+SELECT role, count(DISTINCT pubkey)
+FROM pg_temp.relay_stats_input
+GROUP BY role
+`
 
 // StatsAge returns how long ago the snapshot was computed.
 func StatsAge(ctx context.Context, pool *pgxpool.Pool, now time.Time) (time.Duration, bool, error) {

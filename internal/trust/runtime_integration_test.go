@@ -16,6 +16,57 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
+func TestRuntime_RecoversRunAfterComputeJobDeadLetters(t *testing.T) {
+	ctx := context.Background()
+	pool := setupTrustRuntimePool(t, ctx)
+	runtime := NewRuntime(pool, false, true)
+	queue := jobs.NewQueue(pool)
+	const worker = "trust-worker-test"
+
+	run, err := runtime.TriggerGlobalRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncJob := claimSingleTrustJob(t, ctx, queue, worker, jobs.JobTypeTrustSyncGraphRedis)
+	if err := runtime.ProcessJob(ctx, syncJob); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.CompleteJob(ctx, syncJob.ID, worker); err != nil {
+		t.Fatal(err)
+	}
+	compute := claimSingleTrustJob(t, ctx, queue, worker, jobs.JobTypeTrustComputeGlobalScore)
+	if n, err := runtime.RecoverDeadPhaseRuns(ctx); err != nil || n != 0 {
+		t.Fatalf("recovery touched an active job: closed=%d error=%v", n, err)
+	}
+
+	// The job was claimed, but the process died before recording the compute phase.
+	if _, err := pool.Exec(ctx, `
+		UPDATE jobs SET attempts = max_attempts - 1, locked_at = now() - interval '1 hour'
+		WHERE id = $1
+	`, compute.ID); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := queue.RecoverStaleRunningJobs(ctx, jobs.WorkerPoolTrust, time.Now().Add(-time.Minute), 10)
+	if err != nil || recovery.DeadLettered != 1 {
+		t.Fatalf("queue recovery = %+v, error=%v", recovery, err)
+	}
+	if n, err := runtime.RecoverDeadPhaseRuns(ctx); err != nil || n != 1 {
+		t.Fatalf("orphan recovery closed %d runs, error=%v", n, err)
+	}
+	got, err := runtime.GetRun(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != RunStatusFailed || got.FinishedAt == nil || got.PhaseFinishedAt == nil ||
+		got.CurrentPhase == nil || *got.CurrentPhase != RunPhaseCompute ||
+		got.LastError == nil || !strings.Contains(*got.LastError, "lease expired") {
+		t.Fatalf("incorrect terminal run state: %+v", got)
+	}
+	if n, err := runtime.RecoverDeadPhaseRuns(ctx); err != nil || n != 0 {
+		t.Fatalf("repeated recovery closed %d runs, error=%v", n, err)
+	}
+}
+
 func TestRuntime_TriggerGlobalRunAndProcessLifecycleWithoutRedis(t *testing.T) {
 	ctx := context.Background()
 	pool := setupTrustRuntimePool(t, ctx)

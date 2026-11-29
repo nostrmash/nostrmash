@@ -115,7 +115,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 	runtimebootstrap.StartMetricsEndpoint(ctx, log, cfg.Shared.Observability.MetricsAddr)
 	runtimebootstrap.StartDebugEndpoint(ctx, log, cfg.Shared.Observability.DebugAddr)
 	go runTrustMetricsReporter(ctx, log, pool, 30*time.Second)
-	go runStaleRecoveryLoop(ctx, log, queue, jobs.WorkerPoolTrust, cfg.JobRecovery)
+	go runStaleRecoveryLoop(ctx, log, queue, jobs.WorkerPoolTrust, cfg.JobRecovery, runtime.RecoverDeadPhaseRuns)
 	go jobs.RunRetentionLoop(ctx, log, queue, jobs.RetentionConfig{
 		Enabled:          cfg.JobRetention.Enabled,
 		SucceededMaxAge:  cfg.JobRetention.SucceededMaxAge,
@@ -147,7 +147,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 func runStaleRecoveryLoop(ctx context.Context, log interface {
 	Info(msg string, args ...any)
 	Error(msg string, args ...any)
-}, queue workerQueue, workerPool string, cfg config.WorkerJobRecoveryConfig) {
+}, queue workerQueue, workerPool string, cfg config.WorkerJobRecoveryConfig, recoverDeadPhaseRuns func(context.Context) (int64, error)) {
 	if cfg.StaleRecoveryInterval <= 0 || cfg.RunningTimeout <= 0 || cfg.StaleRecoveryBatchLimit <= 0 {
 		log.Error(
 			"stale_recovery_invalid_config",
@@ -195,6 +195,13 @@ func runStaleRecoveryLoop(ctx context.Context, log interface {
 					"dead_lettered", result.DeadLettered,
 					"older_than", olderThan.Format(time.RFC3339),
 				)
+			}
+			// Also check for dead jobs that predate this recovery pass.
+			closed, err := recoverDeadPhaseRuns(ctx)
+			if err != nil {
+				log.Error("trust_dead_phase_recovery_failed", "error", err)
+			} else if closed > 0 {
+				log.Info("trust_dead_phase_runs_closed", "runs", closed)
 			}
 		}
 	}
