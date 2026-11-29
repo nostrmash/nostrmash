@@ -109,3 +109,50 @@ func TestStatsRefreshScopesSettingsToItsTransaction(t *testing.T) {
 		t.Fatalf("nested-loop setting after refresh = %q, want on", sessionNestloop)
 	}
 }
+
+func TestStatsRefreshKeepsPreviousSnapshotOnFailure(t *testing.T) {
+	ctx := context.Background()
+	pool := repairPool(t, ctx)
+	if err := relayintel.RefreshStats(ctx, pool, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	var previous time.Time
+	if err := pool.QueryRow(ctx, `SELECT computed_at FROM relay_intel_snapshot WHERE id`).Scan(&previous); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_role_stats (
+			url_key, role, endpoint_url, endpoint_type, distinct_users,
+			trust_weighted, active_users, modern_users, legacy_users, computed_at
+		) VALUES ('old', 'public_inbox', 'wss://old.example', 'nostr_relay',
+		          1, 1, 1, 1, 0, now());
+		CREATE FUNCTION fail_relay_adoption_for_test() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'simulated adoption failure';
+		END;
+		$$;
+		CREATE TRIGGER fail_relay_adoption_for_test BEFORE INSERT ON relay_endpoint_adoption
+		FOR EACH STATEMENT EXECUTE FUNCTION fail_relay_adoption_for_test();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	failure := relayintel.RefreshStats(ctx, pool, "", 0)
+	if failure == nil {
+		t.Fatal("refresh unexpectedly succeeded")
+	}
+	if err := relayintel.RecordStatsFailure(ctx, pool, failure); err != nil {
+		t.Fatal(err)
+	}
+	var current time.Time
+	var hasPreviousRank bool
+	if err := pool.QueryRow(ctx, `
+		SELECT computed_at,
+		       EXISTS (SELECT 1 FROM relay_role_stats WHERE url_key = 'old')
+		FROM relay_intel_snapshot WHERE id
+	`).Scan(&current, &hasPreviousRank); err != nil {
+		t.Fatal(err)
+	}
+	if !current.Equal(previous) || !hasPreviousRank {
+		t.Fatalf("failed refresh changed previous snapshot: timestamp=%s row_retained=%v", current, hasPreviousRank)
+	}
+}

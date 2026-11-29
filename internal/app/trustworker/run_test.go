@@ -214,6 +214,7 @@ func TestRunStaleRecoveryLoop_InvokesQueueRecoveryPeriodically(t *testing.T) {
 	queue := &fakeTrustWorkerQueue{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	reconciled := make(chan struct{}, 2)
 
 	go runStaleRecoveryLoop(
 		ctx,
@@ -225,6 +226,13 @@ func TestRunStaleRecoveryLoop_InvokesQueueRecoveryPeriodically(t *testing.T) {
 			StaleRecoveryInterval:   10 * time.Millisecond,
 			StaleRecoveryBatchLimit: 5,
 		},
+		func(context.Context) (int64, error) {
+			select {
+			case reconciled <- struct{}{}:
+			default:
+			}
+			return 0, nil
+		},
 	)
 
 	deadline := time.Now().Add(300 * time.Millisecond)
@@ -233,7 +241,7 @@ func TestRunStaleRecoveryLoop_InvokesQueueRecoveryPeriodically(t *testing.T) {
 		calls := queue.recoverCalls
 		pools := append([]string(nil), queue.recoverPools...)
 		queue.mu.Unlock()
-		if calls >= 2 {
+		if calls >= 2 && len(reconciled) == 2 {
 			for _, pool := range pools {
 				if pool != jobs.WorkerPoolTrust {
 					t.Fatalf("expected stale recovery pool %q, got %q", jobs.WorkerPoolTrust, pool)
