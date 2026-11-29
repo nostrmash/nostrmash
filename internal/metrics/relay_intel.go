@@ -9,6 +9,7 @@ var (
 	relayIntelProjections       *prometheus.CounterVec
 	relayIntelDeclarers         *prometheus.GaugeVec
 	relayIntelStatsAge          prometheus.Gauge
+	relayIntelStatsFailures     *prometheus.CounterVec
 	relayIntelBackfill          *prometheus.CounterVec
 	relayIntelBackfillDone      *prometheus.GaugeVec
 	relayIntelCapabilities      *prometheus.CounterVec
@@ -61,6 +62,13 @@ func registerRelayIntelMetrics() {
 			Name: "nostrmash_relay_intel_stats_age_seconds",
 			Help: "Age of the latest role-stat snapshot. Zero just after a successful refresh.",
 		},
+	)
+	relayIntelStatsFailures = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_relay_intel_stats_refresh_failures_total",
+			Help: "Failed relay statistics refresh attempts by phase.",
+		},
+		[]string{"phase"},
 	)
 	relayIntelBackfillDone = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -123,6 +131,7 @@ func registerRelayIntelMetrics() {
 		relayIntelProjections,
 		relayIntelDeclarers,
 		relayIntelStatsAge,
+		relayIntelStatsFailures,
 		relayIntelBackfill,
 		relayIntelBackfillDone,
 		relayIntelCapabilities,
@@ -132,6 +141,11 @@ func registerRelayIntelMetrics() {
 		relayIntelOptimizeAdmission,
 		relayIntelOptimizeInFlight,
 	)
+}
+
+func IncRelayIntelStatsRefreshFailure(phase string) {
+	ensureRegistered()
+	relayIntelStatsFailures.WithLabelValues(phase).Inc()
 }
 
 func ObserveRelayIntelRequest(endpoint, outcome string, seconds float64) {

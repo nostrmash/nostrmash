@@ -44,6 +44,46 @@ func (r *Runtime) markRunFailed(ctx context.Context, runID int64, phase string, 
 	_, _ = r.pool.Exec(ctx, `DELETE FROM trust_scores_global_stage WHERE run_id = $1`, runID)
 }
 
+// RecoverDeadPhaseRuns closes active runs left behind when a worker dies before
+// reporting a terminal job error. The queue must have exhausted the current
+// phase job before the run can be closed.
+func (r *Runtime) RecoverDeadPhaseRuns(ctx context.Context) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `
+		WITH dead_phase AS (
+			SELECT run.id,
+			       CASE job.job_type
+			           WHEN 'trust_sync_graph_redis' THEN 'sync'
+			           WHEN 'trust_compute_global_scores' THEN 'compute'
+			           WHEN 'trust_compute_neighborhoods' THEN 'neighborhoods'
+			           WHEN 'trust_promote_run' THEN 'promote'
+			       END AS phase,
+			       COALESCE(NULLIF(job.last_error, ''), 'trust phase job dead-lettered') AS failure
+			FROM trust_runs run
+			JOIN jobs job ON job.id = run.job_id AND job.payload->>'run_id' = run.id::text
+			WHERE run.status IN ('pending', 'running')
+			  AND run.score_rows_published = 0
+			  AND job.worker_pool = 'trust' AND job.status = 'dead'
+			  AND job.job_type IN ('trust_sync_graph_redis', 'trust_compute_global_scores',
+			                       'trust_compute_neighborhoods', 'trust_promote_run')
+			  AND NOT EXISTS (
+				SELECT 1 FROM jobs active_job
+				WHERE active_job.id IN (run.sync_job_id, run.compute_job_id, run.promote_job_id)
+				  AND active_job.status IN ('pending', 'running')
+			  )
+			FOR UPDATE OF run, job SKIP LOCKED
+		)
+		UPDATE trust_runs run
+		SET status = 'failed', current_phase = dead_phase.phase, finished_at = now(), phase_finished_at = now(),
+		    updated_at = now(), last_error = dead_phase.failure, phase_last_error = dead_phase.failure
+		FROM dead_phase
+		WHERE run.id = dead_phase.id
+	`)
+	if err != nil {
+		return 0, fmt.Errorf("recover trust runs with dead phase jobs: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // purgeTerminalStageRowsTx removes trust_scores_global_stage rows left behind by
 // runs that already reached a terminal state (e.g. promote failed before the
 // per-run cleanup, or the process died between markRunFailed's two statements).
