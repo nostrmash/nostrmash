@@ -24,7 +24,7 @@ x-http-healthcheck: &http-healthcheck
   start_period: 60s
 
 x-common-env: &common-env
-  DATABASE_URL: ${DATABASE_URL}
+  DATABASE_URL: ${NOSTRMASH_RUNTIME_DATABASE_URL:-${DATABASE_URL}}
   LOG_LEVEL: ${LOG_LEVEL:-info}
   ENVIRONMENT: ${ENVIRONMENT:-production}
   MEILI_ENABLED: ${MEILI_ENABLED:-false}
