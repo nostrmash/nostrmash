@@ -3,6 +3,7 @@ package relayintel_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nostrmash/nostrmash/internal/relayintel"
@@ -82,4 +83,43 @@ func TestReconcileAdvancesPastFullWindowWithoutActionableHeads(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("", true, lastAlreadyProjected+pendingHeads)
+}
+
+func TestReconcileSkipsDTagsForNonAddressableKinds(t *testing.T) {
+	ctx := context.Background()
+	pool := repairPool(t, ctx)
+	pubkey := strings.Repeat("a", 64)
+	ordinaryID := strings.Repeat("b", 64)
+	addressableID := strings.Repeat("c", 64)
+	insertStoredEvent(t, ctx, pool, storedEvent{
+		id: ordinaryID, pubkey: pubkey, kind: relayintel.KindPublicRelayList, created: 1000,
+		tags: [][]string{{"d", "list"}},
+	})
+	insertStoredEvent(t, ctx, pool, storedEvent{
+		id: addressableID, pubkey: pubkey, kind: relayintel.KindRelaySet, created: 1000,
+		tags: [][]string{{"d", "list"}},
+	})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO replaceable_state (pubkey, kind, d_tag, event_id, created_at, derivation_version)
+		SELECT pubkey, kind, 'list', id, created_at, 1 FROM events
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := relayintel.BackfillBatch(ctx, pool, 10); err != nil {
+		t.Fatal(err)
+	}
+	status, err := relayintel.ReadProjectionReconcileStatus(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.UpgradeComplete || !status.Idle || !status.IntegrityRecorded {
+		t.Fatalf("reconcile did not finish: %+v", status)
+	}
+	var projectedID string
+	if err := pool.QueryRow(ctx, `SELECT event_id FROM relay_config_heads WHERE pubkey = $1 AND d_tag = 'list'`, pubkey).Scan(&projectedID); err != nil {
+		t.Fatal(err)
+	}
+	if projectedID != addressableID {
+		t.Fatalf("projected event = %s, want %s", projectedID, addressableID)
+	}
 }

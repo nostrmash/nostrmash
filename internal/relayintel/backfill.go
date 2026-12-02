@@ -34,8 +34,10 @@ const (
 	reconcileScanMultiplier = 64
 	reconcileMinScanRows    = 1024
 
-	reconcileEligiblePredicate  = `(h.event_id IS NULL OR h.event_id <> rs.event_id OR h.needs_replay OR h.membership_count = -1)`
-	reconcileLiveEventPredicate = `NOT EXISTS (
+	// Ordinary replaceable kinds project only the empty coordinate, even if a legacy row carried a d tag.
+	reconcileCoordinatePredicate = `(rs.d_tag = '' OR (rs.kind >= 30000 AND rs.kind < 40000))`
+	reconcileEligiblePredicate   = `(h.event_id IS NULL OR h.event_id <> rs.event_id OR h.needs_replay OR h.membership_count = -1)`
+	reconcileLiveEventPredicate  = `NOT EXISTS (
 		      SELECT 1 FROM deletion_events de
 		      WHERE de.target_event_id = rs.event_id AND de.deleter_pubkey = rs.pubkey
 		  )
@@ -342,6 +344,7 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 			FROM replaceable_state rs
 			WHERE rs.kind = ANY($1::int[])
 			  AND (rs.kind, rs.pubkey, rs.d_tag) > ($2, $3, $4)
+			  AND `+reconcileCoordinatePredicate+`
 			ORDER BY rs.kind, rs.pubkey, rs.d_tag
 			LIMIT $6
 		), eligible AS (
@@ -549,6 +552,7 @@ func countEligibleHeads(ctx context.Context, q headCounter, kinds []int32) (int,
 		LEFT JOIN relay_config_heads h
 		  ON h.pubkey = rs.pubkey AND h.source_kind = rs.kind AND h.d_tag = rs.d_tag
 		WHERE rs.kind = ANY($1::int[])
+		  AND `+reconcileCoordinatePredicate+`
 		  AND `+reconcileEligiblePredicate+`
 		  AND `+reconcileLiveEventPredicate+`
 	`, kinds).Scan(&pending)
