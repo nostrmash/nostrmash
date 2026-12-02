@@ -261,10 +261,7 @@ func (s *Service) resolveAccount(ctx context.Context, pubkey string, client map[
 			deletedByCoordinate[key] = entry
 		}
 		if indexedIDs[entry.EventID] && !liveCanonical[key] {
-			last, ok := fallback[key]
-			if !ok || nostr.Supersedes(entry.CreatedAt, entry.EventID, last.CreatedAt, last.EventID) {
-				fallback[key] = entry
-			}
+			fallback[key] = entry
 		}
 	}
 	heads, canonNotes := preferCanonical(heads, winners, deleted)
@@ -459,14 +456,10 @@ func loadSurvivingSources(ctx context.Context, pool dbQuery, pubkey string, fall
 	kinds := make([]int, 0, len(fallback))
 	dTags := make([]string, 0, len(fallback))
 	cutoffs := make([]int64, 0, len(fallback))
-	anchors := make([]int64, 0, len(fallback))
-	anchorIDs := make([]string, 0, len(fallback))
 	for _, entry := range fallback {
 		kinds = append(kinds, entry.Kind)
 		dTags = append(dTags, entry.DTag)
 		cutoffs = append(cutoffs, deleted.coordinateTime(entry.Kind, entry.DTag))
-		anchors = append(anchors, entry.CreatedAt)
-		anchorIDs = append(anchorIDs, entry.EventID)
 	}
 	excluded := make([]string, 0, len(extra.ByEvent))
 	for id := range extra.ByEvent {
@@ -474,20 +467,18 @@ func loadSurvivingSources(ctx context.Context, pool dbQuery, pubkey string, fall
 	}
 	rows, err := pool.Query(ctx, `
 		SELECT coords.kind, coords.d_tag, kept.id, kept.created_at
-		FROM unnest($2::int[], $3::text[], $4::bigint[], $5::bigint[], $6::text[]) AS coords(kind, d_tag, cutoff, anchor_at, anchor_id)
+		FROM unnest($2::int[], $3::text[], $4::bigint[]) AS coords(kind, d_tag, cutoff)
 		CROSS JOIN LATERAL (
 			SELECT e.id, e.created_at
 			FROM events e
 			WHERE e.pubkey = $1 AND e.kind = coords.kind AND e.created_at > coords.cutoff
-			  AND e.created_at <= coords.anchor_at
-			  AND (e.created_at < coords.anchor_at OR e.id > coords.anchor_id)
 			  AND (NOT relay_intel_addressable(e.kind) OR relay_intel_event_d_tag(e.id) = coords.d_tag)
-			  AND NOT (e.id = ANY($7::text[]))
+			  AND NOT (e.id = ANY($5::text[]))
 			  AND NOT relay_intel_deleted(e.pubkey, e.kind, coords.d_tag, e.id, e.created_at)
 			ORDER BY e.created_at DESC, e.id ASC
 			LIMIT 1
 		) kept
-	`, pubkey, kinds, dTags, cutoffs, anchors, anchorIDs, excluded)
+	`, pubkey, kinds, dTags, cutoffs, excluded)
 	if err != nil {
 		return nil, err
 	}

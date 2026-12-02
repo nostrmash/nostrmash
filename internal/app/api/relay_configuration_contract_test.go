@@ -86,7 +86,7 @@ func TestRelayConfigurationContract(t *testing.T) {
 		return request(t, http.MethodGet, "/api/v1/profiles/"+pub+"/"+route, "/api/v1/profiles/{pubkey}/"+route, nil, http.StatusOK)
 	}
 	now := time.Now().Add(-time.Minute).UTC()
-	publish := func(t *testing.T, signed relaySignedFixture) {
+	persist := func(t *testing.T, signed relaySignedFixture) {
 		t.Helper()
 		raw, err := json.Marshal(signed)
 		if err != nil {
@@ -97,6 +97,10 @@ func TestRelayConfigurationContract(t *testing.T) {
 		if err := pgStore.InsertCanonicalEvent(ctx, row, signed.Tags, "wss://index.example", now); err != nil {
 			t.Fatal(err)
 		}
+	}
+	publish := func(t *testing.T, signed relaySignedFixture) {
+		t.Helper()
+		persist(t, signed)
 		if err := projector.DeriveEventBundle(ctx, signed.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -298,6 +302,17 @@ func TestRelayConfigurationContract(t *testing.T) {
 			t.Fatalf("coordinate deletion floor lost: %#v", group)
 		}
 		later := signed(t, key, publicKind, -20, "", []string{"r", "wss://later.example", "read"})
+		persist(t, later)
+		// Ingestion can retain a valid later version while the indexed
+		// head still points to a deleted version awaiting repair.
+		plan = optimize(t, body)
+		assertModernState(t, plan, "present")
+		group = expectGroup(t, plan, publicKind, "source_refresh_required", "replacement", "refresh_configuration_sources")
+		wantReason(t, group, "stale_source")
+		if plan["public_configuration"].(map[string]any)["modern"].(map[string]any)["event_id"] != later.ID {
+			t.Fatal("repair-pending authority ignored a retained event after the address cutoff")
+		}
+
 		body["source_events"] = []relaySignedFixture{survivor, first, later, newest}
 		group = expectGroup(t, optimize(t, body), publicKind, "ready_for_source_check", "replacement", "check_latest_source")
 		if group["event"].(map[string]any)["based_on_event_id"] != later.ID {
