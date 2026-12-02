@@ -925,12 +925,12 @@ paths:
                       url: { type: string }
                 source_events:
                   type: array
-                  description: Signed configuration events for this request, including kind 3 migration evidence. One per coordinate. Request-local only.
-                  maxItems: 8
+                  description: Signed configuration events for this request, including kind 3 migration evidence and deleted versions needed to establish an e-tag target. Supply up to four distinct versions per coordinate in any order. Request-local only.
+                  maxItems: 32
                   items: { $ref: '#/components/schemas/RelaySignedNostrEvent' }
                 deletion_events:
                   type: array
-                  description: Signed kind 5 events by the same author. A matching a tag covers the address up to its timestamp. An e tag covers its exact target ID. Request-local only.
+                  description: Signed kind 5 events by the same author. A matching a tag covers the address up to its timestamp. An e tag covers its exact target ID. Submit sufficient relevant proofs within the 64 KiB total body limit. Evidence too large for the event limits returns source_evidence_limit. Request-local only.
                   maxItems: 8
                   items: { $ref: '#/components/schemas/RelaySignedNostrEvent' }
                 desired_relays:
@@ -3584,8 +3584,9 @@ components:
     RelayConfigResponse:
       type: object
       additionalProperties: false
-      required: [algorithm, score_version, optimizer_version, tie_break, tie_break_note, generated_at, account, note]
+      required: [algorithm, score_version, optimizer_version, tie_break, tie_break_note, generated_at, account, note, blocklist]
       properties:
+        blocklist: { $ref: '#/components/schemas/RelayBlocklistSource' }
         algorithm: { type: string, enum: [relay-intel-v1] }
         score_version: { type: string, enum: [relay-score-v1] }
         optimizer_version: { type: string, enum: [relay-opt-v3] }
@@ -3600,8 +3601,9 @@ components:
     RelayDiagnosticsResponse:
       type: object
       additionalProperties: false
-      required: [algorithm, score_version, optimizer_version, tie_break, tie_break_note, generated_at, pubkey, findings, public_configuration]
+      required: [algorithm, score_version, optimizer_version, tie_break, tie_break_note, generated_at, pubkey, findings, public_configuration, blocklist]
       properties:
+        blocklist: { $ref: '#/components/schemas/RelayBlocklistSource' }
         algorithm: { type: string, enum: [relay-intel-v1] }
         score_version: { type: string, enum: [relay-score-v1] }
         optimizer_version: { type: string, enum: [relay-opt-v3] }
@@ -3913,6 +3915,17 @@ components:
         event_id: { type: string }
         created_at: { type: integer, format: int64 }
         deletion: { $ref: '#/components/schemas/RelayDeletionEvidence' }
+    RelayBlocklistSource:
+      type: object
+      additionalProperties: false
+      required: [state, requires_refresh]
+      properties:
+        state: { type: string, enum: [missing, present, empty, deleted, unreadable, incomplete] }
+        event_id: { type: string }
+        created_at: { type: integer, format: int64 }
+        deletion: { $ref: '#/components/schemas/RelayDeletionEvidence' }
+        requires_refresh: { type: boolean, description: True when the applicable blocklist needs source reconciliation before signing. Independent client-side source checks always apply. }
+        reason_code: { type: string, enum: [blocklist_source_stale, blocklist_source_incomplete] }
     RelayPublicConfiguration:
       type: object
       additionalProperties: false
@@ -3972,6 +3985,7 @@ components:
         - generated_at
         - pubkey
         - public_configuration
+        - blocklist
         - preset
         - preset_version
         - cohort
@@ -3979,6 +3993,7 @@ components:
         - proposal
         - constraints_satisfied
       properties:
+        blocklist: { $ref: '#/components/schemas/RelayBlocklistSource' }
         algorithm: { type: string, enum: [relay-intel-v1] }
         score_version: { type: string, enum: [relay-score-v1] }
         optimizer_version: { type: string, enum: [relay-opt-v3] }
@@ -4029,6 +4044,9 @@ components:
         d_tag: { type: string }
         projection_event_id: { type: string }
         canonical_event_id: { type: string }
+        canonical_created_at: { type: integer, format: int64 }
+        deletion: { $ref: '#/components/schemas/RelayDeletionEvidence' }
+        reason_code: { type: string }
         status: { type: string, enum: [current, stale, missing, deleted, too_large, unreadable, stale_client, inconsistent] }
         requires_refresh: { type: boolean }
         note: { type: string }

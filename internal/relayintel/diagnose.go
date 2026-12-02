@@ -70,8 +70,17 @@ func Diagnose(cfg AccountConfig, health map[string]RelayHealth, now time.Time) [
 			Text: "A legacy kind 3 relay map is still stored. Relay management preserves the original contact list."})
 	}
 	if public.Legacy.State == "unreadable" || public.Legacy.State == "incomplete" {
-		out = append(out, Finding{Code: "legacy_source_" + public.Legacy.State, Severity: SeverityWarning,
-			Text: "The legacy source does not establish a complete relay map. Refresh the signed kind 3 if it is needed for migration."})
+		severity := SeverityWarning
+		text := "Refresh the signed kind 3 before migrating its incomplete relay map."
+		if public.EffectiveSource == "modern" {
+			severity = SeverityInfo
+			text = "The historical kind 3 relay map is incomplete. The modern list supplies the active configuration."
+		}
+		out = append(out, Finding{Code: "legacy_source_" + public.Legacy.State, Severity: severity, Text: text})
+	}
+	if cfg.Blocklist.RequiresRefresh {
+		out = append(out, Finding{Code: cfg.Blocklist.ReasonCode, Severity: SeverityWarning, Role: RoleBlocked,
+			Text: "Refresh the applicable signed blocklist before publishing a configuration change."})
 	}
 	blocked := map[string]struct{}{}
 	if role, ok := cfg.RoleByName(RoleBlocked); ok {

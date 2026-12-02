@@ -3,6 +3,8 @@ package derivation
 import (
 	"strings"
 	"testing"
+
+	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
 
 func TestSplitRelayCoordinate(t *testing.T) {
@@ -31,9 +33,9 @@ func TestSplitRelayCoordinate(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			kind, gotPubkey, dTag, ok := splitRelayCoordinate(tc.value)
+			kind, gotPubkey, dTag, ok := relayintel.ParseDeletionCoordinate(tc.value)
 			if ok != tc.ok || kind != tc.kind || gotPubkey != tc.pubkey || dTag != tc.dTag {
-				t.Fatalf("splitRelayCoordinate(%q) = (%d, %q, %q, %v)", tc.value, kind, gotPubkey, dTag, ok)
+				t.Fatalf("relayintel.ParseDeletionCoordinate(%q) = (%d, %q, %q, %v)", tc.value, kind, gotPubkey, dTag, ok)
 			}
 		})
 	}

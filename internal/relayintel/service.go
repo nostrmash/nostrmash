@@ -52,9 +52,10 @@ type RankingsResponse struct {
 // ConfigResponse is one account's effective public relay configuration.
 type ConfigResponse struct {
 	Meta
-	Account AccountConfig  `json:"account"`
-	Sources []SourceReport `json:"sources,omitempty"`
-	Note    string         `json:"note"`
+	Account   AccountConfig   `json:"account"`
+	Sources   []SourceReport  `json:"sources,omitempty"`
+	Blocklist BlocklistSource `json:"blocklist"`
+	Note      string          `json:"note"`
 }
 
 // DiagnosticsResponse is the account-level finding list.
@@ -64,6 +65,7 @@ type DiagnosticsResponse struct {
 	Sources             []SourceReport      `json:"sources,omitempty"`
 	Findings            []Finding           `json:"findings"`
 	PublicConfiguration PublicConfiguration `json:"public_configuration"`
+	Blocklist           BlocklistSource     `json:"blocklist"`
 }
 
 // CapabilitiesResponse is the evidence record for one endpoint.
@@ -178,10 +180,11 @@ func (s *Service) Config(ctx context.Context, pubkey string) (ConfigResponse, er
 			return ConfigResponse{}, err
 		}
 		resp := ConfigResponse{
-			Meta:    newMeta(time.Now().UTC()),
-			Account: account,
-			Sources: reports,
-			Note:    "Kind 10013 is not decrypted. A public_safe false URL was published by the account and is excluded from global rankings. An empty modern list is not the same as a missing one, and a kind 3 list is ignored while a kind 10002 exists. sources compares the projection with canonical replaceable state.",
+			Meta:      newMeta(time.Now().UTC()),
+			Account:   account,
+			Sources:   reports,
+			Blocklist: account.Blocklist,
+			Note:      "Kind 10013 is not decrypted. A public_safe false URL was published by the account and is excluded from global rankings. An empty modern list is not the same as a missing one, and a kind 3 list is ignored while a kind 10002 exists. sources compares the projection with canonical replaceable state.",
 		}
 		if ready {
 			resp.StatsComputedAt = &computed
@@ -486,6 +489,7 @@ func (s *Service) diagnostics(ctx context.Context, pubkey string) (DiagnosticsRe
 		Sources:             reports,
 		Findings:            Diagnose(account, health, now),
 		PublicConfiguration: account.PublicConfiguration,
+		Blocklist:           account.Blocklist,
 	}
 	computed, ready, err := loadSnapshotTime(ctx, s.pool)
 	if err != nil {

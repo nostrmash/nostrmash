@@ -335,6 +335,8 @@ func (h Handlers) writeRelayIntelError(w http.ResponseWriter, r *http.Request, e
 	switch {
 	case errors.Is(err, relayintel.ErrNotReady):
 		writeError(r.Context(), w, http.StatusServiceUnavailable, "schema_not_ready", "relay intelligence tables are not migrated")
+	case errors.Is(err, relayintel.ErrEvidenceLimit):
+		writeError(r.Context(), w, http.StatusBadRequest, "source_evidence_limit", err.Error())
 	case errors.Is(err, relayintel.ErrInvalidInput), errors.Is(err, errRelayIntelInput):
 		message := strings.TrimPrefix(err.Error(), relayintel.ErrInvalidInput.Error()+": ")
 		message = strings.TrimPrefix(message, errRelayIntelInput.Error()+": ")

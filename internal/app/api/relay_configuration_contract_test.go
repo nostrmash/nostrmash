@@ -245,6 +245,204 @@ func TestRelayConfigurationContract(t *testing.T) {
 		}
 	})
 
+	t.Run("individually deleted winner preserves surviving canonical source", func(t *testing.T) {
+		key := configurationFixtureKey(t)
+		first := signed(t, key, publicKind, -300, "", []string{"r", "wss://first.example", "read"})
+		survivor := signed(t, key, publicKind, -200, "keep", []string{"r", "wss://survivor.example", "read"})
+		newest := signed(t, key, publicKind, -100, "", []string{"r", "wss://gone.example", "read"})
+		for _, event := range []relaySignedFixture{first, survivor, newest} {
+			publish(t, event)
+		}
+		deletion := signed(t, key, 5, -50, "", []string{"e", newest.ID})
+		publish(t, deletion)
+
+		for _, route := range []string{"relay-config", "relay-diagnostics", "relay-recommendations"} {
+			response := getProfile(t, survivor.PubKey, route)
+			for _, row := range response["sources"].([]any) {
+				source := row.(map[string]any)
+				if source["kind"] == float64(publicKind) && source["canonical_event_id"] != survivor.ID {
+					t.Fatalf("%s chose a different surviving event: %#v", route, source)
+				}
+			}
+		}
+
+		body := map[string]any{
+			"pubkey": survivor.PubKey, "allow_create": true, "allow_recreate": true,
+			"source_events":  []relaySignedFixture{first, newest, survivor},
+			"desired_relays": map[string][]string{"public_outbox": {"wss://new-out.example"}},
+		}
+		plan := optimize(t, body)
+		wantScope(t, plan, true)
+		group := expectGroup(t, plan, publicKind, "ready_for_source_check", "replacement", "check_latest_source")
+		if event := group["event"].(map[string]any); event["based_on_event_id"] != survivor.ID || event["content"] != survivor.Content {
+			t.Fatalf("wrong surviving base: %#v", group)
+		}
+		proof := group["deletion"].(map[string]any)
+		if proof["target_event_id"] != newest.ID || proof["coordinate_deleted_at"] != nil {
+			t.Fatalf("an ID deletion lost its exact target or became an address cutoff: %#v", proof)
+		}
+		logContractExample(t, "surviving-replacement", plan)
+
+		body["source_events"] = []relaySignedFixture{newest, first}
+		group = expectGroup(t, optimize(t, body), publicKind, "source_refresh_required", "replacement", "refresh_configuration_sources")
+		wantReason(t, group, "stale_source")
+		body["source_events"] = []relaySignedFixture{newest}
+		group = expectGroup(t, optimize(t, body), publicKind, "source_refresh_required", "replacement", "refresh_configuration_sources")
+		wantReason(t, group, "stale_source")
+
+		cutoff := signed(t, key, 5, -40, "", []string{"a", fmt.Sprintf("%d:%s:", publicKind, survivor.PubKey)})
+		body["source_events"] = []relaySignedFixture{first, survivor, newest}
+		body["deletion_events"] = []relaySignedFixture{cutoff}
+		group = expectGroup(t, optimize(t, body), publicKind, "owner_review_required", "recreation", "confirm_recreation")
+		if group["minimum_created_at"] != float64(cutoff.CreatedAt+1) {
+			t.Fatalf("coordinate deletion floor lost: %#v", group)
+		}
+		later := signed(t, key, publicKind, -20, "", []string{"r", "wss://later.example", "read"})
+		body["source_events"] = []relaySignedFixture{survivor, first, later, newest}
+		group = expectGroup(t, optimize(t, body), publicKind, "ready_for_source_check", "replacement", "check_latest_source")
+		if group["event"].(map[string]any)["based_on_event_id"] != later.ID {
+			t.Fatalf("address deletion suppressed its later survivor: %#v", group)
+		}
+	})
+
+	t.Run("blocklist source authority", func(t *testing.T) {
+		for _, state := range []string{"missing", "empty", "present", "id-deleted", "coordinate-deleted", "later", "unreadable", "incomplete", "stale"} {
+			t.Run(state, func(t *testing.T) {
+				key := configurationFixtureKey(t)
+				source := signed(t, key, publicKind, -300, "", []string{"r", "wss://blocked.example", "read"})
+				publish(t, source)
+				block := signed(t, key, relayintel.KindBlockedRelays, -200, "", []string{"relay", "wss://BLOCKED.example/"})
+				body := map[string]any{"pubkey": source.PubKey, "desired_relays": map[string][]string{"public_outbox": {"wss://new.example"}}}
+				wantState, refresh, mustBlock := state, false, false
+				switch state {
+				case "empty":
+					publish(t, signed(t, key, relayintel.KindBlockedRelays, -200, ""))
+				case "present":
+					// Request-local blocks apply to a role carried over untouched.
+					body["source_events"] = []relaySignedFixture{block}
+					mustBlock = true
+				case "id-deleted", "coordinate-deleted", "later":
+					publish(t, block)
+					tag := []string{"e", block.ID}
+					if state != "id-deleted" {
+						tag = []string{"a", fmt.Sprintf("%d:%s:", relayintel.KindBlockedRelays, source.PubKey)}
+					}
+					tombstone := signed(t, key, 5, -100, "", tag)
+					publish(t, tombstone)
+					wantState = "deleted"
+					if state == "later" {
+						live := signed(t, key, relayintel.KindBlockedRelays, -50, "", []string{"relay", "wss://unrelated.example"})
+						body["source_events"], body["deletion_events"] = []relaySignedFixture{block, live}, []relaySignedFixture{tombstone}
+						wantState = "present"
+					}
+				case "unreadable":
+					publish(t, block)
+					if _, err := pool.Exec(ctx, "UPDATE events SET raw_json = '{}'::jsonb WHERE id = $1", block.ID); err != nil {
+						t.Fatal(err)
+					}
+					refresh = true
+				case "incomplete":
+					tags := make([][]string, 81)
+					for i := range tags {
+						tags[i] = []string{"relay", fmt.Sprintf("wss://incomplete-%d.example", i)}
+					}
+					body["source_events"] = []relaySignedFixture{signed(t, key, relayintel.KindBlockedRelays, -200, "", tags...)}
+					refresh = true
+				case "stale":
+					publish(t, block)
+					body["source_events"] = []relaySignedFixture{signed(t, key, relayintel.KindBlockedRelays, -250, "")}
+					wantState, refresh = "present", true
+				}
+				plan := optimize(t, body)
+				blocklist := plan["blocklist"].(map[string]any)
+				if blocklist["state"] != wantState || blocklist["requires_refresh"] != refresh {
+					t.Fatalf("blocklist: %#v, want %s and refresh %t", blocklist, wantState, refresh)
+				}
+				if refresh || mustBlock {
+					wantScope(t, plan, false)
+					group := groupOf(t, plan, publicKind)
+					reason := "blocked_by_account"
+					if refresh {
+						reason = blocklist["reason_code"].(string)
+					}
+					wantReason(t, group, reason)
+					if group["event"] != nil {
+						t.Fatalf("blocklist protection exposed a publishable event: %#v", group)
+					}
+				} else {
+					wantScope(t, plan, true)
+					expectGroup(t, plan, publicKind, "ready_for_source_check", "replacement", "check_latest_source")
+				}
+				if wantState == "deleted" {
+					cfg := getProfile(t, source.PubKey, "relay-config")
+					if cfg["blocklist"].(map[string]any)["state"] != "deleted" || blocklist["deletion"] == nil {
+						t.Fatalf("deleted blocklist was not established: %#v", cfg["blocklist"])
+					}
+					logContractExample(t, state+"-blocklist", plan)
+				}
+				if state == "stale" {
+					logContractExample(t, "stale-blocklist", plan)
+				}
+			})
+		}
+	})
+
+	t.Run("targeted deletion evidence bounds and legacy precedence", func(t *testing.T) {
+		key := configurationFixtureKey(t)
+		legacy := signed(t, key, 3, -300, `{"wss://legacy.example":`)
+		publish(t, legacy)
+		body := map[string]any{"pubkey": legacy.PubKey, "allow_create": true, "desired_relays": map[string][]string{"public_outbox": {"wss://edit.example"}}}
+		plan := optimize(t, body)
+		if plan["public_configuration"].(map[string]any)["next_operation"] != "refresh" {
+			t.Fatalf("unreadable legacy source did not gate migration: %#v", plan)
+		}
+		modern := signed(t, key, publicKind, -200, "", []string{"r", "wss://modern.example", "read"})
+		publish(t, modern)
+		plan = optimize(t, body)
+		wantScope(t, plan, true)
+		assertModernState(t, plan, "present")
+		expectGroup(t, plan, publicKind, "ready_for_source_check", "replacement", "check_latest_source")
+		findings := getProfile(t, legacy.PubKey, "relay-diagnostics")["findings"].([]any)
+		found := false
+		for _, value := range findings {
+			item := value.(map[string]any)
+			found = found || item["code"] == "legacy_source_unreadable" && item["severity"] == "info"
+		}
+		if !found {
+			t.Fatalf("missing secondary historical warning: %#v", findings)
+		}
+
+		for i := range 81 {
+			publish(t, signed(t, key, 5, -140+int64(i), "", []string{"e", fmt.Sprintf("%064x", i+1)}))
+		}
+		// Targeted requests need only applicable signed proofs, even when
+		// there are many unrelated events in the durable deletion ledger.
+		older := signed(t, key, publicKind, -250, "", []string{"r", "wss://older.example"})
+		idDeletion := signed(t, key, 5, -50, "", []string{"e", modern.ID})
+		oldCutoff := signed(t, key, 5, -275, "", []string{"a", fmt.Sprintf("%d:%s:", publicKind, legacy.PubKey)})
+		body["source_events"], body["deletion_events"] = []relaySignedFixture{modern, older}, []relaySignedFixture{idDeletion, oldCutoff}
+		group := expectGroup(t, optimize(t, body), publicKind, "ready_for_source_check", "replacement", "")
+		if group["event"].(map[string]any)["based_on_event_id"] != older.ID {
+			t.Fatalf("targeted deletion selected the wrong source: %#v", group)
+		}
+		body["source_events"] = []relaySignedFixture{modern, older,
+			signed(t, key, publicKind, -251, ""), signed(t, key, publicKind, -252, ""), signed(t, key, publicKind, -253, "")}
+		overflow := request(t, http.MethodPost, relayOptimizePath, relayOptimizePath, body, http.StatusBadRequest)
+		if overflow["error"].(map[string]any)["code"] != "source_evidence_limit" {
+			t.Fatalf("candidate overflow did not report stable code: %#v", overflow)
+		}
+		body["source_events"] = []relaySignedFixture{modern, older}
+		proofs := make([]relaySignedFixture, 9)
+		for i := range proofs {
+			proofs[i] = idDeletion
+		}
+		body["deletion_events"] = proofs
+		overflow = request(t, http.MethodPost, relayOptimizePath, relayOptimizePath, body, http.StatusBadRequest)
+		if overflow["error"].(map[string]any)["code"] != "source_evidence_limit" {
+			t.Fatalf("deletion overflow did not report stable code: %#v", overflow)
+		}
+	})
+
 	t.Run("canonical source precedence and invalid source evidence", func(t *testing.T) {
 		key := configurationFixtureKey(t)
 		a := signed(t, key, publicKind, -200, "", []string{"r", "wss://a.example", "read"})
@@ -565,6 +763,7 @@ func logContractExample(t *testing.T, name string, payload map[string]any) {
 		p := proposal.(map[string]any)
 		payload = map[string]any{
 			"public_configuration": payload["public_configuration"],
+			"blocklist":            payload["blocklist"],
 			"application_contract": p["application_contract"], "scope_validated": p["scope_validated"],
 			"ready_to_sign": p["ready_to_sign"], "event_groups": p["event_groups"],
 		}

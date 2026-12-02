@@ -130,6 +130,7 @@ type PlanResponse struct {
 	Meta
 	Pubkey               string              `json:"pubkey"`
 	PublicConfiguration  PublicConfiguration `json:"public_configuration"`
+	Blocklist            BlocklistSource     `json:"blocklist"`
 	Preset               string              `json:"preset"`
 	PresetVersion        string              `json:"preset_version"`
 	Cohort               CohortReport        `json:"cohort"`
@@ -299,6 +300,7 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		Meta:                 newMeta(now),
 		Pubkey:               req.Pubkey,
 		PublicConfiguration:  account.PublicConfiguration,
+		Blocklist:            account.Blocklist,
 		Preset:               preset.Name,
 		PresetVersion:        preset.Version,
 		ConstraintsSatisfied: true,

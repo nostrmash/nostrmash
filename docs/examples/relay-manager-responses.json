@@ -408,5 +408,309 @@
     "sample_verified": false,
     "signature_error": "signature_invalid",
     "signature_valid": false
+  },
+  "surviving-replacement": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796222782,
+        "deletion": {
+          "target_created_at": 1796222882,
+          "target_deleted_at": 1796222932,
+          "target_event_id": "ea440115706c5be43736f709bc3264af7cad3393f3cf926f4b636269b48bb454"
+        },
+        "event_id": "217a03043f904baa4389c31ea043a39fb98df655411f65c1a43506031b29e2f9",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "blocklist": {
+      "requires_refresh": false,
+      "state": "missing"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "4bc42d05f96e2c51b72320ba8149f720c585d9ef4db46eace6c5f5f3efd33fb2"
+          },
+          "deletion": {
+            "target_created_at": 1796222882,
+            "target_deleted_at": 1796222932,
+            "target_event_id": "ea440115706c5be43736f709bc3264af7cad3393f3cf926f4b636269b48bb454"
+          },
+          "event": {
+            "based_on_created_at": 1796222782,
+            "based_on_event_id": "217a03043f904baa4389c31ea043a39fb98df655411f65c1a43506031b29e2f9",
+            "change": "replacement",
+            "content": "keep",
+            "kind": 10002,
+            "note": "Unsigned replacement. Content and unrelated tags were copied from the source event. The client must re-read the latest source, then set created_at, id, and sig. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "4bc42d05f96e2c51b72320ba8149f720c585d9ef4db46eace6c5f5f3efd33fb2",
+            "source_origin": "client",
+            "tags": [
+              [
+                "r",
+                "wss://survivor.example",
+                "read"
+              ],
+              [
+                "r",
+                "wss://new-out.example",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1796222933,
+          "operation": "replacement",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "ready_for_source_check",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": true,
+      "scope_validated": true
+    }
+  },
+  "id-deleted-blocklist": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796222682,
+        "event_id": "bfb6695ad49ecacf4064028ac66a4193889adc0869b0e6f55b8b904f7068cd22",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "blocklist": {
+      "created_at": 1796222782,
+      "deletion": {
+        "target_created_at": 1796222782,
+        "target_deleted_at": 1796222882,
+        "target_event_id": "0753816166db79abf02cef7f02d7a01dea645bf78f12d49636733156616ba423"
+      },
+      "event_id": "0753816166db79abf02cef7f02d7a01dea645bf78f12d49636733156616ba423",
+      "requires_refresh": false,
+      "state": "deleted"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "135cf02affb38c5e2bf9088be7da418ecd98dffef2eee6aca0964bffbef337a9"
+          },
+          "event": {
+            "based_on_created_at": 1796222682,
+            "based_on_event_id": "bfb6695ad49ecacf4064028ac66a4193889adc0869b0e6f55b8b904f7068cd22",
+            "change": "replacement",
+            "content": "",
+            "kind": 10002,
+            "note": "Unsigned replacement. Content and unrelated tags were copied from the source event. The client must re-read the latest source, then set created_at, id, and sig. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "135cf02affb38c5e2bf9088be7da418ecd98dffef2eee6aca0964bffbef337a9",
+            "source_origin": "indexed",
+            "tags": [
+              [
+                "r",
+                "wss://blocked.example",
+                "read"
+              ],
+              [
+                "r",
+                "wss://new.example",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1796222683,
+          "operation": "replacement",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "ready_for_source_check",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": true,
+      "scope_validated": true
+    }
+  },
+  "coordinate-deleted-blocklist": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796222682,
+        "event_id": "ee75eb87b37f58689352466536663e8b1aae4a696273570d890dcb45b718b10d",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "blocklist": {
+      "created_at": 1796222782,
+      "deletion": {
+        "coordinate_deleted_at": 1796222882
+      },
+      "event_id": "064c9279782321f9c70dfa3321babc875efeaca2d6d43fd6c8481d1e35d3068b",
+      "requires_refresh": false,
+      "state": "deleted"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "8806aabc7ff7e4328907e95f1b73a218540c5da2b6f7bd63a0e23edeac49ff79"
+          },
+          "event": {
+            "based_on_created_at": 1796222682,
+            "based_on_event_id": "ee75eb87b37f58689352466536663e8b1aae4a696273570d890dcb45b718b10d",
+            "change": "replacement",
+            "content": "",
+            "kind": 10002,
+            "note": "Unsigned replacement. Content and unrelated tags were copied from the source event. The client must re-read the latest source, then set created_at, id, and sig. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "8806aabc7ff7e4328907e95f1b73a218540c5da2b6f7bd63a0e23edeac49ff79",
+            "source_origin": "indexed",
+            "tags": [
+              [
+                "r",
+                "wss://blocked.example",
+                "read"
+              ],
+              [
+                "r",
+                "wss://new.example",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1796222683,
+          "operation": "replacement",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "ready_for_source_check",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": true,
+      "scope_validated": true
+    }
+  },
+  "stale-blocklist": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796222682,
+        "event_id": "f4dd06c0797b5b3b9015496f7dde8bf733157cef5b5320e56152280e8c36920b",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "blocklist": {
+      "created_at": 1796222782,
+      "event_id": "57acf664b7139ddfd447ab38af4db7c0edef5610b07539c896d4ab428d7f84fc",
+      "reason_code": "blocklist_source_stale",
+      "requires_refresh": true,
+      "state": "present"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "blocking_reasons": [
+            {
+              "code": "blocklist_source_stale",
+              "text": "Refresh the applicable signed blocklist before applying a relay configuration."
+            }
+          ],
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "aa31165164a05b1aec79b7d93d6c895dca698ba070a34b8cf87e55c88e9ba243"
+          },
+          "operation": "none",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "refresh_configuration_sources"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "source_refresh_required",
+          "structurally_valid": false
+        }
+      ],
+      "ready_to_sign": false,
+      "scope_validated": false
+    }
   }
 }

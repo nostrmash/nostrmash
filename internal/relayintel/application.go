@@ -27,6 +27,59 @@ type PublicSource struct {
 	Deletion  *DeletionEvidence `json:"deletion,omitempty"`
 }
 
+// BlocklistSource describes the applicable kind 10006 independently of its
+// memberships. A deleted or missing source still requires an independent
+// client-side check of the signed source and deletion evidence.
+type BlocklistSource struct {
+	PublicSource
+	RequiresRefresh bool   `json:"requires_refresh"`
+	ReasonCode      string `json:"reason_code,omitempty"`
+}
+
+func deletionEvidencePointer(evidence DeletionEvidence) *DeletionEvidence {
+	if evidence == (DeletionEvidence{}) {
+		return nil
+	}
+	return &evidence
+}
+
+func describeBlocklist(account AccountConfig, resolved map[string]resolvedSource, notes []sourceNote) BlocklistSource {
+	role, _ := account.RoleByName(RoleBlocked)
+	source := resolved[sourceKey(KindBlockedRelays, "")]
+	out := BlocklistSource{PublicSource: describeSource(source, role.Availability, role.EventID, role.CreatedAt)}
+	switch out.State {
+	case "unreadable", "incomplete":
+		out.RequiresRefresh = true
+		out.ReasonCode = "blocklist_source_incomplete"
+	}
+	for _, note := range notes {
+		if note.kind == KindBlockedRelays && note.reason.Code == "stale_source" && !out.RequiresRefresh {
+			out.RequiresRefresh = true
+			out.ReasonCode = "blocklist_source_stale"
+		}
+	}
+	return out
+}
+
+func describeSource(source resolvedSource, availability, id string, created int64) PublicSource {
+	if availability == "" {
+		availability = AvailabilityMissing
+	}
+	out := PublicSource{State: availability, EventID: id, CreatedAt: created}
+	if source.Origin == "" {
+		return out
+	}
+	out.EventID, out.CreatedAt = source.EventID, source.CreatedAt
+	switch {
+	case source.Origin == "deleted":
+		out.State = "deleted"
+	case source.State != "":
+		out.State = source.State
+	}
+	out.Deletion = deletionEvidencePointer(source.Deletion)
+	return out
+}
+
 // PublicConfiguration describes the sources established for this request.
 // A missing source is a local observation, with no network-wide claim.
 type PublicConfiguration struct {
@@ -38,25 +91,9 @@ type PublicConfiguration struct {
 }
 
 func describePublicConfiguration(account AccountConfig, resolved map[string]resolvedSource) PublicConfiguration {
-	describe := func(kind int, availability, id string, created int64) PublicSource {
-		state := PublicSource{State: availability, EventID: id, CreatedAt: created}
-		if src, ok := resolved[sourceKey(kind, "")]; ok {
-			state.EventID, state.CreatedAt = src.EventID, src.CreatedAt
-			switch {
-			case src.Origin == "deleted":
-				state.State = "deleted"
-			case src.State != "":
-				state.State = src.State
-			}
-			if src.Deletion != (DeletionEvidence{}) {
-				state.Deletion = &src.Deletion
-			}
-		}
-		return state
-	}
 	out := PublicConfiguration{
-		Modern:          describe(KindPublicRelayList, account.ModernPublic, account.ModernEventID, account.ModernCreatedAt),
-		Legacy:          describe(KindLegacyContact, account.LegacyPublic, account.LegacyEventID, account.LegacyCreatedAt),
+		Modern:          describeSource(resolved[sourceKey(KindPublicRelayList, "")], account.ModernPublic, account.ModernEventID, account.ModernCreatedAt),
+		Legacy:          describeSource(resolved[sourceKey(KindLegacyContact, "")], account.LegacyPublic, account.LegacyEventID, account.LegacyCreatedAt),
 		EffectiveSource: "none", NextOperation: "creation", Migration: "not_needed",
 	}
 	switch out.Modern.State {
@@ -104,9 +141,7 @@ func recordEventGroup(proposal *Proposal, account AccountConfig, kind int, dTag 
 		ConstraintsSatisfied: true, RequiredActions: []string{},
 		Blocking: append([]Reason(nil), result.Blocking...),
 	}
-	if src.Deletion != (DeletionEvidence{}) {
-		group.Deletion = &src.Deletion
-	}
+	group.Deletion = deletionEvidencePointer(src.Deletion)
 	if result.Event != nil {
 		group.Operation = result.Event.Change
 		group.Event = result.Event
@@ -275,14 +310,8 @@ func patchForAccount(input PatchInput, src resolvedSource, resolved map[string]r
 	if result.Event == nil {
 		return result
 	}
-	blocklist := resolved[sourceKey(KindBlockedRelays, "")]
-	if blocklist.Origin != "" && blocklist.Origin != "deleted" && !blocklist.Complete {
-		return refresh("blocklist_source_incomplete", "Refresh the account's signed blocklist before applying a relay configuration.")
-	}
-	for _, note := range notes {
-		if note.kind == KindBlockedRelays && note.reason.Code == "stale_source" {
-			return refresh("blocklist_source_stale", "Reload the newer signed blocklist before applying a relay configuration.")
-		}
+	if account.Blocklist.RequiresRefresh {
+		return refresh(account.Blocklist.ReasonCode, "Refresh the applicable signed blocklist before applying a relay configuration.")
 	}
 	// Both roles are written in one public event, including membership
 	// carried from a modern or legacy source when only one role is edited.

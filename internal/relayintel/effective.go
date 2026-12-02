@@ -52,6 +52,7 @@ type AccountConfig struct {
 	LegacyEventID       string              `json:"legacy_event_id,omitempty"`
 	LegacyCreatedAt     int64               `json:"legacy_created_at,omitempty"`
 	PublicConfiguration PublicConfiguration `json:"public_configuration"`
+	Blocklist           BlocklistSource     `json:"-"`
 	KeyPackageDiscovery string              `json:"keypackage_discovery,omitempty"`
 }
 
@@ -118,6 +119,7 @@ func EffectiveConfig(pubkey string, heads []Head, members []Membership) AccountC
 
 	out.RelaySets = relaySets(byAddr, members)
 	out.PublicConfiguration = describePublicConfiguration(out, nil)
+	out.Blocklist = describeBlocklist(out, nil, nil)
 	sort.Slice(out.Roles, func(i, j int) bool { return out.Roles[i].Role < out.Roles[j].Role })
 	return out
 }

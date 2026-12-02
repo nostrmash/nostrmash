@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -120,7 +119,7 @@ func (h *Handlers) clearRelayIntelDeletion(ctx context.Context, eventID string) 
 				ids = append(ids, strings.ToLower(id))
 			}
 		case "a":
-			kindN, owner, dTag, ok := splitRelayCoordinate(tag[1])
+			kindN, owner, dTag, ok := relayintel.ParseDeletionCoordinate(tag[1])
 			if ok && owner == pubkey && relayintel.HandlesKind(kindN) {
 				coords = append(coords, coord{kind: kindN, dTag: dTag})
 			}
@@ -200,38 +199,6 @@ func (h *Handlers) clearRelayIntelDeletion(ctx context.Context, eventID string) 
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-func splitRelayCoordinate(value string) (kind int, pubkey, dTag string, ok bool) {
-	value = strings.TrimLeft(value, " \t")
-	kindEnd := strings.IndexByte(value, ':')
-	if kindEnd <= 0 || kindEnd >= len(value)-1 {
-		return 0, "", "", false
-	}
-	kind, err := strconv.Atoi(value[:kindEnd])
-	if err != nil {
-		return 0, "", "", false
-	}
-	rest := value[kindEnd+1:]
-	pubEnd := strings.IndexByte(rest, ':')
-	if pubEnd == -1 {
-		if len(rest) != 64 {
-			return 0, "", "", false
-		}
-		return kind, strings.ToLower(rest), "", true
-	}
-	if pubEnd != 64 {
-		return 0, "", "", false
-	}
-	pubkey = strings.ToLower(rest[:pubEnd])
-	dTag = rest[pubEnd+1:]
-	if len(dTag) > 1024 {
-		return 0, "", "", false
-	}
-	if !relayintel.AddressableKind(kind) {
-		dTag = ""
-	}
-	return kind, pubkey, dTag, true
 }
 
 // clearDeletedListProjections removes list rows a deletion already covered so
