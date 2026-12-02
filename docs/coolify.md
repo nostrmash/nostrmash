@@ -150,6 +150,12 @@ INGESTOR_RELAY_URLS=wss://relay.primal.net,wss://relay.damus.io,wss://nos.lol
 INGESTOR_RELAY_ALLOWLIST=wss://relay.primal.net,wss://relay.damus.io,wss://nos.lol
 ```
 
+For a production runtime role, run [`bootstrap-runtime-role.sql`](../scripts/ops/bootstrap-runtime-role.sql)
+in the application database as the identity used by the one-shot migrate service. Set the runtime
+role’s password with psql’s `\password nostrmash_runtime` command, then set the runtime-only
+Coolify variable `NOSTRMASH_RUNTIME_DATABASE_URL` to its connection URL. Keep `DATABASE_URL`
+as the migration credential. The four serving containers select the runtime URL when it is set.
+
 Relay registry seeds (worker) are a cold-start floor, not permanent pins. Prefer a small general-purpose list; specialty/directory relays (e.g. `wss://purplepag.es`) should not be seeds. Use admin `manual_policy=pinned` only for rare ops overrides.
 
 ```bash

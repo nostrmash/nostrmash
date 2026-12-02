@@ -30,6 +30,9 @@ const (
 	membershipUnknown            = -1
 	membershipUnreadable         = -2
 	membershipIntegrityCursorTag = "membership_v1"
+	// Limit canonical rows examined per tick, including heads that need no work.
+	reconcileScanMultiplier = 64
+	reconcileMinScanRows    = 1024
 
 	reconcileEligiblePredicate  = `(h.event_id IS NULL OR h.event_id <> rs.event_id OR h.needs_replay OR h.membership_count = -1)`
 	reconcileLiveEventPredicate = `NOT EXISTS (
@@ -332,18 +335,37 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 		cursorPubkey = ""
 		cursorDTag = ""
 	}
+	scanLimit := max(reconcileMinScanRows, batch*reconcileScanMultiplier)
 	rows, err := conn.Query(ctx, `
-		SELECT rs.pubkey, rs.kind, rs.d_tag, rs.event_id, rs.created_at
-		FROM replaceable_state rs
-		LEFT JOIN relay_config_heads h
-		  ON h.pubkey = rs.pubkey AND h.source_kind = rs.kind AND h.d_tag = rs.d_tag
-		WHERE rs.kind = ANY($1::int[])
-		  AND (rs.kind, rs.pubkey, rs.d_tag) > ($2, $3, $4)
-		  AND `+reconcileEligiblePredicate+`
-		  AND `+reconcileLiveEventPredicate+`
-		ORDER BY rs.kind, rs.pubkey, rs.d_tag
-		LIMIT $5
-	`, kinds, cursorKind, cursorPubkey, cursorDTag, batch)
+		WITH candidates AS MATERIALIZED (
+			SELECT rs.pubkey, rs.kind, rs.d_tag, rs.event_id, rs.created_at
+			FROM replaceable_state rs
+			WHERE rs.kind = ANY($1::int[])
+			  AND (rs.kind, rs.pubkey, rs.d_tag) > ($2, $3, $4)
+			ORDER BY rs.kind, rs.pubkey, rs.d_tag
+			LIMIT $6
+		), eligible AS (
+			SELECT rs.pubkey, rs.kind, rs.d_tag, rs.event_id, rs.created_at
+			FROM candidates rs
+			LEFT JOIN relay_config_heads h
+			  ON h.pubkey = rs.pubkey AND h.source_kind = rs.kind AND h.d_tag = rs.d_tag
+			WHERE `+reconcileEligiblePredicate+`
+			  AND `+reconcileLiveEventPredicate+`
+			ORDER BY rs.kind, rs.pubkey, rs.d_tag
+			LIMIT $5
+		), tail AS (
+			SELECT pubkey, kind, d_tag, count(*) OVER () AS scanned
+			FROM candidates
+			ORDER BY kind DESC, pubkey DESC, d_tag DESC
+			LIMIT 1
+		)
+		SELECT pubkey, kind, d_tag, event_id, created_at, true AS actionable, 0::bigint AS scanned
+		FROM eligible
+		UNION ALL
+		SELECT pubkey, kind, d_tag, '', 0, false, scanned
+		FROM tail
+		ORDER BY actionable DESC, kind, pubkey, d_tag
+	`, kinds, cursorKind, cursorPubkey, cursorDTag, batch, scanLimit)
 	if err != nil {
 		if SchemaMissing(err) {
 			return nil
@@ -357,12 +379,20 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 		created                        int64
 	}
 	page := make([]item, 0, batch)
+	var tail item
+	var scanned int64
 	for rows.Next() {
 		var row item
-		if err := rows.Scan(&row.pubkey, &row.kind, &row.dTag, &row.id, &row.created); err != nil {
+		var actionable bool
+		var windowSize int64
+		if err := rows.Scan(&row.pubkey, &row.kind, &row.dTag, &row.id, &row.created, &actionable, &windowSize); err != nil {
 			return err
 		}
-		page = append(page, row)
+		if actionable {
+			page = append(page, row)
+		} else {
+			tail, scanned = row, windowSize
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -415,7 +445,9 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 			return err
 		}
 	}
-	if len(page) < batch {
+	// A full actionable page may leave eligible rows before the scan tail.
+	// An otherwise full scan window can advance past every rejected candidate.
+	if len(page) < batch && scanned < int64(scanLimit) {
 		pending, pendingErr := countEligibleHeads(ctx, conn, kinds)
 		if pendingErr != nil {
 			return pendingErr
@@ -439,7 +471,10 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 			WHERE work_name = 'projection_reconcile'
 		`, len(page), tag)
 	} else {
-		last := page[len(page)-1]
+		last := tail
+		if len(page) == batch {
+			last = page[len(page)-1]
+		}
 		_, err = conn.Exec(ctx, `
 			UPDATE relay_intel_work_cursor
 			SET cursor_kind = $1,
