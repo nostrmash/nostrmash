@@ -35,22 +35,12 @@ func ValidateSourceEvents(author string, raws []json.RawMessage) (map[string]Sou
 		if len(raw) > 64*1024 {
 			return nil, invalidf("a source event is larger than 64KB")
 		}
-		parsed := nostr.ParseAndValidate(raw, nostr.Options{MaxRawJSONBytes: 64 * 1024, MaxContentBytes: 32 * 1024})
-		if !parsed.Valid() || parsed.Event == nil {
-			return nil, invalidf("source event signature is invalid")
-		}
-		ev := parsed.Event
-		if !strings.EqualFold(ev.Pubkey, author) {
-			return nil, invalidf("source event pubkey does not match the requested account")
-		}
-		if ev.Kind == 3 {
-			return nil, invalidf("kind 3 cannot be supplied as a replacement source")
+		ev, err := validateSignedEvidence(author, raw)
+		if err != nil {
+			return nil, err
 		}
 		if !HandlesKind(ev.Kind) {
 			return nil, invalidf("source event kind %d is not a supported configuration list", ev.Kind)
-		}
-		if ev.CreatedAt <= 0 || ev.CreatedAt > time.Now().Add(2*time.Hour).Unix() {
-			return nil, invalidf("source event created_at is not usable")
 		}
 		dTag := ""
 		if ev.Kind == KindRelaySet {
@@ -70,4 +60,62 @@ func ValidateSourceEvents(author string, raws []json.RawMessage) (map[string]Sou
 
 func sourceKey(kind int, dTag string) string {
 	return fmt.Sprintf("%d\x00%s", kind, dTag)
+}
+
+func validateSignedEvidence(author string, raw json.RawMessage) (*nostr.Event, error) {
+	parsed := nostr.ParseAndValidate(raw, nostr.Options{MaxRawJSONBytes: 64 * 1024, MaxContentBytes: 32 * 1024})
+	if !parsed.Valid() || parsed.Event == nil {
+		return nil, invalidf("source event signature is invalid")
+	}
+	ev := parsed.Event
+	if !strings.EqualFold(ev.Pubkey, author) {
+		return nil, invalidf("source event pubkey does not match the requested account")
+	}
+	if ev.CreatedAt <= 0 || ev.CreatedAt > time.Now().Add(2*time.Hour).Unix() {
+		return nil, invalidf("source event created_at is not usable")
+	}
+	return ev, nil
+}
+
+// validateDeletionEvents accepts only signed requests by the account owner.
+// An e tag identifies a version. Only an applicable a tag identifies a
+// coordinate without having to obtain the event it references.
+func validateDeletionEvents(author string, raws []json.RawMessage) (deletionView, error) {
+	view := deletionView{ByEvent: map[string]bool{}, EventTimes: map[string]int64{}, ByCoord: map[string]int64{}}
+	if len(raws) > 8 {
+		return view, invalidf("at most 8 deletion events can be supplied")
+	}
+	for _, raw := range raws {
+		ev, err := validateSignedEvidence(author, raw)
+		if err != nil {
+			return view, err
+		}
+		if ev.Kind != 5 {
+			return view, invalidf("deletion_events accepts only kind 5")
+		}
+		for _, tag := range ev.Tags {
+			if len(tag) < 2 {
+				continue
+			}
+			target := strings.ToLower(strings.TrimSpace(tag[1]))
+			switch tag[0] {
+			case "e":
+				if validPubkey(target) {
+					view.ByEvent[target] = true
+					view.EventTimes[target] = max(view.EventTimes[target], ev.CreatedAt)
+				}
+			case "a":
+				addr, ok := nostr.ParseAddressCoordinate(tag[1])
+				if ok && addr.Pubkey == author && HandlesKind(addr.Kind) {
+					dTag := addr.DTag
+					if !AddressableKind(addr.Kind) {
+						dTag = ""
+					}
+					key := sourceKey(addr.Kind, dTag)
+					view.ByCoord[key] = max(view.ByCoord[key], ev.CreatedAt)
+				}
+			}
+		}
+	}
+	return view, nil
 }

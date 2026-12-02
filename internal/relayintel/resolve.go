@@ -51,6 +51,8 @@ type resolvedSource struct {
 	Complete  bool
 	Kind      int
 	DTag      string
+	State     string
+	Deletion  DeletionEvidence
 }
 
 type sourceNote struct {
@@ -152,11 +154,12 @@ func sourceReports(before []Head, resolved map[string]resolvedSource, notes []so
 }
 
 type deletionView struct {
-	ByEvent map[string]bool
-	ByCoord map[string]int64
+	ByEvent    map[string]bool
+	EventTimes map[string]int64
+	ByCoord    map[string]int64
 }
 
-func (s *Service) resolveAccount(ctx context.Context, pubkey string, client map[string]SourceEvent) (AccountConfig, map[string]resolvedSource, []sourceNote, []SourceReport, error) {
+func (s *Service) resolveAccount(ctx context.Context, pubkey string, client map[string]SourceEvent, extraDeletions deletionView) (AccountConfig, map[string]resolvedSource, []sourceNote, []SourceReport, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return AccountConfig{}, nil, nil, nil, err
@@ -191,7 +194,48 @@ func (s *Service) resolveAccount(ctx context.Context, pubkey string, client map[
 	if err != nil {
 		return AccountConfig{}, nil, nil, nil, err
 	}
+	for id := range extraDeletions.ByEvent {
+		deleted.ByEvent[id] = true
+		deleted.EventTimes[id] = max(deleted.EventTimes[id], extraDeletions.EventTimes[id])
+	}
+	for key, created := range extraDeletions.ByCoord {
+		deleted.ByCoord[key] = max(deleted.ByCoord[key], created)
+	}
+	// Retain the newest deleted version even if canonical reconciliation
+	// discards its projection or a live source supersedes it.
+	deletions := map[string]DeletionEvidence{}
+	recordDeletion := func(kind int, dTag, id string, created int64) {
+		key := sourceKey(kind, dTag)
+		item := deletions[key]
+		item.CoordinateDeletedAt = deleted.coordinateTime(kind, dTag)
+		if deleted.ByEvent[id] && (item.TargetEventID == "" || nostr.Supersedes(created, id, item.TargetCreatedAt, item.TargetEventID)) {
+			item.TargetEventID = id
+			item.TargetCreatedAt = created
+			item.TargetDeletedAt = deleted.EventTimes[id]
+		}
+		deletions[key] = item
+	}
+	for _, head := range original {
+		recordDeletion(head.SourceKind, head.DTag, head.EventID, head.CreatedAt)
+	}
+	for _, winner := range winners {
+		if HandlesKind(winner.Kind) {
+			recordDeletion(winner.Kind, winner.DTag, winner.EventID, winner.CreatedAt)
+		}
+	}
+	for _, supplied := range client {
+		recordDeletion(supplied.Kind, supplied.DTag, supplied.ID, supplied.CreatedAt)
+	}
 	heads, canonNotes := preferCanonical(heads, winners, deleted)
+	// A caller-only source must not revive an older version behind a known
+	// ID-deleted winner. Existing canonical fallback still uses live sources.
+	for key, supplied := range client {
+		evidence := deletions[key]
+		if evidence.TargetEventID != "" && evidence.TargetEventID != supplied.ID &&
+			!nostr.Supersedes(supplied.CreatedAt, supplied.ID, evidence.TargetCreatedAt, evidence.TargetEventID) {
+			delete(client, key)
+		}
+	}
 	chosen := make([]string, 0, len(heads)+len(client))
 	for _, head := range heads {
 		if head.EventID != "" {
@@ -237,6 +281,16 @@ func (s *Service) resolveAccount(ctx context.Context, pubkey string, client map[
 		resolved[key] = resolvedSource{Origin: "deleted", Kind: winner.Kind, DTag: winner.DTag, EventID: winner.EventID, CreatedAt: winner.CreatedAt}
 		notes = append(notes, sourceNote{kind: winner.Kind, dTag: winner.DTag, reason: Reason{Code: "source_deleted", Text: "A deletion covers this list. The deleted event was not used as the current configuration."}})
 	}
+	for key, src := range resolved {
+		src.Deletion = deletions[key]
+		src.Deletion.CoordinateDeletedAt = deleted.coordinateTime(src.Kind, src.DTag)
+		resolved[key] = src
+	}
+	legacy := resolved[sourceKey(KindLegacyContact, "")]
+	if legacy.State == "no_declaration" {
+		account.LegacyEventID, account.LegacyCreatedAt = legacy.EventID, legacy.CreatedAt
+	}
+	account.PublicConfiguration = describePublicConfiguration(account, resolved)
 	return account, resolved, notes, sourceReports(original, resolved, notes), nil
 }
 
@@ -325,7 +379,7 @@ func preferCanonical(heads []Head, winners []canonicalWinner, deleted deletionVi
 }
 
 func loadDeletions(ctx context.Context, pool dbQuery, pubkey string, ids []string) (deletionView, error) {
-	view := deletionView{ByEvent: map[string]bool{}, ByCoord: map[string]int64{}}
+	view := deletionView{ByEvent: map[string]bool{}, EventTimes: map[string]int64{}, ByCoord: map[string]int64{}}
 	rows, err := pool.Query(ctx, `
 		SELECT kind, d_tag, max(created_at)
 		FROM deletion_addresses
@@ -356,9 +410,10 @@ func loadDeletions(ctx context.Context, pool dbQuery, pubkey string, ids []strin
 		return view, nil
 	}
 	idRows, err := pool.Query(ctx, `
-		SELECT target_event_id
+		SELECT target_event_id, max(created_at)
 		FROM deletion_events
 		WHERE deleter_pubkey = $1 AND target_event_id = ANY($2::text[])
+		GROUP BY target_event_id
 	`, pubkey, ids)
 	if err != nil {
 		if SchemaMissing(err) {
@@ -369,10 +424,12 @@ func loadDeletions(ctx context.Context, pool dbQuery, pubkey string, ids []strin
 	defer idRows.Close()
 	for idRows.Next() {
 		var id string
-		if err := idRows.Scan(&id); err != nil {
+		var created int64
+		if err := idRows.Scan(&id, &created); err != nil {
 			return view, err
 		}
 		view.ByEvent[id] = true
+		view.EventTimes[id] = created
 	}
 	return view, idRows.Err()
 }
@@ -426,7 +483,9 @@ func applyAuthoritative(pubkey string, heads []Head, members []Membership, index
 		clientGone := hasClient && eventSuppressed(supplied.ID, supplied.CreatedAt, supplied.Kind, supplied.DTag, deleted)
 		useClient := false
 		switch {
-		case hasClient && !clientGone && (!has || indexedGone || nostr.Supersedes(supplied.CreatedAt, supplied.ID, head.CreatedAt, head.EventID)):
+		case hasClient && !clientGone && (!has || indexedGone ||
+			supplied.ID == head.EventID && supplied.CreatedAt == head.CreatedAt ||
+			nostr.Supersedes(supplied.CreatedAt, supplied.ID, head.CreatedAt, head.EventID)):
 			useClient = true
 		case has && !indexedGone:
 			useClient = false
@@ -458,24 +517,35 @@ func applyAuthoritative(pubkey string, heads []Head, members []Membership, index
 			input, err := eventInputFromRaw(raw, maxAuthoritativeEndpoints)
 			var parsed Parsed
 			var parseErr error
-			if err == nil {
+			validCoordinate := input.Kind == item.kind && strings.EqualFold(input.Pubkey, pubkey) &&
+				input.EventID == eventID && input.CreatedAt == created &&
+				(!AddressableKind(item.kind) || firstD(input.Tags) == item.dTag)
+			if err == nil && validCoordinate {
 				parsed, parseErr = Parse(input)
 			}
-			if err != nil || parseErr != nil {
+			if err != nil || !validCoordinate || parseErr != nil || parsed.Unreadable {
 				itemResolved.Complete = false
+				itemResolved.State = "unreadable"
 				heads, members = dropCoordinate(heads, members, item.kind, item.dTag)
 				notes = append(notes, sourceNote{kind: item.kind, dTag: item.dTag, reason: Reason{Code: "source_unreadable", Text: "The authoritative event could not be parsed. No replacement was generated from it."}})
+			} else if parsed.Clear {
+				itemResolved.Complete = true
+				itemResolved.State = "no_declaration"
+				heads, members = dropCoordinate(heads, members, item.kind, item.dTag)
 			} else {
 				heads, members = replaceCoordinate(heads, members, parsed)
 				itemResolved.Complete = !parsed.Head.Truncated
 				itemResolved.EventID = parsed.Head.EventID
 				itemResolved.CreatedAt = parsed.Head.CreatedAt
 				if parsed.Head.Truncated {
+					itemResolved.State = "incomplete"
 					notes = append(notes, sourceNote{kind: item.kind, dTag: item.dTag, reason: Reason{Code: "source_too_large", Text: "This list is larger than the optimizer can represent. It was not silently truncated into a replacement."}})
 				}
 			}
 		} else if has && head.Truncated {
 			itemResolved.Complete = false
+			itemResolved.State = "incomplete"
+			notes = append(notes, sourceNote{kind: item.kind, dTag: item.dTag, reason: Reason{Code: "source_too_large", Text: "The complete signed event is required to recover a truncated projection."}})
 		} else if !has {
 			itemResolved.Origin = "missing"
 			itemResolved.Complete = false
@@ -483,6 +553,7 @@ func applyAuthoritative(pubkey string, heads []Head, members []Membership, index
 			heads, members = dropCoordinate(heads, members, item.kind, item.dTag)
 			itemResolved.Complete = false
 			itemResolved.Origin = "indexed"
+			itemResolved.State = "unreadable"
 			notes = append(notes, sourceNote{kind: item.kind, dTag: item.dTag, reason: Reason{Code: "source_unreadable", Text: "The authoritative event could not be loaded. No replacement was generated from the stored projection."}})
 		}
 		resolved[key] = itemResolved
@@ -494,6 +565,13 @@ func applyAuthoritative(pubkey string, heads []Head, members []Membership, index
 		kind, dTag, ok := splitSourceKey(key)
 		if !ok || created < 0 {
 			continue
+		}
+		if !AddressableKind(kind) {
+			dTag = ""
+			key = sourceKey(kind, dTag)
+			if _, found := resolved[key]; found {
+				continue
+			}
 		}
 		resolved[key] = resolvedSource{Origin: "deleted", Kind: kind, DTag: dTag}
 		notes = append(notes, sourceNote{kind: kind, dTag: dTag, reason: Reason{Code: "source_deleted", Text: "A deletion covers this list. The deleted event was not used as the current configuration."}})
@@ -517,19 +595,22 @@ func eventSuppressed(eventID string, created int64, kind int, dTag string, delet
 	if eventID != "" && deleted.ByEvent[eventID] {
 		return true
 	}
+	ts := deleted.coordinateTime(kind, dTag)
+	return ts > 0 && created <= ts
+}
+
+func (deleted deletionView) coordinateTime(kind int, dTag string) int64 {
 	if AddressableKind(kind) {
-		if ts, ok := deleted.ByCoord[sourceKey(kind, dTag)]; ok && created <= ts {
-			return true
-		}
-		return false
+		return deleted.ByCoord[sourceKey(kind, dTag)]
 	}
+	var latest int64
 	for key, ts := range deleted.ByCoord {
 		coordKind, _, ok := splitSourceKey(key)
-		if ok && coordKind == kind && created <= ts {
-			return true
+		if ok && coordKind == kind {
+			latest = max(latest, ts)
 		}
 	}
-	return false
+	return latest
 }
 
 func eventInputFromRaw(raw json.RawMessage, limit int) (EventInput, error) {
@@ -613,14 +694,28 @@ func foldSharedRoles(roles []string, account AccountConfig, constraints *Constra
 // mergeKeyPackageConstraints copies KeyPackage pins, exclusions, and counts
 // onto the public outbox, which is the list a modern client actually publishes.
 func mergeKeyPackageConstraints(c *Constraints) []Reason {
-	if c == nil || len(c.ByRole) == 0 {
+	if c == nil {
 		return nil
 	}
-	kp, ok := c.ByRole[RoleKeyPackage]
-	if !ok {
+	kp, hasKeyPackage := c.ByRole[RoleKeyPackage]
+	kMin, hasKeyMinimum := c.Min[RoleKeyPackage]
+	kMax, hasKeyMaximum := c.Max[RoleKeyPackage]
+	if !hasKeyPackage && !hasKeyMinimum && !hasKeyMaximum {
 		return nil
+	}
+	if kp.Min == nil && hasKeyMinimum {
+		kp.Min = &kMin
+	}
+	if kp.Max == nil && hasKeyMaximum {
+		kp.Max = &kMax
 	}
 	ob := c.ByRole[RolePublicOutbox]
+	if minCount, ok := c.Min[RolePublicOutbox]; ob.Min == nil && ok {
+		ob.Min = &minCount
+	}
+	if maxCount, ok := c.Max[RolePublicOutbox]; ob.Max == nil && ok {
+		ob.Max = &maxCount
+	}
 	var notes []Reason
 	if pins := unionStrings(c.Pinned, derefStrings(ob.Pinned), derefStrings(kp.Pinned)); ob.Pinned != nil || kp.Pinned != nil {
 		ob.Pinned = &pins
@@ -670,21 +765,31 @@ func mergeKeyPackageConstraints(c *Constraints) []Reason {
 		value := *kp.RetainExisting
 		ob.RetainExisting = &value
 	}
-	if ob.AuthRead == "" {
-		ob.AuthRead = kp.AuthRead
-	} else if kp.AuthRead != "" && kp.AuthRead != ob.AuthRead {
-		notes = append(notes, Reason{Code: "shared_constraint_conflict", Text: "The public outbox and KeyPackage roles disagree about read authentication."})
-	}
-	if ob.AuthWrite == "" {
-		ob.AuthWrite = kp.AuthWrite
-	} else if kp.AuthWrite != "" && kp.AuthWrite != ob.AuthWrite {
-		notes = append(notes, Reason{Code: "shared_constraint_conflict", Text: "The public outbox and KeyPackage roles disagree about write authentication."})
-	}
+	ob.AuthRead, notes = sharedAuthPolicy(ob.AuthRead, kp.AuthRead, "read", c.AuthRead, notes)
+	ob.AuthWrite, notes = sharedAuthPolicy(ob.AuthWrite, kp.AuthWrite, "write", c.AuthWrite, notes)
 	if c.ByRole == nil {
 		c.ByRole = map[string]RoleConstraints{}
 	}
 	c.ByRole[RolePublicOutbox] = ob
 	return notes
+}
+
+func sharedAuthPolicy(outbox, keyPackage, direction, global string, notes []Reason) (string, []Reason) {
+	if outbox == "" {
+		outbox = global
+	}
+	if keyPackage == "" {
+		keyPackage = global
+	}
+	hardOutbox := outbox == "require" || outbox == "reject"
+	hardKeyPackage := keyPackage == "require" || keyPackage == "reject"
+	if hardOutbox && hardKeyPackage && outbox != keyPackage {
+		notes = append(notes, Reason{Code: "shared_constraint_conflict", Text: "The public outbox and KeyPackage roles disagree about " + direction + " authentication."})
+	}
+	if !hardOutbox && (hardKeyPackage || outbox == "") {
+		return keyPackage, notes
+	}
+	return outbox, notes
 }
 
 func derefStrings(value *[]string) []string {

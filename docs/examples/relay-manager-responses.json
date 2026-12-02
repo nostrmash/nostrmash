@@ -1,0 +1,412 @@
+{
+  "legacy-creation": {
+    "public_configuration": {
+      "effective_source": "legacy",
+      "legacy": {
+        "created_at": 1796218784,
+        "event_id": "22794009f35fdede671f8f7cb4853ede5696c80c47302ebab2d78742f57cc8c3",
+        "state": "present"
+      },
+      "migration": "recommended",
+      "modern": {
+        "state": "missing"
+      },
+      "next_operation": "creation"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "0176c6a973cafd562990013c33c27ea5c93fdaa5820484f37bef481deb699b64"
+          },
+          "event": {
+            "change": "creation",
+            "content": "",
+            "kind": 10002,
+            "note": "Unsigned new list. allow_create was set. Absence from this index is not proof the list is absent from the network. The client must check for an existing event before signing. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "0176c6a973cafd562990013c33c27ea5c93fdaa5820484f37bef481deb699b64",
+            "source_origin": "create",
+            "tags": [
+              [
+                "r",
+                "wss://new-in.example",
+                "read"
+              ],
+              [
+                "r",
+                "wss://custom-out.example",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1,
+          "operation": "creation",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "confirm_creation",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "owner_review_required",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": false,
+      "scope_validated": true
+    }
+  },
+  "recreation": {
+    "public_configuration": {
+      "effective_source": "none",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "deletion": {
+          "coordinate_deleted_at": 1796218984
+        },
+        "state": "deleted"
+      },
+      "next_operation": "recreation"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "30e738ddb25e3b808cbb06fdaa1ed17ed5b5136a7edf04184451ceba32affacb"
+          },
+          "deletion": {
+            "coordinate_deleted_at": 1796218984
+          },
+          "event": {
+            "change": "recreation",
+            "content": "",
+            "kind": 10002,
+            "note": "Unsigned recreation of a deleted list. allow_recreate was set. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "30e738ddb25e3b808cbb06fdaa1ed17ed5b5136a7edf04184451ceba32affacb",
+            "source_origin": "recreate",
+            "tags": [
+              [
+                "r",
+                "wss://recreated.example",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1796218985,
+          "operation": "recreation",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "confirm_recreation",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "owner_review_required",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": false,
+      "scope_validated": true
+    }
+  },
+  "independent-preview": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796218834,
+        "event_id": "8fdc3ff7d602502f79caa078ca0b14bcd6afbce1104598c4d43ed72c84b6cbf1",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "03f0d47f452a72f0255fa9b7cfc0436aa30f6dd2e7fddf95aa80834fcd5554eb"
+          },
+          "event": {
+            "based_on_created_at": 1796218834,
+            "based_on_event_id": "8fdc3ff7d602502f79caa078ca0b14bcd6afbce1104598c4d43ed72c84b6cbf1",
+            "change": "replacement",
+            "content": "opaque-content",
+            "kind": 10002,
+            "note": "Unsigned replacement. Content and unrelated tags were copied from the source event. The client must re-read the latest source, then set created_at, id, and sig. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "03f0d47f452a72f0255fa9b7cfc0436aa30f6dd2e7fddf95aa80834fcd5554eb",
+            "source_origin": "indexed",
+            "tags": [
+              [
+                "r",
+                "wss://old-in.example"
+              ],
+              [
+                "r",
+                "wss://shared.example"
+              ],
+              [
+                "r",
+                "wss://unknown.example",
+                "custom",
+                "data"
+              ],
+              [
+                "client",
+                "preserve"
+              ],
+              [
+                "unknown"
+              ],
+              [
+                "r",
+                "wss://blastr.smartflowsocial.com",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1796218835,
+          "operation": "replacement",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": true,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "ready_for_source_check",
+          "structurally_valid": true
+        },
+        {
+          "blocking_reasons": [
+            {
+              "code": "private_storage_is_client_side",
+              "text": "Kind 10013 is encrypted. The server will not read or optimize it."
+            }
+          ],
+          "constraints_satisfied": false,
+          "coordinate": {
+            "kind": 10013,
+            "pubkey": "03f0d47f452a72f0255fa9b7cfc0436aa30f6dd2e7fddf95aa80834fcd5554eb"
+          },
+          "operation": "none",
+          "requested_roles": [
+            "private_storage"
+          ],
+          "required_actions": [],
+          "requires_scoped_revalidation": true,
+          "roles": [
+            "private_storage"
+          ],
+          "status": "unsafe",
+          "structurally_valid": false
+        }
+      ],
+      "ready_to_sign": false,
+      "scope_validated": false
+    }
+  },
+  "replacement": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796218834,
+        "event_id": "8fdc3ff7d602502f79caa078ca0b14bcd6afbce1104598c4d43ed72c84b6cbf1",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "constraints_satisfied": true,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "03f0d47f452a72f0255fa9b7cfc0436aa30f6dd2e7fddf95aa80834fcd5554eb"
+          },
+          "event": {
+            "based_on_created_at": 1796218834,
+            "based_on_event_id": "8fdc3ff7d602502f79caa078ca0b14bcd6afbce1104598c4d43ed72c84b6cbf1",
+            "change": "replacement",
+            "content": "opaque-content",
+            "kind": 10002,
+            "note": "Unsigned replacement. Content and unrelated tags were copied from the source event. The client must re-read the latest source, then set created_at, id, and sig. This server does not sign or publish.",
+            "proposal_safe": true,
+            "pubkey": "03f0d47f452a72f0255fa9b7cfc0436aa30f6dd2e7fddf95aa80834fcd5554eb",
+            "source_origin": "indexed",
+            "tags": [
+              [
+                "r",
+                "wss://old-in.example"
+              ],
+              [
+                "r",
+                "wss://shared.example"
+              ],
+              [
+                "r",
+                "wss://unknown.example",
+                "custom",
+                "data"
+              ],
+              [
+                "client",
+                "preserve"
+              ],
+              [
+                "unknown"
+              ],
+              [
+                "r",
+                "wss://blastr.smartflowsocial.com",
+                "write"
+              ]
+            ]
+          },
+          "minimum_created_at": 1796218835,
+          "operation": "replacement",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [
+            "check_latest_source",
+            "check_deletions",
+            "review_shared_configuration",
+            "signer_approval"
+          ],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "ready_for_source_check",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": true,
+      "scope_validated": true
+    }
+  },
+  "blocked": {
+    "public_configuration": {
+      "effective_source": "modern",
+      "legacy": {
+        "state": "missing"
+      },
+      "migration": "not_needed",
+      "modern": {
+        "created_at": 1796218834,
+        "event_id": "8fdc3ff7d602502f79caa078ca0b14bcd6afbce1104598c4d43ed72c84b6cbf1",
+        "state": "present"
+      },
+      "next_operation": "replacement"
+    },
+    "proposal": {
+      "application_contract": "relay-config-v1",
+      "event_groups": [
+        {
+          "blocking_reasons": [
+            {
+              "code": "excluded",
+              "text": "The final list still contains a relay that violates a mandatory requirement."
+            }
+          ],
+          "constraints_satisfied": false,
+          "coordinate": {
+            "kind": 10002,
+            "pubkey": "03f0d47f452a72f0255fa9b7cfc0436aa30f6dd2e7fddf95aa80834fcd5554eb"
+          },
+          "minimum_created_at": 1796218835,
+          "operation": "replacement",
+          "requested_roles": [
+            "public_outbox"
+          ],
+          "required_actions": [],
+          "requires_scoped_revalidation": false,
+          "roles": [
+            "public_inbox",
+            "public_outbox",
+            "keypackage"
+          ],
+          "status": "constraints_unsatisfied",
+          "structurally_valid": true
+        }
+      ],
+      "ready_to_sign": false,
+      "scope_validated": false
+    }
+  },
+  "verification": {
+    "exact_retrieved_count": 0,
+    "global_success": false,
+    "latest_agreement": false,
+    "latest_agreement_count": 0,
+    "note": "This server did not publish the event. sample_verified means the checked relays agreed. It is not network-wide propagation. global_success is the deprecated name for that sample. Authentication challenges are reported and not bypassed.",
+    "partial": false,
+    "reason": "signature_invalid",
+    "relays": [
+      {
+        "error": "signature_invalid",
+        "latest_agrees": false,
+        "latest_verified": false,
+        "outcome": "not_queried",
+        "relay_url": "wss://127.0.0.1",
+        "retrieved": false
+      }
+    ],
+    "retrieved_count": 0,
+    "sample_agreement": false,
+    "sample_verified": false,
+    "signature_error": "signature_invalid",
+    "signature_valid": false
+  }
+}

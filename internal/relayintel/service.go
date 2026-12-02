@@ -60,9 +60,10 @@ type ConfigResponse struct {
 // DiagnosticsResponse is the account-level finding list.
 type DiagnosticsResponse struct {
 	Meta
-	Pubkey   string         `json:"pubkey"`
-	Sources  []SourceReport `json:"sources,omitempty"`
-	Findings []Finding      `json:"findings"`
+	Pubkey              string              `json:"pubkey"`
+	Sources             []SourceReport      `json:"sources,omitempty"`
+	Findings            []Finding           `json:"findings"`
+	PublicConfiguration PublicConfiguration `json:"public_configuration"`
 }
 
 // CapabilitiesResponse is the evidence record for one endpoint.
@@ -168,7 +169,7 @@ func (s *Service) Config(ctx context.Context, pubkey string) (ConfigResponse, er
 		return ConfigResponse{}, invalidf("pubkey must be 64 hex characters or an npub")
 	}
 	return cached(s, "cfg:"+pubkey, 30*time.Second, func() (ConfigResponse, error) {
-		account, _, _, reports, err := s.resolveAccount(ctx, pubkey, nil)
+		account, _, _, reports, err := s.resolveAccount(ctx, pubkey, nil, deletionView{})
 		if err != nil {
 			return ConfigResponse{}, err
 		}
@@ -426,7 +427,7 @@ func (s *Service) diagnostics(ctx context.Context, pubkey string) (DiagnosticsRe
 	if s.pool == nil {
 		return DiagnosticsResponse{}, ErrNotReady
 	}
-	account, _, _, reports, err := s.resolveAccount(ctx, pubkey, nil)
+	account, _, _, reports, err := s.resolveAccount(ctx, pubkey, nil, deletionView{})
 	if err != nil {
 		return DiagnosticsResponse{}, err
 	}
@@ -480,10 +481,11 @@ func (s *Service) diagnostics(ctx context.Context, pubkey string) (DiagnosticsRe
 		}
 	}
 	resp := DiagnosticsResponse{
-		Meta:     newMeta(now),
-		Pubkey:   pubkey,
-		Sources:  reports,
-		Findings: Diagnose(account, health, now),
+		Meta:                newMeta(now),
+		Pubkey:              pubkey,
+		Sources:             reports,
+		Findings:            Diagnose(account, health, now),
+		PublicConfiguration: account.PublicConfiguration,
 	}
 	computed, ready, err := loadSnapshotTime(ctx, s.pool)
 	if err != nil {

@@ -2,6 +2,7 @@ package relayintel
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -21,6 +22,7 @@ type PatchInput struct {
 	TagName         string
 	Desired         []string
 	AllowCreate     bool
+	ExactOrder      bool
 }
 
 // PatchResult is safe to hand to a client only when Safe is true and Event is set.
@@ -101,7 +103,7 @@ func Patch(in PatchInput) PatchResult {
 	case in.InboxOptimized || in.OutboxOptimized:
 		tags, changed, problem = patchNIP65(ev.Tags, in)
 	case in.ListOptimized:
-		tags, changed, problem = patchList(ev.Tags, in.TagName, in.Desired)
+		tags, changed, problem = patchList(ev.Tags, in.TagName, in.Desired, in.ExactOrder)
 	default:
 		out.Complete = true
 		out.Safe = true
@@ -118,6 +120,9 @@ func Patch(in PatchInput) PatchResult {
 		out.Safe = true
 		out.Unchanged = true
 		return out
+	}
+	if tags == nil {
+		tags = [][]string{}
 	}
 	note := "Unsigned replacement. Content and unrelated tags were copied from the source event. The client must re-read the latest source, then set created_at, id, and sig. This server does not sign or publish."
 	out.Event = &UnsignedEvent{
@@ -137,7 +142,7 @@ func createReplacement(in PatchInput) PatchResult {
 	case in.InboxOptimized || in.OutboxOptimized:
 		tags, _, problem = patchNIP65(nil, in)
 	case in.ListOptimized:
-		tags, _, problem = patchList(nil, in.TagName, in.Desired)
+		tags, _, problem = patchList(nil, in.TagName, in.Desired, in.ExactOrder)
 	default:
 		return PatchResult{
 			Origin: "missing", RequiresRefresh: true,
@@ -174,6 +179,14 @@ func createReplacement(in PatchInput) PatchResult {
 func confirmProposal(result PatchResult, in PatchInput) PatchResult {
 	if !result.Safe || result.Event == nil {
 		return result
+	}
+	if result.Event.Kind != in.ExpectedKind || !strings.EqualFold(result.Event.Pubkey, in.ExpectedPubkey) || !validPubkey(result.Event.Pubkey) || result.Event.Tags == nil {
+		return rejectProposal(result)
+	}
+	for _, tag := range result.Event.Tags {
+		if len(tag) == 0 {
+			return rejectProposal(result)
+		}
 	}
 	eventID := result.EventID
 	if eventID == "" {
@@ -413,17 +426,17 @@ func patchNIP65(source [][]string, in PatchInput) ([][]string, bool, string) {
 	tags := make([][]string, 0, len(source))
 	for _, tag := range source {
 		if len(tag) < 2 || tag[0] != "r" {
-			tags = append(tags, append([]string(nil), tag...))
+			tags = append(tags, slices.Clone(tag))
 			continue
 		}
 		marker, known := knownMarker(tag)
 		if !known {
-			tags = append(tags, append([]string(nil), tag...))
+			tags = append(tags, slices.Clone(tag))
 			continue
 		}
 		norm, ok := canonicalRelay(tag[1])
 		if !ok {
-			tags = append(tags, append([]string(nil), tag...))
+			tags = append(tags, slices.Clone(tag))
 			continue
 		}
 		if _, done := emitted[norm]; done && len(tag) <= 3 {
@@ -434,7 +447,7 @@ func patchNIP65(source [][]string, in PatchInput) ([][]string, bool, string) {
 			continue
 		}
 		want := markerFor(read, write)
-		next := append([]string(nil), tag...)
+		next := slices.Clone(tag)
 		if want != marker {
 			next = setMarker(next, want)
 		}
@@ -470,7 +483,7 @@ func patchNIP65(source [][]string, in PatchInput) ([][]string, bool, string) {
 	return tags, true, ""
 }
 
-func patchList(source [][]string, tagName string, desired []string) ([][]string, bool, string) {
+func patchList(source [][]string, tagName string, desired []string, exactOrder bool) ([][]string, bool, string) {
 	if tagName == "" {
 		tagName = "relay"
 	}
@@ -480,6 +493,7 @@ func patchList(source [][]string, tagName string, desired []string) ([][]string,
 		conflict bool
 	}
 	existing := map[string]listed{}
+	var currentOrder []string
 	for _, tag := range source {
 		if len(tag) < 2 || !managedTag(tag[0], tagName) {
 			continue
@@ -491,6 +505,7 @@ func patchList(source [][]string, tagName string, desired []string) ([][]string,
 		item := existing[norm]
 		if item.url == "" {
 			item.url = tag[1]
+			currentOrder = append(currentOrder, norm)
 		}
 		if tail := listTail(tag); len(tail) > 0 {
 			if len(item.tail) > 0 && !sameStrings(item.tail, tail) {
@@ -522,7 +537,8 @@ func patchList(source [][]string, tagName string, desired []string) ([][]string,
 	for norm, item := range existing {
 		current[norm] = item.url
 	}
-	if sameSet(keysOfMap(final), keysOfString(current)) {
+	if exactOrder && sameOrderedEndpoints(currentOrder, desired, true) ||
+		!exactOrder && sameSet(keysOfMap(final), keysOfString(current)) {
 		return nil, false, ""
 	}
 	emitted := map[string]struct{}{}
@@ -530,26 +546,26 @@ func patchList(source [][]string, tagName string, desired []string) ([][]string,
 	for _, tag := range source {
 		if len(tag) >= 2 && tag[0] == "r" {
 			if _, known := knownMarker(tag); !known {
-				tags = append(tags, append([]string(nil), tag...))
+				tags = append(tags, slices.Clone(tag))
 				continue
 			}
 		}
 		if len(tag) < 2 || !managedTag(tag[0], tagName) {
-			tags = append(tags, append([]string(nil), tag...))
+			tags = append(tags, slices.Clone(tag))
 			continue
 		}
 		norm, ok := canonicalEndpoint(tag[1], tag[0] == "server")
 		if !ok {
-			tags = append(tags, append([]string(nil), tag...))
+			tags = append(tags, slices.Clone(tag))
 			continue
 		}
-		if _, keep := final[norm]; !keep {
+		if _, keep := final[norm]; !keep || exactOrder {
 			continue
 		}
 		if _, done := emitted[norm]; done {
 			continue
 		}
-		next := append([]string(nil), tag...)
+		next := slices.Clone(tag)
 		if extra := existing[norm].tail; len(extra) > 0 && len(listTail(next)) == 0 {
 			next = append(next, extra...)
 		}
@@ -600,7 +616,7 @@ func markerFor(read, write bool) string {
 }
 
 func setMarker(tag []string, marker string) []string {
-	next := append([]string(nil), tag...)
+	next := slices.Clone(tag)
 	if marker == "" {
 		if len(next) == 3 && (next[2] == "read" || next[2] == "write" || strings.TrimSpace(next[2]) == "") {
 			return next[:2]
