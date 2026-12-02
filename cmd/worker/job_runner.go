@@ -36,6 +36,7 @@ func runClaimLoop(
 	pollInterval time.Duration,
 	retryDelay time.Duration,
 	processJob func(jobCtx context.Context, job jobs.Job) error,
+	heartbeat *workerHeartbeat,
 ) {
 	if concurrency <= 0 {
 		concurrency = 1
@@ -48,44 +49,30 @@ func runClaimLoop(
 	var lastClaimOK atomic.Bool
 	var lastClaimCount atomic.Int64
 	var lastLoop atomic.Int64
-	processStarted := time.Now()
-	if beat := watchdog.FromEnv(); beat != nil {
-		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					loopAt := lastLoop.Load()
-					if loopAt == 0 {
-						continue
-					}
-					since := inflightSince.Load()
-					var inflightAt time.Time
-					if since != 0 {
-						inflightAt = time.UnixMilli(since)
-					}
-					sample, send := watchdog.WorkerSample(watchdog.WorkerObservation{
-						ProcessStarted: processStarted,
-						Completed:      completed.Load(),
-						Inflight:       inflight.Load(),
-						ClaimFailed:    claimFailed.Load(),
-						LastLoop:       time.UnixMilli(loopAt),
-						ClaimObserved:  claimObserved.Load(),
-						LastClaimOK:    lastClaimOK.Load(),
-						LastClaimCount: int(lastClaimCount.Load()),
-						InflightSince:  inflightAt,
-						Now:            time.Now(),
-					})
-					if send {
-						beat.Notify(ctx, sample)
-					}
-				}
-			}
-		}()
-	}
+	var lastSuccessfulClaim atomic.Int64
+	heartbeat.register(workerPool, func() watchdog.WorkerObservation {
+		loopAt := lastLoop.Load()
+		obs := watchdog.WorkerObservation{
+			Completed:      completed.Load(),
+			Inflight:       inflight.Load(),
+			ClaimFailed:    claimFailed.Load(),
+			ClaimObserved:  claimObserved.Load(),
+			LastClaimOK:    lastClaimOK.Load(),
+			LastClaimCount: int(lastClaimCount.Load()),
+		}
+		if obs.ClaimFailed {
+			// Repeated failed claims are not progress, even if a different
+			// pool is still completing jobs through the same process.
+			loopAt = lastSuccessfulClaim.Load()
+		}
+		if loopAt != 0 {
+			obs.LastLoop = time.UnixMilli(loopAt)
+		}
+		if since := inflightSince.Load(); since != 0 {
+			obs.InflightSince = time.UnixMilli(since)
+		}
+		return obs
+	})
 	jobQueue := make(chan jobs.Job, batchSize*concurrency)
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
@@ -183,13 +170,14 @@ func runClaimLoop(
 			claimObserved.Store(true)
 			claimFailed.Store(true)
 			lastClaimOK.Store(false)
-			log.Error("job_claim_failed", "error", err)
+			log.Error("job_claim_failed", "worker_pool", workerPool, "error", err)
 			queue.WaitForWork(ctx, pollInterval)
 			continue
 		}
 		claimObserved.Store(true)
 		claimFailed.Store(false)
 		lastClaimOK.Store(true)
+		lastSuccessfulClaim.Store(time.Now().UnixMilli())
 		lastClaimCount.Store(int64(len(claimed)))
 		if len(claimed) == 0 {
 			// Wake on LISTEN/NOTIFY (or the poll-interval safety net) instead
