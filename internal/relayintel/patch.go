@@ -180,7 +180,10 @@ func confirmProposal(result PatchResult, in PatchInput) PatchResult {
 	if !result.Safe || result.Event == nil {
 		return result
 	}
-	if result.Event.Kind != in.ExpectedKind || !strings.EqualFold(result.Event.Pubkey, in.ExpectedPubkey) || !validPubkey(result.Event.Pubkey) || result.Event.Tags == nil {
+	wrongKind := in.ExpectedKind != 0 && result.Event.Kind != in.ExpectedKind
+	wrongAuthor := in.ExpectedPubkey != "" && !strings.EqualFold(result.Event.Pubkey, in.ExpectedPubkey)
+	if wrongKind || wrongAuthor || result.Event.Kind == KindLegacyContact || !HandlesKind(result.Event.Kind) ||
+		!validPubkey(result.Event.Pubkey) || result.Event.Tags == nil {
 		return rejectProposal(result)
 	}
 	for _, tag := range result.Event.Tags {
