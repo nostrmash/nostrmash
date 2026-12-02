@@ -44,29 +44,43 @@ func Diagnose(cfg AccountConfig, health map[string]RelayHealth, now time.Time) [
 		now = time.Now()
 	}
 	var out []Finding
-	if cfg.ModernPublic == AvailabilityMissing && cfg.LegacyPublic == AvailabilityPresent {
-		out = append(out, Finding{
-			Code: "obsolete_legacy_config", Severity: SeverityWarning,
-			Text: "This account has a legacy kind 3 relay map and no kind 10002 list. Clients that speak NIP-65 will not see the legacy map.",
-		})
+	public := cfg.PublicConfiguration
+	if public.Modern.State == "" {
+		public = describePublicConfiguration(cfg, nil)
 	}
-	if cfg.ModernPublic == AvailabilityMissing && cfg.LegacyPublic == AvailabilityMissing {
-		out = append(out, Finding{
-			Code: "missing_modern_config", Severity: SeverityWarning,
-			Text: "No kind 10002 relay list is stored. Recommendations will use global data.",
-		})
+	switch public.Modern.State {
+	case "missing":
+		out = append(out, Finding{Code: "missing_modern_config", Severity: SeverityWarning,
+			Text: "This index has no established kind 10002. Check for signed sources and deletions before creating a modern list."})
+	case "deleted":
+		out = append(out, Finding{Code: "modern_config_deleted", Severity: SeverityWarning,
+			Text: "Known deletion evidence covers the modern list. Recreating it requires fresh source checks and explicit owner consent."})
+	case "unreadable", "incomplete":
+		out = append(out, Finding{Code: "modern_source_" + public.Modern.State, Severity: SeverityWarning,
+			Text: "Refresh the signed modern configuration before applying any public relay change."})
+	case "empty":
+		out = append(out, Finding{Code: "explicit_empty_config", Severity: SeverityInfo,
+			Text: "The modern list is explicitly empty and takes precedence over legacy declarations."})
 	}
-	if cfg.ModernPublic == AvailabilityEmpty {
-		out = append(out, Finding{
-			Code: "explicit_empty_config", Severity: SeverityInfo,
-			Text: "The newest kind 10002 list is explicitly empty. The older kind 3 map is not mixed back in.",
-		})
+	if public.Migration == "recommended" {
+		out = append(out, Finding{Code: "obsolete_legacy_config", Severity: SeverityWarning,
+			Text: "Kind 3 currently supplies the public relays. A modern kind 10002 can carry these memberships after source checks and owner consent."})
+	} else if public.Legacy.State == "present" {
+		out = append(out, Finding{Code: "obsolete_legacy_config", Severity: SeveritySuggestion,
+			Text: "A legacy kind 3 relay map is still stored. Relay management preserves the original contact list."})
 	}
-	if cfg.LegacyPublic == AvailabilityPresent && cfg.ModernPublic != AvailabilityMissing {
-		out = append(out, Finding{
-			Code: "obsolete_legacy_config", Severity: SeveritySuggestion,
-			Text: "A legacy kind 3 relay map is still stored beside a kind 10002 list. Optimization will not rewrite kind 3.",
-		})
+	if public.Legacy.State == "unreadable" || public.Legacy.State == "incomplete" {
+		severity := SeverityWarning
+		text := "Refresh the signed kind 3 before migrating its incomplete relay map."
+		if public.EffectiveSource == "modern" {
+			severity = SeverityInfo
+			text = "The historical kind 3 relay map is incomplete. The modern list supplies the active configuration."
+		}
+		out = append(out, Finding{Code: "legacy_source_" + public.Legacy.State, Severity: severity, Text: text})
+	}
+	if cfg.Blocklist.RequiresRefresh {
+		out = append(out, Finding{Code: cfg.Blocklist.ReasonCode, Severity: SeverityWarning, Role: RoleBlocked,
+			Text: "Refresh the applicable signed blocklist before publishing a configuration change."})
 	}
 	blocked := map[string]struct{}{}
 	if role, ok := cfg.RoleByName(RoleBlocked); ok {

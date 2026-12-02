@@ -13,9 +13,10 @@ import (
 // address must be removed. That is an unavailable configuration, not an
 // explicit empty list.
 type Parsed struct {
-	Head    Head
-	Members []Membership
-	Clear   bool
+	Head       Head
+	Members    []Membership
+	Clear      bool
+	Unreadable bool
 	// PreservedTags are tags the proposal builder must copy unchanged.
 	PreservedTags [][]string
 }
@@ -84,12 +85,12 @@ func parseKind3(in EventInput) Parsed {
 	for dec.More() {
 		keyToken, err := dec.Token()
 		if err != nil {
-			break
+			return Parsed{Clear: true, Unreadable: true}
 		}
 		key, _ := keyToken.(string)
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			break
+			return Parsed{Clear: true, Unreadable: true}
 		}
 		var item spec
 		if err := json.Unmarshal(raw, &item); err != nil || (!item.Read && !item.Write) {
@@ -113,6 +114,9 @@ func parseKind3(in EventInput) Parsed {
 		if item.Write {
 			members = append(members, membership(in, RolePublicOutbox, normalized, keyHash, EndpointNostr, SourceLegacy, "", safe))
 		}
+	}
+	if _, err := dec.Token(); err != nil || !json.Valid([]byte(content)) {
+		return Parsed{Clear: true, Unreadable: true}
 	}
 	return Parsed{Head: Head{
 		Pubkey:            in.Pubkey,
