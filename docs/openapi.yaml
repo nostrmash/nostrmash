@@ -806,7 +806,7 @@ paths:
       responses:
         '200':
           description: >
-            Advertised, observed, verified, unsupported, unknown, stale, and
+            Advertised, observed, verified, failed, unsupported, unknown, stale, and
             restricted capabilities. A successful kind-0 EOSE is read_subscription
             only. NIP-11 support for NIP-17, NIP-42, or NIP-50 is advertised,
             not verified. giftwrap_private is comprehensive only at evidence version 2,
@@ -3794,7 +3794,7 @@ components:
       required: [name, status, confidence, source]
       properties:
         name: { type: string }
-        status: { type: string, enum: [advertised, verified, observed, unsupported, unknown, stale, restricted] }
+        status: { type: string, enum: [advertised, verified, observed, failed, unsupported, unknown, stale, restricted] }
         confidence: { type: number }
         source: { type: string }
         observed_at: { type: string, format: date-time, nullable: true }

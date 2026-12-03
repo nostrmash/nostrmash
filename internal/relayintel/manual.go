@@ -66,10 +66,10 @@ func matchesEndpointType(role, endpoint string) bool {
 
 func exactSelection(role string, desired []preparedURL, scored map[string]ScoredRelay, members []CohortMember, reasons []Reason) SelectResult {
 	selection := SelectResult{ConstraintsSatisfied: len(reasons) == 0, Unsatisfied: reasons, CoverageDefinition: coverageDefinition(role)}
-	known := make(map[string]float64)
+	known := make([]CohortMember, 0, len(members))
 	for _, member := range members {
 		if member.HasDeclaration && member.Weight > 0 {
-			known[member.Pubkey] = member.Weight
+			known = append(known, member)
 			selection.KnownWeight += member.Weight
 		} else {
 			selection.UnknownWeight += member.Weight

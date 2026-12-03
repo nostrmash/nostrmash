@@ -193,6 +193,9 @@ type ScoreInput struct {
 // is too thin for a precise number. The relay can still be ordered after
 // scored relays.
 func ScoreRelay(in ScoreInput) ScoredRelay {
+	if in.Evidence.Now.IsZero() {
+		in.Evidence.Now = time.Now()
+	}
 	weights := in.Weights.Normalize()
 	if weights.Personalized+weights.Reliability+weights.Latency+weights.Reach+weights.Privacy+weights.Functionality == 0 {
 		weights = DefaultWeights(in.Role)
@@ -235,14 +238,14 @@ func ScoreRelay(in ScoreInput) ScoredRelay {
 		reasons = append(reasons, Reason{Code: "low_trust_adoption", Text: "Declarations for this relay come from accounts without trust weight, so raw popularity was discounted."})
 	}
 
-	privacy, privConf, privReasons := privacyComponent(in.Role, caps)
+	privacy, privConf, privReasons := privacyComponent(in.Role, caps, in.Evidence.Now)
 	components.Privacy = privacy
 	if weights.Privacy > 0 {
 		confidenceParts = append(confidenceParts, privConf)
 		reasons = append(reasons, privReasons...)
 	}
 
-	functionality, fnConf, fnReasons, ineligible := functionalityComponent(in.Role, caps)
+	functionality, fnConf, fnReasons, ineligible := functionalityComponent(in.Role, caps, in.Evidence.Now)
 	components.Functionality = functionality
 	confidenceParts = append(confidenceParts, fnConf)
 	reasons = append(reasons, fnReasons...)
@@ -320,7 +323,7 @@ func ScoreRelay(in ScoreInput) ScoredRelay {
 	// Uncertainty shrinks the score. A fast, popular relay cannot look certain
 	// when its role capability was never checked.
 	raw *= 0.55 + 0.45*confidence
-	if authPreference(in) == "prefer_without" && authRestricted(caps) && !in.PaidAccess {
+	if authPreference(in) == "prefer_without" && authStatus(in.Role, caps) == StatusRestricted {
 		raw *= 0.85
 		out.Reasons = append(out.Reasons, Reason{Code: "auth_penalty", Text: "Authentication is restricted and the request prefers relays that do not require it."})
 	}
@@ -352,6 +355,9 @@ func reliabilityComponent(ev Evidence) (float64, float64, []Reason) {
 		reasons = append(reasons, Reason{Code: "stale_probe", Text: "The last read probe is older than seven days."})
 	} else if age > ProbeFreshFor {
 		conf = 0.55
+	}
+	if age <= ProbeStaleFor && ((ev.Probe.ConnectOK != nil && !*ev.Probe.ConnectOK) || (ev.Probe.EOSEOK != nil && !*ev.Probe.EOSEOK)) {
+		reasons = append(reasons, Reason{Code: "latest_read_probe_failed", Text: "The latest ordinary read probe failed. More evidence is needed before acting on that failure."})
 	}
 	if ev.Probe.HasFailRate && ev.Probe.FailRate >= 0.8 {
 		reasons = append(reasons, Reason{Code: "connection_failures", Text: "Recent read probes failed often. A short outage is not treated as a reason to remove the relay."})
@@ -636,28 +642,28 @@ func staleAt(at, now time.Time) bool {
 	return !at.IsZero() && !now.IsZero() && now.Sub(at) > ProbeStaleFor
 }
 
-func privacyComponent(role string, caps map[string]Capability) (float64, float64, []Reason) {
+func privacyComponent(role string, caps map[string]Capability, now time.Time) (float64, float64, []Reason) {
 	if role != RoleDMInbox && role != RoleKeyPackage {
 		return 0.5, 0.3, nil
 	}
 	accept := caps[CapGiftWrapAccept]
 	wrap := caps[CapGiftWrap]
 	auth := caps[CapAuth]
-	switch privacyAssessment(caps) {
+	switch privacyAssessmentAt(caps, now) {
 	case "recipient_only_verified":
-		return 0.95, 0.85, []Reason{{Code: "giftwrap_verified", Text: "The newest complete gift-wrap check was recipient-only. This is not a delivery or anonymity guarantee."}}
+		return 0.95, sampledConfidence(caps[CapGiftWrapPrivate], 0.85), []Reason{{Code: "giftwrap_verified", Text: "The newest complete gift-wrap check was recipient-only. This is not a delivery or anonymity guarantee."}}
 	case "publicly_accessible", "previous_exposure_unresolved", "conflicting_evidence":
 		return 0.15, 0.8, []Reason{{Code: "giftwrap_public", Text: "Unauthorized gift-wrap retrieval was observed. Older recipient-only evidence does not override it, and age does not erase it."}}
 	case "stale":
 		return 0.35, 0.3, []Reason{{Code: "giftwrap_stale", Text: "The recipient-only observation is older than seven days and has not been confirmed again."}}
 	case "privacy_unknown":
 		if accept.Status == StatusVerified {
-			return 0.4, 0.45, []Reason{{Code: "giftwrap_accepted_only", Text: "The relay accepted a gift wrap. Recipient-only access was not established."}}
+			return 0.4, sampledConfidence(accept, 0.45), []Reason{{Code: "giftwrap_accepted_only", Text: "The relay accepted a gift wrap. Recipient-only access was not established."}}
 		}
 	}
 	switch {
 	case accept.Status == StatusVerified:
-		return 0.4, 0.45, []Reason{{Code: "giftwrap_accepted_only", Text: "The relay accepted a gift wrap. Recipient-only access was not established."}}
+		return 0.4, sampledConfidence(accept, 0.45), []Reason{{Code: "giftwrap_accepted_only", Text: "The relay accepted a gift wrap. Recipient-only access was not established."}}
 	case wrap.Status == StatusUnsupported || accept.Status == StatusUnsupported:
 		return 0, 0.8, []Reason{{Code: "giftwrap_unsupported", Text: "The relay rejected gift-wrapped events."}}
 	case wrap.Status == StatusAdvertised:
@@ -674,7 +680,7 @@ func privacyComponent(role string, caps map[string]Capability) (float64, float64
 	}
 }
 
-func functionalityComponent(role string, caps map[string]Capability) (float64, float64, []Reason, string) {
+func functionalityComponent(role string, caps map[string]Capability, now time.Time) (float64, float64, []Reason, string) {
 	switch role {
 	case RoleSearch:
 		search := caps[CapSearch]
@@ -682,7 +688,7 @@ func functionalityComponent(role string, caps map[string]Capability) (float64, f
 			return 0, 0.8, []Reason{{Code: "search_unsupported", Text: "Search queries were rejected."}}, "search_unsupported"
 		}
 		if search.Status == StatusVerified {
-			return 0.95, 0.85, []Reason{{Code: "search_verified", Text: "A search query returned a matching event."}}, ""
+			return 0.95, sampledConfidence(search, 0.85), []Reason{{Code: "search_verified", Text: "A search query returned a matching event."}}, ""
 		}
 		if search.Status == StatusAdvertised {
 			return 0.45, 0.4, []Reason{{Code: "search_advertised", Text: "NIP-50 is advertised and has not been verified by a query."}}, ""
@@ -693,9 +699,9 @@ func functionalityComponent(role string, caps map[string]Capability) (float64, f
 		if wrap.Status == StatusUnsupported {
 			return 0, 0.8, []Reason{{Code: "dm_unsupported", Text: "The relay does not accept the gift-wrap kinds used for DMs."}}, "dm_unsupported"
 		}
-		switch privacyAssessment(caps) {
+		switch privacyAssessmentAt(caps, now) {
 		case "recipient_only_verified":
-			return 0.9, 0.8, nil, ""
+			return 0.9, sampledConfidence(caps[CapGiftWrapPrivate], 0.8), nil, ""
 		case "publicly_accessible", "previous_exposure_unresolved", "conflicting_evidence":
 			return 0.2, 0.75, []Reason{{Code: "dm_public_giftwrap", Text: "Gift wraps on this relay were readable by an observer. That is not suitable for private messages."}}, ""
 		}
@@ -707,7 +713,7 @@ func functionalityComponent(role string, caps map[string]Capability) (float64, f
 	case RoleKeyPackage:
 		kp := caps[CapKeyPackage]
 		if kp.Status == StatusVerified {
-			return 0.9, 0.8, []Reason{{Code: "keypackage_retrieved", Text: "A signed kind 30443 event was accepted and read back. This is relay transport evidence, not end-to-end Marmot compatibility."}}, ""
+			return 0.9, sampledConfidence(kp, 0.8), []Reason{{Code: "keypackage_retrieved", Text: "A signed kind 30443 event was accepted and read back. This is relay transport evidence, not end-to-end Marmot compatibility."}}, ""
 		}
 		if kp.Status == StatusUnsupported {
 			return 0.15, 0.7, []Reason{{Code: "keypackage_unsupported", Text: "The relay rejected a KeyPackage event."}}, "keypackage_unsupported"
@@ -717,10 +723,10 @@ func functionalityComponent(role string, caps map[string]Capability) (float64, f
 		write := caps[CapWriteRetrieve]
 		accept := caps[CapWriteAccept]
 		if write.Status == StatusVerified {
-			return 0.95, 0.85, []Reason{{Code: "write_retrieved", Text: "A synthetic event was accepted and then read back. Acceptance alone is not counted as retrieval."}}, ""
+			return 0.95, sampledConfidence(write, 0.85), []Reason{{Code: "write_retrieved", Text: "A synthetic event was accepted and then read back. Acceptance alone is not counted as retrieval."}}, ""
 		}
 		if accept.Status == StatusVerified && write.Status != StatusVerified {
-			return 0.6, 0.55, []Reason{{Code: "write_accepted_not_retrieved", Text: "The relay accepted a synthetic event. A later read did not return it."}}, ""
+			return 0.6, sampledConfidence(accept, 0.55), []Reason{{Code: "write_accepted_not_retrieved", Text: "The relay accepted a synthetic event. Retrieval has yet to be verified."}}, ""
 		}
 		if accept.Status == StatusUnsupported || write.Status == StatusUnsupported {
 			return 0.15, 0.7, []Reason{{Code: "write_unverified", Text: "Write behavior looked unsuccessful. The relay stays eligible when the caller already uses it, and is a weak candidate otherwise."}}, ""
@@ -737,46 +743,64 @@ func functionalityComponent(role string, caps map[string]Capability) (float64, f
 		if read.Status == StatusObserved || read.Status == StatusVerified {
 			return 0.75, 0.6, []Reason{{Code: "read_observed", Text: "A read subscription completed. This does not prove every event kind is stored."}}, ""
 		}
-		if read.Status == StatusUnsupported {
+		if read.Status == StatusFailed || read.Status == StatusUnsupported {
 			return 0.2, 0.7, []Reason{{Code: "read_failed", Text: "The last read subscription did not complete."}}, ""
 		}
 		return 0.4, 0.25, nil, ""
 	}
 }
 
+func sampledConfidence(cap Capability, baseline float64) float64 {
+	if cap.RecentFailures == 0 {
+		return baseline
+	}
+	return min(baseline, cap.Confidence)
+}
+
 func paymentRestricted(in ScoreInput, caps map[string]Capability) bool {
-	if in.PaymentRequired != nil && *in.PaymentRequired {
+	if in.Evidence.NIP11 == nil && in.PaymentRequired != nil && *in.PaymentRequired {
 		return true
 	}
 	return caps[CapPayment].Status == StatusRestricted
 }
 
-func authRestricted(caps map[string]Capability) bool {
-	return caps[CapAuth].Status == StatusRestricted
+func authStatus(role string, caps map[string]Capability) string {
+	var operation string
+	switch role {
+	case RolePublicOutbox:
+		operation = CapAuthWrite
+	case RoleSearch:
+		operation = CapAuthSearch
+	case RoleDMInbox:
+		operation = CapAuthRecipient
+	}
+	if operation != "" && caps[operation].Status == StatusRestricted {
+		return StatusRestricted
+	}
+	return caps[CapAuth].Status
 }
 
 func authPreference(in ScoreInput) string {
+	preference := in.AuthRead
 	if in.Role == RolePublicOutbox || in.Role == RoleKeyPackage {
-		if in.AuthWrite != "" {
-			return in.AuthWrite
-		}
+		preference = in.AuthWrite
 	}
-	if in.AuthRead != "" {
-		return in.AuthRead
+	if preference != "" {
+		return preference
 	}
 	return "allow"
 }
 
 func authRejected(in ScoreInput, caps map[string]Capability) bool {
 	pref := authPreference(in)
-	restricted := authRestricted(caps)
+	status := authStatus(in.Role, caps)
 	switch pref {
 	case "reject":
-		return restricted
+		return status == StatusRestricted
 	case "require":
 		// Advertised and not restricted means the document explicitly said
 		// authentication is not required. Unknown stays eligible.
-		return caps[CapAuth].Status == StatusAdvertised && !restricted
+		return status == StatusAdvertised
 	default:
 		return false
 	}

@@ -2,6 +2,7 @@ package relayintel
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"time"
 )
@@ -39,6 +40,7 @@ const (
 	StatusVerified    = "verified"
 	StatusObserved    = "observed"
 	StatusUnsupported = "unsupported"
+	StatusFailed      = "failed"
 	StatusUnknown     = "unknown"
 	StatusStale       = "stale"
 	StatusRestricted  = "restricted"
@@ -250,7 +252,8 @@ func ResolveCapabilities(ev Evidence) map[string]Capability {
 			if *ev.Probe.ConnectOK {
 				cap.Status = status
 			} else if !stale {
-				cap.Status = StatusUnsupported
+				cap.Status = StatusFailed
+				cap.Detail = "The latest connection attempt failed."
 				cap.Confidence = round3(clamp01(ev.Probe.FailRate))
 				if cap.Confidence < 0.5 {
 					cap.Confidence = 0.7
@@ -265,11 +268,11 @@ func ResolveCapabilities(ev Evidence) map[string]Capability {
 			cap.ObservedAt = ev.Probe.At
 			cap.Source = "read_probe"
 			cap.Confidence = round3(conf * 0.85)
-			cap.Detail = "kind 0 subscription reached EOSE or failed; this is not write, search, or DM proof"
+			cap.Detail = "This check uses a kind 0 subscription."
 			if *ev.Probe.EOSEOK {
 				cap.Status = status
 			} else if !stale {
-				cap.Status = StatusUnsupported
+				cap.Status = StatusFailed
 			} else {
 				cap.Status = StatusStale
 			}
@@ -297,60 +300,70 @@ func ResolveCapabilities(ev Evidence) map[string]Capability {
 			cap.Detail = "last NIP-11 fetch failed"
 		}
 		out[CapNIP11] = cap
-		if facts.AuthRequired != nil {
-			auth := out[CapAuth]
-			auth.Source = "nip11"
-			auth.Status = StatusAdvertised
-			auth.Confidence = 0.55
-			auth.Detail = "NIP-11 auth_required is not specific to reading or writing"
-			if *facts.AuthRequired {
-				auth.Status = StatusRestricted
-				auth.Confidence = 0.6
+		if facts.OK {
+			storeNIP11Claim := func(key string, claim Capability) {
+				claim.ObservedAt = cap.ObservedAt
+				if cap.Status == StatusStale {
+					claim.Status = StatusStale
+					claim.Confidence = min(claim.Confidence, cap.Confidence)
+				}
+				out[key] = claim
 			}
-			out[CapAuth] = auth
-		}
-		if facts.PaymentRequired != nil || facts.HasFees {
-			pay := out[CapPayment]
-			pay.Source = "nip11"
-			pay.Status = StatusAdvertised
-			pay.Confidence = 0.55
-			if (facts.PaymentRequired != nil && *facts.PaymentRequired) || facts.HasFees {
-				pay.Status = StatusRestricted
-				pay.Confidence = 0.6
+			if facts.AuthRequired != nil {
+				auth := out[CapAuth]
+				auth.Source = "nip11"
+				auth.Status = StatusAdvertised
+				auth.Confidence = 0.55
+				auth.Detail = "NIP-11 auth_required is not specific to reading or writing"
+				if *facts.AuthRequired {
+					auth.Status = StatusRestricted
+					auth.Confidence = 0.6
+				}
+				storeNIP11Claim(CapAuth, auth)
 			}
-			out[CapPayment] = pay
-		}
-		if nipSupports(facts, 50) {
-			search := out[CapSearch]
-			search.Status = StatusAdvertised
-			search.Source = "nip11"
-			search.Confidence = 0.4
-			search.Detail = "NIP-50 is advertised and has not been verified"
-			out[CapSearch] = search
-		}
-		if nipSupports(facts, 17) || nipSupports(facts, 59) {
-			wrap := out[CapGiftWrap]
-			wrap.Status = StatusAdvertised
-			wrap.Source = "nip11"
-			wrap.Confidence = 0.3
-			wrap.Detail = "advertising NIP-17 or NIP-59 does not establish recipient-only access"
-			out[CapGiftWrap] = wrap
-		}
-		if facts.HasRetention {
-			ret := out[CapRetention]
-			ret.Status = StatusAdvertised
-			ret.Source = "nip11"
-			ret.Confidence = 0.45
-			out[CapRetention] = ret
-		}
-		if facts.RestrictedWrites != nil && *facts.RestrictedWrites {
-			write := out[CapWriteAccept]
-			if write.Status == StatusUnknown {
-				write.Status = StatusRestricted
-				write.Source = "nip11"
-				write.Confidence = 0.45
-				write.Detail = "NIP-11 restricted_writes"
-				out[CapWriteAccept] = write
+			if facts.PaymentRequired != nil || facts.HasFees {
+				pay := out[CapPayment]
+				pay.Source = "nip11"
+				pay.Status = StatusAdvertised
+				pay.Confidence = 0.55
+				if (facts.PaymentRequired != nil && *facts.PaymentRequired) || facts.HasFees {
+					pay.Status = StatusRestricted
+					pay.Confidence = 0.6
+				}
+				storeNIP11Claim(CapPayment, pay)
+			}
+			if nipSupports(facts, 50) {
+				search := out[CapSearch]
+				search.Status = StatusAdvertised
+				search.Source = "nip11"
+				search.Confidence = 0.4
+				search.Detail = "NIP-50 is advertised and has not been verified"
+				storeNIP11Claim(CapSearch, search)
+			}
+			if nipSupports(facts, 17) || nipSupports(facts, 59) {
+				wrap := out[CapGiftWrap]
+				wrap.Status = StatusAdvertised
+				wrap.Source = "nip11"
+				wrap.Confidence = 0.3
+				wrap.Detail = "advertising NIP-17 or NIP-59 does not establish recipient-only access"
+				storeNIP11Claim(CapGiftWrap, wrap)
+			}
+			if facts.HasRetention {
+				ret := out[CapRetention]
+				ret.Status = StatusAdvertised
+				ret.Source = "nip11"
+				ret.Confidence = 0.45
+				storeNIP11Claim(CapRetention, ret)
+			}
+			if facts.RestrictedWrites != nil && *facts.RestrictedWrites {
+				write := out[CapWriteAccept]
+				if write.Status == StatusUnknown {
+					write.Status = StatusRestricted
+					write.Source = "nip11"
+					write.Confidence = 0.45
+					write.Detail = "NIP-11 restricted_writes"
+					storeNIP11Claim(CapWriteAccept, write)
+				}
 			}
 		}
 	}
@@ -362,7 +375,7 @@ func ResolveCapabilities(ev Evidence) map[string]Capability {
 		if current.Name == "" {
 			current.Name = obs.Capability
 		}
-		if !outranks(obs.Status, current.Status) && current.Status != StatusUnknown && current.Status != StatusAdvertised {
+		if !outranks(obs.Status, current.Status) && current.Status != StatusUnknown && current.Status != StatusAdvertised && current.Status != StatusStale && current.Source != "nip11" {
 			continue
 		}
 		if obs.Status == StatusVerified || obs.Status == StatusObserved || obs.Status == StatusUnsupported || obs.Status == StatusRestricted {
@@ -457,7 +470,7 @@ func clamp01(value float64) float64 {
 }
 
 func round3(value float64) float64 {
-	return float64(int(value*1000+0.5)) / 1000
+	return math.Round(value*1000) / 1000
 }
 
 func min(a, b float64) float64 {

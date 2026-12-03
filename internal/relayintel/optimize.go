@@ -33,6 +33,15 @@ type SelectedRelay struct {
 	Current          bool    `json:"current,omitempty"`
 }
 
+type selectionDecision struct {
+	code      string
+	partner   string
+	delta     float64
+	threshold float64
+	count     int
+	limit     int
+}
+
 // SelectResult is a deterministic set plus the coverage arithmetic.
 type SelectResult struct {
 	Selected               []SelectedRelay `json:"selected"`
@@ -51,6 +60,8 @@ type SelectResult struct {
 	Qualifications         []Reason        `json:"qualifications,omitempty"`
 	Unsatisfied            []Reason        `json:"unsatisfied_constraints,omitempty"`
 	CoverageDefinition     string          `json:"coverage_definition"`
+	additions              map[string]selectionDecision
+	removals               map[string]selectionDecision
 }
 
 // Select picks a complementary set. Individually popular relays that cover
@@ -72,7 +83,7 @@ func Select(req SelectRequest) SelectResult {
 	if req.Objective == "" {
 		req.Objective = ObjectiveCoverage
 	}
-	known := map[string]float64{}
+	known := make([]CohortMember, 0, len(req.Members))
 	var knownWeight, unknownWeight float64
 	for _, member := range req.Members {
 		if member.Weight <= 0 {
@@ -82,7 +93,10 @@ func Select(req SelectRequest) SelectResult {
 			unknownWeight += member.Weight
 			continue
 		}
-		known[member.Pubkey] = member.Weight
+		known = append(known, member)
+	}
+	sort.Slice(known, func(i, j int) bool { return known[i].Pubkey < known[j].Pubkey })
+	for _, member := range known {
 		knownWeight += member.Weight
 	}
 	relays := append([]ScoredRelay(nil), req.Relays...)
@@ -97,6 +111,8 @@ func Select(req SelectRequest) SelectResult {
 		ConcentrationBasis:     "host_or_nip11_pubkey",
 		ConstraintsSatisfied:   true,
 		IndependentlySatisfied: true,
+		additions:              make(map[string]selectionDecision),
+		removals:               make(map[string]selectionDecision),
 	}
 
 	byURL := map[string]ScoredRelay{}
@@ -133,6 +149,7 @@ func Select(req SelectRequest) SelectResult {
 			continue
 		}
 		pins = append(pins, relay)
+		result.additions[relay.URL] = selectionDecision{code: "pinned"}
 		add(relay)
 	}
 	if len(pins) > req.Max {
@@ -161,6 +178,9 @@ func Select(req SelectRequest) SelectResult {
 			continue
 		}
 		if relay.Eligible || relay.Pinned {
+			if !relay.Pinned {
+				result.additions[relay.URL] = selectionDecision{code: "preferred"}
+			}
 			add(relay)
 			continue
 		}
@@ -203,6 +223,12 @@ func Select(req SelectRequest) SelectResult {
 			}
 			add(relay)
 		}
+	} else {
+		for _, relay := range relays {
+			if relay.Current {
+				result.removals[relay.URL] = selectionDecision{code: "retention_disabled"}
+			}
+		}
 	}
 	currentCoverage := coverageOf(currentOnly(relays), known, knownWeight)
 	result.CurrentCoverage = round3(currentCoverage)
@@ -214,7 +240,9 @@ func Select(req SelectRequest) SelectResult {
 		if idx < 0 || selected[idx].Pinned {
 			break
 		}
-		delete(seen, selected[idx].URL)
+		dropped := selected[idx].URL
+		result.removals[dropped] = selectionDecision{code: "trimmed_to_cap", count: len(selected), limit: req.Max}
+		delete(seen, dropped)
 		selected = append(selected[:idx], selected[idx+1:]...)
 	}
 	for _, relay := range relays {
@@ -242,6 +270,12 @@ func Select(req SelectRequest) SelectResult {
 		if minMet && req.Objective == ObjectiveQuality && gain < req.Hysteresis {
 			break
 		}
+		decision := selectionDecision{code: "set_gain", delta: gain, threshold: req.Hysteresis}
+		if !minMet {
+			decision.code = "fills_minimum"
+			decision.limit = req.Min
+		}
+		result.additions[best.URL] = decision
 		add(best)
 	}
 
@@ -254,7 +288,7 @@ func Select(req SelectRequest) SelectResult {
 	}
 
 	if req.Objective != ObjectiveRetain {
-		selected = improveBySwap(selected, relays, seen, known, knownWeight, req)
+		selected = improveBySwap(selected, relays, seen, known, knownWeight, req, &result)
 	}
 
 	result.Selected = annotate(selected, known, knownWeight)
@@ -267,7 +301,7 @@ func Select(req SelectRequest) SelectResult {
 	return result
 }
 
-func improveBySwap(selected, relays []ScoredRelay, seen map[string]struct{}, known map[string]float64, knownWeight float64, req SelectRequest) []ScoredRelay {
+func improveBySwap(selected, relays []ScoredRelay, seen map[string]struct{}, known []CohortMember, knownWeight float64, req SelectRequest, result *SelectResult) []ScoredRelay {
 	if len(selected) == 0 {
 		return selected
 	}
@@ -279,7 +313,7 @@ func improveBySwap(selected, relays []ScoredRelay, seen map[string]struct{}, kno
 		var add ScoredRelay
 		found := false
 		for i, current := range selected {
-			if current.Pinned {
+			if current.Pinned || current.Preferred {
 				continue
 			}
 			without := append(append([]ScoredRelay{}, selected[:i]...), selected[i+1:]...)
@@ -309,7 +343,10 @@ func improveBySwap(selected, relays []ScoredRelay, seen map[string]struct{}, kno
 		if !found || dropIdx < 0 {
 			break
 		}
-		delete(seen, selected[dropIdx].URL)
+		dropped := selected[dropIdx].URL
+		result.removals[dropped] = selectionDecision{code: "set_swap", partner: add.URL, delta: bestGain, threshold: threshold}
+		result.additions[add.URL] = selectionDecision{code: "set_swap", partner: dropped, delta: bestGain, threshold: threshold}
+		delete(seen, dropped)
 		selected = append(selected[:dropIdx], selected[dropIdx+1:]...)
 		selected = append(selected, add)
 		seen[add.URL] = struct{}{}
@@ -328,7 +365,7 @@ func swapThreshold(req SelectRequest, size int) float64 {
 	return req.Hysteresis / float64(size)
 }
 
-func setObjective(selected []ScoredRelay, known map[string]float64, knownWeight float64, req SelectRequest) float64 {
+func setObjective(selected []ScoredRelay, known []CohortMember, knownWeight float64, req SelectRequest) float64 {
 	coverage := coverageOf(selected, known, knownWeight)
 	if len(selected) == 0 {
 		return coverage
@@ -394,7 +431,7 @@ func currentOnly(relays []ScoredRelay) []ScoredRelay {
 	return out
 }
 
-func bestAddition(selected, relays []ScoredRelay, seen map[string]struct{}, known map[string]float64, knownWeight float64, req SelectRequest) (ScoredRelay, float64, bool) {
+func bestAddition(selected, relays []ScoredRelay, seen map[string]struct{}, known []CohortMember, knownWeight float64, req SelectRequest) (ScoredRelay, float64, bool) {
 	var best ScoredRelay
 	bestGain := -1.0
 	found := false
@@ -418,7 +455,7 @@ func bestAddition(selected, relays []ScoredRelay, seen map[string]struct{}, know
 	return best, bestGain, found
 }
 
-func marginal(selected []ScoredRelay, relay ScoredRelay, known map[string]float64, knownWeight float64, req SelectRequest) float64 {
+func marginal(selected []ScoredRelay, relay ScoredRelay, known []CohortMember, knownWeight float64, req SelectRequest) float64 {
 	trial := append(append([]ScoredRelay{}, selected...), relay)
 	return setObjective(trial, known, knownWeight, req) - setObjective(selected, known, knownWeight, req)
 }
@@ -437,20 +474,20 @@ func coversOne(relay ScoredRelay, pubkey string) bool {
 	return ok
 }
 
-func coverageOf(selected []ScoredRelay, known map[string]float64, knownWeight float64) float64 {
+func coverageOf(selected []ScoredRelay, known []CohortMember, knownWeight float64) float64 {
 	if knownWeight <= 0 {
 		return 0
 	}
 	var hit float64
-	for pubkey, weight := range known {
-		if covers(selected, pubkey) {
-			hit += weight
+	for _, member := range known {
+		if covers(selected, member.Pubkey) {
+			hit += member.Weight
 		}
 	}
 	return hit / knownWeight
 }
 
-func annotate(selected []ScoredRelay, known map[string]float64, knownWeight float64) []SelectedRelay {
+func annotate(selected []ScoredRelay, known []CohortMember, knownWeight float64) []SelectedRelay {
 	out := make([]SelectedRelay, 0, len(selected))
 	for i, relay := range selected {
 		prior := selected[:i]
@@ -458,15 +495,15 @@ func annotate(selected []ScoredRelay, known map[string]float64, knownWeight floa
 		unique := 0.0
 		if knownWeight > 0 {
 			var added, only float64
-			for pubkey, weight := range known {
-				if !coversOne(relay, pubkey) {
+			for _, member := range known {
+				if !coversOne(relay, member.Pubkey) {
 					continue
 				}
-				if !covers(prior, pubkey) {
-					added += weight
+				if !covers(prior, member.Pubkey) {
+					added += member.Weight
 				}
-				if !covers(without(selected, i), pubkey) {
-					only += weight
+				if !covers(without(selected, i), member.Pubkey) {
+					only += member.Weight
 				}
 			}
 			marginalGain = added / knownWeight
@@ -494,7 +531,7 @@ func without(selected []ScoredRelay, skip int) []ScoredRelay {
 	return out
 }
 
-func worstDropIndex(selected []ScoredRelay, known map[string]float64, knownWeight float64, req SelectRequest) int {
+func worstDropIndex(selected []ScoredRelay, known []CohortMember, knownWeight float64, req SelectRequest) int {
 	base := setObjective(selected, known, knownWeight, req)
 	worst := -1
 	worstLoss := 0.0
@@ -537,7 +574,7 @@ func finishDiversity(result *SelectResult, selected []ScoredRelay) {
 	result.MaxOperatorShare = round3(float64(maxCount) / float64(len(selected)))
 }
 
-func redundancy(selected []ScoredRelay, known map[string]float64, knownWeight float64) float64 {
+func redundancy(selected []ScoredRelay, known []CohortMember, knownWeight float64) float64 {
 	if len(selected) <= 1 || knownWeight <= 0 {
 		return 0
 	}

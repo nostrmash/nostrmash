@@ -616,25 +616,13 @@ func (p *probeState) collectSearch(ctx context.Context, relayURL string) probeCo
 	auth := func(challenge string) (map[string]any, error) {
 		return signAuth(p.key, p.pubkey, relayURL, challenge)
 	}
-	ack, authStatus := readWriteAckWithAuth(conn, id, payload, time.Now().Add(5*time.Second), auth)
-	var writes []observationWrite
-	if authStatus == "ok" {
-		writes = append(writes, observationWrite{Capability: CapAuthSearch, Status: StatusVerified, Detail: "auth_succeeded", Confidence: 0.7})
-	} else if authStatus == "unauthorized" || ack == "auth_required" || authStatus == "failed" || authStatus == "required" {
-		detail := authStatus
-		if detail == "" {
-			detail = ack
-		}
-		writes = append(writes, observationWrite{Capability: CapAuthSearch, Status: StatusRestricted, Detail: detail, Confidence: 0.6})
-	}
+	ack, _ := readWriteAckWithAuth(conn, id, payload, time.Now().Add(5*time.Second), auth)
 	if ack != "accepted" {
-		status, detail := publicationEvidence(ack)
-		if ack == "" {
-			ack = "write_failed"
-		}
-		writes = append(writes, observationWrite{Capability: CapSearch, Status: status, Detail: detail, Confidence: 0.45})
-		return probeCompletion{AttemptStatus: ack, Metric: "inconclusive", Writes: writes}
+		return probeCompletion{AttemptStatus: "search_setup_" + ack, Metric: "inconclusive", Writes: []observationWrite{
+			{Capability: CapSearch, Status: "inconclusive", Detail: "publish:" + ack, Confidence: 0.35},
+		}}
 	}
+	var writes []observationWrite
 	presentStatus, presentIDs, presentExposed, _ := readSubscription(ctx, conn, "nm-present", map[string]any{"ids": []string{id}, "limit": 1}, time.Now().Add(5*time.Second), auth)
 	if !containsID(presentIDs, id) && !containsID(presentExposed, id) {
 		writes = append(writes, observationWrite{Capability: CapSearch, Status: "inconclusive", Detail: "not_present:" + presentStatus, Confidence: 0.35})
@@ -644,8 +632,19 @@ func (p *probeState) collectSearch(ctx context.Context, relayURL string) probeCo
 		}
 		return probeCompletion{AttemptStatus: attempt, Metric: "inconclusive", Writes: writes}
 	}
-	positive, positiveStatus := readSearchIDs(ctx, conn, "nm-search-yes", content, p.pubkey, auth)
-	negative, negativeStatus := readSearchIDs(ctx, conn, "nm-search-no", "nostrmash-relay-intel-negative-"+id, p.pubkey, auth)
+	positive, positiveStatus, positiveAuth := readSearchIDs(ctx, conn, "nm-search-yes", content, p.pubkey, auth)
+	negative, negativeStatus, negativeAuth := readSearchIDs(ctx, conn, "nm-search-no", "nostrmash-relay-intel-negative-"+id, p.pubkey, auth)
+	if positiveStatus == "auth_required" || positiveStatus == "unauthorized" || negativeStatus == "auth_required" || negativeStatus == "unauthorized" {
+		writes = append(writes, observationWrite{Capability: CapAuthSearch, Status: StatusRestricted, Detail: "query_auth_denied", Confidence: 0.6})
+	} else if positiveAuth || negativeAuth {
+		writes = append(writes, observationWrite{Capability: CapAuthSearch, Status: StatusVerified, Detail: "query_auth_succeeded", Confidence: 0.7})
+	}
+	for _, status := range []string{positiveStatus, negativeStatus} {
+		if status == "auth_required" || status == "unauthorized" || status == "payment_required" || status == "denied" {
+			writes = append(writes, observationWrite{Capability: CapSearch, Status: StatusRestricted, Detail: "query:" + status, Confidence: 0.6})
+			return probeCompletion{AttemptStatus: status, Metric: "inconclusive", Writes: writes}
+		}
+	}
 	if positiveStatus == "unsupported" || negativeStatus == "unsupported" {
 		writes = append(writes, observationWrite{Capability: CapSearch, Status: StatusUnsupported, Detail: "closed", Confidence: 0.7})
 		return probeCompletion{AttemptStatus: "unsupported", Metric: "unsupported", Writes: writes}
@@ -1044,17 +1043,17 @@ func classifyCompletedSearch(positiveStatus, negativeStatus string, positiveHit,
 	return classifySearch(positiveHit, negativeHit)
 }
 
-func readSearchIDs(ctx context.Context, conn *websocket.Conn, sub, query, author string, auth func(string) (map[string]any, error)) ([]string, string) {
+func readSearchIDs(ctx context.Context, conn *websocket.Conn, sub, query, author string, auth func(string) (map[string]any, error)) ([]string, string, bool) {
 	filter := map[string]any{"kinds": []int{1}, "search": query, "limit": 5}
 	if author != "" {
 		filter["authors"] = []string{author}
 	}
-	status, ids, exposed, _ := readSubscription(ctx, conn, sub, filter, time.Now().Add(5*time.Second), auth)
+	status, ids, exposed, authenticated := readSubscription(ctx, conn, sub, filter, time.Now().Add(5*time.Second), auth)
 	seen := append([]string{}, ids...)
 	for _, id := range exposed {
 		seen = appendID(seen, id)
 	}
-	return seen, status
+	return seen, status, authenticated
 }
 
 func appendID(ids []string, id string) []string {

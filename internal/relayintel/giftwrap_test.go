@@ -78,7 +78,7 @@ func TestNewerExposureOverridesOlderPrivacy(t *testing.T) {
 	if privacyAssessment(exposed) != "publicly_accessible" {
 		t.Fatal(privacyAssessment(exposed))
 	}
-	_, _, reasons := privacyComponent(RoleDMInbox, exposed)
+	_, _, reasons := privacyComponent(RoleDMInbox, exposed, now)
 	if !reasonCode(reasons, "giftwrap_public") {
 		t.Fatalf("reasons = %#v", reasons)
 	}
@@ -388,7 +388,7 @@ func TestAcceptedGiftWrapIsNotPrivate(t *testing.T) {
 			Capability: CapGiftWrapAccept, Status: StatusVerified, Confidence: 0.8,
 			Source: "probe", ObservedAt: now, SampleCount: 1,
 		}},
-	}))
+	}), now)
 	for _, reason := range reasons {
 		if reason.Code == "giftwrap_verified" {
 			t.Fatal("acceptance was scored as recipient-only access")
@@ -716,5 +716,18 @@ func giftVisible(mode, recipient, authed string, filter map[string]any, publishe
 		return tagged
 	default:
 		return authed == recipient && (exact || tagged)
+	}
+}
+
+func TestDMScoreUsesTheObservationSnapshotClock(t *testing.T) {
+	snapshot := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	obs := Observation{Capability: CapGiftWrapPrivate, Status: StatusVerified, Confidence: .9, Source: "probe",
+		ObservedAt: snapshot.Add(-time.Hour), EvidenceVersion: ComprehensivePrivacyVersion}
+	in := ScoreInput{Role: RoleDMInbox, Evidence: Evidence{Now: snapshot, Observations: []Observation{obs}}}
+	fresh := ScoreRelay(in)
+	in.Evidence.Now = snapshot.Add(8 * 24 * time.Hour)
+	stale := ScoreRelay(in)
+	if fresh.Components.Privacy != .95 || stale.Components.Privacy >= fresh.Components.Privacy {
+		t.Fatalf("privacy did not follow the supplied observation clock: fresh=%+v stale=%+v", fresh.Components, stale.Components)
 	}
 }
