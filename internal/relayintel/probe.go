@@ -38,19 +38,24 @@ type probeState struct {
 	minInterval  time.Duration
 	giftwrap     bool
 	turn         int
-	allowlist    []string
+	nextRole     int
+	targets      probeTargetPool
 	recipientKey *btcec.PrivateKey
 	recipientPub string
 	observerKey  *btcec.PrivateKey
 	observerPub  string
 }
 
-func newProbeState(secretHex string, allowPrivate bool, globalPerHour int, minInterval time.Duration, giftwrap bool, allowlist []string) (*probeState, string, error) {
+func newProbeState(secretHex string, allowPrivate bool, globalPerHour int, minInterval time.Duration, giftwrap bool) (*probeState, string, error) {
 	raw, err := hex.DecodeString(secretHex)
 	if err != nil || len(raw) != 32 {
 		return nil, "", fmt.Errorf("RELAY_INTEL_PROBE_SECRET_KEY must be 32-byte hex")
 	}
-	priv, _ := btcec.PrivKeyFromBytes(raw)
+	var scalar btcec.ModNScalar
+	if scalar.SetByteSlice(raw) || scalar.IsZero() {
+		return nil, "", fmt.Errorf("RELAY_INTEL_PROBE_SECRET_KEY must be a valid secp256k1 private key")
+	}
+	priv := btcec.PrivKeyFromScalar(&scalar)
 	if globalPerHour <= 0 {
 		globalPerHour = 20
 	}
@@ -78,12 +83,12 @@ func newProbeState(secretHex string, allowPrivate bool, globalPerHour int, minIn
 	return &probeState{
 		key: priv, pubkey: pub, worker: fmt.Sprintf("%s:%d", host, os.Getpid()),
 		allowPrivate: allowPrivate, globalLimit: globalPerHour, minInterval: minInterval, giftwrap: giftwrap,
-		allowlist: allowlist, recipientKey: recipient, recipientPub: recipientPub,
+		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: observerPub,
 	}, pub, nil
 }
 
-// Once probes at most one approved relay. Retention follow-ups take one turn
+// Once probes at most one relay from the current role pools. Retention follow-ups take one turn
 // in four so they cannot occupy every cycle while publication work is waiting.
 func (p *probeState) Once(ctx context.Context, pool *pgxpool.Pool) error {
 	if p == nil || pool == nil {
@@ -107,76 +112,35 @@ func (p *probeState) Once(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func (p *probeState) probePrimary(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
-	if p.giftwrap && p.turn%2 == 0 {
-		probed, err := p.probeOneGiftWrap(ctx, pool)
-		if err != nil || probed {
-			return probed, err
-		}
+	roles := []string{RolePublicOutbox, RoleSearch}
+	if p.giftwrap {
+		roles = append(roles, RoleDMInbox)
 	}
-	rows, err := pool.Query(ctx, `
-		SELECT s.endpoint_url, s.url_key, s.role
-		FROM relay_role_stats s
-		LEFT JOIN relay_capability_observations o
-		  ON o.url_key = s.url_key
-		 AND o.capability = CASE WHEN s.role = 'search' THEN 'search' ELSE 'write_accept' END
-		WHERE s.role IN ('public_outbox', 'search')
-		  AND s.endpoint_type = 'nostr_relay'
-		  AND NOT EXISTS (
-		    SELECT 1 FROM relay_probe_leases l
-		    WHERE l.url_key = s.url_key
-		      AND l.capability = CASE WHEN s.role = 'search' THEN 'search' ELSE 'write_accept' END
-		      AND l.expires_at > now()
-		  )
-		  AND relay_probe_host(s.endpoint_url) = ANY($1::text[])
-		  AND NOT EXISTS (
-		    SELECT 1 FROM relay_probe_attempts a
-		    WHERE a.url_key = s.url_key
-		      AND a.capability = CASE WHEN s.role = 'search' THEN 'search' ELSE 'write_accept' END
-		      AND a.started_at > now() - make_interval(secs => $2::int)
-		  )
-		ORDER BY o.observed_at ASC NULLS FIRST, s.trust_weighted DESC, s.url_key ASC
-		LIMIT 50
-	`, p.allowlist, int(p.minInterval.Seconds()))
-	if err != nil {
-		return false, wrapDB(err)
-	}
-	defer rows.Close()
-	type candidate struct{ url, key, role string }
-	var picks []candidate
-	for rows.Next() {
-		var item candidate
-		if err := rows.Scan(&item.url, &item.key, &item.role); err != nil {
-			return false, err
-		}
-		picks = append(picks, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	if err := p.refreshProbeTargets(ctx, pool, roles); err != nil {
 		return false, err
 	}
-	rows.Close()
+	order := append(append([]string{}, roles[p.nextRole:]...), roles[:p.nextRole]...)
+	p.nextRole = (p.nextRole + 1) % len(roles)
+	picks, err := p.dueProbeCandidates(ctx, pool, order)
+	if err != nil {
+		return false, err
+	}
 	for _, item := range picks {
-		capability := CapWriteAccept
-		if item.role == RoleSearch {
-			capability = CapSearch
-		}
-		if !p.allowed(item.url) {
+		if !p.validProbeEndpoint(item.url) {
 			continue
 		}
-		token, ok := p.claim(ctx, pool, item.key, capability, probeHost(item.url))
+		token, ok := p.claim(ctx, pool, item.key, item.capability, probeHost(item.url))
 		if !ok {
 			continue
 		}
-		var probeErr error
-		if item.role == RoleSearch {
-			probeErr = p.search(ctx, pool, item.url, item.key, token)
-		} else {
-			probeErr = p.write(ctx, pool, item.url, item.key, token)
+		switch item.capability {
+		case CapSearch:
+			return true, p.search(ctx, pool, item.url, item.key, token)
+		case CapGiftWrapPrivate:
+			return true, p.probeGiftWrap(ctx, pool, item.url, item.key, token)
+		default:
+			return true, p.write(ctx, pool, item.url, item.key, token)
 		}
-		return true, probeErr
-	}
-	if p.giftwrap && p.turn%2 == 1 {
-		return p.probeOneGiftWrap(ctx, pool)
 	}
 	return false, nil
 }
@@ -198,7 +162,7 @@ func (p *probeState) claim(ctx context.Context, pool *pgxpool.Pool, key, capabil
 }
 
 func (p *probeState) scheduleRetention(ctx context.Context, pool *pgxpool.Pool, key, relayURL, eventID string, published time.Time) {
-	if pool == nil || eventID == "" || !p.allowed(relayURL) {
+	if p == nil || pool == nil || eventID == "" || !p.validProbeEndpoint(relayURL) {
 		return
 	}
 	if published.IsZero() {
@@ -284,9 +248,14 @@ func (p *probeState) followOne(ctx context.Context, pool *pgxpool.Pool) (bool, e
 	var relayURL, eventID, key, previousToken, followCapability string
 	var publishedAt, checkAfter *time.Time
 	var attempts int
+	var blocked bool
 	err = tx.QueryRow(ctx, `
 		WITH picked AS (
-			SELECT id, lease_token AS previous_token
+			SELECT id, lease_token AS previous_token, EXISTS (
+			    SELECT 1 FROM relay_registry r
+			    WHERE r.url_key = relay_probe_followups.url_key
+			      AND (r.manual_policy IN ('blocked', 'drained') OR r.admission_state IN ('blocked', 'draining'))
+			) AS blocked
 			FROM relay_probe_followups
 			WHERE finished_at IS NULL
 			  AND attempts < 8
@@ -312,20 +281,24 @@ func (p *probeState) followOne(ctx context.Context, pool *pgxpool.Pool) (bool, e
 		SET status = 'claimed', claimed_at = clock_timestamp(), lease_token = ''
 		FROM picked
 		WHERE f.id = picked.id
-		RETURNING f.id, f.endpoint_url, f.event_id, f.url_key, picked.previous_token, f.published_at, f.check_after, f.attempts, f.capability
-	`).Scan(&id, &relayURL, &eventID, &key, &previousToken, &publishedAt, &checkAfter, &attempts, &followCapability)
+		RETURNING f.id, f.endpoint_url, f.event_id, f.url_key, picked.previous_token, f.published_at, f.check_after, f.attempts, f.capability, picked.blocked
+	`).Scan(&id, &relayURL, &eventID, &key, &previousToken, &publishedAt, &checkAfter, &attempts, &followCapability, &blocked)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) || SchemaMissing(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	if !p.allowed(relayURL) {
+	if blocked || !p.validProbeEndpoint(relayURL) {
+		result := "unsafe_endpoint"
+		if blocked {
+			result = "registry_blocked"
+		}
 		if _, err = tx.Exec(ctx, `
 			UPDATE relay_probe_followups
-			SET status = 'skipped', result = 'allowlist_removed', finished_at = clock_timestamp()
+			SET status = 'skipped', result = $2, finished_at = clock_timestamp()
 			WHERE id = $1 AND status = 'claimed'
-		`, id); err != nil {
+		`, id, result); err != nil {
 			return false, err
 		}
 		if err = tx.Commit(ctx); err != nil {

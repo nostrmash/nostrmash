@@ -24,24 +24,20 @@ type RelayIntelConfig struct {
 	ActiveProbes        bool
 	ProbeSecretKey      string
 	GiftwrapProbes      bool
-	ProbeAllowlist      []string
+	ProbeConfigError    error
 	ProbeGlobalPerHour  int
 	ProbeMinInterval    time.Duration
 }
 
 // LoadRelayIntel reads RELAY_INTEL_* variables.
-// includeSecret is true only for the worker. A bad probe key fails startup
-// without the key being included in the error.
-func LoadRelayIntel(includeSecret bool) (RelayIntelConfig, error) {
+// includeProbes is true only for the worker. Invalid optional probe settings
+// disable synthetic publication and are reported separately from startup errors.
+func LoadRelayIntel(includeProbes bool) (RelayIntelConfig, error) {
 	statsInterval, err := getEnvPositiveDurationStrict("RELAY_INTEL_STATS_INTERVAL", 10*time.Minute)
 	if err != nil {
 		return RelayIntelConfig{}, err
 	}
 	backfillInterval, err := getEnvPositiveDurationStrict("RELAY_INTEL_BACKFILL_INTERVAL", 5*time.Second)
-	if err != nil {
-		return RelayIntelConfig{}, err
-	}
-	probeInterval, err := getEnvPositiveDurationStrict("RELAY_INTEL_PROBE_MIN_INTERVAL", 24*time.Hour)
 	if err != nil {
 		return RelayIntelConfig{}, err
 	}
@@ -51,13 +47,6 @@ func LoadRelayIntel(includeSecret bool) (RelayIntelConfig, error) {
 	}
 	if batch > 1000 {
 		return RelayIntelConfig{}, fmt.Errorf("RELAY_INTEL_BACKFILL_BATCH must be <= 1000")
-	}
-	perHour, err := getEnvPositiveIntStrict("RELAY_INTEL_PROBE_GLOBAL_PER_HOUR", 20)
-	if err != nil {
-		return RelayIntelConfig{}, err
-	}
-	if perHour > 60 {
-		return RelayIntelConfig{}, fmt.Errorf("RELAY_INTEL_PROBE_GLOBAL_PER_HOUR must be <= 60")
 	}
 	optimizeConcurrency, err := getEnvPositiveIntStrict("RELAY_INTEL_OPTIMIZE_CONCURRENCY", 4)
 	if err != nil {
@@ -73,49 +62,51 @@ func LoadRelayIntel(includeSecret bool) (RelayIntelConfig, error) {
 		BackfillBatch:       batch,
 		BackfillInterval:    backfillInterval,
 		OptimizeConcurrency: optimizeConcurrency,
-		ActiveProbes:        getEnvBool("RELAY_INTEL_ACTIVE_PROBES", false),
-		GiftwrapProbes:      getEnvBool("RELAY_INTEL_GIFTWRAP_PROBES", false),
-		ProbeAllowlist:      splitProbeHosts(os.Getenv("RELAY_INTEL_PROBE_ALLOWLIST")),
-		ProbeGlobalPerHour:  perHour,
-		ProbeMinInterval:    probeInterval,
 	}
 	if !cfg.Enabled {
 		cfg.ProjectionEnabled = false
 	}
-	if cfg.GiftwrapProbes && !cfg.ActiveProbes {
-		return RelayIntelConfig{}, fmt.Errorf("RELAY_INTEL_GIFTWRAP_PROBES requires RELAY_INTEL_ACTIVE_PROBES")
-	}
-	if cfg.ActiveProbes && len(cfg.ProbeAllowlist) == 0 {
-		return RelayIntelConfig{}, fmt.Errorf("RELAY_INTEL_ACTIVE_PROBES requires RELAY_INTEL_PROBE_ALLOWLIST")
-	}
-	if includeSecret && cfg.ActiveProbes {
-		raw := strings.TrimSpace(os.Getenv("RELAY_INTEL_PROBE_SECRET_KEY"))
-		if raw == "" {
-			return RelayIntelConfig{}, fmt.Errorf("RELAY_INTEL_ACTIVE_PROBES requires RELAY_INTEL_PROBE_SECRET_KEY")
+	if includeProbes {
+		cfg.ProbeGlobalPerHour = 20
+		cfg.ProbeMinInterval = 24 * time.Hour
+		if cfg.Enabled {
+			cfg.ProbeConfigError = loadActiveRelayProbes(&cfg)
 		}
-		decoded, err := hex.DecodeString(raw)
-		if err != nil || len(decoded) != 32 {
-			return RelayIntelConfig{}, fmt.Errorf("RELAY_INTEL_PROBE_SECRET_KEY must be 32-byte hex")
-		}
-		cfg.ProbeSecretKey = raw
 	}
 	return cfg, nil
 }
 
-func splitProbeHosts(raw string) []string {
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	seen := map[string]struct{}{}
-	for _, part := range parts {
-		host := strings.ToLower(strings.TrimSpace(part))
-		if host == "" {
-			continue
+func loadActiveRelayProbes(cfg *RelayIntelConfig) error {
+	giftwrap := getEnvBool("RELAY_INTEL_GIFTWRAP_PROBES", false)
+	if !getEnvBool("RELAY_INTEL_ACTIVE_PROBES", false) {
+		if giftwrap {
+			return fmt.Errorf("RELAY_INTEL_GIFTWRAP_PROBES requires RELAY_INTEL_ACTIVE_PROBES")
 		}
-		if _, ok := seen[host]; ok {
-			continue
-		}
-		seen[host] = struct{}{}
-		out = append(out, host)
+		return nil
 	}
-	return out
+	perHour, err := getEnvPositiveIntStrict("RELAY_INTEL_PROBE_GLOBAL_PER_HOUR", cfg.ProbeGlobalPerHour)
+	if err != nil {
+		return err
+	}
+	if perHour > 60 {
+		return fmt.Errorf("RELAY_INTEL_PROBE_GLOBAL_PER_HOUR must be <= 60")
+	}
+	interval, err := getEnvPositiveDurationStrict("RELAY_INTEL_PROBE_MIN_INTERVAL", cfg.ProbeMinInterval)
+	if err != nil {
+		return err
+	}
+	raw := strings.TrimSpace(os.Getenv("RELAY_INTEL_PROBE_SECRET_KEY"))
+	if raw == "" {
+		return fmt.Errorf("RELAY_INTEL_ACTIVE_PROBES requires RELAY_INTEL_PROBE_SECRET_KEY")
+	}
+	decoded, err := hex.DecodeString(raw)
+	if err != nil || len(decoded) != 32 {
+		return fmt.Errorf("RELAY_INTEL_PROBE_SECRET_KEY must be 32-byte hex")
+	}
+	cfg.ActiveProbes = true
+	cfg.GiftwrapProbes = giftwrap
+	cfg.ProbeSecretKey = raw
+	cfg.ProbeGlobalPerHour = perHour
+	cfg.ProbeMinInterval = interval
+	return nil
 }

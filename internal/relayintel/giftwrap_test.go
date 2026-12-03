@@ -249,7 +249,6 @@ func TestGiftWrapProbeRequiresRecipientOnlyEvidence(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "private" || evidence.Accept != "accepted" {
@@ -257,7 +256,7 @@ func TestGiftWrapProbeRequiresRecipientOnlyEvidence(t *testing.T) {
 	}
 	publicServer := giftWrapServer(t, recipientPub, &published, "public")
 	defer publicServer.Close()
-	state.allowlist = []string{probeHost(wsURL(publicServer))}
+
 	public := state.exchangeGiftWrap(t.Context(), nil, wsURL(publicServer))
 	if public.Outcome != "public" {
 		t.Fatalf("public evidence = %+v", public)
@@ -291,7 +290,6 @@ func TestObserverQueriesTheRecipientTag(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "public" || !evidence.ObserverTag.Hit {
@@ -406,7 +404,6 @@ func TestExposureBeforeAuthSurvivesAuthentication(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "public" {
@@ -429,7 +426,6 @@ func TestRecipientPreAuthExposureIsNotAuthenticatedRetrieval(t *testing.T) {
 	state := &probeState{
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	event, err := buildGiftWrap(sender, pubOf(sender), recipientPub)
 	if err != nil {
