@@ -19,7 +19,7 @@ func TestBudgetDeferralDoesNotConsumeRetries(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
 		t.Fatal(err)
 	}
-	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 1, minInterval: time.Second, allowlist: []string{"budget.example"}}
+	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 1, minInterval: time.Second}
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO relay_probe_attempts (url_key, capability, host, worker_id, lease_token, started_at)
 		VALUES ('wss://spent.example', 'retention', 'spent.example', 'worker-a', 'spent', now())
@@ -81,7 +81,7 @@ func TestActiveFollowupSurvivesCleanup(t *testing.T) {
 	`, strings.Repeat("bb", 32)).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	state := &probeState{worker: "worker-b", allowPrivate: true, globalLimit: 20, minInterval: time.Second, allowlist: []string{"live.example"}}
+	state := &probeState{worker: "worker-b", allowPrivate: true, globalLimit: 20, minInterval: time.Second}
 	if _, err := state.followOne(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestExpiredOwnershipFinalizesThePreviousAttempt(t *testing.T) {
 	}
 	state := &probeState{
 		key: newKey(t), worker: "worker-new", allowPrivate: true, globalLimit: 20, minInterval: time.Second,
-		allowlist: []string{"127.0.0.1"}, pubkey: strings.Repeat("ab", 32),
+		pubkey: strings.Repeat("ab", 32),
 	}
 	ok, err := state.followOne(ctx, pool)
 	if err != nil || !ok {
@@ -227,7 +227,7 @@ func TestRetryAndAgeBoundsLeaveOwnedWorkAlone(t *testing.T) {
 	`, strings.Repeat("e1", 32), strings.Repeat("e2", 32)); err != nil {
 		t.Fatal(err)
 	}
-	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 20, minInterval: time.Second, allowlist: []string{"retry.example", "old.example"}}
+	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 20, minInterval: time.Second}
 	if err := state.cleanupFollowups(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestSameEventOnTwoRelaysStaysTwoFollowups(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
 		t.Fatal(err)
 	}
-	state := &probeState{allowPrivate: true, allowlist: []string{"one.example", "two.example"}}
+	state := &probeState{allowPrivate: true}
 	eventID := strings.Repeat("f1", 32)
 	state.scheduleRetention(ctx, pool, "wss://one.example", "wss://one.example", eventID, time.Now().Add(-2*time.Hour))
 	state.scheduleRetention(ctx, pool, "wss://two.example", "wss://two.example", eventID, time.Now().Add(-2*time.Hour))
@@ -297,7 +297,7 @@ func TestSmallPoolCanSelectAndComplete(t *testing.T) {
 	}
 	state := &probeState{
 		key: newKey(t), pubkey: strings.Repeat("ab", 32), worker: "worker-a", allowPrivate: true,
-		globalLimit: 20, minInterval: time.Second, allowlist: []string{"127.0.0.1"},
+		globalLimit: 20, minInterval: time.Second,
 	}
 	done := make(chan error, 1)
 	var wg sync.WaitGroup
@@ -552,7 +552,7 @@ func TestCooldownDeferralDoesNotSpin(t *testing.T) {
 	`, eventID); err != nil {
 		t.Fatal(err)
 	}
-	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 20, minInterval: 2 * time.Hour, allowlist: []string{"cool.example"}}
+	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 20, minInterval: 2 * time.Hour}
 	ok, err := state.followOne(ctx, pool)
 	if err != nil || ok {
 		t.Fatalf("cooldown deferral ok=%v err=%v", ok, err)

@@ -30,7 +30,7 @@ func TestUnauthenticatedRetrievalIsExposure(t *testing.T) {
 		_ = conn.WriteJSON([]any{"EOSE", sub})
 	})
 	defer noChallenge.Close()
-	state.allowlist = []string{probeHost(wsURL(noChallenge))}
+
 	withoutAuth := state.readGiftWrap(t.Context(), wsURL(noChallenge), id, recipient, recipientPub, recipientPub, false, true)
 	if !withoutAuth.RetrievedUnauthenticated || !withoutAuth.SeenBeforeAuth || withoutAuth.Authenticated || withoutAuth.HitAfterAuth {
 		t.Fatalf("unauthenticated recipient retrieval was not retained: %+v", withoutAuth)
@@ -118,7 +118,6 @@ func TestValidSixPathStaysPrivate(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "private" {

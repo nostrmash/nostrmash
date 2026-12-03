@@ -25,7 +25,7 @@ func TestRetentionFollowupIsBudgetedAndRecoverable(t *testing.T) {
 	key := newKey(t)
 	state := &probeState{
 		key: key, pubkey: pubOf(key), worker: "worker-a", allowPrivate: true,
-		globalLimit: 20, minInterval: time.Second, allowlist: []string{"follow.example"},
+		globalLimit: 20, minInterval: time.Second,
 	}
 	eventID := strings.Repeat("ab", 32)
 	published := time.Now().Add(-2 * time.Hour)
@@ -38,9 +38,9 @@ func TestRetentionFollowupIsBudgetedAndRecoverable(t *testing.T) {
 	if scheduled != 1 {
 		t.Fatalf("scheduled %d follow-ups", scheduled)
 	}
-	state.allowlist = []string{"follow.example", "other.example"}
+
 	state.scheduleRetention(ctx, pool, "wss://other.example", "wss://other.example", eventID, published)
-	state.allowlist = []string{"follow.example"}
+
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM relay_probe_followups WHERE event_id = $1`, eventID).Scan(&scheduled); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,12 @@ func TestRetentionFollowupIsBudgetedAndRecoverable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	state.allowlist = nil
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_registry (url_key, normalized_url, manual_policy)
+		VALUES ('wss://follow.example', 'wss://follow.example', 'blocked')
+	`); err != nil {
+		t.Fatal(err)
+	}
 	var ran atomic.Int32
 	var wg sync.WaitGroup
 	for i := 0; i < 2; i++ {
@@ -76,7 +81,7 @@ func TestRetentionFollowupIsBudgetedAndRecoverable(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT status, result FROM relay_probe_followups WHERE event_id = $1`, eventID).Scan(&status, &result); err != nil {
 		t.Fatal(err)
 	}
-	if status != "skipped" || result != "allowlist_removed" {
+	if status != "skipped" || result != "registry_blocked" {
 		t.Fatalf("status=%s result=%s", status, result)
 	}
 
@@ -86,7 +91,7 @@ func TestRetentionFollowupIsBudgetedAndRecoverable(t *testing.T) {
 	`, strings.Repeat("cd", 32)); err != nil {
 		t.Fatal(err)
 	}
-	state.allowlist = []string{"127.0.0.1"}
+
 	ok, err := state.followOne(ctx, pool)
 	if err != nil || !ok {
 		t.Fatalf("recovery ok=%v err=%v", ok, err)
@@ -113,7 +118,7 @@ func TestRetentionFollowupIsBudgetedAndRecoverable(t *testing.T) {
 	`, strings.Repeat("ef", 32)); err != nil {
 		t.Fatal(err)
 	}
-	state.allowlist = []string{"budget.example"}
+
 	ok, err = state.followOne(ctx, pool)
 	if err != nil || ok {
 		t.Fatalf("budget exhaustion ok=%v err=%v", ok, err)
@@ -168,7 +173,7 @@ func TestRetentionFollowupRecordsTheActualInterval(t *testing.T) {
 	relayURL := wsURL(server)
 	state := &probeState{
 		key: key, pubkey: pubOf(key), worker: "worker-a", allowPrivate: true,
-		globalLimit: 20, minInterval: time.Second, allowlist: []string{probeHost(relayURL)},
+		globalLimit: 20, minInterval: time.Second,
 	}
 	state.scheduleRetention(ctx, pool, relayURL, relayURL, eventID, time.Now().Add(-2*time.Hour))
 	ok, err := state.followOne(ctx, pool)
@@ -271,7 +276,7 @@ func TestFollowupOwnershipAndRetryBounds(t *testing.T) {
 	`, strings.Repeat("11", 32), strings.Repeat("22", 32)); err != nil {
 		t.Fatal(err)
 	}
-	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 20, minInterval: time.Second, allowlist: []string{"retry.example", "old.example"}}
+	state := &probeState{worker: "worker-a", allowPrivate: true, globalLimit: 20, minInterval: time.Second}
 	if _, err := state.followOne(ctx, pool); err != nil {
 		t.Fatal(err)
 	}

@@ -34,7 +34,7 @@ func TestSearchSetupPublicationRejectionIsInconclusive(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			state, _, err := newProbeState(strings.Repeat("18", 32), true, 20, time.Hour, false, []string{"127.0.0.1"})
+			state, _, err := newProbeState(strings.Repeat("18", 32), true, 20, time.Hour, false)
 			if err != nil {
 				t.Fatal(err)
 			}

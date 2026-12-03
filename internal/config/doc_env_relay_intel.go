@@ -54,13 +54,7 @@ func configEnvDocsRelayIntel() []EnvVarDoc {
 			Name:         "RELAY_INTEL_ACTIVE_PROBES",
 			Runtimes:     []string{"worker"},
 			DefaultValue: "false",
-			Description:  "Publish synthetic events to relays named in RELAY_INTEL_PROBE_ALLOWLIST. Off by default. Requires that allowlist and RELAY_INTEL_PROBE_SECRET_KEY on the worker only. Public relay availability is not permission to probe.",
-		},
-		{
-			Name:         "RELAY_INTEL_PROBE_ALLOWLIST",
-			Runtimes:     []string{"worker"},
-			DefaultValue: "",
-			Description:  "Comma-separated hostnames that may receive active probes. Required when active probes are on. Gift-wrap probes use the same list. An empty list disables probing.",
+			Description:  "Publish synthetic events to the 50 most-used endpoints in each supported role. Off by default. Requires RELAY_INTEL_PROBE_SECRET_KEY on the worker. Incomplete settings disable active probing while normal worker jobs continue.",
 		},
 		{
 			Name:         "RELAY_INTEL_PROBE_SECRET_KEY",
@@ -72,7 +66,7 @@ func configEnvDocsRelayIntel() []EnvVarDoc {
 			Name:         "RELAY_INTEL_GIFTWRAP_PROBES",
 			Runtimes:     []string{"worker"},
 			DefaultValue: "false",
-			Description:  "Also publish one synthetic NIP-17 gift wrap to approved DM relays and check recipient retrieval against an unrelated observer. Off by default. Requires active probes and the probe allowlist. Acceptance alone is not stored as private access.",
+			Description:  "Also probe the 50 most-used DM endpoints with synthetic NIP-17 gift wraps. Off by default. Requires active probes. Acceptance alone is not stored as private access.",
 		},
 		{
 			Name:         "RELAY_INTEL_OPTIMIZE_CONCURRENCY",
@@ -84,13 +78,13 @@ func configEnvDocsRelayIntel() []EnvVarDoc {
 			Name:         "RELAY_INTEL_PROBE_GLOBAL_PER_HOUR",
 			Runtimes:     []string{"worker"},
 			DefaultValue: "20",
-			Description:  "Maximum active probes per worker process per hour, capped at 60.",
+			Description:  "Maximum active probes across all workers per hour, capped at 60.",
 		},
 		{
 			Name:         "RELAY_INTEL_PROBE_MIN_INTERVAL",
 			Runtimes:     []string{"worker"},
 			DefaultValue: "24h0m0s",
-			Description:  "Minimum time before the same relay is actively probed again.",
+			Description:  "Minimum time before the same relay and check type can be claimed again.",
 		},
 	}
 }
