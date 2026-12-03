@@ -489,8 +489,13 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		rank := map[string]int{}
 		for endpoint, pubs := range byURL {
 			var score float64
-			for pub := range pubs {
-				score += memberWeight[pub]
+			pubkeys := make([]string, 0, len(pubs))
+			for pubkey := range pubs {
+				pubkeys = append(pubkeys, pubkey)
+			}
+			sort.Strings(pubkeys)
+			for _, pubkey := range pubkeys {
+				score += memberWeight[pubkey]
 			}
 			if score == 0 {
 				rank[endpoint] = len(pubs)
@@ -558,12 +563,10 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 			facts := ParseNIP11Summary(reg.Summary)
 			covers := map[string]float64{}
 			var covered float64
-			for pubkey := range byURL[item.URL] {
-				for _, member := range roleMembers {
-					if member.Pubkey == pubkey && member.HasDeclaration {
-						covers[pubkey] = member.Weight
-						covered += member.Weight
-					}
+			for _, member := range roleMembers {
+				if _, ok := byURL[item.URL][member.Pubkey]; ok && member.HasDeclaration {
+					covers[member.Pubkey] = member.Weight
+					covered += member.Weight
 				}
 			}
 			cohortCoverage := 0.0
@@ -702,10 +705,10 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 					down[relay.URL] = true
 				}
 			}
-			preview := BuildRecommendations(role, current.Relays, selection.Selected, scoredByURL, down)
+			preview := BuildRecommendations(role, current.Relays, selection, scoredByURL, down)
 			selection.Selected, _ = keepInvestigations(selection.Selected, preview, scoredByURL)
 			selection = reconcileSelection(selection, scoredByURL, roleMembers, maxCount)
-			recs = BuildRecommendations(role, current.Relays, selection.Selected, scoredByURL, down)
+			recs = BuildRecommendations(role, current.Relays, selection, scoredByURL, down)
 		}
 		if len(roleProblems) > 0 {
 			selection.ConstraintsSatisfied = false
@@ -1201,11 +1204,11 @@ func mapValues(items map[string]preparedURL) []preparedURL {
 }
 
 func reconcileSelection(selection SelectResult, scored map[string]ScoredRelay, members []CohortMember, maxCount int) SelectResult {
-	known := map[string]float64{}
+	known := make([]CohortMember, 0, len(members))
 	var knownWeight float64
 	for _, member := range members {
 		if member.HasDeclaration && member.Weight > 0 {
-			known[member.Pubkey] = member.Weight
+			known = append(known, member)
 			knownWeight += member.Weight
 		}
 	}

@@ -1,6 +1,7 @@
 package relayintel
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -57,13 +58,13 @@ type RolePlan struct {
 // BuildRecommendations turns a current list and a selected set into actions.
 // Health problems become "investigate" until failure is sustained and the
 // relay is also redundant.
-func BuildRecommendations(role string, current []DeclaredRelay, selected []SelectedRelay, scored map[string]ScoredRelay, sustainedDown map[string]bool) []Recommendation {
+func BuildRecommendations(role string, current []DeclaredRelay, selection SelectResult, scored map[string]ScoredRelay, sustainedDown map[string]bool) []Recommendation {
 	currentSet := map[string]DeclaredRelay{}
 	for _, relay := range current {
 		currentSet[relay.URL] = relay
 	}
 	proposed := map[string]SelectedRelay{}
-	for _, relay := range selected {
+	for _, relay := range selection.Selected {
 		proposed[relay.URL] = relay
 	}
 	var removed, added []string
@@ -80,60 +81,83 @@ func BuildRecommendations(role string, current []DeclaredRelay, selected []Selec
 	sort.Strings(removed)
 	sort.Strings(added)
 	marginal := map[string]float64{}
-	for _, item := range selected {
+	for _, item := range selection.Selected {
 		marginal[item.URL] = item.MarginalCoverage
 	}
 	usedAdd := map[string]struct{}{}
 	var out []Recommendation
-	var pendingRemove []string
 	for _, url := range removed {
-		if sustainedDown[url] {
-			if partner := bestPartner(url, added, usedAdd, scored); partner != "" {
+		relay := scored[url]
+		if code := relay.IneligibleReason; code != "" && hardIneligible(relay) {
+			text := "This relay did not meet an eligibility requirement."
+			for _, reason := range relay.Reasons {
+				if reason.Code == code {
+					text = reason.Text
+					break
+				}
+			}
+			item := action(ActionRemove, role, url, "", scored, text, 0)
+			item.ReasonCodes = []string{code}
+			out = append(out, withRemovalAttention(item))
+			continue
+		}
+		if !sustainedDown[url] && needsLook(relay) {
+			out = append(out, action(ActionInvestigate, role, url, "", scored, "Health looks uncertain. The relay stays until the failure is sustained.", 0))
+			continue
+		}
+		decision := selection.removals[url]
+		text := "This relay was outside the selected set."
+		kind, partner := ActionRemove, ""
+		switch decision.code {
+		case "retention_disabled":
+			text = "The strategy built a new set with retention disabled. This current relay did not win a slot."
+		case "trimmed_to_cap":
+			text = fmt.Sprintf("The list was over the maximum of %d. Dropping this relay cost the least under the set objective among the unpinned choices at %d relays.", decision.limit, decision.count)
+		case "set_swap":
+			text = fmt.Sprintf("Swapping this slot to %s increased the set objective by %.4f, above the %.4f threshold.", decision.partner, decision.delta, decision.threshold)
+			_, partnerSelected := proposed[decision.partner]
+			_, partnerCurrent := currentSet[decision.partner]
+			_, partnerUsed := usedAdd[decision.partner]
+			if partnerSelected && !partnerCurrent && !partnerUsed {
+				kind, partner = ActionReplace, decision.partner
 				usedAdd[partner] = struct{}{}
-				out = append(out, action(ActionReplace, role, url, partner, scored, "Sustained read failures plus overlapping coverage support a replacement.", scoreDelta(scored, url, partner)))
-				continue
 			}
 		}
-		if !sustainedDown[url] && needsLook(scored[url]) {
-			item := action(ActionInvestigate, role, url, "", scored, "Health looks uncertain. The relay stays until the failure is sustained.", 0)
-			out = append(out, item)
-			continue
+		item := action(kind, role, url, partner, scored, text, decision.delta)
+		if decision.code != "" {
+			item.ReasonCodes = append([]string{decision.code}, item.ReasonCodes...)
 		}
-		pendingRemove = append(pendingRemove, url)
-	}
-	sort.Slice(pendingRemove, func(i, j int) bool {
-		return scoreOf(scored[pendingRemove[i]]) < scoreOf(scored[pendingRemove[j]])
-	})
-	addedByScore := append([]string{}, added...)
-	sort.Slice(addedByScore, func(i, j int) bool {
-		return scoreOf(scored[addedByScore[i]]) > scoreOf(scored[addedByScore[j]])
-	})
-	for _, url := range pendingRemove {
-		partner := ""
-		for _, candidate := range addedByScore {
-			if _, ok := usedAdd[candidate]; ok {
-				continue
-			}
-			partner = candidate
-			break
-		}
-		if partner != "" {
-			usedAdd[partner] = struct{}{}
-			out = append(out, action(ActionReplace, role, url, partner, scored, "Replacing this relay improves the selected set.", scoreDelta(scored, url, partner)))
-			continue
-		}
-		item := action(ActionRemove, role, url, "", scored, "The proposed set no longer needs this relay.", 0)
-		if role == RoleDMInbox || role == RoleKeyPackage {
-			item.Attention = true
-			item.Limitations = append(item.Limitations, attentionLimit(role))
-		}
-		out = append(out, item)
+		out = append(out, withRemovalAttention(item))
 	}
 	for _, url := range added {
 		if _, ok := usedAdd[url]; ok {
 			continue
 		}
-		item := action(ActionAdd, role, "", url, scored, "This relay adds coverage or capability the current set is missing.", marginal[url])
+		decision := selection.additions[url]
+		text := "This relay is in the selected set."
+		benefit := marginal[url]
+		switch decision.code {
+		case "pinned":
+			text = "The request pinned this relay for the role."
+		case "preferred":
+			text = "The request preferred this eligible relay and it fit the list."
+		case "fills_minimum":
+			text = fmt.Sprintf("The set was below its minimum of %d. This eligible relay added the most to the objective at that step.", decision.limit)
+			benefit = decision.delta
+		case "set_gain":
+			text = fmt.Sprintf("Adding this relay increased the set objective by %.4f, meeting the %.4f threshold.", decision.delta, decision.threshold)
+			benefit = decision.delta
+		case "set_swap":
+			text = fmt.Sprintf("Taking the slot held by %s increased the set objective by %.4f, above the %.4f threshold.", decision.partner, decision.delta, decision.threshold)
+			benefit = decision.delta
+		}
+		if role == RoleSearch && scored[url].Capabilities[CapSearch].Status != StatusVerified {
+			text += " Search behavior has yet to be verified."
+		}
+		item := action(ActionAdd, role, "", url, scored, text, benefit)
+		if decision.code != "" {
+			item.ReasonCodes = append([]string{decision.code}, item.ReasonCodes...)
+		}
 		if role == RoleBlossom {
 			item.Action = ActionInvestigate
 			item.Attention = true
@@ -168,50 +192,22 @@ func BuildRecommendations(role string, current []DeclaredRelay, selected []Selec
 	return out
 }
 
-func scoreOf(relay ScoredRelay) float64 {
-	if relay.Score == nil {
-		return 0
-	}
-	return *relay.Score
-}
-
-func scoreDelta(scored map[string]ScoredRelay, current, suggested string) float64 {
-	return scoreOf(scored[suggested]) - scoreOf(scored[current])
-}
-
 func needsLook(relay ScoredRelay) bool {
 	for _, reason := range relay.Reasons {
 		switch reason.Code {
-		case "connection_failures", "stale_probe":
+		case "connection_failures", "stale_probe", "latest_read_probe_failed":
 			return true
 		}
 	}
 	return false
 }
 
-func bestPartner(removed string, added []string, used map[string]struct{}, scored map[string]ScoredRelay) string {
-	removedCovers := scored[removed].Covers
-	best := ""
-	bestOverlap := 0.0
-	for _, url := range added {
-		if _, ok := used[url]; ok {
-			continue
-		}
-		overlap := 0.0
-		for pubkey, weight := range removedCovers {
-			if _, ok := scored[url].Covers[pubkey]; ok {
-				overlap += weight
-			}
-		}
-		if overlap > bestOverlap || (overlap == bestOverlap && overlap > 0 && (best == "" || url < best)) {
-			best = url
-			bestOverlap = overlap
-		}
+func withRemovalAttention(item Recommendation) Recommendation {
+	if item.Role == RoleDMInbox || item.Role == RoleKeyPackage {
+		item.Attention = true
+		item.Limitations = append(item.Limitations, attentionLimit(item.Role))
 	}
-	if bestOverlap <= 0 {
-		return ""
-	}
-	return best
+	return item
 }
 
 func action(kind, role, current, suggested string, scored map[string]ScoredRelay, text string, benefit float64) Recommendation {
