@@ -3,6 +3,8 @@ package relayprobe
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -84,7 +86,7 @@ schedule:
 
 	wg.Wait()
 	s.log.Info("relay_probe_cycle_completed",
-		"probed", len(relays),
+		"selected", len(relays),
 		"catalog_added", catalogAdded,
 	)
 	return nil
@@ -111,7 +113,7 @@ func (s *Scheduler) candidates(ctx context.Context) ([]relayregistry.RelayRecord
 func (s *Scheduler) ClaimDueOutboxBaseline(ctx context.Context, key, endpoint string) *BaselineVisit {
 	// Keep the full configured baseline deadline while leaving ample room in
 	// the active claim's 120-second lease for publication and read-back.
-	if !s.cfg.Enabled || s.prober.cfg.EOSETimeout > 30*time.Second {
+	if !s.cfg.Enabled || s.prober.cfg.EOSETimeout > 30*time.Second || registryUsesProxy(endpoint) {
 		return nil
 	}
 	targets, _, err := s.candidates(ctx)
@@ -131,6 +133,21 @@ func (s *Scheduler) ClaimDueOutboxBaseline(ctx context.Context, key, endpoint st
 		return visit
 	}
 	return nil
+}
+
+func registryUsesProxy(endpoint string) bool {
+	probeURL, err := url.Parse(endpoint)
+	if err != nil {
+		return true
+	}
+	// Gorilla applies proxy settings after changing the scheme to HTTP(S).
+	if probeURL.Scheme == "wss" {
+		probeURL.Scheme = "https"
+	} else {
+		probeURL.Scheme = "http"
+	}
+	proxy, err := http.ProxyFromEnvironment(&http.Request{URL: probeURL})
+	return err != nil || proxy != nil
 }
 
 type BaselineVisit struct {
@@ -217,6 +234,12 @@ func (v *BaselineVisit) ConnectTimeout() time.Duration {
 
 func (v *BaselineVisit) Check(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) BaselineSession {
 	return v.scheduler.prober.checkBaseline(ctx, conn, elapsed)
+}
+
+func (v *BaselineVisit) Release(ctx context.Context) {
+	if err := v.scheduler.registryStore.ReleaseBaseline(ctx, v.record.URLKey, v.token); err != nil {
+		v.scheduler.log.Warn("relay_probe_claim_release_failed", "relay", v.record.NormalizedURL, "error", err)
+	}
 }
 
 func (v *BaselineVisit) Complete(ctx context.Context, result ProbeResult) {

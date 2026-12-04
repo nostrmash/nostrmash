@@ -40,6 +40,15 @@ func (s *Store) ClaimBaseline(ctx context.Context, selected RelayRecord, hold ti
 	return token, err
 }
 
+// ReleaseBaseline gives up an owned baseline when the shared dial cannot
+// establish equivalent evidence. The standalone scheduler can retry normally.
+func (s *Store) ReleaseBaseline(ctx context.Context, key, token string) error {
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM relay_probe_leases WHERE url_key = $1 AND capability = $2 AND lease_token = $3
+	`, key, baselineCapability, token)
+	return err
+}
+
 // FinishBaseline fences the original ownership and publishes the raw
 // observation and Registry rollup in one transaction at its observation time.
 // Registry rollup is also Manager's source for basic transport/read evidence.
