@@ -17,6 +17,11 @@ import (
 )
 
 func TestActiveProbeDefersOnlyFreshRegistryDialFailures(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "probe coordination"), "probecoord")
+	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name      string
 		code      string
@@ -34,9 +39,10 @@ func TestActiveProbeDefersOnlyFreshRegistryDialFailures(t *testing.T) {
 		{name: "EOSE timeout", code: "eose_timeout", wantFirst: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "probe coordination"), "probecoord")
-			if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
+			if _, err := pool.Exec(ctx, `
+				TRUNCATE relay_registry, relay_role_stats, relay_probe_attempts,
+				         relay_probe_leases, relay_capability_observations CASCADE
+			`); err != nil {
 				t.Fatal(err)
 			}
 			var first, second atomic.Int32
