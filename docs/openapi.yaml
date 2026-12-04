@@ -693,16 +693,56 @@ paths:
         - in: query
           name: limit
           schema: { type: integer, default: 50, maximum: 200 }
+        - in: query
+          name: scope
+          description: >
+            Omit to use the Registry's discovery ranking. Public counts an
+            account once per endpoint across both public roles. The other
+            scopes count accounts in the selected effective role.
+          schema: { type: string, enum: [public, public_inbox, public_outbox, dm_inbox] }
       responses:
         '200':
           description: >
-            Popular relays ranked by distinct user count. Localhost, loopback,
-            link-local, and private-network URLs are omitted. total is the full
-            ranked population after that filter; relays is capped by limit.
-            When the relay is in the registry and a NIP-11 fetch succeeded,
-            name, icon, auth_required, and payment_required are included.
-            auth_required and payment_required are omitted when the relay did
-            not say. They are the relay's claim, not a probe result.
+            Public endpoints with at least three listing accounts, ranked by
+            count descending and canonical URL ascending. total counts all
+            eligible endpoints before limit. Registry and NIP-11 metadata
+            describe the endpoint separately from its adoption count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [relays, total, limit]
+                properties:
+                  total: { type: integer }
+                  limit: { type: integer }
+                  scope:
+                    description: Echoed for scoped requests. Omitted for the discovery ranking.
+                    type: string
+                    enum: [public, public_inbox, public_outbox, dm_inbox]
+                  relays:
+                    type: array
+                    items:
+                      type: object
+                      required: [normalized_url, distinct_users, in_registry]
+                      properties:
+                        normalized_url: { type: string }
+                        distinct_users: { type: integer }
+                        in_registry: { type: boolean }
+                        admission_state: { type: string }
+                        name: { type: string }
+                        icon: { type: string }
+                        auth_required: { type: boolean, description: Published NIP-11 claim }
+                        payment_required: { type: boolean, description: Published NIP-11 claim }
+        '400':
+          description: Invalid scope or limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+        '503':
+          description: The requested data is unavailable. An available snapshot with no matching relays returns 200 with an empty list.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
   /api/v1/relays/roles:
     get:
       tags: [public]

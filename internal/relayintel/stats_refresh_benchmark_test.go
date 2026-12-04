@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
+	"github.com/nostrmash/nostrmash/internal/relayregistry"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
@@ -115,6 +116,13 @@ func TestRelayStatsRefreshBenchmark(t *testing.T) {
 		}
 		t.Logf("complete refresh committed %d rankings in %s (recorded %d ms)",
 			rankings, time.Since(started).Round(time.Millisecond), duration)
+		started = time.Now()
+		relays, total, err := relayregistry.NewStore(pool).ListScopedPopularRelays(ctx, relayregistry.PopularPublic, 3, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("scoped ranking returned %d of %d endpoints in %s", len(relays), total, time.Since(started))
+
 	})
 }
 
@@ -262,10 +270,18 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 	started := time.Now()
 	adoption, declarers := refreshAdoptionSQL, refreshDeclarersSQL
 	var rankingArgs, declarerArgs []any
-	adoptionArgs := []any{RoleBlocked}
+	adoptionArgs := []any{RoleBlocked, RolePublicInbox, RolePublicOutbox}
 	if stage {
 		explainStatsRefreshBenchmark(t, ctx, tx, "membership staging", refreshMembershipsSQL, statsBenchmarkExcluded)
 		if _, err := tx.Exec(ctx, "ANALYZE pg_temp.relay_stats_input"); err != nil {
+			t.Fatal(err)
+		}
+		explainStatsRefreshBenchmark(t, ctx, tx, "adoption without public union", `
+			INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at)
+			SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now()
+			FROM pg_temp.relay_stats_input WHERE role <> $1 GROUP BY url_key
+		`, RoleBlocked)
+		if _, err := tx.Exec(ctx, "DELETE FROM relay_endpoint_adoption"); err != nil {
 			t.Fatal(err)
 		}
 		var size int64
@@ -279,9 +295,10 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 		rankings = strings.Replace(rankings, source, direct+"\nWHERE "+refreshMembershipFilter, 1)
 		adoption = strings.Replace(adoption, source+"\nWHERE role <> $1",
 			direct+"\nWHERE role <> $2 AND "+refreshMembershipFilter, 1)
+		adoption = strings.Replace(adoption, "IN ($2, $3)", "IN ($3, $4)", 1)
 		declarers = strings.Replace(declarers, source, direct+"\nWHERE "+refreshMembershipFilter, 1)
 		rankingArgs = []any{statsBenchmarkExcluded}
-		adoptionArgs = []any{statsBenchmarkExcluded, RoleBlocked}
+		adoptionArgs = []any{statsBenchmarkExcluded, RoleBlocked, RolePublicInbox, RolePublicOutbox}
 		declarerArgs = []any{statsBenchmarkExcluded}
 	}
 	explainStatsRefreshBenchmark(t, ctx, tx, "rankings", rankings, rankingArgs...)

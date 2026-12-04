@@ -78,3 +78,6 @@ Use staged rollout and verify client/operator impact before broad promotion.
 - NostrMash does not claim full, frozen parity with every external ecosystem surface.
 - The compatibility guarantees above apply to the surface implemented in this repository today; future ecosystem-facing additions may still expand iteratively.
 - Emergency fixes may bypass long deprecation windows when required for safety/security, with clear release communication.
+
+
+The native Popular Relays endpoint preserves its discovery response when callers omit `scope`. Callers adopting the scoped contract can verify support using the echoed `scope` field.
