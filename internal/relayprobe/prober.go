@@ -14,6 +14,7 @@ import (
 
 // ProbeResult holds the outcome of a single relay probe.
 type ProbeResult struct {
+	ObservedAt       time.Time
 	ConnectOK        bool
 	SubscribeOK      bool
 	EOSEOK           bool
@@ -49,8 +50,6 @@ func NewProber(cfg ProbeConfig) *Prober {
 
 // Probe tests a relay's health: connect, subscribe with a small filter, wait for EOSE.
 func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
-	result := ProbeResult{Status: relayregistry.ProbeStatusUnknownError}
-
 	connectStart := time.Now()
 	dialer := websocket.Dialer{
 		Proxy:            http.ProxyFromEnvironment,
@@ -58,20 +57,55 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 	}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
 	metrics.IncRelayProbeDial(metrics.ProbeRegistry, err)
-	if resp != nil {
+	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
-	result.ConnectLatencyMs = float64(time.Since(connectStart).Milliseconds())
+	connectElapsed := time.Since(connectStart)
 	if err != nil {
-		result.Status = relayregistry.ProbeStatusConnectFailed
-		result.ErrorCode = "connect_failed"
-		result.ErrorText = truncateError(err)
-		return result
+		return ConnectFailure(err, connectElapsed)
 	}
 	defer conn.Close()
-	result.ConnectOK = true
+	session := p.checkBaseline(ctx, conn, connectElapsed)
+	_ = conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	return session.Result
+}
+
+func ConnectFailure(err error, elapsed time.Duration) ProbeResult {
+	return ProbeResult{
+		ObservedAt: time.Now().UTC(), Status: relayregistry.ProbeStatusConnectFailed,
+		ConnectLatencyMs: float64(elapsed.Milliseconds()), ErrorCode: "connect_failed", ErrorText: truncateError(err),
+	}
+}
+
+// BaselineSession describes whether the connection can continue after the
+// anonymous subscription. Challenge can be used by a later, separate check.
+type BaselineSession struct {
+	Result         ProbeResult
+	SubscriptionID string
+	Challenge      string
+	Reusable       bool
+}
+
+func (p *Prober) checkBaseline(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) (session BaselineSession) {
+	session.Result = ProbeResult{
+		Status: relayregistry.ProbeStatusUnknownError, ConnectOK: true,
+		ConnectLatencyMs: float64(elapsed.Milliseconds()),
+	}
+	result := &session.Result
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	subID := fmt.Sprintf("nm-probe-%d", time.Now().UnixNano())
+	session.SubscriptionID = subID
+	defer func() {
+		result.ObservedAt = time.Now().UTC()
+		if result.SubscribeOK && session.Reusable {
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+			closeMsg, _ := json.Marshal([]string{"CLOSE", subID})
+			_ = conn.WriteMessage(websocket.TextMessage, closeMsg)
+		}
+	}()
 	req := []any{
 		"REQ", subID,
 		map[string]any{
@@ -84,13 +118,14 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 		result.Status = relayregistry.ProbeStatusProtocolError
 		result.ErrorCode = "marshal_failed"
 		result.ErrorText = truncateError(err)
-		return result
+		return session
 	}
+	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	if err := conn.WriteMessage(websocket.TextMessage, reqRaw); err != nil {
 		result.Status = relayregistry.ProbeStatusSubscribeFailed
 		result.ErrorCode = "subscribe_failed"
 		result.ErrorText = truncateError(err)
-		return result
+		return session
 	}
 	result.SubscribeOK = true
 
@@ -100,7 +135,7 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 		result.Status = relayregistry.ProbeStatusProtocolError
 		result.ErrorCode = "set_read_deadline_failed"
 		result.ErrorText = truncateError(err)
-		return result
+		return session
 	}
 
 	var eventCount int
@@ -118,61 +153,65 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 			}
 			result.EOSELatencyMs = float64(time.Since(eoseStart).Milliseconds())
 			result.SampleYieldCount = eventCount
-			return result
+			return session
 		}
 
-		msgType := classifyFrame(frame)
+		msgType, subject := frameTypeAndSubject(frame)
 		switch msgType {
+		case "AUTH":
+			session.Challenge = subject
+		case "EVENT":
+			if subject == subID {
+				eventCount++
+			}
 		case "EOSE":
+			if subject != subID {
+				continue
+			}
 			result.EOSEOK = true
 			result.EOSELatencyMs = float64(time.Since(eoseStart).Milliseconds())
 			result.SampleYieldCount = eventCount
 			result.Status = relayregistry.ProbeStatusOK
-			closeRelay(conn, subID)
-			return result
-		case "EVENT":
-			eventCount++
+			session.Reusable = true
+			return session
 		case "NOTICE":
 			result.Status = relayregistry.ProbeStatusRateLimited
 			result.ErrorCode = "notice"
-			result.ErrorText = string(frame)
+			result.ErrorText = truncateError(fmt.Errorf("%s", frame))
 			result.EOSELatencyMs = float64(time.Since(eoseStart).Milliseconds())
 			result.SampleYieldCount = eventCount
-			closeRelay(conn, subID)
-			return result
+			session.Reusable = true
+			return session
 		case "CLOSED":
+			if subject != subID {
+				continue
+			}
+			session.Reusable = true
 			// The REQ write already succeeded. CLOSED is the relay ending
 			// the subscription, not a failure to subscribe.
 			result.Status = relayregistry.ProbeStatusSubscriptionClosed
 			result.ErrorCode = "subscription_closed"
-			result.ErrorText = string(frame)
+			result.ErrorText = truncateError(fmt.Errorf("%s", frame))
 			result.EOSELatencyMs = float64(time.Since(eoseStart).Milliseconds())
 			result.SampleYieldCount = eventCount
-			return result
+			return session
 		}
 	}
 }
 
-func classifyFrame(frame []byte) string {
+func frameTypeAndSubject(frame []byte) (string, string) {
 	var envelope []json.RawMessage
 	if err := json.Unmarshal(frame, &envelope); err != nil || len(envelope) == 0 {
-		return "unknown"
+		return "unknown", ""
 	}
-	var msgType string
+	var msgType, subject string
 	if err := json.Unmarshal(envelope[0], &msgType); err != nil {
-		return "unknown"
+		return "unknown", ""
 	}
-	return msgType
-}
-
-func closeRelay(conn *websocket.Conn, subID string) {
-	closeMsg, _ := json.Marshal([]string{"CLOSE", subID})
-	_ = conn.WriteMessage(websocket.TextMessage, closeMsg)
-	_ = conn.WriteControl(
-		websocket.CloseMessage,
-		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
-		time.Now().Add(time.Second),
-	)
+	if len(envelope) > 1 {
+		_ = json.Unmarshal(envelope[1], &subject)
+	}
+	return msgType, subject
 }
 
 func truncateError(err error) string {
