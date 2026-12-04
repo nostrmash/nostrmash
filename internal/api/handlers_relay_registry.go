@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -24,9 +25,10 @@ type popularRelayEntry struct {
 }
 
 type popularRelaysResponse struct {
-	Relays []popularRelayEntry `json:"relays"`
-	Total  int                 `json:"total"`
-	Limit  int                 `json:"limit"`
+	Relays []popularRelayEntry        `json:"relays"`
+	Total  int                        `json:"total"`
+	Limit  int                        `json:"limit"`
+	Scope  relayregistry.PopularScope `json:"scope,omitempty"`
 }
 
 type relayProbeHealthEntry struct {
@@ -49,12 +51,16 @@ type relayProbeHealthResponse struct {
 }
 
 // GetPopularRelays returns the relays most often present on user relay lists.
-// Counts come from relay_registry, which discovery refreshes, so the request
-// does not scan relay_lists_latest.
+// Counts come from the discovery counter or the effective-membership snapshot.
 func (h Handlers) GetPopularRelays(w http.ResponseWriter, r *http.Request) {
 	limit, err := parseBoundedPositiveInt(r, "limit", 50, 200)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	scope := relayregistry.PopularScope(r.URL.Query().Get("scope"))
+	if r.URL.Query().Has("scope") && !scope.Valid() {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "scope must be public, public_inbox, public_outbox, or dm_inbox")
 		return
 	}
 	if h.pool == nil {
@@ -63,26 +69,48 @@ func (h Handlers) GetPopularRelays(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	records, total, err := relayregistry.NewStore(h.pool).ListPopularRelays(ctx, popularRelayMinDistinctUsers, limit)
+	registry := relayregistry.NewStore(h.pool)
+	if scope != "" {
+		records, total, err := registry.ListScopedPopularRelays(ctx, scope, popularRelayMinDistinctUsers, limit)
+		if errors.Is(err, relayregistry.ErrPopularSnapshotUnavailable) {
+			writeError(ctx, w, http.StatusServiceUnavailable, "not_available", err.Error())
+			return
+		}
+		if err != nil {
+			writeInternalError(ctx, w, err)
+			return
+		}
+		entries := make([]popularRelayEntry, 0, len(records))
+		for _, rec := range records {
+			entries = append(entries, makePopularRelayEntry(rec.RelayRecord, rec.InRegistry))
+		}
+		writeJSON(w, http.StatusOK, popularRelaysResponse{Relays: entries, Total: total, Limit: limit, Scope: scope})
+		return
+	}
+	records, total, err := registry.ListPopularRelays(ctx, popularRelayMinDistinctUsers, limit)
 	if err != nil {
 		writeInternalError(ctx, w, err)
 		return
 	}
 	entries := make([]popularRelayEntry, 0, len(records))
 	for _, rec := range records {
-		name, icon, authRequired, paymentRequired := nip11ListFields(rec.CapabilitySummary)
-		entries = append(entries, popularRelayEntry{
-			NormalizedURL:   rec.NormalizedURL,
-			DistinctUsers:   rec.DistinctUserRefCount,
-			InRegistry:      true,
-			AdmissionState:  string(rec.AdmissionState),
-			Name:            name,
-			Icon:            icon,
-			AuthRequired:    authRequired,
-			PaymentRequired: paymentRequired,
-		})
+		entries = append(entries, makePopularRelayEntry(rec, true))
 	}
 	writeJSON(w, http.StatusOK, popularRelaysResponse{Relays: entries, Total: total, Limit: limit})
+}
+
+func makePopularRelayEntry(rec relayregistry.RelayRecord, inRegistry bool) popularRelayEntry {
+	name, icon, authRequired, paymentRequired := nip11ListFields(rec.CapabilitySummary)
+	return popularRelayEntry{
+		NormalizedURL:   rec.NormalizedURL,
+		DistinctUsers:   rec.DistinctUserRefCount,
+		InRegistry:      inRegistry,
+		AdmissionState:  string(rec.AdmissionState),
+		Name:            name,
+		Icon:            icon,
+		AuthRequired:    authRequired,
+		PaymentRequired: paymentRequired,
+	}
 }
 
 func (h Handlers) GetRelayProbeHealth(w http.ResponseWriter, r *http.Request) {

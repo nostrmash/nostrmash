@@ -1,0 +1,2 @@
+ALTER TABLE relay_endpoint_adoption ADD COLUMN public_distinct_users BIGINT;
+ALTER TABLE relay_intel_snapshot ADD COLUMN popular_relays_computed_at TIMESTAMPTZ;
