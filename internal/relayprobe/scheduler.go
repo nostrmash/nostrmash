@@ -13,6 +13,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // Scheduler runs periodic probe cycles against registry relays.
@@ -79,7 +80,7 @@ schedule:
 				return
 			}
 			if visit != nil {
-				visit.Complete(ctx, s.prober.Probe(ctx, rec.NormalizedURL))
+				visit.complete(ctx, s.prober.Probe(ctx, rec.NormalizedURL))
 			}
 		}(relay)
 	}
@@ -110,7 +111,7 @@ func (s *Scheduler) candidates(ctx context.Context) ([]relayregistry.RelayRecord
 
 // ClaimDueOutboxBaseline checks the Registry scheduler's own target set and
 // cadence. A Manager worker can claim here only after its ordinary active claim.
-func (s *Scheduler) ClaimDueOutboxBaseline(ctx context.Context, key, endpoint string) *BaselineVisit {
+func (s *Scheduler) ClaimDueOutboxBaseline(ctx context.Context, key, endpoint string) relayvisit.Baseline {
 	// Keep the full configured baseline deadline while leaving ample room in
 	// the active claim's 120-second lease for publication and read-back.
 	if !s.cfg.Enabled || s.prober.cfg.EOSETimeout > 30*time.Second || registryUsesProxy(endpoint) {
@@ -130,7 +131,10 @@ func (s *Scheduler) ClaimDueOutboxBaseline(ctx context.Context, key, endpoint st
 		if err != nil {
 			s.log.Warn("relay_probe_combined_claim_failed", "relay", endpoint, "error", err)
 		}
-		return visit
+		if visit != nil {
+			return visit
+		}
+		return nil
 	}
 	return nil
 }
@@ -150,18 +154,18 @@ func registryUsesProxy(endpoint string) bool {
 	return err != nil || proxy != nil
 }
 
-type BaselineVisit struct {
+type baselineVisit struct {
 	scheduler *Scheduler
 	record    relayregistry.RelayRecord
 	token     string
 }
 
-func (s *Scheduler) claimBaseline(ctx context.Context, rec relayregistry.RelayRecord) (*BaselineVisit, error) {
+func (s *Scheduler) claimBaseline(ctx context.Context, rec relayregistry.RelayRecord) (*baselineVisit, error) {
 	token, err := s.registryStore.ClaimBaseline(ctx, rec, s.prober.cfg.ConnectTimeout+s.prober.cfg.EOSETimeout+10*time.Second)
 	if err != nil || token == "" {
 		return nil, err
 	}
-	return &BaselineVisit{scheduler: s, record: rec, token: token}, nil
+	return &baselineVisit{scheduler: s, record: rec, token: token}, nil
 }
 
 // CatalogProbeBudget is how many extra catalog-head dials one cycle needs so
@@ -228,21 +232,23 @@ func (s *Scheduler) RunLoop(ctx context.Context) {
 	}
 }
 
-func (v *BaselineVisit) ConnectTimeout() time.Duration {
+func (v *baselineVisit) ConnectTimeout() time.Duration {
 	return min(5*time.Second, v.scheduler.prober.cfg.ConnectTimeout)
 }
 
-func (v *BaselineVisit) Check(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) BaselineSession {
-	return v.scheduler.prober.checkBaseline(ctx, conn, elapsed)
+func (v *baselineVisit) Check(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) relayvisit.Session {
+	baseline := v.scheduler.prober.checkBaseline(ctx, conn, elapsed)
+	v.complete(ctx, baseline.Result)
+	return baseline.Session
 }
 
-func (v *BaselineVisit) Release(ctx context.Context) {
+func (v *baselineVisit) Release(ctx context.Context) {
 	if err := v.scheduler.registryStore.ReleaseBaseline(ctx, v.record.URLKey, v.token); err != nil {
 		v.scheduler.log.Warn("relay_probe_claim_release_failed", "relay", v.record.NormalizedURL, "error", err)
 	}
 }
 
-func (v *BaselineVisit) Complete(ctx context.Context, result ProbeResult) {
+func (v *baselineVisit) complete(ctx context.Context, result ProbeResult) {
 	s, rec := v.scheduler, v.record
 	metrics.IncRelayProbeResult(string(result.Status))
 	if result.ConnectOK {

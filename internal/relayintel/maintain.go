@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/metrics"
-	"github.com/nostrmash/nostrmash/internal/relayprobe"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // Logger is the worker log surface. It has no warning level.
@@ -30,7 +30,7 @@ type MaintenanceConfig struct {
 	GiftwrapProbes      bool
 	ProbeGlobalPerHour  int
 	ProbeMinInterval    time.Duration
-	CombinedBaseline    *relayprobe.Scheduler
+	CombinedBaseline    relayvisit.ClaimBaseline
 }
 
 const (

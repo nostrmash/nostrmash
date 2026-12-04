@@ -181,7 +181,7 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 				}
 			}
 			if tt.combined {
-				state.baseline = scheduler
+				state.baseline = scheduler.ClaimDueOutboxBaseline
 			}
 			if ran, err := state.probePrimary(ctx, pool); !ran || err != nil {
 				t.Fatalf("ran=%v err=%v", ran, err)
