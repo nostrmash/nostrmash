@@ -126,6 +126,10 @@ func (p *probeState) probePrimary(ctx context.Context, pool *pgxpool.Pool) (bool
 		return false, err
 	}
 	for _, item := range picks {
+		if item.deferDial {
+			metrics.IncRelayIntelProbe(probeMetricClass(item.capability), "deferred_transport")
+			continue
+		}
 		if !p.validProbeEndpoint(item.url) {
 			continue
 		}
@@ -145,6 +149,17 @@ func (p *probeState) probePrimary(ctx context.Context, pool *pgxpool.Pool) (bool
 	return false, nil
 }
 
+func probeMetricClass(capability string) string {
+	switch capability {
+	case CapWriteAccept:
+		return "write"
+	case CapGiftWrapPrivate:
+		return "giftwrap"
+	default:
+		return capability
+	}
+}
+
 func (p *probeState) claim(ctx context.Context, pool *pgxpool.Pool, key, capability, host string) (string, bool) {
 	seconds := int(p.minInterval.Seconds())
 	if seconds < 1 {
@@ -155,7 +170,7 @@ func (p *probeState) claim(ctx context.Context, pool *pgxpool.Pool, key, capabil
 		SELECT claim_relay_probe($1, $2, $3, $4, $5, $6, 120)
 	`, key, capability, host, p.worker, p.globalLimit, seconds).Scan(&token)
 	if err != nil || token == "" {
-		metrics.IncRelayIntelProbe(capability, "skipped")
+		metrics.IncRelayIntelProbe(probeMetricClass(capability), "skipped")
 		return "", false
 	}
 	return token, true
@@ -368,7 +383,7 @@ func (p *probeState) followOne(ctx context.Context, pool *pgxpool.Pool) (bool, e
 	if publishedAt != nil {
 		published = *publishedAt
 	}
-	conn, dialErr := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second)
+	conn, dialErr := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeRetention)
 	var status string
 	var ids []string
 	if dialErr != nil {
@@ -442,8 +457,16 @@ func (p *probeState) followOne(ctx context.Context, pool *pgxpool.Pool) (bool, e
 			WHERE id = $1 AND lease_token = $2 AND url_key = $5 AND endpoint_url = $6
 			  AND capability = $7 AND status IN ('running', 'claimed') AND finished_at IS NULL
 		`, id, token, nextStatus, followResult, key, relayURL, followCapability)
+		metrics.IncRelayIntelProbe(CapRetention, "error")
 		return true, err
 	}
+	outcome := status
+	if retrieved {
+		outcome = "ok"
+	} else if status == "complete" {
+		outcome = "empty"
+	}
+	metrics.IncRelayIntelProbe(CapRetention, outcome)
 	return true, nil
 }
 
@@ -492,7 +515,7 @@ func (p *probeState) collectWrite(ctx context.Context, relayURL string) probeCom
 	if err != nil {
 		return probeCompletion{AttemptStatus: "signing_failed", Metric: "error"}
 	}
-	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second)
+	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeOutbox)
 	if err != nil {
 		status := classifyDial(err)
 		return probeCompletion{AttemptStatus: status, Metric: status}
@@ -531,7 +554,7 @@ func (p *probeState) collectWrite(ctx context.Context, relayURL string) probeCom
 	if ctx.Err() != nil {
 		return probeCompletion{AttemptStatus: "canceled", Metric: "canceled", Writes: writes, Retention: retention}
 	}
-	found, err := fetchEvents(ctx, relayURL, p.allowPrivate, map[string]any{"ids": []string{id}, "limit": 1})
+	found, err := fetchEvents(ctx, relayURL, p.allowPrivate, map[string]any{"ids": []string{id}, "limit": 1}, metrics.ProbeOutbox)
 	if err == nil {
 		for _, item := range found {
 			if item != nil && item.ID == id {
@@ -573,7 +596,7 @@ func (p *probeState) collectSearch(ctx context.Context, relayURL string) probeCo
 	if err != nil {
 		return probeCompletion{AttemptStatus: "signing_failed", Metric: "error"}
 	}
-	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second)
+	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeSearch)
 	if err != nil {
 		status := classifyDial(err)
 		return probeCompletion{AttemptStatus: status, Metric: status}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -208,7 +209,7 @@ func checkRelay(ctx context.Context, relayURL string, event *nostr.Event, allowP
 	}
 	queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	byID, err := fetchEvents(queryCtx, relayURL, allowPrivate, map[string]any{"ids": []string{event.ID}, "limit": 1})
+	byID, err := fetchEvents(queryCtx, relayURL, allowPrivate, map[string]any{"ids": []string{event.ID}, "limit": 1}, metrics.ProbeVerify)
 	if err != nil && len(byID) == 0 {
 		out.Error = classifyDial(err)
 		out.Outcome = outcomeFor(out.Error)
@@ -239,7 +240,7 @@ func checkRelay(ctx context.Context, relayURL string, event *nostr.Event, allowP
 	if event.Kind >= 30000 && event.Kind < 40000 {
 		filter["#d"] = []string{firstD(event.Tags)}
 	}
-	latest, latestErr := fetchEvents(queryCtx, relayURL, allowPrivate, filter)
+	latest, latestErr := fetchEvents(queryCtx, relayURL, allowPrivate, filter, metrics.ProbeVerify)
 	winner := newestValid(latest, event.Pubkey, event.Kind, firstD(event.Tags), event.Kind >= 30000 && event.Kind < 40000)
 	if latestErr != nil || winner == nil {
 		if exact != nil {
@@ -331,8 +332,8 @@ func relayHost(raw string) string {
 	return strings.ToLower(parsed.Hostname())
 }
 
-func fetchEvents(ctx context.Context, relayURL string, allowPrivate bool, filter map[string]any) ([]*nostr.Event, error) {
-	conn, err := dialRelay(ctx, relayURL, allowPrivate, 5*time.Second)
+func fetchEvents(ctx context.Context, relayURL string, allowPrivate bool, filter map[string]any, family metrics.RelayProbeFamily) ([]*nostr.Event, error) {
+	conn, err := dialRelay(ctx, relayURL, allowPrivate, 5*time.Second, family)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +433,7 @@ func fetchEvents(ctx context.Context, relayURL string, allowPrivate bool, filter
 	return events, errString("incomplete")
 }
 
-func dialRelay(ctx context.Context, relayURL string, allowPrivate bool, timeout time.Duration) (*websocket.Conn, error) {
+func dialRelay(ctx context.Context, relayURL string, allowPrivate bool, timeout time.Duration, family metrics.RelayProbeFamily) (*websocket.Conn, error) {
 	dialer := websocket.Dialer{
 		Proxy:            func(*http.Request) (*url.URL, error) { return nil, nil },
 		HandshakeTimeout: timeout,
@@ -441,6 +442,7 @@ func dialRelay(ctx context.Context, relayURL string, allowPrivate bool, timeout 
 		},
 	}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
+	metrics.IncRelayProbeDial(family, err)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}

@@ -7,6 +7,7 @@ var (
 	relayDesiredActiveCount  prometheus.Gauge
 	relayDiscoveryCandidates *prometheus.CounterVec
 	relayProbeResults        *prometheus.CounterVec
+	relayProbeDials          *prometheus.CounterVec
 	relayProbeLatency        *prometheus.HistogramVec
 	relayAdmissionChanges    *prometheus.CounterVec
 	relayReconcilerActions   *prometheus.CounterVec
@@ -40,6 +41,13 @@ func registerRelayRegistryMetrics() {
 			Help: "Relay probe results by status.",
 		},
 		[]string{"status"},
+	)
+	relayProbeDials = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_relay_probe_websocket_dials_total",
+			Help: "WebSocket dial attempts by probe family and handshake outcome.",
+		},
+		[]string{"family", "outcome"},
 	)
 	relayProbeLatency = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
@@ -76,6 +84,7 @@ func registerRelayRegistryMetrics() {
 		relayDesiredActiveCount,
 		relayDiscoveryCandidates,
 		relayProbeResults,
+		relayProbeDials,
 		relayProbeLatency,
 		relayAdmissionChanges,
 		relayReconcilerActions,
@@ -101,6 +110,26 @@ func IncRelayDiscoveryCandidates(outcome string) {
 func IncRelayProbeResult(status string) {
 	ensureRegistered()
 	relayProbeResults.WithLabelValues(status).Inc()
+}
+
+type RelayProbeFamily string
+
+const (
+	ProbeRegistry  RelayProbeFamily = "registry"
+	ProbeOutbox    RelayProbeFamily = "outbox"
+	ProbeSearch    RelayProbeFamily = "search"
+	ProbeGiftWrap  RelayProbeFamily = "giftwrap"
+	ProbeRetention RelayProbeFamily = "retention"
+	ProbeVerify    RelayProbeFamily = "verify"
+)
+
+func IncRelayProbeDial(family RelayProbeFamily, err error) {
+	outcome := "connected"
+	if err != nil {
+		outcome = "failed"
+	}
+	ensureRegistered()
+	relayProbeDials.WithLabelValues(string(family), outcome).Inc()
 }
 
 func ObserveRelayProbeLatency(phase string, seconds float64) {
