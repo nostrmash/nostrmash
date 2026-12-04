@@ -29,18 +29,21 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
-		name      string
-		mode      string
-		combined  bool
-		wantDials int32
-		wantEOSE  bool
-		wantWrite bool
-		wantRead  bool
+		name          string
+		mode          string
+		combined      bool
+		registryFirst bool
+		wantDials     int32
+		wantEOSE      bool
+		wantWrite     bool
+		wantRead      bool
 	}{
 		{name: "standalone", wantDials: 3, wantEOSE: true, wantWrite: true, wantRead: true},
+		{name: "recent Registry baseline remains standalone", combined: true, registryFirst: true, wantDials: 3, wantEOSE: true, wantWrite: true, wantRead: true},
 		{name: "one shared handshake", combined: true, wantDials: 1, wantEOSE: true, wantWrite: true, wantRead: true},
 		{name: "unrelated EOSE then refusal", mode: "restricted", combined: true, wantDials: 1, wantWrite: true, wantRead: true},
 		{name: "unrelated EOSE then timeout", mode: "timeout", combined: true, wantDials: 3, wantWrite: true, wantRead: true},
+		{name: "failed shared dial releases Registry baseline", mode: "dial_rejected", combined: true, wantDials: 2, wantEOSE: true},
 		{name: "connection lost after baseline", mode: "drop", combined: true, wantDials: 1, wantEOSE: true},
 		{name: "write authenticates then fresh anonymous read back", mode: "auth", combined: true, wantDials: 2, wantWrite: true},
 	} {
@@ -64,6 +67,10 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 			var baselineNanos atomic.Int64
 			upgrader := websocket.Upgrader{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/registry-only" && dials.Add(1) == 1 && tt.mode == "dial_rejected" {
+					http.Error(w, "upgrade refused", http.StatusForbidden)
+					return
+				}
 				conn, err := upgrader.Upgrade(w, r, nil)
 				if err != nil {
 					return
@@ -71,8 +78,6 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 				defer conn.Close()
 				if r.URL.Path == "/registry-only" {
 					alternatives.Add(1)
-				} else {
-					dials.Add(1)
 				}
 				authenticated := false
 				for {
@@ -89,7 +94,7 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 								_ = conn.WriteJSON([]any{"EOSE", sub})
 								continue
 							}
-							if tt.combined {
+							if tt.combined && !tt.registryFirst && tt.mode != "dial_rejected" {
 								// Registry competes while Manager owns the baseline.
 								once.Do(func() {
 									if err := rival.RunOnce(ctx); err != nil {
@@ -170,13 +175,25 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !tt.combined || tt.registryFirst {
+				if err := scheduler.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tt.combined {
 				state.baseline = scheduler
-			} else if err := scheduler.RunOnce(ctx); err != nil {
-				t.Fatal(err)
 			}
 			if ran, err := state.probePrimary(ctx, pool); !ran || err != nil {
 				t.Fatalf("ran=%v err=%v", ran, err)
+			}
+			if tt.mode == "dial_rejected" {
+				rec, err := store.GetRelay(ctx, key)
+				if err != nil || rec.LastProbeAt != nil {
+					t.Fatalf("protected dial failure supplied Registry evidence: probe=%v error=%v", rec.LastProbeAt, err)
+				}
+				if err := scheduler.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if dials.Load() != tt.wantDials || alternatives.Load() != 1 {
 				t.Fatalf("shared endpoint dials=%d, want %d; standalone-only endpoint dials=%d", dials.Load(), tt.wantDials, alternatives.Load())

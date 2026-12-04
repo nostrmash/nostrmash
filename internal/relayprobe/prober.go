@@ -62,7 +62,7 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 	}
 	connectElapsed := time.Since(connectStart)
 	if err != nil {
-		return ConnectFailure(err, connectElapsed)
+		return connectFailure(err, connectElapsed)
 	}
 	defer conn.Close()
 	session := p.checkBaseline(ctx, conn, connectElapsed)
@@ -71,7 +71,7 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 	return session.Result
 }
 
-func ConnectFailure(err error, elapsed time.Duration) ProbeResult {
+func connectFailure(err error, elapsed time.Duration) ProbeResult {
 	return ProbeResult{
 		ObservedAt: time.Now().UTC(), Status: relayregistry.ProbeStatusConnectFailed,
 		ConnectLatencyMs: float64(elapsed.Milliseconds()), ErrorCode: "connect_failed", ErrorText: truncateError(err),

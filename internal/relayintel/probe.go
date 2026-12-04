@@ -525,7 +525,10 @@ func (p *probeState) collectWrite(ctx context.Context, pool *pgxpool.Pool, relay
 			conn, err = dialRelay(ctx, relayURL, p.allowPrivate, visit.ConnectTimeout(), metrics.ProbeCombined)
 			elapsed := time.Since(started)
 			if err != nil {
-				visit.Complete(ctx, relayprobe.ConnectFailure(err, elapsed))
+				// A protected dial uses bounded deadlines and pins a checked
+				// address. Its failure alone cannot substitute for Registry's
+				// normal dial. Release the baseline for Registry to run.
+				visit.Release(ctx)
 				status := classifyDial(err)
 				return probeCompletion{AttemptStatus: status, Metric: status}
 			}
@@ -573,13 +576,13 @@ func (p *probeState) collectWrite(ctx context.Context, pool *pgxpool.Pool, relay
 	publicationAt := time.Now().UTC()
 	var writes []observationWrite
 	if authStatus == "ok" {
-		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusVerified, Detail: "auth_succeeded", Confidence: 0.7})
+		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusVerified, Detail: "auth_succeeded", Confidence: 0.7, ObservedAt: publicationAt})
 	} else if authStatus == "unauthorized" || ack == "auth_required" || authStatus == "failed" || authStatus == "required" {
 		detail := authStatus
 		if detail == "" {
 			detail = ack
 		}
-		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusRestricted, Detail: detail, Confidence: 0.6})
+		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusRestricted, Detail: detail, Confidence: 0.6, ObservedAt: publicationAt})
 	}
 	if ack != "accepted" {
 		status, detail := publicationEvidence(ack)

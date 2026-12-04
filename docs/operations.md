@@ -1102,7 +1102,9 @@ Registry baseline and Manager outbox write distinct outcomes. Manager still
 reads basic connectivity and subscription evidence from the Registry rollup.
 
 Signed operations always use Manager's protected dial path. The shared dial
-uses the stricter handshake timeout. The kind-0 subscription keeps Registry's
+uses the stricter handshake timeout. Endpoints that Registry reaches through a
+proxy stay standalone. If the protected handshake fails, the worker releases
+the baseline lease for Registry's normal dial. The kind-0 subscription keeps Registry's
 configured EOSE deadline. If that deadline exceeds 30 seconds the visit stays
 standalone. A rejected anonymous subscription with a usable socket does not
 block signed publication. If the socket is already unusable after a failed
