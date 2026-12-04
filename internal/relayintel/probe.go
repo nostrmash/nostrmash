@@ -24,7 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/metrics"
-	"github.com/nostrmash/nostrmash/internal/relayprobe"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // probeState is the worker-only active probe. It is off unless a synthetic key is configured.
@@ -41,7 +41,7 @@ type probeState struct {
 	turn         int
 	nextRole     int
 	targets      probeTargetPool
-	baseline     *relayprobe.Scheduler
+	baseline     relayvisit.ClaimBaseline
 	recipientKey *btcec.PrivateKey
 	recipientPub string
 	observerKey  *btcec.PrivateKey
@@ -518,9 +518,9 @@ func (p *probeState) collectWrite(ctx context.Context, pool *pgxpool.Pool, relay
 		return probeCompletion{AttemptStatus: "signing_failed", Metric: "error"}
 	}
 	var conn *websocket.Conn
-	var baseline relayprobe.BaselineSession
+	var baseline relayvisit.Session
 	if p.baseline != nil {
-		if visit := p.baseline.ClaimDueOutboxBaseline(ctx, key, relayURL); visit != nil {
+		if visit := p.baseline(ctx, key, relayURL); visit != nil {
 			started := time.Now()
 			conn, err = dialRelay(ctx, relayURL, p.allowPrivate, visit.ConnectTimeout(), metrics.ProbeCombined)
 			elapsed := time.Since(started)
@@ -533,7 +533,6 @@ func (p *probeState) collectWrite(ctx context.Context, pool *pgxpool.Pool, relay
 				return probeCompletion{AttemptStatus: status, Metric: status}
 			}
 			baseline = visit.Check(ctx, conn, elapsed)
-			visit.Complete(ctx, baseline.Result)
 			var owned bool
 			err = pool.QueryRow(ctx, `
 				SELECT EXISTS (SELECT 1 FROM relay_probe_leases
@@ -544,12 +543,12 @@ func (p *probeState) collectWrite(ctx context.Context, pool *pgxpool.Pool, relay
 				_ = conn.Close()
 				return probeCompletion{AttemptStatus: "ownership_lost", Metric: "error"}
 			}
-			if !baseline.Result.EOSEOK && !baseline.Reusable {
+			if !baseline.Reusable {
 				// A failed read deadline or broken frame makes this socket
 				// unusable. The signed check has not tried to publish yet.
 				_ = conn.Close()
 				conn = nil
-				baseline = relayprobe.BaselineSession{}
+				baseline = relayvisit.Session{}
 			}
 		}
 	}
@@ -787,11 +786,11 @@ func readWriteAck(conn *websocket.Conn, eventID string, deadline time.Time) stri
 }
 
 func readWriteAckWithAuth(conn *websocket.Conn, eventID string, resend []byte, deadline time.Time, auth func(challenge string) (map[string]any, error)) (string, string) {
-	return readWriteAckOnSession(conn, eventID, resend, deadline, auth, relayprobe.BaselineSession{})
+	return readWriteAckOnSession(conn, eventID, resend, deadline, auth, relayvisit.Session{})
 }
 
 func readWriteAckOnSession(conn *websocket.Conn, eventID string, resend []byte, deadline time.Time,
-	auth func(challenge string) (map[string]any, error), baseline relayprobe.BaselineSession,
+	auth func(challenge string) (map[string]any, error), baseline relayvisit.Session,
 ) (string, string) {
 	authState := ""
 	authEventID := ""

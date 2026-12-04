@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // ProbeResult holds the outcome of a single relay probe.
@@ -78,16 +79,12 @@ func connectFailure(err error, elapsed time.Duration) ProbeResult {
 	}
 }
 
-// BaselineSession describes whether the connection can continue after the
-// anonymous subscription. Challenge can be used by a later, separate check.
-type BaselineSession struct {
-	Result         ProbeResult
-	SubscriptionID string
-	Challenge      string
-	Reusable       bool
+type baselineResult struct {
+	Result ProbeResult
+	relayvisit.Session
 }
 
-func (p *Prober) checkBaseline(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) (session BaselineSession) {
+func (p *Prober) checkBaseline(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) (session baselineResult) {
 	session.Result = ProbeResult{
 		Status: relayregistry.ProbeStatusUnknownError, ConnectOK: true,
 		ConnectLatencyMs: float64(elapsed.Milliseconds()),
