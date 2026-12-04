@@ -10,6 +10,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/relaycontrol"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
+	"github.com/nostrmash/nostrmash/internal/relayprobe"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
 	"github.com/nostrmash/nostrmash/internal/runtimebootstrap"
 )
@@ -286,6 +287,7 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 		log.Info("meilisearch_sweeper_disabled")
 	}
 
+	var combinedBaseline *relayprobe.Scheduler
 	if cfg.RelayRegistry.Enabled {
 		slogLogger, ok := any(log).(*slog.Logger)
 		if !ok {
@@ -293,6 +295,7 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 		}
 		registryStore := relayregistry.NewStore(bootstrap.Pool)
 		registryController := relaycontrol.NewController(slogLogger, registryStore, bootstrap.Pool, cfg.RelayRegistry)
+		combinedBaseline = registryController.OutboxBaseline()
 		spawn(registryController.RunRefreshLoop)
 	}
 	if bootstrap.Pool != nil {
@@ -316,6 +319,7 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 				GiftwrapProbes:      intelCfg.GiftwrapProbes,
 				ProbeGlobalPerHour:  intelCfg.ProbeGlobalPerHour,
 				ProbeMinInterval:    intelCfg.ProbeMinInterval,
+				CombinedBaseline:    combinedBaseline,
 			})
 		})
 	}

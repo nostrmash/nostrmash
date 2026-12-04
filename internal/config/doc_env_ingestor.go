@@ -425,6 +425,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Description:  "Enable periodic relay health probing.",
 		},
 		{
+			Name:         "RELAY_REGISTRY_PROBING_COMBINED_OUTBOX",
+			Runtimes:     []string{"worker"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Allow a due Registry baseline and a due active outbox probe to share a WebSocket.",
+		},
+		{
 			Name:         "RELAY_REGISTRY_PROBING_INTERVAL",
 			Runtimes:     []string{"worker"},
 			Required:     false,

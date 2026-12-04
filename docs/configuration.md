@@ -162,6 +162,7 @@ Do not hand-edit this file.
 | `RELAY_REGISTRY_NIP11_INTERVAL` | `worker` | optional | `15m` | How often the worker fetches a batch of stale NIP-11 documents. Go duration. |
 | `RELAY_REGISTRY_NIP11_MAX_PARALLEL` | `worker` | optional | `4` | Maximum parallel NIP-11 document fetches. |
 | `RELAY_REGISTRY_NIP11_TIMEOUT` | `worker` | optional | `8s` | HTTP timeout for one NIP-11 document fetch. Go duration. |
+| `RELAY_REGISTRY_PROBING_COMBINED_OUTBOX` | `worker` | optional | `false` | Allow a due Registry baseline and a due active outbox probe to share a WebSocket. |
 | `RELAY_REGISTRY_PROBING_ENABLED` | `worker` | optional | `false` | Enable periodic relay health probing. |
 | `RELAY_REGISTRY_PROBING_INTERVAL` | `worker` | optional | `5m` | Interval between probe cycles. |
 | `RELAY_REGISTRY_PROBING_MAX_PARALLEL` | `worker` | optional | `5` | Maximum parallel probe goroutines. |
