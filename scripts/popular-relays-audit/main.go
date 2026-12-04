@@ -66,15 +66,6 @@ func run() error {
 		return fmt.Errorf("read current scoped snapshot: %w", err)
 	}
 
-	var dbTime, statsAt time.Time
-	err = tx.QueryRow(ctx, `
-		SELECT transaction_timestamp(), computed_at FROM relay_intel_snapshot
-		WHERE id AND popular_relays_computed_at = computed_at
-	`).Scan(&dbTime, &statsAt)
-	if err != nil {
-		return fmt.Errorf("read scoped statistics snapshot: %w", err)
-	}
-
 	rankedRows, err := tx.Query(ctx, `
 		SELECT COALESCE(r.url_key, a.url_key), COALESCE(r.normalized_url, a.endpoint_url),
 		       r.url_key IS NOT NULL, COALESCE(r.manual_policy, ''),
