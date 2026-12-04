@@ -80,6 +80,7 @@ func run() error {
 		LEFT JOIN relay_role_stats o ON o.url_key = a.url_key AND o.role = 'public_outbox'
 		LEFT JOIN relay_role_stats d ON d.url_key = a.url_key AND d.role = 'dm_inbox'
 		WHERE COALESCE(r.distinct_user_ref_count, 0) >= 3 OR COALESCE(a.public_distinct_users, 0) >= 3
+		ORDER BY COALESCE(r.normalized_url, a.endpoint_url)
 	`)
 	if err != nil {
 		return err
@@ -211,12 +212,9 @@ func rankString(rank int) string {
 }
 
 func order(rows []*auditRow, field func(*auditRow) *int, count func(*auditRow) int) {
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if count(a) != count(b) {
-			return count(a) > count(b)
-		}
-		return a.url < b.url
+	// The query supplies the same database URL ordering used by both APIs.
+	sort.SliceStable(rows, func(i, j int) bool {
+		return count(rows[i]) > count(rows[j])
 	})
 	for i, row := range rows {
 		*field(row) = i + 1
