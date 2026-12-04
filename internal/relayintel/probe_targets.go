@@ -10,6 +10,8 @@ import (
 const (
 	probeTargetsPerRole = 50
 	probeTargetRefresh  = time.Minute
+	// Four normal Manager turns, shorter than the default five-minute Registry cycle.
+	registryDialFailureDeferral = 2 * time.Minute
 )
 
 type probeTargetPool struct {
@@ -22,6 +24,7 @@ type activeProbeCandidate struct {
 	url        string
 	key        string
 	capability string
+	deferDial  bool
 }
 
 // refreshProbeTargets ranks adoption before applying cooldowns, leases, or
@@ -81,11 +84,19 @@ func (p *probeState) dueProbeCandidates(ctx context.Context, pool *pgxpool.Pool,
 		    END AS capability
 		    FROM unnest($1::text[], $2::text[]) AS selected(url_key, role)
 		)
-		SELECT s.endpoint_url, t.url_key, t.capability
+		SELECT s.endpoint_url, t.url_key, t.capability,
+		       COALESCE(NOT recent.connect_ok AND recent.error_code = 'connect_failed', false)
 		FROM targets t
 		JOIN relay_role_stats s ON s.url_key = t.url_key AND s.role = t.role
 		LEFT JOIN relay_registry r ON r.url_key = t.url_key
 		LEFT JOIN relay_capability_observations o ON o.url_key = t.url_key AND o.capability = t.capability
+		LEFT JOIN LATERAL (
+		    SELECT connect_ok, error_code
+		    FROM relay_probe_observations
+		    WHERE url_key = t.url_key AND probed_at > now() - make_interval(secs => $6::int)
+		    ORDER BY probed_at DESC, id DESC
+		    LIMIT 1
+		) recent ON true
 		WHERE COALESCE(r.manual_policy, 'none') NOT IN ('blocked', 'drained')
 		  AND COALESCE(r.admission_state, 'candidate') NOT IN ('blocked', 'draining')
 		  AND NOT EXISTS (
@@ -104,7 +115,7 @@ func (p *probeState) dueProbeCandidates(ctx context.Context, pool *pgxpool.Pool,
 		  )
 		ORDER BY array_position($3::text[], t.role), o.observed_at ASC NULLS FIRST,
 		         s.distinct_users DESC, s.trust_weighted DESC, t.url_key ASC
-	`, p.targets.keys, p.targets.roles, roles, int(p.minInterval.Seconds()), p.globalLimit-1)
+	`, p.targets.keys, p.targets.roles, roles, int(p.minInterval.Seconds()), p.globalLimit-1, int(registryDialFailureDeferral.Seconds()))
 	if err != nil {
 		return nil, wrapDB(err)
 	}
@@ -112,7 +123,7 @@ func (p *probeState) dueProbeCandidates(ctx context.Context, pool *pgxpool.Pool,
 	var picks []activeProbeCandidate
 	for rows.Next() {
 		var item activeProbeCandidate
-		if err := rows.Scan(&item.url, &item.key, &item.capability); err != nil {
+		if err := rows.Scan(&item.url, &item.key, &item.capability, &item.deferDial); err != nil {
 			return nil, err
 		}
 		picks = append(picks, item)

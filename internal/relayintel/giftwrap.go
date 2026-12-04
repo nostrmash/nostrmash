@@ -57,17 +57,25 @@ type accessResult struct {
 
 func (p *probeState) probeGiftWrap(ctx context.Context, pool *pgxpool.Pool, relayURL, key, token string) error {
 	evidence := p.exchangeGiftWrap(ctx, pool, relayURL)
-	if err := p.storeGiftWrap(ctx, pool, key, token, evidence); err != nil && !errors.Is(err, errProbeAlreadyCompleted) {
+	if err := p.storeGiftWrap(ctx, pool, key, token, evidence); err != nil {
+		if errors.Is(err, errProbeAlreadyCompleted) {
+			return nil
+		}
 		releaseOwnedAttempt(ctx, pool, key, token, "commit_failed")
+		metrics.IncRelayIntelProbe("giftwrap", "error")
 		return err
 	}
+	outcome := evidence.Outcome
+	if outcome == "private" {
+		outcome = "ok"
+	}
+	metrics.IncRelayIntelProbe("giftwrap", outcome)
 	return nil
 }
 
 func (p *probeState) exchangeGiftWrap(ctx context.Context, pool *pgxpool.Pool, relayURL string) giftWrapEvidence {
 	event, err := buildGiftWrap(p.key, p.pubkey, p.recipientPub)
 	if err != nil {
-		metrics.IncRelayIntelProbe("giftwrap", "error")
 		return giftWrapEvidence{Outcome: "error"}
 	}
 	author, _ := event["pubkey"].(string)
@@ -75,13 +83,11 @@ func (p *probeState) exchangeGiftWrap(ctx context.Context, pool *pgxpool.Pool, r
 	// 30-day expiry, and an expired row would let a later replay treat the
 	// author as ordinary.
 	if err := registerSyntheticIdentity(ctx, pool, author); err != nil {
-		metrics.IncRelayIntelProbe("giftwrap", "error")
 		return giftWrapEvidence{Outcome: "error"}
 	}
 	id, _ := event["id"].(string)
-	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second)
+	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeGiftWrap)
 	if err != nil {
-		metrics.IncRelayIntelProbe("giftwrap", classifyDial(err))
 		return giftWrapEvidence{Outcome: classifyDial(err)}
 	}
 	payload, _ := json.Marshal([]any{"EVENT", event})
@@ -135,7 +141,7 @@ func rollupAccess(results ...accessResult) string {
 }
 
 func (p *probeState) readGiftWrap(ctx context.Context, relayURL, eventID string, key *btcec.PrivateKey, authPub, targetRecipient string, byRecipientTag, authenticate bool) accessResult {
-	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second)
+	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeGiftWrap)
 	if err != nil {
 		return accessResult{Status: "incomplete"}
 	}
@@ -196,7 +202,6 @@ func (p *probeState) storeGiftWrap(ctx context.Context, pool *pgxpool.Pool, key,
 			observationWrite{Capability: CapGiftWrapPrivate, Status: StatusVerified, Detail: "recipient_only " + accessPathSummary(evidence), Confidence: 0.8, EvidenceVersion: ComprehensivePrivacyVersion},
 			observationWrite{Capability: CapGiftWrap, Status: StatusVerified, Detail: "recipient_only " + accessPathSummary(evidence), Confidence: 0.8, EvidenceVersion: ComprehensivePrivacyVersion},
 		)
-		metrics.IncRelayIntelProbe("giftwrap", "ok")
 	case "public":
 		detail := "observer_retrieved"
 		if unauthorizedRetrieval(evidence) {
@@ -206,12 +211,10 @@ func (p *probeState) storeGiftWrap(ctx context.Context, pool *pgxpool.Pool, key,
 			observationWrite{Capability: CapGiftWrapPublic, Status: StatusVerified, Detail: detail + " " + accessPathSummary(evidence), Confidence: 0.8, Retrieved: boolPtr(true)},
 			observationWrite{Capability: CapGiftWrap, Status: StatusRestricted, Detail: "publicly_accessible " + accessPathSummary(evidence), Confidence: 0.7},
 		)
-		metrics.IncRelayIntelProbe("giftwrap", "public")
 	default:
 		if evidence.Accept == "accepted" {
 			writes = append(writes, observationWrite{Capability: CapGiftWrapPrivate, Status: "inconclusive", Detail: evidence.Outcome, Confidence: 0.35})
 		}
-		metrics.IncRelayIntelProbe("giftwrap", "inconclusive")
 	}
 	return commitProbeResult(ctx, pool, key, token, stampEvidence(probeCompletion{AttemptStatus: attemptStatus, Writes: writes}))
 }

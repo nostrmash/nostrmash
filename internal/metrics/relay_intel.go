@@ -197,7 +197,13 @@ func IncRelayIntelCapability(capability, status string) {
 
 func IncRelayIntelProbe(class, outcome string) {
 	ensureRegistered()
-	relayIntelProbes.WithLabelValues(boundToken(class), boundRelayIntelOutcome(outcome)).Inc()
+	switch outcome {
+	case "deferred_transport", "accepted", "auth_required", "unauthorized", "payment_required", "rate_limited",
+		"incomplete", "closed", "mismatched", "unavailable", "public", "inconclusive", "canceled":
+	default:
+		outcome = boundRelayIntelOutcome(outcome)
+	}
+	relayIntelProbes.WithLabelValues(boundToken(class), outcome).Inc()
 }
 
 func SetRelayIntelMembershipIntegrityPending(count float64) {
