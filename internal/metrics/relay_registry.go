@@ -116,6 +116,7 @@ type RelayProbeFamily string
 
 const (
 	ProbeRegistry  RelayProbeFamily = "registry"
+	ProbeCombined  RelayProbeFamily = "combined_baseline_outbox"
 	ProbeOutbox    RelayProbeFamily = "outbox"
 	ProbeSearch    RelayProbeFamily = "search"
 	ProbeGiftWrap  RelayProbeFamily = "giftwrap"

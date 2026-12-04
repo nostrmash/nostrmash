@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // probeState is the worker-only active probe. It is off unless a synthetic key is configured.
@@ -40,6 +41,7 @@ type probeState struct {
 	turn         int
 	nextRole     int
 	targets      probeTargetPool
+	baseline     relayvisit.ClaimBaseline
 	recipientKey *btcec.PrivateKey
 	recipientPub string
 	observerKey  *btcec.PrivateKey
@@ -503,11 +505,11 @@ func probeHost(raw string) string {
 }
 
 func (p *probeState) write(ctx context.Context, pool *pgxpool.Pool, relayURL, key, token string) error {
-	completion := p.collectWrite(ctx, relayURL)
+	completion := p.collectWrite(ctx, pool, relayURL, key, token)
 	return p.publishProbe(ctx, pool, "write", key, token, completion)
 }
 
-func (p *probeState) collectWrite(ctx context.Context, relayURL string) probeCompletion {
+func (p *probeState) collectWrite(ctx context.Context, pool *pgxpool.Pool, relayURL, key, token string) probeCompletion {
 	if ctx.Err() != nil {
 		return probeCompletion{AttemptStatus: "canceled", Metric: "canceled"}
 	}
@@ -515,30 +517,71 @@ func (p *probeState) collectWrite(ctx context.Context, relayURL string) probeCom
 	if err != nil {
 		return probeCompletion{AttemptStatus: "signing_failed", Metric: "error"}
 	}
-	conn, err := dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeOutbox)
-	if err != nil {
-		status := classifyDial(err)
-		return probeCompletion{AttemptStatus: status, Metric: status}
+	var conn *websocket.Conn
+	var baseline relayvisit.Session
+	if p.baseline != nil {
+		if visit := p.baseline(ctx, key, relayURL); visit != nil {
+			started := time.Now()
+			conn, err = dialRelay(ctx, relayURL, p.allowPrivate, visit.ConnectTimeout(), metrics.ProbeCombined)
+			elapsed := time.Since(started)
+			if err != nil {
+				// A protected dial uses bounded deadlines and pins a checked
+				// address. Its failure alone cannot substitute for Registry's
+				// normal dial. Release the baseline for Registry to run.
+				visit.Release(ctx)
+				status := classifyDial(err)
+				return probeCompletion{AttemptStatus: status, Metric: status}
+			}
+			baseline = visit.Check(ctx, conn, elapsed)
+			var owned bool
+			err = pool.QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM relay_probe_leases
+				    WHERE url_key = $1 AND capability = $2 AND lease_token = $3
+				      AND expires_at > clock_timestamp())
+			`, key, CapWriteAccept, token).Scan(&owned)
+			if err != nil || !owned {
+				_ = conn.Close()
+				return probeCompletion{AttemptStatus: "ownership_lost", Metric: "error"}
+			}
+			if !baseline.Reusable {
+				// A failed read deadline or broken frame makes this socket
+				// unusable. The signed check has not tried to publish yet.
+				_ = conn.Close()
+				conn = nil
+				baseline = relayvisit.Session{}
+			}
+		}
+	}
+	if conn == nil {
+		conn, err = dialRelay(ctx, relayURL, p.allowPrivate, 5*time.Second, metrics.ProbeOutbox)
+		if err != nil {
+			status := classifyDial(err)
+			return probeCompletion{AttemptStatus: status, Metric: status}
+		}
 	}
 	defer conn.Close()
+	if ctx.Err() != nil {
+		return probeCompletion{AttemptStatus: "canceled", Metric: "canceled"}
+	}
 	payload, _ := json.Marshal([]any{"EVENT", event})
 	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		return probeCompletion{AttemptStatus: "write_failed", Metric: "error"}
 	}
 	id, _ := event["id"].(string)
-	ack, authStatus := readWriteAckWithAuth(conn, id, payload, time.Now().Add(5*time.Second), func(challenge string) (map[string]any, error) {
+	ack, authStatus := readWriteAckOnSession(conn, id, payload, time.Now().Add(5*time.Second), func(challenge string) (map[string]any, error) {
 		return signAuth(p.key, p.pubkey, relayURL, challenge)
-	})
+	}, baseline)
+	publicationAt := time.Now().UTC()
 	var writes []observationWrite
 	if authStatus == "ok" {
-		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusVerified, Detail: "auth_succeeded", Confidence: 0.7})
+		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusVerified, Detail: "auth_succeeded", Confidence: 0.7, ObservedAt: publicationAt})
 	} else if authStatus == "unauthorized" || ack == "auth_required" || authStatus == "failed" || authStatus == "required" {
 		detail := authStatus
 		if detail == "" {
 			detail = ack
 		}
-		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusRestricted, Detail: detail, Confidence: 0.6})
+		writes = append(writes, observationWrite{Capability: CapAuthWrite, Status: StatusRestricted, Detail: detail, Confidence: 0.6, ObservedAt: publicationAt})
 	}
 	if ack != "accepted" {
 		status, detail := publicationEvidence(ack)
@@ -548,13 +591,21 @@ func (p *probeState) collectWrite(ctx context.Context, relayURL string) probeCom
 		writes = append(writes, observationWrite{Capability: CapWriteAccept, Status: status, Detail: detail, Confidence: 0.55})
 		return probeCompletion{AttemptStatus: ack, Metric: ack, Writes: writes}
 	}
-	writes = append(writes, observationWrite{Capability: CapWriteAccept, Status: StatusVerified, Detail: "ok_true", Confidence: 0.8})
+	writes = append(writes, observationWrite{Capability: CapWriteAccept, Status: StatusVerified, Detail: "ok_true", Confidence: 0.8, ObservedAt: publicationAt})
 	created, _ := event["created_at"].(int64)
 	retention := &scheduledRetention{RelayURL: relayURL, EventID: id, Published: time.Unix(created, 0)}
 	if ctx.Err() != nil {
 		return probeCompletion{AttemptStatus: "canceled", Metric: "canceled", Writes: writes, Retention: retention}
 	}
-	found, err := fetchEvents(ctx, relayURL, p.allowPrivate, map[string]any{"ids": []string{id}, "limit": 1}, metrics.ProbeOutbox)
+	filter := map[string]any{"ids": []string{id}, "limit": 1}
+	var found []*nostr.Event
+	if baseline.SubscriptionID != "" && authStatus == "" {
+		found, err = fetchEventsOnConn(ctx, conn, filter)
+	} else {
+		// Read-back evidence is anonymous. A write that authenticated must
+		// not turn a restricted read into proof of public retrieval.
+		found, err = fetchEvents(ctx, relayURL, p.allowPrivate, filter, metrics.ProbeOutbox)
+	}
 	if err == nil {
 		for _, item := range found {
 			if item != nil && item.ID == id {
@@ -735,6 +786,12 @@ func readWriteAck(conn *websocket.Conn, eventID string, deadline time.Time) stri
 }
 
 func readWriteAckWithAuth(conn *websocket.Conn, eventID string, resend []byte, deadline time.Time, auth func(challenge string) (map[string]any, error)) (string, string) {
+	return readWriteAckOnSession(conn, eventID, resend, deadline, auth, relayvisit.Session{})
+}
+
+func readWriteAckOnSession(conn *websocket.Conn, eventID string, resend []byte, deadline time.Time,
+	auth func(challenge string) (map[string]any, error), baseline relayvisit.Session,
+) (string, string) {
 	authState := ""
 	authEventID := ""
 	challenges := 0
@@ -745,21 +802,33 @@ func readWriteAckWithAuth(conn *websocket.Conn, eventID string, resend []byte, d
 		if messages >= 32 || total >= 256*1024 || time.Now().After(deadline) {
 			return "incomplete", authState
 		}
-		_ = conn.SetReadDeadline(deadline)
-		_, message, err := conn.ReadMessage()
-		if err != nil {
-			return "timeout", authState
-		}
-		if len(message) > 64*1024 || total+len(message) > 256*1024 {
-			return "incomplete", authState
-		}
-		messages++
-		total += len(message)
 		var frame []any
-		if json.Unmarshal(message, &frame) != nil || len(frame) == 0 {
-			continue
+		if baseline.Challenge != "" {
+			frame = []any{"AUTH", baseline.Challenge}
+			baseline.Challenge = ""
+		} else {
+			_ = conn.SetReadDeadline(deadline)
+			_, message, err := conn.ReadMessage()
+			if err != nil {
+				var netErr net.Error
+				if baseline.SubscriptionID == "" || (errors.As(err, &netErr) && netErr.Timeout()) {
+					return "timeout", authState
+				}
+				return "closed", authState
+			}
+			if len(message) > 64*1024 || total+len(message) > 256*1024 {
+				return "incomplete", authState
+			}
+			messages++
+			total += len(message)
+			if json.Unmarshal(message, &frame) != nil || len(frame) == 0 {
+				continue
+			}
 		}
 		typ, _ := frame[0].(string)
+		if typ == "CLOSED" && baseline.SubscriptionID != "" && len(frame) > 1 && frame[1] == baseline.SubscriptionID {
+			continue
+		}
 		if typ == "AUTH" {
 			if challenges >= 2 || auth == nil || len(frame) < 2 {
 				return "auth_required", "required"

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // Logger is the worker log surface. It has no warning level.
@@ -29,6 +30,7 @@ type MaintenanceConfig struct {
 	GiftwrapProbes      bool
 	ProbeGlobalPerHour  int
 	ProbeMinInterval    time.Duration
+	CombinedBaseline    relayvisit.ClaimBaseline
 }
 
 const (
@@ -98,6 +100,7 @@ func RunMaintenance(ctx context.Context, log Logger, pool *pgxpool.Pool, cfg Mai
 				exclude = ""
 				log.Error("relay_intel_probe_disabled", "error", "synthetic identity registry unavailable")
 			} else {
+				probes.baseline = cfg.CombinedBaseline
 				log.Info("relay_intel_probe_identity_ready")
 			}
 		}

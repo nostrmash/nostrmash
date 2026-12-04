@@ -338,6 +338,10 @@ func fetchEvents(ctx context.Context, relayURL string, allowPrivate bool, filter
 		return nil, err
 	}
 	defer conn.Close()
+	return fetchEventsOnConn(ctx, conn, filter)
+}
+
+func fetchEventsOnConn(ctx context.Context, conn *websocket.Conn, filter map[string]any) ([]*nostr.Event, error) {
 	conn.SetReadLimit(64 * 1024)
 	stop := make(chan struct{})
 	defer close(stop)
