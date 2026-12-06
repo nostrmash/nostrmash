@@ -337,18 +337,20 @@ type NoteQuoteRepostLinkageProjection struct {
 }
 
 type NoteStats struct {
-	EventID         string
-	ReplyCount      int64
-	ReactionCount   int64
-	RepostCount     int64
-	ZapCount        int64
-	ZapMSats        int64
-	QuoteCount      int64
-	HasImage        bool
-	HasVideo        bool
-	HasLink         bool
-	HasArticle      bool
-	AttachmentCount int
+	TrustedEngagementShare *float64 `json:"-"`
+	NoReactionBreakdown    bool     `json:"-"`
+	EventID                string
+	ReplyCount             int64
+	ReactionCount          int64
+	RepostCount            int64
+	ZapCount               int64
+	ZapMSats               int64
+	QuoteCount             int64
+	HasImage               bool
+	HasVideo               bool
+	HasLink                bool
+	HasArticle             bool
+	AttachmentCount        int
 }
 
 type ProfileProjection struct {

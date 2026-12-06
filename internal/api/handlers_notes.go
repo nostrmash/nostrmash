@@ -38,6 +38,15 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		"zap_count":      summary.Counts.ZapCount,
 		"zap_msats":      summary.Counts.ZapMSats,
 	}
+	if summary.Counts.TrustedEngagementShare != nil {
+		counts["trusted_engagement_share"] = *summary.Counts.TrustedEngagementShare
+	}
+	if summary.Counts.ReactionCount == 0 && summary.Counts.NoReactionBreakdown {
+		// Presence, including a null share, distinguishes a known zero from
+		// older or partial projections that still need the counts endpoint.
+		counts["reaction_breakdown"] = []any{}
+		counts["trusted_engagement_share"] = summary.Counts.TrustedEngagementShare
+	}
 	if summary.Counts.QuoteCount > 0 {
 		counts["quote_count"] = summary.Counts.QuoteCount
 	}

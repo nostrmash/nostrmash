@@ -13,6 +13,7 @@ import (
 )
 
 func TestGetNoteSummary_ComposesProductPayload(t *testing.T) {
+	share := 0.25
 	handlers := mustNewHandlers(t, fakeEventReader{
 		getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
 			return json.RawMessage(`{
@@ -34,9 +35,10 @@ func TestGetNoteSummary_ComposesProductPayload(t *testing.T) {
 		},
 		getNoteStatsFn: func(context.Context, string) (storeread.NoteStats, error) {
 			return storeread.NoteStats{
-				EventID:         "evt_1",
-				ReplyCount:      2,
-				ReactionCount:   4,
+				EventID:             "evt_1",
+				ReplyCount:          2,
+				ReactionCount:       0,
+				NoReactionBreakdown: true, TrustedEngagementShare: &share,
 				RepostCount:     3,
 				ZapCount:        1,
 				ZapMSats:        21000,
@@ -115,6 +117,12 @@ func TestGetNoteSummary_ComposesProductPayload(t *testing.T) {
 	counts, ok := payload["counts"].(map[string]any)
 	if !ok {
 		t.Fatalf("missing counts payload: %#v", payload)
+	}
+	if counts["trusted_engagement_share"] != share || counts["reaction_count"] != float64(0) {
+		t.Fatalf("zero-reaction summary lost trusted share: %v", counts)
+	}
+	if rows, ok := counts["reaction_breakdown"].([]any); !ok || len(rows) != 0 {
+		t.Fatal("missing confirmed empty reaction breakdown")
 	}
 	if counts["zap_count"].(float64) != 1 {
 		t.Fatalf("unexpected zap_count in summary: %#v", counts)
