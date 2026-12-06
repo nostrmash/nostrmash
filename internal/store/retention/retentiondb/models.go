@@ -274,6 +274,11 @@ type CommentEdge struct {
 	ProjectedAt       pgtype.Timestamptz
 }
 
+type ConfirmedReplyPattern struct {
+	AuthorPubkey  string
+	ContentSha256 string
+}
+
 type ContactListCrawl struct {
 	Pubkey         string
 	Hop            int32

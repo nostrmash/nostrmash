@@ -164,7 +164,7 @@ paths:
         '200':
           description: >
             Reply page with eventual engagement counters attached for note-card
-            rendering.
+            rendering. Matching replies include moderator_confirmed_spam=true as display metadata.
   /api/v1/events/{id}/ancestors:
     get:
       tags: [public]
@@ -2764,7 +2764,7 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
         '200':
-          description: Comment events with eventual consistency.
+          description: Comment events with eventual consistency. Matching comments include moderator_confirmed_spam=true as display metadata.
   /api/v1/events/{id}/reports:
     get:
       tags: [public]
