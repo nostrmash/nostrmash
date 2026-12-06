@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
-	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,6 +11,8 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/store"
 	storeread "github.com/nostrmash/nostrmash/internal/store/read"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
 func TestGetProfilePublicSummary_ReturnsProductShapedPayload(t *testing.T) {
