@@ -77,7 +77,7 @@ func TestGetProfilePublicSummary_ReturnsProductShapedPayload(t *testing.T) {
 	if len(payload.RecentNotePreviews) != 0 {
 		t.Fatalf("expected no recent note previews fallback, got %#v", payload.RecentNotePreviews)
 	}
-	if len(payload.RelatedDiscovery.RelatedProfiles) != 0 || len(payload.RelatedDiscovery.RisingProfiles) != 0 {
+	if len(payload.RelatedDiscovery.RelatedProfiles) != 0 || payload.RelatedDiscovery.RisingProfiles == nil || len(payload.RelatedDiscovery.RisingProfiles) != 0 {
 		t.Fatalf("expected empty related discovery, got %#v", payload.RelatedDiscovery)
 	}
 	if payload.IdentityDetails.Title == "" || len(payload.IdentityDetails.Fields) == 0 {
@@ -103,7 +103,7 @@ func TestGetProfilePublicSummary_MissingProfileReturnsNotFound(t *testing.T) {
 }
 
 func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T) {
-	noteReads := 0
+	noteReads, risingReads := 0, 0
 	handlers := mustNewHandlers(t, fakeEventReader{
 		getProfileByPubkey: func(context.Context, string) (store.ProfileProjection, error) {
 			return store.ProfileProjection{
@@ -134,6 +134,7 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 			}, nil
 		},
 		getRisingProfilesFn: func(context.Context, time.Duration, int, int) ([]storeread.TrendingProfile, error) {
+			risingReads++
 			return []storeread.TrendingProfile{
 				{Pubkey: "pk_rising", Score: 88},
 			}, nil
@@ -205,6 +206,22 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_recent_notes=invalid", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid flag: status %d", rec.Code)
+	}
+	readsBeforeRisingOptOut := risingReads
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=false&include_recent_notes=false", nil))
+	var lean map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &lean) != nil {
+		t.Fatalf("invalid lean response: %s", rec.Body.String())
+	}
+	delete(compact["related_discovery"].(map[string]any), "rising_profiles")
+	if readsBeforeRisingOptOut == 0 || risingReads != readsBeforeRisingOptOut || !reflect.DeepEqual(compact, lean) {
+		t.Fatal("rising opt-out must skip the read and preserve every other field")
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=invalid", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid rising flag: status %d", rec.Code)
 	}
 
 }
