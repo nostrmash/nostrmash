@@ -78,7 +78,7 @@ func (h *Handlers) rebuildProjectKinds(
 			rows, err := h.pool.Query(ctx, `
 				SELECT id, created_at
 				FROM events
-				WHERE kind = $1
+				WHERE kind = $1 AND NOT compact_reply
 				  AND (created_at, id) > ($2::bigint, $3::text)
 				ORDER BY created_at ASC, id ASC
 				LIMIT $4

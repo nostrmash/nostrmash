@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -225,11 +226,14 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 	if !hit {
 		return false, nil
 	}
+	if err := p.store.InsertEventRelayProvenance(ctx, probe.ID, relayURL, seenAt, pubkey); err != nil {
+		if errors.Is(err, store.ErrRecheckReplyPolicy) {
+			return false, nil
+		}
+		return true, fmt.Errorf("store duplicate provenance: %w", err)
+	}
 	if p.observationSink != nil {
 		p.observationSink.Observe(pubkey)
-	}
-	if err := p.store.InsertEventRelayProvenance(ctx, probe.ID, relayURL, seenAt, pubkey); err != nil {
-		return true, fmt.Errorf("store duplicate provenance: %w", err)
 	}
 	if p.checkpointWriter != nil {
 		if err := p.checkpointWriter.MarkEventProcessed(ctx, relayURL, probe.ID, probe.CreatedAt); err != nil {
@@ -407,7 +411,14 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 		// Cache only IDs that reached the store with a verified signature —
 		// whether newly inserted or confirmed duplicates — so a hit can never
 		// be poisoned by an unvalidated payload.
-		p.dedup.Add(event.ID, event.Pubkey)
+		if outcome.ReplyBlocked {
+			p.gatedCount.Add(1)
+			metrics.IncIngestOutcome("spam_reply_blocked")
+			return nil
+		}
+		if !outcome.SkipRelaySightings {
+			p.dedup.Add(event.ID, event.Pubkey)
+		}
 
 		if outcome.EventInserted {
 			p.validCount.Add(1)

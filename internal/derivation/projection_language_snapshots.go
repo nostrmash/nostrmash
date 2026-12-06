@@ -125,6 +125,7 @@ func computeTopHashtagsByLanguage(ctx context.Context, tx pgx.Tx, minCreatedAt i
 			INNER JOIN note_discovery_stats nds ON nds.event_id = h.event_id
 			%s
 			WHERE h.created_at >= $1
+			  AND h.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND nds.primary_language = ANY($2::text[])
 			  AND h.hashtag !~ '^[0-9]+$'
 			GROUP BY nds.primary_language, h.hashtag
@@ -203,6 +204,7 @@ func computeTopDomainsByLanguage(
 			INNER JOIN note_discovery_stats nds ON nds.event_id = u.event_id
 			%s
 			WHERE u.created_at >= $3
+			  AND u.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND nds.primary_language = ANY($4::text[])
 			  AND %s
 			GROUP BY nds.primary_language, u.canonical_domain
@@ -300,6 +302,7 @@ func computeTopDomains30dByLanguage(
 			INNER JOIN note_discovery_stats nds ON nds.event_id = u.event_id
 			%s
 			WHERE u.created_at >= $3
+			  AND u.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND nds.primary_language = ANY($4::text[])
 			  AND %s
 			GROUP BY nds.primary_language, u.canonical_domain

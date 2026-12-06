@@ -166,7 +166,8 @@ func (h *Handlers) refreshThreadSummaryTx(
 			SELECT e.pubkey, e.created_at, te.child_created_at
 			FROM thread_edges te
 			INNER JOIN events e ON e.id = te.child_event_id
-			WHERE te.root_event_id = $1
+			WHERE te.root_event_id = $1 AND NOT e.compact_reply
+			  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		thread_participants AS (
 			SELECT pubkey, created_at
@@ -258,6 +259,7 @@ func (h *Handlers) refreshThreadSummaryTx(
 		FROM thread_edges te
 		JOIN events child ON child.id = te.child_event_id
 		WHERE te.root_event_id = $1 AND te.parent_event_id = $1
+		  AND NOT child.compact_reply AND child.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 	`, rootEventID).Scan(&directReplies, &firstReplyAt); err != nil {
 		return fmt.Errorf("compute thread shape: %w", err)
 	}

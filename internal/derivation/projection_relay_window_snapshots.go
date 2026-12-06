@@ -1038,6 +1038,7 @@ func computeTopHashtagsSnapshot(ctx context.Context, tx pgx.Tx, minCreatedAt int
 		FROM event_hashtags h
 		%s
 		WHERE h.created_at >= $1
+		  AND h.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND h.hashtag !~ '^[0-9]+$'
 		GROUP BY h.hashtag
 		ORDER BY
@@ -1125,6 +1126,7 @@ func computeTopDomainsSnapshot(
 		FROM event_urls u
 		%s
 		WHERE u.created_at >= $3
+		  AND u.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND %s
 		GROUP BY u.canonical_domain
 		ORDER BY
@@ -1195,6 +1197,7 @@ func computeTopDomains30dSnapshot(
 		FROM event_urls u
 		%s
 		WHERE u.created_at >= $3
+		  AND u.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND %s
 		GROUP BY u.canonical_domain
 		ORDER BY

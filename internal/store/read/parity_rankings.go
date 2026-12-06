@@ -67,6 +67,7 @@ func (s *Read) GetBookmarkedNotes(ctx context.Context, lang string, limit int, o
 		JOIN events e ON e.id = b.event_id
 		LEFT JOIN note_discovery_stats s ON s.event_id = b.event_id
 		WHERE b.bookmark_count > 0
+		  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND e.kind IN (1, 30023)
 		  %s
 		  %s
@@ -118,6 +119,7 @@ func (s *Read) GetMostZappedNotes(ctx context.Context, window time.Duration, lan
 		JOIN events e ON e.id = z.event_id
 		LEFT JOIN note_discovery_stats s ON s.event_id = z.event_id
 		WHERE %s > 0
+		  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND e.created_at >= $3
 		  AND e.kind IN (1, 30023)
 		  AND NOT EXISTS (
@@ -222,6 +224,7 @@ func (s *Read) GetMostFollowedProfiles(ctx context.Context, limit int, offset in
 			pps.trusted_follower_count
 		FROM profile_public_stats pps
 		WHERE pps.trusted_follower_count > 0
+		  AND pps.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  %s
 		ORDER BY pps.trusted_follower_count DESC, pps.pubkey ASC
 		LIMIT $1 OFFSET $2
@@ -265,6 +268,7 @@ func (s *Read) GetMostSupportedProfiles(ctx context.Context, window time.Duratio
 		FROM profile_support_stats p
 		LEFT JOIN profile_public_stats pps ON pps.pubkey = p.pubkey
 		WHERE p.%s > 0
+		  AND p.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  %s
 		ORDER BY p.%s DESC, p.%s DESC, p.pubkey ASC
 		LIMIT $1 OFFSET $2

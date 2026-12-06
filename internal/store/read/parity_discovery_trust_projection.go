@@ -110,6 +110,7 @@ func (s *Read) getTrustQualifiedTrendingForKinds(
 		INNER JOIN trusted_note_discovery_candidates t ON t.event_id = n.event_id
 		INNER JOIN events e ON e.id = n.event_id
 		WHERE n.created_at >= $1
+		  AND n.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND e.kind = ANY($6::int[])
 		  %s
 		ORDER BY %s
@@ -192,12 +193,12 @@ func (s *Read) GetTrustQualifiedTrendingProfiles(
 	scoredEngagementCol, scoredFollowersCol := profileScoredInputColumns(scoreColumn)
 	trustedExpr := "(t.min_hops IS NOT NULL AND ($2::integer = 0 OR t.min_hops <= $2::integer) AND ($3::double precision <= 0 OR COALESCE(t.trust_score, 0) >= $3::double precision))"
 	whereTrusted := ""
-	orderBy := fmt.Sprintf("p.%s DESC, p.recent_engagement_received DESC, p.recent_activity_at DESC, p.pubkey ASC", scoreColumn)
+	orderBy := fmt.Sprintf("p.%s DESC, scored_engagement_received DESC, p.recent_activity_at DESC, p.pubkey ASC", scoreColumn)
 	if mode == discoveryProjectionModeTrustedOnly {
 		whereTrusted = "AND " + trustedExpr
 	}
 	if mode == discoveryProjectionModePreferTrusted {
-		orderBy = fmt.Sprintf("%s DESC, p.%s DESC, p.recent_engagement_received DESC, p.recent_activity_at DESC, p.pubkey ASC", trustedExpr, scoreColumn)
+		orderBy = fmt.Sprintf("%s DESC, p.%s DESC, scored_engagement_received DESC, p.recent_activity_at DESC, p.pubkey ASC", trustedExpr, scoreColumn)
 	}
 	rootNoteClause := ""
 	if !rising {
@@ -220,6 +221,7 @@ func (s *Read) GetTrustQualifiedTrendingProfiles(
 				SELECT COUNT(*)
 				FROM follower_gain_events fge
 				WHERE fge.followed_pubkey = p.pubkey
+				  AND fge.follower_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND fge.gained_at >= $1
 			), 0)::bigint AS recent_new_followers,
 			p.recent_zap_volume_msats,
@@ -236,6 +238,7 @@ func (s *Read) GetTrustQualifiedTrendingProfiles(
 		FROM profile_discovery_stats p
 		INNER JOIN trusted_profile_discovery_candidates t ON t.pubkey = p.pubkey
 		WHERE p.recent_activity_at IS NOT NULL
+		  AND p.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND p.recent_activity_at >= $1
 		  AND p.%s > 0
 		  %s

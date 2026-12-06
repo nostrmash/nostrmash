@@ -468,6 +468,7 @@ func recomputeBookmarkStatsTx(ctx context.Context, tx pgx.Tx, eventIDs []string,
 		           SELECT COUNT(DISTINCT be.bookmarker_pubkey)
 		           FROM bookmark_edges be
 		           WHERE be.bookmarker_pubkey <> e.pubkey
+		             AND be.bookmarker_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		             AND (
 		               be.target_event_id = e.id
 		               OR (

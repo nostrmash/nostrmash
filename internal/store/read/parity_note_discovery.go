@@ -77,6 +77,7 @@ func (s *Read) getTrendingNotesForKinds(ctx context.Context, kinds []int, window
 			FROM events e
 			JOIN note_discovery_stats s ON s.event_id = e.id
 			WHERE e.kind = ANY($4::int[])
+			  AND s.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND e.created_at >= $1
 			  AND s.created_at >= $1
 			  AND NOT EXISTS (
@@ -124,6 +125,7 @@ func (s *Read) getTrendingNotesForKinds(ctx context.Context, kinds []int, window
 			FROM note_discovery_stats s
 			JOIN events e ON e.id = s.event_id
 			WHERE s.created_at >= $1
+			  AND s.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND e.kind = ANY($4::int[])
 			  AND NOT EXISTS (
 				SELECT 1

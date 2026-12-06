@@ -119,7 +119,7 @@ func (h *Handlers) refreshNoteDiscoveryStatsTx(
 			s.language_source
 		FROM events e
 		LEFT JOIN note_discovery_stats s ON s.event_id = e.id
-		WHERE e.id = $1
+		WHERE e.id = $1 AND NOT e.compact_reply
 	`, noteID).Scan(
 		&authorPubkey,
 		&noteCreatedAt,

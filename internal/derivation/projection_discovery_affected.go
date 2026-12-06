@@ -249,7 +249,7 @@ func (h *Handlers) affectedNoteDiscoveryIDsTx(
 		}
 	case 9735:
 		ids = append(ids, firstTagValue(tags, "e"))
-		currentAddressID, err := replaceableEventIDByAddressTx(ctx, tx, firstAddress(tags, "a"))
+		currentAddressID, err := replaceableEventIDByAddressTx(ctx, tx, nostr.FirstAddress(tags, "a"))
 		if err != nil {
 			return nil, err
 		}

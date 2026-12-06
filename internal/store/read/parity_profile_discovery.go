@@ -486,6 +486,7 @@ func (s *Read) getProfileDiscoveryRows(
 				SELECT COUNT(*)
 				FROM follower_gain_events fge
 				WHERE fge.followed_pubkey = profile_discovery_stats.pubkey
+				  AND fge.follower_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND fge.gained_at >= $1
 			), 0)::bigint AS recent_new_followers,
 			recent_zap_volume_msats,
@@ -500,6 +501,7 @@ func (s *Read) getProfileDiscoveryRows(
 			%s AS scored_new_followers
 		FROM profile_discovery_stats
 		WHERE recent_activity_at IS NOT NULL
+		  AND profile_discovery_stats.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND recent_activity_at >= $1
 		  AND %s > 0
 		  AND (
@@ -517,7 +519,7 @@ func (s *Read) getProfileDiscoveryRows(
 		  )
 		  %s
 		  %s
-		ORDER BY score DESC, recent_engagement_received DESC, recent_activity_at DESC, pubkey ASC
+		ORDER BY score DESC, scored_engagement_received DESC, recent_activity_at DESC, pubkey ASC
 		LIMIT $2 OFFSET $3
 	`, scoreColumn, scoredEngagementCol, scoredFollowersCol, scoreColumn, rootNoteClause, langClause)
 	rows, err := s.pool.Query(ctx, query, args...)

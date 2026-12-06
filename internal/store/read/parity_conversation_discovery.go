@@ -87,6 +87,7 @@ func (s *Read) GetHotConversations(ctx context.Context, window time.Duration, la
 		INNER JOIN events e ON e.id = ts.root_event_id
 		LEFT JOIN note_discovery_stats nds ON nds.event_id = ts.root_event_id
 		WHERE e.kind = 1
+		  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND COALESCE(ts.last_activity_at, e.created_at) >= $1
 		  AND ts.%[1]s > 0
 		  %[2]s

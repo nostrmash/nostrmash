@@ -768,25 +768,11 @@ func followerInTrustedAudience(ctx context.Context, tx pgx.Tx, follower string, 
 	if follower == "" {
 		return false, nil
 	}
-	if weighting.UntrustedWeight > 0 {
-		return true, nil
-	}
-	var hops *int
-	err := tx.QueryRow(ctx, `
-		SELECT min_hops
-		FROM trust_pubkeys_latest
-		WHERE pubkey = $1
-	`, follower).Scan(&hops)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("load trust hops for follower %s: %w", follower, err)
-	}
-	if hops == nil || *hops > weighting.MaxHops {
-		return false, nil
-	}
-	return true, nil
+	var eligible bool
+	err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM spam_accounts WHERE pubkey=$1)
+    AND ($2::float8>0 OR EXISTS(SELECT FROM trust_pubkeys_latest WHERE pubkey=$1 AND min_hops<=$3))`,
+		follower, weighting.UntrustedWeight, weighting.MaxHops).Scan(&eligible)
+	return eligible, err
 }
 
 type activityDailyDelta struct {

@@ -36,6 +36,10 @@ DO $$ BEGIN
         REVOKE ALL ON public.confirmed_reply_patterns FROM nostrmash_runtime;
         GRANT SELECT ON public.confirmed_reply_patterns TO nostrmash_runtime;
     END IF;
+    IF to_regclass('public.spam_accounts') IS NOT NULL THEN
+        REVOKE ALL ON public.spam_accounts FROM nostrmash_runtime;
+        GRANT SELECT ON public.spam_accounts TO nostrmash_runtime;
+    END IF;
 END $$;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO nostrmash_runtime;

@@ -109,6 +109,7 @@ func loadProfileWeightedScoreInputsTx(
 			JOIN events e ON e.id = zr.event_id
 			LEFT JOIN trust_pubkeys_latest t ON t.pubkey = zr.sender_pubkey
 			WHERE zr.receiver_pubkey = $1
+			  AND zr.sender_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND zr.sender_pubkey <> $1
 			  AND zr.created_at >= $2
 			  AND zr.created_at <= $8
@@ -139,6 +140,7 @@ func loadProfileWeightedScoreInputsTx(
 			FROM follower_gain_events fge
 			LEFT JOIN trust_pubkeys_latest t ON t.pubkey = fge.follower_pubkey
 			WHERE fge.followed_pubkey = $1
+			  AND fge.follower_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND fge.gained_at >= $2
 		) weighted
 	`, baseArgs...).Scan(&out.newFollowers24h, &out.newFollowers7d, &out.newFollowers30d); err != nil {
@@ -183,6 +185,7 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 				SELECT c.source_event_id, c.target_event_id, c.source_pubkey, c.source_created_at
 				FROM reply_count_contributions c
 				WHERE c.target_pubkey = $1
+				  AND c.source_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND c.source_pubkey <> $1
 				  AND c.source_created_at >= $2
 				  AND c.source_created_at <= $8
@@ -373,6 +376,7 @@ const profileReactionSignalPageSQL = `
 				SELECT event_id, reactor_pubkey AS pubkey, target_event_id, created_at
 				FROM reaction_events
 				WHERE target_pubkey = $1
+				  AND reactor_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND reactor_pubkey <> $1
 				  AND created_at >= $2
 				  AND created_at <= $8
@@ -386,6 +390,7 @@ const profileRepostSignalPageSQL = `
 				SELECT event_id, reposter_pubkey AS pubkey, target_event_id, created_at
 				FROM repost_events
 				WHERE target_pubkey = $1
+				  AND reposter_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND reposter_pubkey <> $1
 				  AND created_at >= $2
 				  AND created_at <= $8
@@ -399,6 +404,7 @@ const profileZapSignalPageSQL = `
 				SELECT zap_receipt_id AS event_id, sender_pubkey AS pubkey, event_id AS target_event_id, created_at
 				FROM zap_receipts
 				WHERE receiver_pubkey = $1
+				  AND sender_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND sender_pubkey <> $1
 				  AND created_at >= $2
 				  AND created_at <= $8

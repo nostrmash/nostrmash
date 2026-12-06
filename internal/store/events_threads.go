@@ -375,7 +375,7 @@ func (s *PostgresStore) walkAncestorIDs(ctx context.Context, eventID string, max
 		WITH RECURSIVE walk AS (
 			SELECT
 				e.parent_event_id,
-				e.parent_missing,
+				(e.parent_missing AND NOT EXISTS (SELECT FROM events parent WHERE parent.id=e.parent_event_id)) AS parent_missing,
 				1 AS depth,
 				ARRAY[e.child_event_id, e.parent_event_id] AS seen
 			FROM thread_edges e
@@ -387,7 +387,7 @@ func (s *PostgresStore) walkAncestorIDs(ctx context.Context, eventID string, max
 
 			SELECT
 				e.parent_event_id,
-				e.parent_missing,
+				(e.parent_missing AND NOT EXISTS (SELECT FROM events parent WHERE parent.id=e.parent_event_id)) AS parent_missing,
 				w.depth + 1,
 				w.seen || e.parent_event_id
 			FROM walk w

@@ -62,6 +62,7 @@ func (h *Handlers) RefreshPaidRankings(ctx context.Context) error {
 		  AND z.event_id IS NOT NULL
 		  AND z.event_id <> ''
 		  AND z.sender_pubkey <> e.pubkey
+		  AND z.sender_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND e.kind IN (1, 30023)
 		  AND NOT EXISTS (
 			SELECT 1 FROM thread_edges te WHERE te.child_event_id = e.id
@@ -106,6 +107,7 @@ func (h *Handlers) RefreshPaidRankings(ctx context.Context) error {
 			  AND COALESCE(receiver_pubkey, '') <> ''
 			  AND sender_pubkey <> ''
 			  AND sender_pubkey <> receiver_pubkey
+			  AND sender_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			GROUP BY receiver_pubkey, sender_pubkey
 		) AS sender_totals
 		GROUP BY pubkey

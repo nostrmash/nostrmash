@@ -12,26 +12,26 @@ import (
 func (h *Handlers) scopeEventIDs(ctx context.Context, scope ProjectionRebuildScope) ([]string, error) {
 	switch scope.Type {
 	case RebuildScopeEvent:
-		return []string{scope.EventID}, nil
+		return h.queryEventIDs(ctx, `SELECT $1::text WHERE NOT EXISTS (SELECT FROM events WHERE id=$1 AND compact_reply)`, scope.EventID)
 	case RebuildScopePubkey:
 		return h.queryEventIDs(ctx, `
 			SELECT id
 			FROM events
-			WHERE pubkey = $1
+			WHERE pubkey = $1 AND NOT compact_reply
 			ORDER BY created_at ASC, id ASC
 		`, scope.Pubkey)
 	case RebuildScopeTimeRange:
 		return h.queryEventIDs(ctx, `
 			SELECT id
 			FROM events
-			WHERE created_at >= $1
+			WHERE created_at >= $1 AND NOT compact_reply
 			  AND created_at <= $2
 			ORDER BY created_at ASC, id ASC
 		`, *scope.StartCreatedAt, *scope.EndCreatedAt)
 	case RebuildScopeFull:
 		return h.queryEventIDs(ctx, `
 			SELECT id
-			FROM events
+			FROM events WHERE NOT compact_reply
 			ORDER BY created_at ASC, id ASC
 		`)
 	default:
@@ -66,7 +66,7 @@ func (h *Handlers) queryEventIDsByKinds(ctx context.Context, kinds ...int) ([]st
 	return h.queryEventIDs(ctx, `
 		SELECT id
 		FROM events
-		WHERE kind = ANY($1::int[])
+		WHERE kind = ANY($1::int[]) AND NOT compact_reply
 		ORDER BY created_at ASC, id ASC
 	`, kinds)
 }
