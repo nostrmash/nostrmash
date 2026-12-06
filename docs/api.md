@@ -118,7 +118,7 @@ Representative implemented native routes include:
 - `GET /api/v1/users/{pubkey}/summary`
 - `GET /api/v1/users/{pubkey}/mute-list`
 - `GET /api/v1/users/{pubkey}/muted-by`
-- `GET /api/v1/search`
+- `GET /api/v1/search` accepts text or an exact 64-character hexadecimal identifier. An exact search checks both the event ID and the profile public key. If either matches locally, the response includes all local matches. On a local miss, the configured relay fallback can supply an event and, with `include=suggest`, a profile. Suggested profiles reuse the exact match.
 - `GET /api/v1/search/notes`
 - `GET /api/v1/search/profiles`
 - `GET /api/v1/search/suggest`

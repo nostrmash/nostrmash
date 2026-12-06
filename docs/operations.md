@@ -891,8 +891,8 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
   - Meaning: p95 latency of the Postgres store operations behind events/threads/profiles by ID is above target. Measured from `nostrmash_db_operation_duration_seconds` (store layer), not the HTTP handler, so it does not include relay-fallback time on local misses — that has its own alert (`NostrMashFallbackLatencyHigh`). Excludes `/api/v1/search`, which has its own alert below since it fails for unrelated reasons.
   - Check next: DB pool pressure, then dominant query/store spans by `trace_id`. If this alert is quiet but `profiles/{pubkey}`/`events/{id}` still feel slow end-to-end, check `NostrMashFallbackLatencyHigh` and `nostrmash_lookup_fallback_total` instead — that is very likely relay-side, not Postgres.
 - `NostrMashSearchLatencyHigh`
-  - Meaning: `/api/v1/search` p95 latency is above target. This is a Meilisearch-latency signal, not a Postgres one.
-  - Check next: Meilisearch CPU/health and task queue depth first; check for an in-progress startup FullSync (`meilisearch_indexes_stale` in worker/api logs) or a stalled/lagging sweeper (`NostrMashMeilisearchSyncLagHigh`, `NostrMashMeilisearchSweeperStalled`) before looking at Postgres at all.
+  - The end-to-end p95 for `/api/v1/search` exceeded two seconds for ten minutes. Compare the request count with `search_subquery_timing` entries for `route=search`. The logged section times can overlap.
+  - For a 64-character hexadecimal identifier, check `notes_ms`, `profiles_ms`, pool waits, and relay fallback on local misses. Reproduce the caller's `include=suggest` setting. For text queries, also check Meilisearch task depth, `meilisearch_indexes_stale`, and `NostrMashMeilisearchSyncLagHigh`.
 - `NostrMashDBPoolSaturation`
   - Meaning: pool is near max-open and callers are waiting.
   - Check next: slow query paths, pool sizing, and concurrent worker/API load.

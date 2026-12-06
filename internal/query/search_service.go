@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/languagelabel"
@@ -58,6 +59,56 @@ func (s Service) searchByEventIdentifier(ctx context.Context, eid normalizedEven
 		Profiles:     []Profile{},
 		SearchEngine: s.SearchEngineName(),
 	}, nil
+}
+
+// A raw 32-byte identifier can name an event, a profile, or both. Resolve both
+// locally before spending the request budget on any relay lookup.
+func (s Service) searchByHexIdentifier(ctx context.Context, key string, includeSuggestions bool) (SearchResult, error) {
+	diag := readmodel.SearchDiagnosticsFrom(ctx)
+	started := time.Now()
+	event, eventErr := (eventService{reader: s.reader}).GetEventByID(ctx, key)
+	diag.AddDuration("notes", time.Since(started))
+	started = time.Now()
+	profile, profileErr := (profileService{reader: s.reader}).GetProfile(ctx, key)
+	diag.AddDuration("profiles", time.Since(started))
+
+	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil && ctx.Err() == nil {
+		// Global search permits an event fallback. The optional profile
+		// suggestion also permits a profile fallback on the same deadline.
+		policy := s.fallbackPolicy()
+		var wg sync.WaitGroup
+		if includeSuggestions && IsNotFound(profileErr) {
+			wg.Go(func() {
+				start := time.Now()
+				profiles := profileService{reader: s.reader, fallback: s.fallback, persister: s.fallbackPersister, policy: policy}
+				profile, profileErr = profiles.fetchMissingProfile(ctx, key, profileErr)
+				diag.AddDuration("profiles", time.Since(start))
+			})
+		}
+		start := time.Now()
+		events := eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: policy}
+		event, eventErr = events.fetchMissingEvent(ctx, key, eventErr)
+		diag.AddDuration("notes", time.Since(start))
+		wg.Wait()
+	}
+
+	result := s.emptySearchResult()
+	result.ExactHex = true
+	if eventErr == nil {
+		result.Events = append(result.Events, event)
+	} else if !IsNotFound(eventErr) {
+		if profileErr != nil {
+			return SearchResult{}, eventErr
+		}
+		diag.SetSectionError("notes", eventErr)
+	}
+	if profileErr == nil {
+		result.Profiles = append(result.Profiles, profile)
+		s.attachProfileSignals(ctx, result.Profiles)
+	} else if !IsNotFound(profileErr) {
+		diag.SetSectionError("profiles", profileErr)
+	}
+	return result, nil
 }
 
 func (s Service) SearchSuggestions(ctx context.Context, text string, limit int) (SearchSuggestionsResult, error) {

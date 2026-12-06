@@ -71,10 +71,6 @@ func CurrentSearchDiagnostics(ctx context.Context) SearchDiagnosticsSnapshot {
 func (s Service) SearchPrepared(ctx context.Context, params GlobalSearchParams) (out SearchResult, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.search")
 	defer func() { span.End(err) }()
-	if consumer, ok := s.meilisearch.(interface{ ConsumeHighlights() map[string]any }); ok {
-		_ = consumer.ConsumeHighlights()
-	}
-
 	limit := params.Limit
 	if limit <= 0 {
 		limit = 20
@@ -88,8 +84,14 @@ func (s Service) SearchPrepared(ctx context.Context, params GlobalSearchParams) 
 	}
 
 	stripped := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(params.Query), "nostr:"))
+	if key := strings.ToLower(stripped); is64Hex(key) {
+		return s.searchByHexIdentifier(ctx, key, params.IncludeSuggestions)
+	}
 	if eventID := canonicalizeEventIdentifier(stripped); eventID.EventID != "" {
 		return s.searchByEventIdentifier(ctx, eventID)
+	}
+	if consumer, ok := s.meilisearch.(interface{ ConsumeHighlights() map[string]any }); ok {
+		_ = consumer.ConsumeHighlights()
 	}
 
 	profileQuery := normalizeProfileSearchQuery(params.Query)

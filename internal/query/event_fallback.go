@@ -22,12 +22,16 @@ func (s eventService) getEventWithFallback(ctx context.Context, eventID string) 
 		return nil, err
 	}
 	metrics.ObserveLookupLocal("event_by_id", false)
+	return s.fetchMissingEvent(ctx, eventID, err)
+}
+
+func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, miss error) (json.RawMessage, error) {
 	if s.fallback == nil {
-		return nil, err
+		return nil, miss
 	}
 	allowed, strict := s.policy.eventAdmission(fallbackLookupDirect)
 	if !allowed {
-		return nil, err
+		return nil, miss
 	}
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(strict)
 
@@ -61,10 +65,10 @@ func (s eventService) getEventWithFallback(ctx context.Context, eventID string) 
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultError, time.Since(started))
 		logFallbackInfraFailure(ctx, "event_by_id", fallbackEntityEvent, eventID, lastErr, true)
-		return nil, err
+		return nil, miss
 	}
 	observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultMiss, time.Since(started))
-	return nil, err
+	return nil, miss
 }
 
 func (s eventService) persistFallbackEvent(_ context.Context, eventID string, raw json.RawMessage) {

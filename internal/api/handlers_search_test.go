@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,6 +291,79 @@ func TestSearchCombinedRoute_RemainsIntact(t *testing.T) {
 	}
 	if _, ok := body["suggested_profiles"]; ok {
 		t.Fatalf("did not expect suggested_profiles without include=suggest: %#v", body)
+	}
+}
+
+func TestSearchCombinedRoute_ExactHex(t *testing.T) {
+	const key = "f6e7657f7c0c6b03d4de2f2648c64d13f53cf9ce9e840ff6f3f4f85f8b5c5f55"
+	for _, tc := range []struct {
+		name                    string
+		event, profile, suggest bool
+	}{
+		{"event with suggestions", true, false, true},
+		{"profile with suggestions", false, true, true},
+		{"profile without suggestions", false, true, false},
+		{"both", true, true, true},
+		{"neither", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var eventReads, profileReads int
+			h := mustNewHandlers(t, fakeEventReader{
+				getEventRawByIDFn: func(_ context.Context, id string) (json.RawMessage, error) {
+					eventReads++
+					if id != key {
+						t.Fatalf("event lookup key %q", id)
+					}
+					if !tc.event {
+						return nil, store.ErrNotFound
+					}
+					return json.RawMessage(`{"id":"` + key + `"}`), nil
+				},
+				getProfileByPubkey: func(_ context.Context, id string) (store.ProfileProjection, error) {
+					profileReads++
+					if id != key {
+						t.Fatalf("profile lookup key %q", id)
+					}
+					if !tc.profile {
+						return store.ProfileProjection{}, store.ErrNotFound
+					}
+					return store.ProfileProjection{Pubkey: key, ProfileJSON: json.RawMessage(`{"name":"alice"}`)}, nil
+				},
+				searchProfilesWithOptionsFn: func(context.Context, string, string, int, int) ([]store.ProfileProjection, error) {
+					t.Error("ran text profile search for an identifier")
+					return nil, nil
+				},
+				suggestHashtagsFn: func(context.Context, string, int) ([]storeread.TrendingHashtag, error) {
+					t.Error("ran hashtag suggestions for an identifier")
+					return nil, nil
+				},
+			}, 200)
+			path := "/api/v1/search?q=nostr:" + strings.ToUpper(key) + "&limit=1"
+			if tc.suggest {
+				path += "&include=suggest"
+			}
+			rec := httptest.NewRecorder()
+			h.Search(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			var body struct {
+				Events, Profiles []json.RawMessage
+				Suggested        []json.RawMessage `json:"suggested_profiles"`
+				Aliases          []json.RawMessage `json:"profile_suggestions"`
+				Estimated        bool              `json:"total_is_estimate"`
+				Cursors          map[string]string `json:"surface_cursors"`
+				Errors           map[string]string `json:"surface_errors"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+				t.Fatalf("response %d %s", rec.Code, rec.Body)
+			}
+			if eventReads != 1 || profileReads != 1 || (len(body.Events) == 1) != tc.event || (len(body.Profiles) == 1) != tc.profile {
+				t.Fatalf("reads %d/%d, response %s", eventReads, profileReads, rec.Body)
+			}
+			if (body.Suggested != nil) != tc.suggest || (body.Aliases != nil) != tc.suggest ||
+				tc.suggest && (len(body.Suggested) != len(body.Profiles) || len(body.Aliases) != len(body.Profiles)) ||
+				body.Estimated || len(body.Cursors) > 0 || len(body.Errors) > 0 {
+				t.Fatalf("unexpected metadata %s", rec.Body)
+			}
+		})
 	}
 }
 
