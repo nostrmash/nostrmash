@@ -50,12 +50,16 @@ func (s profileService) GetProfile(ctx context.Context, pubkey string) (Profile,
 		return Profile{}, err
 	}
 	metrics.ObserveLookupLocal("profile_by_pubkey", false)
+	return s.fetchMissingProfile(ctx, normalized, err)
+}
+
+func (s profileService) fetchMissingProfile(ctx context.Context, normalized string, miss error) (Profile, error) {
 	if s.fallback == nil {
-		return Profile{}, err
+		return Profile{}, miss
 	}
 	allowedPubkeys, allTrusted := s.policy.admitProfiles(ctx, []string{normalized}, fallbackLookupDirect)
 	if len(allowedPubkeys) == 0 {
-		return Profile{}, err
+		return Profile{}, miss
 	}
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(!allTrusted)
 	started := time.Now()
@@ -88,10 +92,10 @@ func (s profileService) GetProfile(ctx context.Context, pubkey string) (Profile,
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultError, time.Since(started))
 		logFallbackInfraFailure(ctx, "profile_by_pubkey", fallbackEntityProfile, normalized, lastErr, true)
-		return Profile{}, err
+		return Profile{}, miss
 	}
 	observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultMiss, time.Since(started))
-	return Profile{}, err
+	return Profile{}, miss
 }
 
 func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (UserInfosResult, error) {

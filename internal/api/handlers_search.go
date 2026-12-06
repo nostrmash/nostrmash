@@ -86,11 +86,12 @@ func (h Handlers) Search(w http.ResponseWriter, r *http.Request) {
 	defer logSearchSubqueries(ctx, "search", queryText, started)
 
 	result, err := h.service.SearchPrepared(ctx, query.GlobalSearchParams{
-		Query:    queryText,
-		Limit:    limit,
-		Sort:     sort,
-		Language: language,
-		Window:   window,
+		IncludeSuggestions: includeSuggest,
+		Query:              queryText,
+		Limit:              limit,
+		Sort:               sort,
+		Language:           language,
+		Window:             window,
 	})
 	if err != nil {
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -115,7 +116,7 @@ func (h Handlers) Search(w http.ResponseWriter, r *http.Request) {
 		"search_engine":      result.SearchEngine,
 		"consistency":        "eventual",
 		"total":              total,
-		"total_is_estimate":  notesEstimate || profilesEstimate || hashtagsEstimate || relaysEstimate,
+		"total_is_estimate":  !result.ExactHex && (notesEstimate || profilesEstimate || hashtagsEstimate || relaysEstimate),
 		"correction_applied": snap.CorrectionApplied,
 		"section_totals": map[string]any{
 			"notes":    notesTotal,
@@ -161,11 +162,16 @@ func (h Handlers) Search(w http.ResponseWriter, r *http.Request) {
 	if cursor := searchPageCursor("profiles", queryText, sort, windowLabel, language, 0, len(projectedProfiles), limit, profilesTotal, nil); cursor != "" {
 		cursors["profiles"] = cursor
 	}
-	if len(cursors) > 0 {
+	if !result.ExactHex && len(cursors) > 0 {
 		response["surface_cursors"] = cursors
 	}
 
-	if includeSuggest {
+	if includeSuggest && result.ExactHex {
+		response["suggested_profiles"] = projectedProfiles
+		response["profile_suggestions"] = projectedProfiles
+		response["section_totals"].(map[string]any)["suggestions"] = len(projectedProfiles)
+		response["include"] = []string{"suggest"}
+	} else if includeSuggest {
 		suggestLimit := limit
 		if suggestLimit > 20 {
 			suggestLimit = 20

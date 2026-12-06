@@ -1402,6 +1402,9 @@ paths:
           description: >
             Search text. Quoted phrases are a phrase operator (`"not your keys"`).
             A weak typo may be rewritten; see `corrected_query`.
+            A 64-character hex identifier matches exact event IDs and profile
+            public keys. With `include=suggest`, the same matching profile is
+            returned in the suggestion fields.
         - in: query
           name: limit
           schema: { type: integer, minimum: 1, maximum: 100, default: 20 }

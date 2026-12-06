@@ -72,6 +72,7 @@ type UserInfosResult struct {
 }
 
 type SearchResult struct {
+	ExactHex     bool                `json:"-"`
 	Events       []json.RawMessage   `json:"events"`
 	Profiles     []Profile           `json:"profiles"`
 	Hashtags     []HashtagSuggestion `json:"hashtags,omitempty"`
@@ -91,11 +92,12 @@ type SearchSuggestionsResult struct {
 
 // GlobalSearchParams is the shared input for GET /api/v1/search.
 type GlobalSearchParams struct {
-	Query    string
-	Limit    int
-	Sort     string
-	Language string
-	Window   *time.Duration
+	IncludeSuggestions bool
+	Query              string
+	Limit              int
+	Sort               string
+	Language           string
+	Window             *time.Duration
 }
 
 // SuggestionParams is the shared input for GET /api/v1/search/suggest.

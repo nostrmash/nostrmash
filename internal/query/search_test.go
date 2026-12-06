@@ -159,6 +159,53 @@ func TestSearchProfiles_DirectIdentifierPromotesProfile(t *testing.T) {
 	}
 }
 
+func TestSearchHexIdentifierRelayFallback(t *testing.T) {
+	const key = "f6e7657f7c0c6b03d4de2f2648c64d13f53cf9ce9e840ff6f3f4f85f8b5c5f55"
+	for _, tc := range []struct {
+		name                                         string
+		localEvent, localProfile, includeSuggestions bool
+		wantEventCalls, wantProfileCalls             int
+	}{
+		{"local event", true, false, true, 0, 0},
+		{"local profile", false, true, true, 0, 0},
+		{"remote event", false, false, false, 1, 0},
+		{"remote bundle", false, false, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(`{"id":"` + key + `"}`)
+			var eventCalls, profileCalls int
+			svc := mustNewServiceWithOptions(t, fakeReader{
+				getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+					if tc.localEvent {
+						return raw, nil
+					}
+					return nil, store.ErrNotFound
+				},
+				getProfileByPubkeyFn: func(context.Context, string) (store.ProfileProjection, error) {
+					if tc.localProfile {
+						return store.ProfileProjection{Pubkey: key}, nil
+					}
+					return store.ProfileProjection{}, store.ErrNotFound
+				},
+			}, ServiceOptions{FallbackReader: fakeFallbackReader{
+				fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
+					eventCalls++
+					return map[string]json.RawMessage{key: raw}, nil
+				},
+				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
+					profileCalls++
+					return map[string]Profile{key: {Pubkey: key}}, nil
+				},
+			}})
+			out, err := svc.SearchPrepared(context.Background(), GlobalSearchParams{Query: key, IncludeSuggestions: tc.includeSuggestions})
+			if err != nil || eventCalls != tc.wantEventCalls || profileCalls != tc.wantProfileCalls ||
+				(len(out.Events) > 0) != (tc.localEvent || eventCalls > 0) || (len(out.Profiles) > 0) != (tc.localProfile || profileCalls > 0) {
+				t.Fatalf("fallback calls %d/%d, result %+v, error %v", eventCalls, profileCalls, out, err)
+			}
+		})
+	}
+}
+
 func TestSearchNotes_EmptyQueryReturnsEmpty(t *testing.T) {
 	svc := mustNewService(t, fakeReader{})
 	out, err := svc.SearchNotes(context.Background(), NotesSearchParams{

@@ -67,7 +67,7 @@ groups:
           slo: search-latency
         annotations:
           summary: "Search API p95 latency is high"
-          description: "/api/v1/search p95 latency exceeds 2s for 10m. This route's latency is dominated by Meilisearch, not Postgres — check Meilisearch CPU/health first (docker stats, /tasks queue depth), in particular whether a FullSync is running (worker/api startup logs: meilisearch_indexes_stale) or the sweeper is behind (nostrmash_pending_meilisearch_syncs, NostrMashMeilisearchSyncLagHigh)."
+          description: "/api/v1/search p95 exceeds 2s for 10m. Check search_subquery_timing for the slow section. For exact hex identifiers, check event and profile lookup times, database pool waits, and relay fallback. For text queries, check Meilisearch task depth and indexing lag."
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashDBPoolSaturation
