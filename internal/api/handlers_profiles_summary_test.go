@@ -220,7 +220,7 @@ func TestProfileDisplayProjection(t *testing.T) {
 	}
 	_, err := pool.Exec(ctx, `
 		INSERT INTO user_status_latest (pubkey, d_tag, content) VALUES ('author','','online');
-		INSERT INTO profile_fields (pubkey, nip05_domain) VALUES ('author','example.com');
+		INSERT INTO profile_fields (pubkey, nip05_domain, derivation_version) VALUES ('author','example.com',1);
 		INSERT INTO author_engagement_stats (pubkey, window_days, post_count, engagement_received) VALUES ('author',7,2,3);
 		INSERT INTO profile_badges_latest (pubkey, accepted) VALUES ('author','["badge"]');
 	`)
