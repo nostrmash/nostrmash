@@ -95,6 +95,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/grouped-notes", true, http.HandlerFunc(handlers.GetAuthorAnalyticsGroupedNotes)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/media-mix", true, http.HandlerFunc(handlers.GetAuthorAnalyticsMediaMix)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/activity-windows", true, http.HandlerFunc(handlers.GetAuthorAnalyticsActivityWindows)),
+		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/insights", true, http.HandlerFunc(handlers.GetAuthorAnalyticsInsights)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/posting-patterns", true, http.HandlerFunc(handlers.GetAuthorAnalyticsPostingPatterns)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/top-notes", true, http.HandlerFunc(handlers.GetAuthorAnalyticsTopNotes)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/performance-summary", true, http.HandlerFunc(handlers.GetAuthorAnalyticsPerformanceSummary)),

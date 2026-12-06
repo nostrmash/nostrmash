@@ -159,6 +159,7 @@ func TestContractOwnedRoutes_DeclareAuthorAnalyticsNamespace(t *testing.T) {
 		"GET /api/v1/authors/{pubkey}/analytics/grouped-notes",
 		"GET /api/v1/authors/{pubkey}/analytics/media-mix",
 		"GET /api/v1/authors/{pubkey}/analytics/activity-windows",
+		"GET /api/v1/authors/{pubkey}/analytics/insights",
 		"GET /api/v1/authors/{pubkey}/analytics/posting-patterns",
 		"GET /api/v1/authors/{pubkey}/analytics/top-notes",
 		"GET /api/v1/authors/{pubkey}/analytics/performance-summary",

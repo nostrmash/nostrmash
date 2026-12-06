@@ -239,40 +239,25 @@ func (h Handlers) accountStatsPayload(ctx context.Context) (map[string]any, erro
 		newAuthors = rows
 		return nil
 	})
+	// One row per posting pubkey retains authors without a kind-0 profile.
+	// Its latest posting date determines membership in all three windows.
 	g.Go(func() error {
 		return h.pool.QueryRow(ctx, `
-			SELECT
-				count(DISTINCT pubkey) FILTER (WHERE activity_date >= (now() AT TIME ZONE 'utc')::date - 1),
-				count(DISTINCT pubkey) FILTER (WHERE activity_date >= (now() AT TIME ZONE 'utc')::date - 7),
-				count(DISTINCT pubkey)
-			FROM author_activity_daily
-			WHERE activity_date >= (now() AT TIME ZONE 'utc')::date - 30
-			  AND post_count > 0
-		`).Scan(&dau, &wau, &active30)
-	})
-	// profiles is the kind-0 population, the same count as identity stats.
-	// Dormant profiles are that population minus those who posted in 30 days,
-	// so the two numbers share a denominator. active_authors_* stays every
-	// pubkey who posted, including pubkeys that never published a profile.
-	//
-	// Posters are aggregated once from the partial activity_date index, then
-	// hashed against profile_fields. A per-profile EXISTS was planned as a
-	// nested index lookup, one probe per profile, which is what pushed this
-	// route past the client timeout.
-	g.Go(func() error {
-		return h.pool.QueryRow(ctx, `
-			WITH posters AS MATERIALIZED (
-				SELECT DISTINCT pubkey
+			WITH posters AS (
+				SELECT pubkey, max(activity_date) AS last_post
 				FROM author_activity_daily
 				WHERE activity_date >= (now() AT TIME ZONE 'utc')::date - 30
 				  AND post_count > 0
+				GROUP BY pubkey
 			)
 			SELECT
-				count(*)::bigint,
-				count(posters.pubkey)::bigint
-			FROM profile_fields
-			LEFT JOIN posters ON posters.pubkey = profile_fields.pubkey
-		`).Scan(&profiles, &postedProfiles)
+				count(*) FILTER (WHERE last_post >= (now() AT TIME ZONE 'utc')::date - 1),
+				count(*) FILTER (WHERE last_post >= (now() AT TIME ZONE 'utc')::date - 7),
+				count(posters.pubkey), count(f.pubkey),
+				count(*) FILTER (WHERE posters.pubkey IS NOT NULL AND f.pubkey IS NOT NULL)
+			FROM profile_fields f
+			FULL JOIN posters ON posters.pubkey = f.pubkey
+		`).Scan(&dau, &wau, &active30, &profiles, &postedProfiles)
 	})
 	g.Go(func() error {
 		return h.pool.QueryRow(ctx, `

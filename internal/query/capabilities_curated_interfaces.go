@@ -175,6 +175,10 @@ type pubkeyByLNAddressCapability interface {
 	GetPubkeyByLNAddress(ctx context.Context, lnAddress string) (string, error)
 }
 
+type authorNoteCountsCapability interface {
+	GetAuthorNoteCounts(ctx context.Context, pubkey string, windowDays int) (current, previous int64, err error)
+}
+
 type groupedNoteAnalyticsCapability interface {
 	GetGroupedNoteAnalytics(ctx context.Context, req readmodel.GroupedNoteAnalyticsQuery) (readmodel.GroupedNoteAnalyticsProjection, error)
 }

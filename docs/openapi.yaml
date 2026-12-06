@@ -566,6 +566,75 @@ paths:
           description: Engagement timing aggregates (UTC) by hour, day, and heatmap buckets
         '400':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/insights:
+    get:
+      tags: [public]
+      summary: Display sections for a public author's 30-day profile insights
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Hourly and weekday posting patterns, up to eight topics and three ranked notes, current note count and change from the preceding 30 days, and media mix. Unavailable optional sections are null and set partial to true. A successful empty list contains zero items.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pubkey, window, by_hour, by_day, topics, top_notes, note_count, note_count_delta, media_mix, partial]
+                properties:
+                  pubkey: { type: string }
+                  window: { type: string, enum: [30d] }
+                  by_hour:
+                    type: array
+                    items:
+                      type: object
+                      required: [hour_of_day, post_count]
+                      properties:
+                        hour_of_day: { type: integer, minimum: 0, maximum: 23 }
+                        post_count: { type: integer }
+                  by_day:
+                    type: array
+                    items:
+                      type: object
+                      required: [day_of_week, post_count]
+                      properties:
+                        day_of_week: { type: integer, minimum: 0, maximum: 6 }
+                        post_count: { type: integer }
+                  topics:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      required: [hashtag, usage_count]
+                      properties:
+                        hashtag: { type: string }
+                        usage_count: { type: integer }
+                  top_notes:
+                    type: array
+                    nullable: true
+                    items:
+                      type: object
+                      required: [event_id, content]
+                      properties:
+                        event_id: { type: string }
+                        content: { type: string }
+                  note_count: { type: integer, nullable: true }
+                  note_count_delta: { type: integer, nullable: true }
+                  media_mix:
+                    type: object
+                    nullable: true
+                    properties:
+                      text_only_count: { type: integer }
+                      with_article_count: { type: integer }
+                      with_image_count: { type: integer }
+                      with_video_count: { type: integer }
+                  partial: { type: boolean }
+        '400':
+          $ref: '#/components/responses/Error'
+        '500':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/posting-patterns:
     get:
       tags: [public]

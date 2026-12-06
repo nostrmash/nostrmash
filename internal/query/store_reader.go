@@ -61,6 +61,7 @@ type CuratedReads interface {
 	curatedFeaturedAuthorsCapability
 	creatorPaidTiersCapability
 	pubkeyByLNAddressCapability
+	authorNoteCountsCapability
 	groupedNoteAnalyticsCapability
 	followedPubkeysCapability
 	personalizedCohortCapability

@@ -283,6 +283,9 @@ func (c *discoveryResponseCache) evictOldestLocked() {
 // served immediately (stale-while-revalidate) while a background rebuild is
 // kicked off asynchronously; see refreshStaleAsync.
 func (h Handlers) responseCache(policy publicResponseCachePolicy) *discoveryResponseCache {
+	if policy.family == publicCacheFamilyStats && policy.endpoint == "account_stats" {
+		return h.accountStatsCache
+	}
 	if policy.family == publicCacheFamilyPersonalized {
 		return h.personalizedCache
 	}

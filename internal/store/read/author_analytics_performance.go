@@ -222,6 +222,20 @@ func (s *Read) GetAuthorRecycleCandidates(
 	return out, nil
 }
 
+// GetAuthorNoteCounts uses the same half-open windows and kind as the full
+// performance report. Profile insights only display the count comparison.
+func (s *Read) GetAuthorNoteCounts(ctx context.Context, pubkey string, windowDays int) (int64, int64, error) {
+	end := time.Now().Unix()
+	window := int64(windowDays) * 86400
+	var current, previous int64
+	err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE created_at >= $2), count(*) FILTER (WHERE created_at < $2)
+		FROM events
+		WHERE pubkey = $1 AND kind = 1 AND created_at >= $3 AND created_at < $4
+	`, pubkey, end-window, end-2*window, end).Scan(&current, &previous)
+	return current, previous, err
+}
+
 func (s *Read) GetAuthorPerformanceAggregate(
 	ctx context.Context,
 	pubkey string,

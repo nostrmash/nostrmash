@@ -52,6 +52,7 @@ type Handlers struct {
 	maxBatchSize          int
 	discoveryCache        *discoveryResponseCache
 	personalizedCache     *discoveryResponseCache
+	accountStatsCache     *discoveryResponseCache
 	publicStatsMemo       *publicStatsMemo
 	cacheConfig           discoveryCacheConfig
 	cacheLookupObserver   cacheLookupObserver
@@ -94,10 +95,13 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 	}
 	var discoveryCache *discoveryResponseCache
 	var personalizedCache *discoveryResponseCache
+	var accountStatsCache *discoveryResponseCache
 	var statsMemo *publicStatsMemo
 	if cacheConfig.Enabled {
 		discoveryCache = newDiscoveryResponseCache(cacheConfig.MaxEntries)
 		personalizedCache = newDiscoveryResponseCache(cacheConfig.MaxEntries)
+		// Keep the single global account summary independent of high-cardinality discovery reads.
+		accountStatsCache = newDiscoveryResponseCache(1)
 		statsMemo = &publicStatsMemo{}
 	}
 	lookupObserver := options.CacheLookupObserver
@@ -129,6 +133,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		discoveryCache:        discoveryCache,
 		personalizedCache:     personalizedCache,
 		publicStatsMemo:       statsMemo,
+		accountStatsCache:     accountStatsCache,
 		cacheConfig:           cacheConfig,
 		cacheLookupObserver:   lookupObserver,
 		hydration:             options.Hydration,

@@ -106,6 +106,9 @@ func adaptCuratedCapabilities(reader any, caps *serviceCapabilities) {
 	if r, ok := reader.(pubkeyByLNAddressCapability); ok {
 		caps.curated.pubkeyByLNAddress = r
 	}
+	if r, ok := reader.(authorNoteCountsCapability); ok {
+		caps.curated.authorNoteCounts = r
+	}
 	if r, ok := reader.(groupedNoteAnalyticsCapability); ok {
 		caps.curated.groupedNoteAnalytics = r
 	}
