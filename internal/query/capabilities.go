@@ -66,6 +66,7 @@ type curatedCapabilities struct {
 	featuredAuthors        curatedFeaturedAuthorsCapability
 	creatorPaidTiers       creatorPaidTiersCapability
 	pubkeyByLNAddress      pubkeyByLNAddressCapability
+	authorNoteCounts       authorNoteCountsCapability
 	groupedNoteAnalytics   groupedNoteAnalyticsCapability
 	followedPubkeys        followedPubkeysCapability
 	personalizedCohort     personalizedCohortCapability

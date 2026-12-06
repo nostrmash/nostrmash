@@ -45,6 +45,7 @@ func wireCuratedGroup(g CuratedReads, caps *serviceCapabilities) {
 	caps.curated.featuredAuthors = g
 	caps.curated.creatorPaidTiers = g
 	caps.curated.pubkeyByLNAddress = g
+	caps.curated.authorNoteCounts = g
 	caps.curated.groupedNoteAnalytics = g
 	caps.curated.followedPubkeys = g
 	caps.curated.personalizedCohort = g

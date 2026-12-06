@@ -190,6 +190,23 @@ func (h Handlers) GetAuthorAnalyticsActivityWindows(w http.ResponseWriter, r *ht
 	})
 }
 
+func (h Handlers) GetAuthorAnalyticsInsights(w http.ResponseWriter, r *http.Request) {
+	pubkey := normalizePathPubkey(r.PathValue("pubkey"))
+	if pubkey == "" {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "pubkey is required")
+		return
+	}
+	insights, err := h.service.GetAuthorInsights(r.Context(), pubkey)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if insights.Partial {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	writeJSON(w, http.StatusOK, insights)
+}
+
 func (h Handlers) GetAuthorAnalyticsPostingPatterns(w http.ResponseWriter, r *http.Request) {
 	pubkey := normalizePathPubkey(r.PathValue("pubkey"))
 	if pubkey == "" {

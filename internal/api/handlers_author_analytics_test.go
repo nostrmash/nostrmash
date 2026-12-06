@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/nostrmash/nostrmash/internal/query"
 	"github.com/nostrmash/nostrmash/internal/store"
 	storeread "github.com/nostrmash/nostrmash/internal/store/read"
 )
@@ -543,5 +545,43 @@ func TestGetAuthorAnalyticsRecycleCandidates_ValidatesFilters(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("unexpected status: got %d want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
+type insightsReader struct{ fakeEventReader }
+
+func (insightsReader) GetAuthorNoteCounts(context.Context, string, int) (int64, int64, error) {
+	return 7, 9, nil
+}
+
+func TestProfileInsightsKeepsAvailableSections(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		reader := insightsReader{}
+		reader.getAuthorTopicStatsFn = func(ctx context.Context, key string, days, limit int) ([]store.AuthorTopicStatsProjection, error) {
+			if key != "author" || days != 30 || limit != 8 {
+				return nil, fmt.Errorf("unexpected topic query")
+			}
+			if partial {
+				return nil, fmt.Errorf("topics unavailable")
+			}
+			return []store.AuthorTopicStatsProjection{}, nil
+		}
+		h := mustNewHandlers(t, reader, 10)
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/authors/author/analytics/insights", nil)
+		r.SetPathValue("pubkey", "author")
+		rec := httptest.NewRecorder()
+		h.GetAuthorAnalyticsInsights(rec, r)
+		var data query.AuthorInsights
+		if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != 200 || data.Partial != partial || (data.Topics == nil) != partial ||
+			data.TopNotes == nil || data.NoteCount == nil || *data.NoteCount != 7 ||
+			data.NoteCountDelta == nil || *data.NoteCountDelta != -2 || data.MediaMix == nil {
+			t.Fatalf("unexpected insights response: %s", rec.Body.String())
+		}
+		if partial && rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("partial insights must be retried")
+		}
 	}
 }

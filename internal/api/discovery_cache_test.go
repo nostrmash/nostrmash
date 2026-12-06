@@ -213,3 +213,24 @@ func TestDiscoveryCache_SetsCacheControlFromFamilyTTL(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountStatsSurvivesDiscoveryCacheEviction(t *testing.T) {
+	h := mustNewHandlersWithOptions(t, fakeEventReader{}, HandlersOptions{
+		DiscoveryCache: &DiscoveryCacheOptions{MaxEntries: 1},
+	})
+	policy := h.newPublicCachePolicy(publicCacheFamilyStats, "account_stats", nil)
+	calls := 0
+	build := func(context.Context) (map[string]any, error) {
+		calls++
+		return map[string]any{"profiles": 123}, nil
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.servePublicCached(context.Background(), httptest.NewRecorder(), policy, build); err != nil {
+			t.Fatal(err)
+		}
+		h.discoveryCache.set("another-key", []byte("{}"), time.Minute)
+	}
+	if calls != 1 {
+		t.Fatalf("global stats rebuilt %d times", calls)
+	}
+}

@@ -179,6 +179,10 @@ func TestGetAuthorPerformanceAggregate_SummaryCorrectness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAuthorPerformanceAggregate: %v", err)
 	}
+	count, prior, err := pgStore.GetAuthorNoteCounts(ctx, "author_y", 7)
+	if err != nil || count != current.NoteCount || prior != previous.NoteCount {
+		t.Fatalf("profile counts = %d, %d, %v; full report = %d, %d", count, prior, err, current.NoteCount, previous.NoteCount)
+	}
 	if current.NoteCount != 2 {
 		t.Fatalf("expected current note count 2, got %d", current.NoteCount)
 	}
