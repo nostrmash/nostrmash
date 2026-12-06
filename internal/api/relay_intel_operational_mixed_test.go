@@ -68,6 +68,7 @@ func TestOperationalMixedReporting(t *testing.T) {
 		if samples.Meaningful == 0 {
 			t.Errorf("%s: expected successful post-refresh samples, got %+v", key, samples)
 		}
+		t.Logf("%s p95 %.3f ms from %d successful samples", key, samples.P95MS, samples.Meaningful)
 	}
 }
 

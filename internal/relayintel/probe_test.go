@@ -109,7 +109,7 @@ func TestStaleGiftWrapIsNotVerifiedPrivacy(t *testing.T) {
 	if caps[CapGiftWrap].Status != StatusStale {
 		t.Fatalf("status = %s", caps[CapGiftWrap].Status)
 	}
-	value, _, reasons := privacyComponent(RoleDMInbox, caps)
+	value, _, reasons := privacyComponent(RoleDMInbox, caps, now)
 	if value > 0.5 {
 		t.Fatalf("stale gift wrap still scored as private: %f", value)
 	}

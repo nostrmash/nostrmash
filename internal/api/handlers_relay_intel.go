@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -115,13 +116,15 @@ func (h Handlers) PostRelayOptimize(w http.ResponseWriter, r *http.Request) {
 			return nil, input("pubkey must be 64 hex characters or an npub")
 		}
 		req := relayintel.PlanRequest{
-			Pubkey:        pubkey,
-			Preset:        body.Preset,
-			Roles:         body.Roles,
-			Supplied:      make([]relayintel.SuppliedRelay, 0, len(body.Supplied)),
-			SourceEvents:  body.SourceEvents,
-			AllowCreate:   body.AllowCreate,
-			AllowRecreate: body.AllowRecreate,
+			Pubkey:         pubkey,
+			Preset:         body.Preset,
+			Roles:          body.Roles,
+			Supplied:       make([]relayintel.SuppliedRelay, 0, len(body.Supplied)),
+			SourceEvents:   body.SourceEvents,
+			DeletionEvents: body.DeletionEvents,
+			DesiredRelays:  body.DesiredRelays,
+			AllowCreate:    body.AllowCreate,
+			AllowRecreate:  body.AllowRecreate,
 		}
 		if body.Constraints != nil {
 			req.Constraints = constraintFromRequest(*body.Constraints)
@@ -150,14 +153,16 @@ func (h Handlers) PostRelayVerify(w http.ResponseWriter, r *http.Request) {
 }
 
 type relayOptimizeRequest struct {
-	Pubkey        string                  `json:"pubkey"`
-	Preset        string                  `json:"preset"`
-	Roles         []string                `json:"roles"`
-	Constraints   *relayConstraintRequest `json:"constraints"`
-	Supplied      []relaySuppliedRequest  `json:"supplied_relays"`
-	SourceEvents  []json.RawMessage       `json:"source_events"`
-	AllowCreate   bool                    `json:"allow_create"`
-	AllowRecreate bool                    `json:"allow_recreate"`
+	Pubkey         string                  `json:"pubkey"`
+	Preset         string                  `json:"preset"`
+	Roles          []string                `json:"roles"`
+	Constraints    *relayConstraintRequest `json:"constraints"`
+	Supplied       []relaySuppliedRequest  `json:"supplied_relays"`
+	SourceEvents   []json.RawMessage       `json:"source_events"`
+	DeletionEvents []json.RawMessage       `json:"deletion_events"`
+	DesiredRelays  map[string][]string     `json:"desired_relays"`
+	AllowCreate    bool                    `json:"allow_create"`
+	AllowRecreate  bool                    `json:"allow_recreate"`
 }
 
 type relayConstraintRequest struct {
@@ -234,6 +239,19 @@ func constraintFromRequest(body relayConstraintRequest) relayintel.Constraints {
 		}
 		if merged.AuthWrite == "" {
 			merged.AuthWrite = body.AuthWrite
+		}
+		merged.MinReliability = math.Max(merged.MinReliability, body.MinReliability)
+		merged.MinCapabilityConfidence = math.Max(merged.MinCapabilityConfidence, body.MinCapabilityConfidence)
+		merged.RequireDiversity = merged.RequireDiversity || body.RequireDiversity
+		merged.RequireVerifiedPrivacy = merged.RequireVerifiedPrivacy || body.RequireVerifiedPrivacy
+		if merged.Diversity == nil {
+			merged.Diversity = body.Diversity
+		}
+		if merged.RetainExisting == nil {
+			merged.RetainExisting = body.RetainExisting
+		}
+		if merged.Weights == nil {
+			merged.Weights = body.Weights
 		}
 		merged.ByRole = body.ByRole
 		body = merged
@@ -317,6 +335,8 @@ func (h Handlers) writeRelayIntelError(w http.ResponseWriter, r *http.Request, e
 	switch {
 	case errors.Is(err, relayintel.ErrNotReady):
 		writeError(r.Context(), w, http.StatusServiceUnavailable, "schema_not_ready", "relay intelligence tables are not migrated")
+	case errors.Is(err, relayintel.ErrEvidenceLimit):
+		writeError(r.Context(), w, http.StatusBadRequest, "source_evidence_limit", err.Error())
 	case errors.Is(err, relayintel.ErrInvalidInput), errors.Is(err, errRelayIntelInput):
 		message := strings.TrimPrefix(err.Error(), relayintel.ErrInvalidInput.Error()+": ")
 		message = strings.TrimPrefix(message, errRelayIntelInput.Error()+": ")

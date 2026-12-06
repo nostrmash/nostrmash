@@ -27,9 +27,42 @@ type MaintenanceConfig struct {
 	ProbeSecretKey      string
 	AllowPrivateNetwork bool
 	GiftwrapProbes      bool
-	ProbeAllowlist      []string
 	ProbeGlobalPerHour  int
 	ProbeMinInterval    time.Duration
+}
+
+const (
+	statsRetryInitial = 30 * time.Second
+	statsRetryMax     = 5 * time.Minute
+)
+
+type statsRefreshSchedule struct {
+	next     time.Time
+	failures int
+}
+
+func (s *statsRefreshSchedule) record(started, finished time.Time, interval time.Duration, err error) {
+	switch {
+	case err == nil:
+		s.failures = 0
+		s.next = started.Add(interval)
+	case errors.Is(err, ErrStatsFresh):
+		s.failures = 0
+		delay := statsRetryInitial
+		if interval < delay {
+			delay = interval
+		}
+		s.next = finished.Add(delay)
+	case errors.Is(err, ErrStatsBusy):
+		s.next = finished.Add(statsRetryInitial)
+	default:
+		s.failures++
+		delay := statsRetryMax
+		if s.failures <= 4 {
+			delay = statsRetryInitial << (s.failures - 1)
+		}
+		s.next = finished.Add(delay)
+	}
 }
 
 // RunMaintenance refreshes aggregates, backfills stored events, and optionally
@@ -46,7 +79,7 @@ func RunMaintenance(ctx context.Context, log Logger, pool *pgxpool.Pool, cfg Mai
 	var probes *probeState
 	exclude := ""
 	if cfg.ActiveProbes {
-		state, pubkey, err := newProbeState(cfg.ProbeSecretKey, cfg.AllowPrivateNetwork, cfg.ProbeGlobalPerHour, cfg.ProbeMinInterval, cfg.GiftwrapProbes, cfg.ProbeAllowlist)
+		state, pubkey, err := newProbeState(cfg.ProbeSecretKey, cfg.AllowPrivateNetwork, cfg.ProbeGlobalPerHour, cfg.ProbeMinInterval, cfg.GiftwrapProbes)
 		if err != nil {
 			log.Error("relay_intel_probe_disabled", "error", err.Error())
 		} else {
@@ -80,24 +113,30 @@ func RunMaintenance(ctx context.Context, log Logger, pool *pgxpool.Pool, cfg Mai
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	var lastStats time.Time
+	var stats statsRefreshSchedule
 	for {
 		now := time.Now()
-		if cfg.StatsEnabled && (lastStats.IsZero() || now.Sub(lastStats) >= cfg.StatsInterval) {
-			if err := RefreshStats(ctx, pool, exclude, cfg.StatsInterval); err != nil {
-				if errors.Is(err, ErrStatsBusy) || errors.Is(err, ErrStatsFresh) {
-					log.Info("relay_intel_stats_refresh_skipped")
-				} else {
-					log.Error("relay_intel_stats_refresh", "error", err.Error())
-					if recErr := RecordStatsFailure(ctx, pool, err); recErr != nil && !errors.Is(recErr, ErrNotReady) {
-						log.Error("relay_intel_stats_failure_record", "error", recErr.Error())
-					}
+		if cfg.StatsEnabled && !now.Before(stats.next) {
+			err := RefreshStats(ctx, pool, exclude, cfg.StatsInterval)
+			if ctx.Err() != nil {
+				return
+			}
+			finished := time.Now()
+			stats.record(now, finished, cfg.StatsInterval, err)
+			switch {
+			case err == nil:
+			case errors.Is(err, ErrStatsBusy), errors.Is(err, ErrStatsFresh):
+				log.Info("relay_intel_stats_refresh_skipped")
+			default:
+				log.Error("relay_intel_stats_refresh", "error", err.Error(),
+					"consecutive_failures", stats.failures,
+					"retry_in", stats.next.Sub(finished).String())
+				if recErr := RecordStatsFailure(ctx, pool, err); recErr != nil && !errors.Is(recErr, ErrNotReady) {
+					log.Error("relay_intel_stats_failure_record", "error", recErr.Error())
 				}
-			} else {
-				lastStats = now
 			}
 		}
-		if age, ok, err := StatsAge(ctx, pool, now); err == nil && ok {
+		if age, ok, err := StatsAge(ctx, pool, time.Time{}); err == nil && ok {
 			metrics.SetRelayIntelStatsAge(age.Seconds())
 		}
 		if cfg.BackfillEnabled {

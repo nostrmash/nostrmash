@@ -148,3 +148,11 @@ ALERTMANAGER_SMTP_REQUIRE_TLS=true
 - [observability.md](observability.md) — metric catalog and rule intent
 - [operations.md](operations.md#alert-response-playbook) — what to do when alerts fire
 - [coolify.md](coolify.md) — app stack layout
+
+
+### Public Primal availability
+
+The [Primal availability workflow](../.github/workflows/primal-availability.yml) uses a GitHub-hosted
+runner to check public readiness, select a stored note, and fetch that same note through the iOS
+Primal WebSocket protocol. Run it manually from Actions when validating an incident or a rollout.
+The probe emits dependency and protocol failures in the job log without printing note content.

@@ -105,7 +105,7 @@ func TestSelectComplementarySetBeatsTopIndividuals(t *testing.T) {
 	y := scored("wss://y.example", 0.85, "host:y", map[string]float64{"a": 1, "b": 1})
 	z := scored("wss://z.example", 0.40, "host:z", map[string]float64{"c": 1})
 	w := scored("wss://w.example", 0.39, "host:w", map[string]float64{"d": 1})
-	individual := coverageOf([]ScoredRelay{x, y}, map[string]float64{"a": 0.25, "b": 0.25, "c": 0.25, "d": 0.25}, 1)
+	individual := coverageOf([]ScoredRelay{x, y}, members, 1)
 	result := Select(SelectRequest{
 		Role: RolePublicInbox, Objective: ObjectiveCoverage,
 		Min: 2, Max: 2, DiversityFactor: 1, Hysteresis: 0, QualityBias: 0.01,
@@ -253,7 +253,7 @@ func TestRecommendationsMergeNIP65AndKeepSensitiveActions(t *testing.T) {
 	if !containsString(markers, "r|wss://shared.example") || !containsString(markers, "r|wss://in.example|read") || !containsString(markers, "r|wss://out.example|write") {
 		t.Fatalf("markers = %#v", markers)
 	}
-	recs := BuildRecommendations(RoleBlossom, nil, []SelectedRelay{{URL: "https://cdn.example"}}, map[string]ScoredRelay{
+	recs := BuildRecommendations(RoleBlossom, nil, SelectResult{Selected: []SelectedRelay{{URL: "https://cdn.example"}}}, map[string]ScoredRelay{
 		"https://cdn.example": {URL: "https://cdn.example", Eligible: true},
 	}, nil)
 	if len(recs) != 1 || recs[0].Action != ActionInvestigate || !containsString(recs[0].ReasonCodes, "blossom_popularity_not_sufficient") {
@@ -261,7 +261,7 @@ func TestRecommendationsMergeNIP65AndKeepSensitiveActions(t *testing.T) {
 	}
 	dm := BuildRecommendations(RoleDMInbox,
 		[]DeclaredRelay{{URL: "wss://old-dm.example"}},
-		nil,
+		SelectResult{},
 		map[string]ScoredRelay{"wss://old-dm.example": {URL: "wss://old-dm.example", Eligible: true}},
 		nil)
 	if len(dm) != 1 || dm[0].Action != ActionRemove || !dm[0].Attention || !strings.Contains(dm[0].Limitations[0], "Historical") {
@@ -270,7 +270,7 @@ func TestRecommendationsMergeNIP65AndKeepSensitiveActions(t *testing.T) {
 	uncertain := ScoredRelay{URL: "wss://flaky.example", Reasons: []Reason{{Code: "connection_failures"}}}
 	look := BuildRecommendations(RolePublicInbox,
 		[]DeclaredRelay{{URL: uncertain.URL}},
-		nil,
+		SelectResult{},
 		map[string]ScoredRelay{uncertain.URL: uncertain},
 		nil)
 	if look[0].Action != ActionInvestigate {

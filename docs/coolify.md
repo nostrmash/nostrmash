@@ -150,6 +150,12 @@ INGESTOR_RELAY_URLS=wss://relay.primal.net,wss://relay.damus.io,wss://nos.lol
 INGESTOR_RELAY_ALLOWLIST=wss://relay.primal.net,wss://relay.damus.io,wss://nos.lol
 ```
 
+For a production runtime role, run [`bootstrap-runtime-role.sql`](../scripts/ops/bootstrap-runtime-role.sql)
+in the application database as the identity used by the one-shot migrate service. Set the runtime
+role’s password with psql’s `\password nostrmash_runtime` command, then set the runtime-only
+Coolify variable `NOSTRMASH_RUNTIME_DATABASE_URL` to its connection URL. Keep `DATABASE_URL`
+as the migration credential. The four serving containers select the runtime URL when it is set.
+
 Relay registry seeds (worker) are a cold-start floor, not permanent pins. Prefer a small general-purpose list; specialty/directory relays (e.g. `wss://purplepag.es`) should not be seeds. Use admin `manual_policy=pinned` only for rare ops overrides.
 
 ```bash
@@ -223,6 +229,71 @@ Coolify injects `--build-arg SOURCE_COMMIT` on Compose builds when
 **Include source commit in build** under the application's Advanced
 settings — some Coolify versions default that off to preserve the
 Docker layer cache.
+
+### Enable relay checks
+
+In the Coolify application's production Environment Variables, set these as
+runtime variables. Registry probing uses the existing registry schedule and
+checks WebSocket connections and ordinary subscriptions. The NIP-11 fetcher
+reads advertised capabilities and access terms.
+
+```dotenv
+RELAY_REGISTRY_ENABLED=true
+RELAY_REGISTRY_DISCOVERY_ENABLED=true
+RELAY_REGISTRY_PROBING_ENABLED=true
+RELAY_REGISTRY_NIP11_ENABLED=true
+```
+
+Active checks publish signed synthetic events. The worker selects up to 50
+endpoints for each of Search, public outbox, and DM from current role adoption
+statistics. It ranks by distinct declaring accounts and excludes relays blocked
+or drained in the registry. Enabling active probes opts into publishing to
+this automatically maintained set.
+
+Generate a dedicated 32-byte hex signing key locally with `openssl rand -hex 32`.
+Save it as `RELAY_INTEL_PROBE_SECRET_KEY` in Coolify as a runtime-only secret.
+Keep it out of build variables and source control. The API ignores probe
+settings. If the key or other probe settings are invalid, the worker logs
+`relay_intel_probe_disabled` and continues its ordinary jobs.
+
+```dotenv
+RELAY_INTEL_ACTIVE_PROBES=true
+RELAY_INTEL_GIFTWRAP_PROBES=true
+RELAY_INTEL_PROBE_GLOBAL_PER_HOUR=20
+RELAY_INTEL_PROBE_MIN_INTERVAL=24h
+```
+
+Save the variables and redeploy the application so Compose recreates the
+worker with the new environment. The worker refreshes the target pool every
+minute from the latest stored role statistics. The minimum interval and
+leases apply within that pool. Active probes cover write acceptance and
+retrieval, matching and nonmatching Search queries, gift-wrap acceptance and
+retrieval, and anonymous and unrelated authenticated gift-wrap exposure
+checks. They record authentication and access outcomes for the operations they
+reach. An accepted write can
+queue a retrieval follow-up due after one hour. KeyPackage publishing has no
+probe fixture and stays unverified. A subscription held by a real account
+must be declared separately when optimizing for that account.
+
+Check for `relay_intel_probe_identity_ready` in the worker startup log. Track
+`nostrmash_relay_intel_probe_total` by class and outcome. For a known endpoint,
+read `GET /api/v1/relays/capabilities?relay_url=…` to see the last conclusive
+observations. The indexed, read-only query below shows claims and their results
+for one probe host. Allow a full probe cycle for each role after statistics
+refresh. Actual coverage depends on the budget, the shortlist, and relay
+responses.
+
+```sql
+SELECT capability, status, count(*) AS attempts, max(started_at) AS latest
+FROM relay_probe_attempts
+WHERE host = 'relay-one.example' AND started_at >= now() - interval '48 hours'
+GROUP BY capability, status
+ORDER BY capability, status;
+```
+
+To stop synthetic publication, set both `RELAY_INTEL_ACTIVE_PROBES` and
+`RELAY_INTEL_GIFTWRAP_PROBES` to `false` and redeploy. Registry reads and NIP-11
+fetches continue on their own schedules.
 
 ### Single-server memory budgets
 

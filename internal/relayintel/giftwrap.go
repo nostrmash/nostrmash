@@ -55,64 +55,13 @@ type accessResult struct {
 	Unauthorized             bool
 }
 
-func (p *probeState) probeOneGiftWrap(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
-	rows, err := pool.Query(ctx, `
-		SELECT s.endpoint_url, s.url_key
-		FROM relay_role_stats s
-		LEFT JOIN relay_capability_observations o
-		  ON o.url_key = s.url_key AND o.capability = 'giftwrap_private'
-		WHERE s.role = 'dm_inbox'
-		  AND s.endpoint_type = 'nostr_relay'
-		  AND NOT EXISTS (
-		    SELECT 1 FROM relay_probe_leases l
-		    WHERE l.url_key = s.url_key
-		      AND l.capability = 'giftwrap_private'
-		      AND l.expires_at > now()
-		  )
-		  AND relay_probe_host(s.endpoint_url) = ANY($1::text[])
-		  AND NOT EXISTS (
-		    SELECT 1 FROM relay_probe_attempts a
-		    WHERE a.url_key = s.url_key
-		      AND a.capability = 'giftwrap_private'
-		      AND a.started_at > now() - make_interval(secs => $2::int)
-		  )
-		ORDER BY o.observed_at ASC NULLS FIRST, s.trust_weighted DESC, s.url_key ASC
-		LIMIT 20
-	`, p.allowlist, int(p.minInterval.Seconds()))
-	if err != nil {
-		return false, wrapDB(err)
+func (p *probeState) probeGiftWrap(ctx context.Context, pool *pgxpool.Pool, relayURL, key, token string) error {
+	evidence := p.exchangeGiftWrap(ctx, pool, relayURL)
+	if err := p.storeGiftWrap(ctx, pool, key, token, evidence); err != nil && !errors.Is(err, errProbeAlreadyCompleted) {
+		releaseOwnedAttempt(ctx, pool, key, token, "commit_failed")
+		return err
 	}
-	type candidate struct{ url, key string }
-	var picks []candidate
-	for rows.Next() {
-		var item candidate
-		if err := rows.Scan(&item.url, &item.key); err != nil {
-			rows.Close()
-			return false, err
-		}
-		picks = append(picks, item)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return false, err
-	}
-	for _, item := range picks {
-		if !p.allowed(item.url) {
-			continue
-		}
-		token, ok := p.claim(ctx, pool, item.key, CapGiftWrapPrivate, probeHost(item.url))
-		if !ok {
-			continue
-		}
-		evidence := p.exchangeGiftWrap(ctx, pool, item.url)
-		if err := p.storeGiftWrap(ctx, pool, item.key, token, evidence); err != nil && !errors.Is(err, errProbeAlreadyCompleted) {
-			releaseOwnedAttempt(ctx, pool, item.key, token, "commit_failed")
-			return true, err
-		}
-		return true, nil
-	}
-	return false, nil
+	return nil
 }
 
 func (p *probeState) exchangeGiftWrap(ctx context.Context, pool *pgxpool.Pool, relayURL string) giftWrapEvidence {
@@ -666,17 +615,4 @@ func randomSeconds(max int) int {
 		return 1
 	}
 	return int(binary.BigEndian.Uint64(buf[:])%uint64(max)) + 1
-}
-
-func (p *probeState) allowed(raw string) bool {
-	if p == nil || len(p.allowlist) == 0 {
-		return false
-	}
-	host := probeHost(raw)
-	for _, item := range p.allowlist {
-		if item == host {
-			return true
-		}
-	}
-	return false
 }

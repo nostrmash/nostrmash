@@ -1,0 +1,24 @@
+name: Primal availability
+
+on:
+  schedule:
+    - cron: '4-59/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: primal-availability
+  cancel-in-progress: false
+
+jobs:
+  public-primal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: node scripts/ops/probe-primal.mjs
