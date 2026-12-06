@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
@@ -100,6 +101,7 @@ func TestGetProfilePublicSummary_MissingProfileReturnsNotFound(t *testing.T) {
 }
 
 func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T) {
+	noteReads := 0
 	handlers := mustNewHandlers(t, fakeEventReader{
 		getProfileByPubkey: func(context.Context, string) (store.ProfileProjection, error) {
 			return store.ProfileProjection{
@@ -119,6 +121,7 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 			}, nil
 		},
 		getAuthorEventsFn: func(context.Context, string, int) ([]json.RawMessage, error) {
+			noteReads++
 			return []json.RawMessage{
 				json.RawMessage(`{"id":"note_1","pubkey":"pk_target","content":"hello world"}`),
 			}, nil
@@ -149,6 +152,7 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unexpected status: got %d want %d", rec.Code, http.StatusOK)
 	}
+	initialBody := append([]byte(nil), rec.Body.Bytes()...)
 	var payload profilePublicSummaryResponse
 	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -171,4 +175,34 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 	if payload.Hero.Metadata.Website == nil || payload.Hero.Metadata.LUD16 == nil {
 		t.Fatalf("expected hero metadata website/lud16, got %#v", payload.Hero.Metadata)
 	}
+	if noteReads == 0 {
+		t.Fatal("default profile must fetch recent notes")
+	}
+	readsBeforeCompact := noteReads
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_recent_notes=false", nil))
+	var compact, full map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &compact) != nil {
+		t.Fatalf("invalid compact response: %s", rec.Body.String())
+	}
+	if _, ok := compact["recent_notes"]; ok {
+		t.Fatal("compact summary returned notes")
+	}
+	if _, ok := compact["recent_note_previews"]; ok || noteReads != readsBeforeCompact {
+		t.Fatal("compact summary loaded notes or returned previews")
+	}
+	if err := json.Unmarshal(initialBody, &full); err != nil {
+		t.Fatal(err)
+	}
+	delete(full, "recent_notes")
+	delete(full, "recent_note_previews")
+	if !reflect.DeepEqual(full, compact) {
+		t.Fatal("compact summary changed the other sections")
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_recent_notes=invalid", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid flag: status %d", rec.Code)
+	}
+
 }

@@ -56,18 +56,22 @@ func profileSummaryStatsFrom(stats query.ProfilePublicStats) profileSummaryStats
 	}
 }
 
+type ProfileRecentNotesSection struct {
+	RecentNotes        []json.RawMessage `json:"recent_notes"`
+	RecentNotePreviews []map[string]any  `json:"recent_note_previews"`
+}
+
 type profilePublicSummaryResponse struct {
-	Pubkey             string                      `json:"pubkey"`
-	MetadataEventID    string                      `json:"metadata_event_id"`
-	MetadataCreatedAt  int64                       `json:"metadata_created_at"`
-	Profile            json.RawMessage             `json:"profile"`
-	Stats              profileSummaryStatsResponse `json:"stats"`
-	Hero               profileHeroResponse         `json:"hero"`
-	RecentNotes        []json.RawMessage           `json:"recent_notes"`
-	RecentNotePreviews []map[string]any            `json:"recent_note_previews"`
-	RelatedDiscovery   profileRelatedDiscovery     `json:"related_discovery"`
-	IdentityDetails    profileIdentityDetails      `json:"identity_details"`
-	TrustSummary       *query.TrustSummary         `json:"trust_summary,omitempty"`
+	Pubkey            string                      `json:"pubkey"`
+	MetadataEventID   string                      `json:"metadata_event_id"`
+	MetadataCreatedAt int64                       `json:"metadata_created_at"`
+	Profile           json.RawMessage             `json:"profile"`
+	Stats             profileSummaryStatsResponse `json:"stats"`
+	Hero              profileHeroResponse         `json:"hero"`
+	*ProfileRecentNotesSection
+	RelatedDiscovery profileRelatedDiscovery `json:"related_discovery"`
+	IdentityDetails  profileIdentityDetails  `json:"identity_details"`
+	TrustSummary     *query.TrustSummary     `json:"trust_summary,omitempty"`
 	// Partial is true when one or more enrichment sections (recent notes,
 	// related/rising profiles) failed to load for a reason other than
 	// not-found, so the client can distinguish "no data" from "degraded".
@@ -253,6 +257,11 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "pubkey is required")
 		return
 	}
+	includeNotes, err := parseBoolQuery(r, "include_recent_notes", true)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	summary, err := h.service.GetProfilePublicSummary(r.Context(), pubkey)
 	if err != nil {
 		if query.IsNotFound(err) {
@@ -263,7 +272,12 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		return
 	}
 	identity := profileIdentityFieldsFromProfile(summary.Profile)
-	recentNotes, recentNotePreviews, notesPartial := h.loadProfileRecentNotes(r, summary.Profile.Pubkey)
+	var notesSection *ProfileRecentNotesSection
+	var notesPartial bool
+	if includeNotes {
+		notesSection = &ProfileRecentNotesSection{}
+		notesSection.RecentNotes, notesSection.RecentNotePreviews, notesPartial = h.loadProfileRecentNotes(r, summary.Profile.Pubkey)
+	}
 	relatedDiscovery, discoveryPartial := h.loadProfileRelatedDiscovery(r, summary.Profile.Pubkey)
 	heroCounters := profileSummaryStatsFrom(summary.Stats)
 	identityDetails := profileIdentityDetails{
@@ -305,12 +319,11 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 				},
 			},
 		},
-		RecentNotes:        recentNotes,
-		RecentNotePreviews: recentNotePreviews,
-		RelatedDiscovery:   relatedDiscovery,
-		IdentityDetails:    identityDetails,
-		TrustSummary:       summary.TrustSummary,
-		Partial:            notesPartial || discoveryPartial,
+		ProfileRecentNotesSection: notesSection,
+		RelatedDiscovery:          relatedDiscovery,
+		IdentityDetails:           identityDetails,
+		TrustSummary:              summary.TrustSummary,
+		Partial:                   notesPartial || discoveryPartial,
 	})
 }
 
