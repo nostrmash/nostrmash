@@ -183,6 +183,20 @@ func TestGetRelatedProfiles_RankedAndBounded(t *testing.T) {
 			t.Fatalf("expected heuristic reasons, got %#v", row)
 		}
 	}
+	// Select tied winners by key at the cutoff, then apply the same signal
+	// tie-breakers as the uncached response within the selected page.
+	if _, err := pool.Exec(ctx, `INSERT INTO related_profiles
+		(focal_pubkey, related_pubkey, score, quote_repost_adjacency)
+		VALUES ('focal_author','cached_tie_a',9999,0), ('focal_author','cached_tie_b',9999,1)`); err != nil {
+		t.Fatal(err)
+	}
+	for width, first := range map[int]string{1: "cached_tie_a", 2: "cached_tie_b"} {
+		page, err := pgStore.GetRelatedProfiles(ctx, "focal_author", width)
+		if err != nil || len(page) != width || page[0].Pubkey != first {
+			t.Fatalf("cached tie at width %d: page=%#v err=%v", width, page, err)
+		}
+	}
+
 }
 
 // Once the Web of Trust snapshot is populated, related-profile candidates

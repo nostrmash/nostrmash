@@ -75,19 +75,18 @@ func (s *Read) GetRelatedProfiles(ctx context.Context, pubkey string, limit int)
 
 func (s *Read) loadRelatedProfilesProjection(ctx context.Context, pubkey string, limit int) ([]RelatedProfile, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT
-			related_pubkey,
-			topic_overlap,
-			reply_adjacency,
-			interaction_adjacency,
-			quote_repost_adjacency,
-			reasons,
-			score, updated_at
-		FROM related_profiles
-		WHERE focal_pubkey = $1
-		  AND updated_at >= now() - make_interval(secs => $3::int)
-		ORDER BY score DESC, related_pubkey ASC
-		LIMIT $2
+		SELECT related_pubkey, topic_overlap, reply_adjacency, interaction_adjacency,
+			quote_repost_adjacency, reasons, score, updated_at
+		FROM (
+			SELECT related_pubkey, topic_overlap, reply_adjacency, interaction_adjacency,
+				quote_repost_adjacency, reasons, score, updated_at
+			FROM related_profiles
+			WHERE focal_pubkey = $1 AND updated_at >= now() - make_interval(secs => $3::int)
+			ORDER BY score DESC, related_pubkey ASC
+			LIMIT $2
+		) ranked
+		ORDER BY score DESC, quote_repost_adjacency DESC, reply_adjacency DESC,
+			topic_overlap DESC, interaction_adjacency DESC, related_pubkey ASC
 	`, pubkey, limit, int(relatedProfilesProjectionMaxAge.Seconds()))
 	if err != nil {
 		return nil, err
