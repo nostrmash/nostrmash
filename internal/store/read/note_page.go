@@ -46,11 +46,11 @@ func (s *Read) GetNoteStats(ctx context.Context, eventID string) (NoteStats, err
 			`+nostr.ZapCountSQL("$1")+`,
 			`+nostr.ZapMSatsSQL("$1")+`,
 			`+nostr.Kind1QuoteCountSQL("$1")+`,
-			COALESCE((SELECT has_image FROM note_discovery_stats WHERE event_id = $1), FALSE),
-			COALESCE((SELECT has_video FROM note_discovery_stats WHERE event_id = $1), FALSE),
-			COALESCE((SELECT has_link FROM note_discovery_stats WHERE event_id = $1), FALSE),
-			COALESCE((SELECT has_article FROM note_discovery_stats WHERE event_id = $1), FALSE),
-			COALESCE((SELECT attachment_count FROM note_discovery_stats WHERE event_id = $1), 0)
+			COALESCE(d.has_image, FALSE), COALESCE(d.has_video, FALSE), COALESCE(d.has_link, FALSE),
+			COALESCE(d.has_article, FALSE), COALESCE(d.attachment_count, 0),
+			d.trusted_engagement_count::float8 / NULLIF(d.reaction_count + d.repost_count + d.zap_count, 0),
+			NOT EXISTS (SELECT 1 FROM reaction_content_counts WHERE target_event_id = $1 AND count > 0)
+		FROM (VALUES (1)) anchor(n) LEFT JOIN note_discovery_stats d ON d.event_id = $1
 	`, eventID).Scan(
 		&out.ReplyCount,
 		&out.ReactionCount,
@@ -63,6 +63,7 @@ func (s *Read) GetNoteStats(ctx context.Context, eventID string) (NoteStats, err
 		&out.HasLink,
 		&out.HasArticle,
 		&out.AttachmentCount,
+		&out.TrustedEngagementShare, &out.NoReactionBreakdown,
 	); err != nil {
 		return out, fmt.Errorf("get note stats: %w", err)
 	}

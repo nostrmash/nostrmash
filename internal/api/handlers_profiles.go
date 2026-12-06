@@ -62,6 +62,7 @@ type ProfileRecentNotesSection struct {
 }
 
 type profilePublicSummaryResponse struct {
+	Display           *profileDisplay             `json:"display,omitempty"`
 	Pubkey            string                      `json:"pubkey"`
 	MetadataEventID   string                      `json:"metadata_event_id"`
 	MetadataCreatedAt int64                       `json:"metadata_created_at"`
@@ -262,6 +263,11 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	includeDisplay, err := parseBoolQuery(r, "include_display", false)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	summary, err := h.service.GetProfilePublicSummary(r.Context(), pubkey)
 	if err != nil {
 		if query.IsNotFound(err) {
@@ -270,6 +276,15 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		}
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
+	}
+	var display *profileDisplay
+	var displayRead sync.WaitGroup
+	if includeDisplay {
+		displayRead.Add(1)
+		go func() {
+			defer displayRead.Done()
+			display = h.profileDisplay(r.Context(), summary.Profile.Pubkey)
+		}()
 	}
 	identity := profileIdentityFieldsFromProfile(summary.Profile)
 	var notesSection *ProfileRecentNotesSection
@@ -284,7 +299,9 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		Title:  "Identity details",
 		Fields: buildIdentityDetailFields(summary.Profile, identity),
 	}
+	displayRead.Wait()
 	writeJSON(w, http.StatusOK, profilePublicSummaryResponse{
+		Display:           display,
 		Pubkey:            summary.Profile.Pubkey,
 		MetadataEventID:   summary.Profile.MetadataEventID,
 		MetadataCreatedAt: summary.Profile.MetadataCreatedAt,

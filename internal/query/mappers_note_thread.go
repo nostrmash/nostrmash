@@ -51,12 +51,14 @@ func threadSummaryFromStore(row readmodel.ThreadSummaryProjection) ThreadSummary
 
 func noteStatsFromStore(row readmodel.NoteStats) (NoteEngagementCounts, NoteMediaFlags) {
 	return NoteEngagementCounts{
-			ReplyCount:    row.ReplyCount,
-			ReactionCount: row.ReactionCount,
-			RepostCount:   row.RepostCount,
-			ZapCount:      row.ZapCount,
-			ZapMSats:      row.ZapMSats,
-			QuoteCount:    row.QuoteCount,
+			TrustedEngagementShare: row.TrustedEngagementShare,
+			NoReactionBreakdown:    row.NoReactionBreakdown,
+			ReplyCount:             row.ReplyCount,
+			ReactionCount:          row.ReactionCount,
+			RepostCount:            row.RepostCount,
+			ZapCount:               row.ZapCount,
+			ZapMSats:               row.ZapMSats,
+			QuoteCount:             row.QuoteCount,
 		}, NoteMediaFlags{
 			HasImage:        row.HasImage,
 			HasVideo:        row.HasVideo,
