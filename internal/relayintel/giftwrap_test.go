@@ -78,7 +78,7 @@ func TestNewerExposureOverridesOlderPrivacy(t *testing.T) {
 	if privacyAssessment(exposed) != "publicly_accessible" {
 		t.Fatal(privacyAssessment(exposed))
 	}
-	_, _, reasons := privacyComponent(RoleDMInbox, exposed)
+	_, _, reasons := privacyComponent(RoleDMInbox, exposed, now)
 	if !reasonCode(reasons, "giftwrap_public") {
 		t.Fatalf("reasons = %#v", reasons)
 	}
@@ -249,7 +249,6 @@ func TestGiftWrapProbeRequiresRecipientOnlyEvidence(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "private" || evidence.Accept != "accepted" {
@@ -257,7 +256,7 @@ func TestGiftWrapProbeRequiresRecipientOnlyEvidence(t *testing.T) {
 	}
 	publicServer := giftWrapServer(t, recipientPub, &published, "public")
 	defer publicServer.Close()
-	state.allowlist = []string{probeHost(wsURL(publicServer))}
+
 	public := state.exchangeGiftWrap(t.Context(), nil, wsURL(publicServer))
 	if public.Outcome != "public" {
 		t.Fatalf("public evidence = %+v", public)
@@ -291,7 +290,6 @@ func TestObserverQueriesTheRecipientTag(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "public" || !evidence.ObserverTag.Hit {
@@ -388,7 +386,7 @@ func TestAcceptedGiftWrapIsNotPrivate(t *testing.T) {
 			Capability: CapGiftWrapAccept, Status: StatusVerified, Confidence: 0.8,
 			Source: "probe", ObservedAt: now, SampleCount: 1,
 		}},
-	}))
+	}), now)
 	for _, reason := range reasons {
 		if reason.Code == "giftwrap_verified" {
 			t.Fatal("acceptance was scored as recipient-only access")
@@ -406,7 +404,6 @@ func TestExposureBeforeAuthSurvivesAuthentication(t *testing.T) {
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
 		observerKey: observer, observerPub: pubOf(observer),
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	evidence := state.exchangeGiftWrap(t.Context(), nil, wsURL(server))
 	if evidence.Outcome != "public" {
@@ -429,7 +426,6 @@ func TestRecipientPreAuthExposureIsNotAuthenticatedRetrieval(t *testing.T) {
 	state := &probeState{
 		key: sender, pubkey: pubOf(sender), allowPrivate: true,
 		recipientKey: recipient, recipientPub: recipientPub,
-		allowlist: []string{probeHost(wsURL(server))},
 	}
 	event, err := buildGiftWrap(sender, pubOf(sender), recipientPub)
 	if err != nil {
@@ -716,5 +712,18 @@ func giftVisible(mode, recipient, authed string, filter map[string]any, publishe
 		return tagged
 	default:
 		return authed == recipient && (exact || tagged)
+	}
+}
+
+func TestDMScoreUsesTheObservationSnapshotClock(t *testing.T) {
+	snapshot := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	obs := Observation{Capability: CapGiftWrapPrivate, Status: StatusVerified, Confidence: .9, Source: "probe",
+		ObservedAt: snapshot.Add(-time.Hour), EvidenceVersion: ComprehensivePrivacyVersion}
+	in := ScoreInput{Role: RoleDMInbox, Evidence: Evidence{Now: snapshot, Observations: []Observation{obs}}}
+	fresh := ScoreRelay(in)
+	in.Evidence.Now = snapshot.Add(8 * 24 * time.Hour)
+	stale := ScoreRelay(in)
+	if fresh.Components.Privacy != .95 || stale.Components.Privacy >= fresh.Components.Privacy {
+		t.Fatalf("privacy did not follow the supplied observation clock: fresh=%+v stale=%+v", fresh.Components, stale.Components)
 	}
 }

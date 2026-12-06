@@ -607,9 +607,12 @@ func TestSwapRejectsOperatorConcentrationAndPinnedSlots(t *testing.T) {
 func TestReplacementIsOneAction(t *testing.T) {
 	current := scored("wss://old.example", 0.2, "host:old", map[string]float64{"a": 1})
 	next := scored("wss://new.example", 0.9, "host:new", map[string]float64{"a": 1})
+	current.Current = true
+	selection := Select(SelectRequest{Role: RoleDMInbox, Objective: ObjectiveQuality, Min: 1, Max: 1,
+		RetainExisting: true, Hysteresis: 0.08, Relays: []ScoredRelay{current, next}})
 	recs := BuildRecommendations(RoleDMInbox,
 		[]DeclaredRelay{{URL: current.URL}},
-		[]SelectedRelay{{URL: next.URL}},
+		selection,
 		map[string]ScoredRelay{current.URL: current, next.URL: next},
 		nil,
 	)

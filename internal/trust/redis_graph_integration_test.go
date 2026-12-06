@@ -63,8 +63,11 @@ func TestSyncGraphToRedis_RoundTrip(t *testing.T) {
 	t.Cleanup(func() {
 		iter := rc.Scan(context.Background(), 0, prefix+"*", 0).Iterator()
 		var keys []string
-		for iter.Next(context.Background()) {
-			keys = append(keys, iter.Val())
+		for key := range iter.Vals(context.Background()) {
+			keys = append(keys, key)
+		}
+		if err := iter.Err(); err != nil {
+			return
 		}
 		if len(keys) > 0 {
 			_ = rc.Del(context.Background(), keys...).Err()
@@ -203,8 +206,8 @@ func scanKeys(t *testing.T, rc *redis.Client, pattern string) []string {
 	t.Helper()
 	var keys []string
 	iter := rc.Scan(context.Background(), 0, pattern, 0).Iterator()
-	for iter.Next(context.Background()) {
-		keys = append(keys, iter.Val())
+	for key := range iter.Vals(context.Background()) {
+		keys = append(keys, key)
 	}
 	if err := iter.Err(); err != nil {
 		t.Fatalf("scan %s: %v", pattern, err)

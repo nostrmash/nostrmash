@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -76,6 +77,8 @@ type PlanRequest struct {
 	Supplied       []SuppliedRelay
 	IncludeRanking bool
 	SourceEvents   []json.RawMessage
+	DeletionEvents []json.RawMessage
+	DesiredRelays  map[string][]string
 	AllowCreate    bool
 	AllowRecreate  bool
 }
@@ -104,34 +107,39 @@ type CohortReport struct {
 // ProposalSafe is false when a replacement could destroy configuration the
 // server has not fully seen. Recommendations can still be present.
 type Proposal struct {
-	PublicRelays    *UnsignedEvent  `json:"public_relays,omitempty"`
-	Lists           []UnsignedEvent `json:"lists,omitempty"`
-	Note            string          `json:"note"`
-	Safe            bool            `json:"proposal_safe"`
-	SourceComplete  bool            `json:"source_complete"`
-	SourceOrigin    string          `json:"source_origin,omitempty"`
-	SourceEventID   string          `json:"source_event_id,omitempty"`
-	SourceCreatedAt int64           `json:"source_created_at,omitempty"`
-	RequiresRefresh bool            `json:"requires_refresh"`
-	RequiresReview  bool            `json:"requires_review"`
-	ReadyToSign     bool            `json:"ready_to_sign"`
-	Warnings        []Reason        `json:"warnings,omitempty"`
-	Blocking        []Reason        `json:"blocking_reasons,omitempty"`
+	PublicRelays        *UnsignedEvent  `json:"public_relays,omitempty"`
+	Lists               []UnsignedEvent `json:"lists,omitempty"`
+	Note                string          `json:"note"`
+	Safe                bool            `json:"proposal_safe"`
+	SourceComplete      bool            `json:"source_complete"`
+	SourceOrigin        string          `json:"source_origin,omitempty"`
+	SourceEventID       string          `json:"source_event_id,omitempty"`
+	SourceCreatedAt     int64           `json:"source_created_at,omitempty"`
+	RequiresRefresh     bool            `json:"requires_refresh"`
+	RequiresReview      bool            `json:"requires_review"`
+	ReadyToSign         bool            `json:"ready_to_sign"`
+	Warnings            []Reason        `json:"warnings,omitempty"`
+	Blocking            []Reason        `json:"blocking_reasons,omitempty"`
+	ApplicationContract string          `json:"application_contract"`
+	ScopeValidated      bool            `json:"scope_validated"`
+	EventGroups         []EventGroup    `json:"event_groups"`
 }
 
 // PlanResponse is a full optimization for one pubkey.
 type PlanResponse struct {
 	Meta
-	Pubkey               string         `json:"pubkey"`
-	Preset               string         `json:"preset"`
-	PresetVersion        string         `json:"preset_version"`
-	Cohort               CohortReport   `json:"cohort"`
-	Sources              []SourceReport `json:"sources,omitempty"`
-	Roles                []RolePlan     `json:"roles"`
-	Proposal             Proposal       `json:"proposal"`
-	ConstraintsSatisfied bool           `json:"constraints_satisfied"`
-	Unsatisfied          []Reason       `json:"unsatisfied_constraints,omitempty"`
-	Shared               []SharedRole   `json:"shared_configuration,omitempty"`
+	Pubkey               string              `json:"pubkey"`
+	PublicConfiguration  PublicConfiguration `json:"public_configuration"`
+	Blocklist            BlocklistSource     `json:"blocklist"`
+	Preset               string              `json:"preset"`
+	PresetVersion        string              `json:"preset_version"`
+	Cohort               CohortReport        `json:"cohort"`
+	Sources              []SourceReport      `json:"sources,omitempty"`
+	Roles                []RolePlan          `json:"roles"`
+	Proposal             Proposal            `json:"proposal"`
+	ConstraintsSatisfied bool                `json:"constraints_satisfied"`
+	Unsatisfied          []Reason            `json:"unsatisfied_constraints,omitempty"`
+	Shared               []SharedRole        `json:"shared_configuration,omitempty"`
 }
 
 // SharedRole says two roles are one underlying list.
@@ -164,21 +172,64 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 	if err != nil {
 		return PlanResponse{}, err
 	}
-	roles := req.Roles
-	if len(roles) == 0 {
-		roles = DefaultOptimizeRoles()
-	}
-	for _, role := range roles {
-		if !knownRole(role) {
-			return PlanResponse{}, invalidf("unknown role %q", role)
-		}
-	}
-
-	account, resolved, sourceNotes, reports, err := s.resolveAccount(ctx, req.Pubkey, sources)
+	requested, err := planRoles(req)
 	if err != nil {
 		return PlanResponse{}, err
 	}
-	roles, foldNotes := foldSharedRoles(roles, account, &req.Constraints)
+	deletionEvidence, err := validateDeletionEvents(req.Pubkey, req.DeletionEvents)
+	if err != nil {
+		return PlanResponse{}, err
+	}
+	account, resolved, sourceNotes, reports, err := s.resolveAccount(ctx, req.Pubkey, sources, deletionEvidence)
+	if err != nil {
+		return PlanResponse{}, err
+	}
+	publicSource := resolved[sourceKey(KindPublicRelayList, "")]
+	wantsPublic := slices.Contains(requested, RolePublicInbox) || slices.Contains(requested, RolePublicOutbox)
+	canCreatePublic := (publicSource.Origin == "" && req.AllowCreate) || (publicSource.Origin == "deleted" && req.AllowRecreate)
+	// A new kind 10002 makes that outbox the discovery list, including
+	// when an older kind 10051 currently provides the fallback.
+	groupAccount := account
+	if (canCreatePublic && wantsPublic) || account.KeyPackageDiscovery == "" {
+		groupAccount.KeyPackageDiscovery = "nip65_outbox"
+	}
+	roles, foldNotes := foldSharedRoles(requested, groupAccount, &req.Constraints)
+	manual := req.DesiredRelays != nil
+	exact := maps.Clone(req.DesiredRelays)
+	if exact == nil {
+		exact = map[string][]string{}
+	}
+	if kp, ok := exact[RoleKeyPackage]; ok && groupAccount.KeyPackageDiscovery == "nip65_outbox" {
+		if outbox, exists := exact[RolePublicOutbox]; exists && !sameEndpoints(outbox, kp, false) {
+			return PlanResponse{}, invalidf("desired_relays disagree for the shared KeyPackage and public outbox list")
+		}
+		exact[RolePublicOutbox] = kp
+		if manual && slices.Contains(requested, RolePublicOutbox) {
+			// Validate the explicitly provided outbox input as well.
+			if _, problems := s.prepareManualRelays(RolePublicOutbox, req.DesiredRelays[RolePublicOutbox]); len(problems) > 0 {
+				return PlanResponse{}, invalidf("desired_relays has an invalid public outbox for shared KeyPackage discovery")
+			}
+		}
+	}
+	wantsPublic = slices.Contains(roles, RolePublicInbox) || slices.Contains(roles, RolePublicOutbox)
+	if wantsPublic && groupAccount.KeyPackageDiscovery == "nip65_outbox" && !slices.Contains(requested, RoleKeyPackage) {
+		foldNotes = append(foldNotes, mergeKeyPackageConstraints(&req.Constraints)...)
+	}
+	carried := map[string]bool{}
+	if wantsPublic {
+		for _, sibling := range []string{RolePublicInbox, RolePublicOutbox} {
+			// A migration writes both legacy memberships into the modern
+			// event. Explicit limits also apply to a preserved modern role.
+			_, byRole := req.Constraints.ByRole[sibling]
+			_, minSet := req.Constraints.Min[sibling]
+			_, maxSet := req.Constraints.Max[sibling]
+			if !slices.Contains(roles, sibling) && (canCreatePublic || byRole || minSet || maxSet) {
+				carried[sibling] = true
+				roles = append(roles, sibling)
+				exact[sibling] = urlsOf(roleRelays(account, sibling))
+			}
+		}
+	}
 	computedAt, statsReady, err := loadSnapshotTime(ctx, s.pool)
 	if err != nil {
 		return PlanResponse{}, err
@@ -248,6 +299,8 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 	out := PlanResponse{
 		Meta:                 newMeta(now),
 		Pubkey:               req.Pubkey,
+		PublicConfiguration:  account.PublicConfiguration,
+		Blocklist:            account.Blocklist,
 		Preset:               preset.Name,
 		PresetVersion:        preset.Version,
 		ConstraintsSatisfied: true,
@@ -274,6 +327,7 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		out.ConstraintsSatisfied = false
 	}
 
+	scopeReasons := append([]Reason(nil), privateNotes...)
 	builtRoles := make([]builtRole, 0, len(roles))
 	pubkeys := memberPubkeys(cohort)
 
@@ -290,6 +344,13 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 			continue
 		}
 		rc := req.Constraints.forRole(role)
+		desired, isExact := exact[role]
+		var manualRelays []preparedURL
+		var manualReasons []Reason
+		if isExact {
+			manualRelays, manualReasons = s.prepareManualRelays(role, desired)
+		}
+		roleReasonStart := len(out.Unsatisfied)
 		var roleNotes []Reason
 		pinned, roleNotes, err = s.normalizeMany(rc.Pinned)
 		if err != nil {
@@ -319,7 +380,11 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		if len(out.Unsatisfied) > 0 {
 			out.ConstraintsSatisfied = false
 		}
+		roleProblems := out.Unsatisfied[roleReasonStart:]
 		minCount, maxCount := preset.Counts(role)
+		if isExact {
+			minCount, maxCount = 0, MaxEndpointsPerEvent
+		}
 		if value, ok := rc.Min[role]; ok {
 			minCount = value
 		}
@@ -333,7 +398,9 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 			out.Roles = append(out.Roles, plan)
 			out.ConstraintsSatisfied = false
 			out.Unsatisfied = append(out.Unsatisfied, plan.Selection.Unsatisfied...)
-			builtRoles = append(builtRoles, builtRole{role: role, urls: urlsOf(current.Relays)})
+			if !carried[role] {
+				builtRoles = append(builtRoles, builtRole{role: role, urls: urlsOf(current.Relays)})
+			}
 			continue
 		}
 
@@ -371,8 +438,12 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 			}
 			dst[item.URL] = item
 		}
+		currentCandidates := mandatory
+		if isExact || current.Truncated {
+			currentCandidates = optional
+		}
 		for _, relay := range current.Relays {
-			mandatory[relay.URL] = preparedURL{URL: relay.URL, Key: relay.URLKey, PublicSafe: relay.PublicSafe}
+			currentCandidates[relay.URL] = preparedURL{URL: relay.URL, Key: relay.URLKey, PublicSafe: relay.PublicSafe}
 		}
 		for _, item := range []map[string]preparedURL{pinned, preferred, custom, paid} {
 			for _, prepared := range item {
@@ -381,6 +452,11 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		}
 		for _, item := range supplied[role] {
 			addClass(mandatory, item)
+		}
+		for _, item := range manualRelays {
+			// Keep excluded selections in the exact set so the audit
+			// reports the conflict instead of substituting an endpoint.
+			mandatory[item.URL] = item
 		}
 		if statsReady {
 			for _, statRole := range statRoles(role) {
@@ -413,8 +489,13 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		rank := map[string]int{}
 		for endpoint, pubs := range byURL {
 			var score float64
-			for pub := range pubs {
-				score += memberWeight[pub]
+			pubkeys := make([]string, 0, len(pubs))
+			for pubkey := range pubs {
+				pubkeys = append(pubkeys, pubkey)
+			}
+			sort.Strings(pubkeys)
+			for _, pubkey := range pubkeys {
+				score += memberWeight[pubkey]
 			}
 			if score == 0 {
 				rank[endpoint] = len(pubs)
@@ -482,12 +563,10 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 			facts := ParseNIP11Summary(reg.Summary)
 			covers := map[string]float64{}
 			var covered float64
-			for pubkey := range byURL[item.URL] {
-				for _, member := range roleMembers {
-					if member.Pubkey == pubkey && member.HasDeclaration {
-						covers[pubkey] = member.Weight
-						covered += member.Weight
-					}
+			for _, member := range roleMembers {
+				if _, ok := byURL[item.URL][member.Pubkey]; ok && member.HasDeclaration {
+					covers[member.Pubkey] = member.Weight
+					covered += member.Weight
 				}
 			}
 			cohortCoverage := 0.0
@@ -607,30 +686,48 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 		if rc.RetainExisting != nil {
 			retain = *rc.RetainExisting
 		}
-		selection := Select(SelectRequest{
-			Role: role, Preset: preset, Objective: ObjectiveFor(role),
-			Min: minCount, Max: maxCount, RetainExisting: retain,
-			DiversityFactor: diversity, Hysteresis: preset.Hysteresis, QualityBias: preset.QualityBias,
-			Members: roleMembers, Relays: scored,
-		})
-		down := map[string]bool{}
-		for _, relay := range scored {
-			reg := registry[relay.URLKey]
-			if sustainedDown(reg) {
-				down[relay.URL] = true
+		var selection SelectResult
+		var recs []Recommendation
+		if isExact {
+			selection = exactSelection(role, manualRelays, scoredByURL, roleMembers, manualReasons)
+			recs = []Recommendation{}
+		} else {
+			selection = Select(SelectRequest{
+				Role: role, Preset: preset, Objective: ObjectiveFor(role),
+				Min: minCount, Max: maxCount, RetainExisting: retain,
+				DiversityFactor: diversity, Hysteresis: preset.Hysteresis, QualityBias: preset.QualityBias,
+				Members: roleMembers, Relays: scored,
+			})
+			down := map[string]bool{}
+			for _, relay := range scored {
+				reg := registry[relay.URLKey]
+				if sustainedDown(reg) {
+					down[relay.URL] = true
+				}
+			}
+			preview := BuildRecommendations(role, current.Relays, selection, scoredByURL, down)
+			selection.Selected, _ = keepInvestigations(selection.Selected, preview, scoredByURL)
+			selection = reconcileSelection(selection, scoredByURL, roleMembers, maxCount)
+			recs = BuildRecommendations(role, current.Relays, selection, scoredByURL, down)
+		}
+		if len(roleProblems) > 0 {
+			selection.ConstraintsSatisfied = false
+			selection.Unsatisfied = append(selection.Unsatisfied, roleProblems...)
+		}
+		selection = auditSelection(selection, scored, pinnedURLs(pinned), minCount, maxCount, diversity, rc)
+		if isExact {
+			for i, reason := range selection.Qualifications {
+				if reason.Code == "retained_insufficient_evidence" {
+					selection.Qualifications[i] = Reason{Code: "manual_relay_unverified", Text: "A manually selected relay has insufficient evidence for independent verification."}
+				}
 			}
 		}
-		preview := BuildRecommendations(role, current.Relays, selection.Selected, scoredByURL, down)
-		selection.Selected, _ = keepInvestigations(selection.Selected, preview, scoredByURL)
-		selection = reconcileSelection(selection, scoredByURL, roleMembers, maxCount)
-		selection = auditSelection(selection, scored, pinnedURLs(pinned), minCount, maxCount, diversity, rc)
 		if preset.Name == PresetPrivacy && role == RoleDMInbox {
 			selection = noteUnverifiedPrivacy(selection, scoredByURL)
 		}
 		if role == RolePublicOutbox {
 			selection = auditKeyPackageCapability(selection, scored, req.Constraints)
 		}
-		recs := BuildRecommendations(role, current.Relays, selection.Selected, scoredByURL, down)
 		if role == RoleFavorite || role == RoleRelaySet || role == RoleDMInbox || role == RoleKeyPackage {
 			for i := range recs {
 				if recs[i].Action == ActionRemove || recs[i].Action == ActionReplace {
@@ -651,21 +748,29 @@ func (s *Service) plan(ctx context.Context, req PlanRequest) (PlanResponse, erro
 			out.Unsatisfied = append(out.Unsatisfied, selection.Unsatisfied...)
 		}
 		out.Roles = append(out.Roles, plan)
-		kind, tag, emit := eventFor(role, account)
+		if carried[role] {
+			continue
+		}
+		kind, tag, emit := eventFor(role, groupAccount)
 		builtRoles = append(builtRoles, builtRole{
-			role: role, urls: selectedURLs(selection.Selected), kind: kind, tag: tag, emit: emit,
+			role: role, urls: selectedURLs(selection.Selected, !isExact), kind: kind, tag: tag, emit: emit,
 			source: current.EventID, when: current.CreatedAt,
-			truncated: current.Truncated, availability: current.Availability, dTag: current.DTag,
+			truncated: current.Truncated, availability: current.Availability, dTag: current.DTag, exact: isExact,
 		})
 	}
 
-	out.Proposal = buildProposal(account, builtRoles, resolved, req.AllowCreate, req.AllowRecreate, sourceNotes, foldNotes, out.Proposal.Note)
-	if len(foldNotes) > 0 {
+	out.Proposal = buildProposal(groupAccount, builtRoles, resolved, req.AllowCreate, req.AllowRecreate, sourceNotes, foldNotes, out.Proposal.Note)
+	if wantsPublic {
 		out.Shared = []SharedRole{{
-			Roles: []string{RolePublicOutbox, RoleKeyPackage},
+			Roles: []string{RolePublicInbox, RolePublicOutbox, RoleKeyPackage},
 			Kind:  KindPublicRelayList,
-			Note:  foldNotes[0].Text,
+			Note:  "One kind 10002 controls the public inbox, public outbox, and active Marmot discovery when this event is in effect. If discovery endpoints change, the messaging client must republish its KeyPackage.",
 		}}
+	}
+	finishEventGroups(&out, groupAccount, requested, foldNotes, scopeReasons)
+	if manual && !out.Proposal.ScopeValidated {
+		out.Proposal.PublicRelays = nil
+		out.Proposal.Lists = nil
 	}
 	out.Proposal.ReadyToSign = out.Proposal.Safe && out.Proposal.SourceComplete && out.ConstraintsSatisfied &&
 		len(out.Proposal.Blocking) == 0 &&
@@ -688,6 +793,7 @@ type builtRole struct {
 	truncated    bool
 	availability string
 	dTag         string
+	exact        bool
 }
 
 func buildProposal(account AccountConfig, roles []builtRole, resolved map[string]resolvedSource, allowCreate, allowRecreate bool, notes []sourceNote, foldNotes []Reason, note string) Proposal {
@@ -758,8 +864,14 @@ func buildProposal(account AccountConfig, roles []builtRole, resolved map[string
 			ExpectedKind: KindPublicRelayList, InboxOptimized: inboxOptimized, OutboxOptimized: outboxOptimized,
 			Inbox: inbox, Outbox: outbox,
 		}
-		result := confirmProposal(Patch(input), input)
+		// For a new modern event both roles must be written, even when
+		// only one role was expressly selected for migration.
+		if input.AllowCreate {
+			input.InboxOptimized, input.OutboxOptimized = true, true
+		}
+		result := patchForAccount(input, src, resolved, account, notes)
 		applyPatch(&proposal, result)
+		recordEventGroup(&proposal, account, KindPublicRelayList, "", src, result, notes)
 		if result.Event != nil {
 			proposal.PublicRelays = result.Event
 		}
@@ -783,10 +895,11 @@ func buildProposal(account AccountConfig, roles []builtRole, resolved map[string
 		input := PatchInput{
 			Source: src.Raw, Origin: src.Origin, Truncated: !src.Complete && src.Origin != "missing" && src.Origin != "deleted",
 			AllowCreate: (allowCreate && src.Origin == "missing") || (allowRecreate && src.Origin == "deleted"), ExpectedPubkey: account.Pubkey, ExpectedKind: item.kind,
-			ListOptimized: true, TagName: item.tag, Desired: item.urls,
+			ListOptimized: true, TagName: item.tag, Desired: item.urls, ExactOrder: item.exact && item.kind == KindBlossomServers,
 		}
-		result := confirmProposal(Patch(input), input)
+		result := patchForAccount(input, src, resolved, account, notes)
 		applyPatch(&proposal, result)
+		recordEventGroup(&proposal, account, item.kind, item.dTag, src, result, notes)
 		if result.Event != nil {
 			proposal.Lists = append(proposal.Lists, *result.Event)
 		}
@@ -1091,11 +1204,11 @@ func mapValues(items map[string]preparedURL) []preparedURL {
 }
 
 func reconcileSelection(selection SelectResult, scored map[string]ScoredRelay, members []CohortMember, maxCount int) SelectResult {
-	known := map[string]float64{}
+	known := make([]CohortMember, 0, len(members))
 	var knownWeight float64
 	for _, member := range members {
 		if member.HasDeclaration && member.Weight > 0 {
-			known[member.Pubkey] = member.Weight
+			known = append(known, member)
 			knownWeight += member.Weight
 		}
 	}
@@ -1612,12 +1725,14 @@ func roleRelays(account AccountConfig, role string) []DeclaredRelay {
 	return item.Relays
 }
 
-func selectedURLs(selected []SelectedRelay) []string {
+func selectedURLs(selected []SelectedRelay, sorted bool) []string {
 	out := make([]string, 0, len(selected))
 	for _, relay := range selected {
 		out = append(out, relay.URL)
 	}
-	sort.Strings(out)
+	if sorted {
+		sort.Strings(out)
+	}
 	return out
 }
 
@@ -1647,7 +1762,7 @@ func keepInvestigations(selected []SelectedRelay, recs []Recommendation, scored 
 		selected = append(selected, SelectedRelay{URL: rec.Current, Current: true})
 		have[rec.Current] = struct{}{}
 	}
-	return selected, selectedURLs(selected)
+	return selected, selectedURLs(selected, true)
 }
 
 func publicRanking(relays []ScoredRelay, limit int) []ScoredRelay {

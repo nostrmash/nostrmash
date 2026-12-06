@@ -27,7 +27,6 @@ type MaintenanceConfig struct {
 	ProbeSecretKey      string
 	AllowPrivateNetwork bool
 	GiftwrapProbes      bool
-	ProbeAllowlist      []string
 	ProbeGlobalPerHour  int
 	ProbeMinInterval    time.Duration
 }
@@ -80,7 +79,7 @@ func RunMaintenance(ctx context.Context, log Logger, pool *pgxpool.Pool, cfg Mai
 	var probes *probeState
 	exclude := ""
 	if cfg.ActiveProbes {
-		state, pubkey, err := newProbeState(cfg.ProbeSecretKey, cfg.AllowPrivateNetwork, cfg.ProbeGlobalPerHour, cfg.ProbeMinInterval, cfg.GiftwrapProbes, cfg.ProbeAllowlist)
+		state, pubkey, err := newProbeState(cfg.ProbeSecretKey, cfg.AllowPrivateNetwork, cfg.ProbeGlobalPerHour, cfg.ProbeMinInterval, cfg.GiftwrapProbes)
 		if err != nil {
 			log.Error("relay_intel_probe_disabled", "error", err.Error())
 		} else {
