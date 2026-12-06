@@ -3025,13 +3025,13 @@ paths:
           required: true
           schema: { type: string }
         - in: query
-          name: include_rising_profiles
-          description: Set to false to skip computing the global rising list and return an empty rising_profiles array.
-          schema: { type: boolean, default: true }
-        - in: query
           name: include_display
           description: Include compact status, badges, identity, and engagement fields for the profile page. Missing sections can be read from their individual endpoints.
           schema: { type: boolean, default: false }
+        - in: query
+          name: include_rising_profiles
+          description: Set to false to skip the global ranking and omit related_discovery.rising_profiles. Related profiles are still returned.
+          schema: { type: boolean, default: true }
         - in: query
           name: include_recent_notes
           description: Set to false to skip loading and returning recent_notes and recent_note_previews.

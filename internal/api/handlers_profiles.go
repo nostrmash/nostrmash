@@ -103,7 +103,7 @@ type profileHeroAction struct {
 
 type profileRelatedDiscovery struct {
 	RelatedProfiles []map[string]any `json:"related_profiles"`
-	RisingProfiles  []map[string]any `json:"rising_profiles"`
+	RisingProfiles  []map[string]any `json:"rising_profiles,omitzero"`
 }
 
 type profileIdentityDetails struct {
@@ -263,12 +263,12 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	includeDisplay, err := parseBoolQuery(r, "include_display", false)
+	includeRising, err := parseBoolQuery(r, "include_rising_profiles", true)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	includeRising, err := parseBoolQuery(r, "include_rising_profiles", true)
+	includeDisplay, err := parseBoolQuery(r, "include_display", false)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -365,7 +365,6 @@ func (h Handlers) loadProfileRecentNotes(r *http.Request, pubkey string) ([]json
 func (h Handlers) loadProfileRelatedDiscovery(r *http.Request, pubkey string, includeRising bool) (profileRelatedDiscovery, bool) {
 	out := profileRelatedDiscovery{
 		RelatedProfiles: []map[string]any{},
-		RisingProfiles:  []map[string]any{},
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), profileSummaryEnrichmentTimeout)
 	defer cancel()
@@ -377,11 +376,10 @@ func (h Handlers) loadProfileRelatedDiscovery(r *http.Request, pubkey string, in
 		relatedErr, risingErr error
 	)
 	if includeRising {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		out.RisingProfiles = []map[string]any{}
+		wg.Go(func() {
 			rising, risingErr = h.service.GetRisingProfiles(ctx, 7*24*time.Hour, query.DiscoveryScope{}, 8, 0)
-		}()
+		})
 	}
 	related, relatedErr = h.service.GetRelatedProfiles(ctx, pubkey, 8)
 	wg.Wait()

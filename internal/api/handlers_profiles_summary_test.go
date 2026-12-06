@@ -77,7 +77,7 @@ func TestGetProfilePublicSummary_ReturnsProductShapedPayload(t *testing.T) {
 	if len(payload.RecentNotePreviews) != 0 {
 		t.Fatalf("expected no recent note previews fallback, got %#v", payload.RecentNotePreviews)
 	}
-	if len(payload.RelatedDiscovery.RelatedProfiles) != 0 || len(payload.RelatedDiscovery.RisingProfiles) != 0 {
+	if len(payload.RelatedDiscovery.RelatedProfiles) != 0 || payload.RelatedDiscovery.RisingProfiles == nil || len(payload.RelatedDiscovery.RisingProfiles) != 0 {
 		t.Fatalf("expected empty related discovery, got %#v", payload.RelatedDiscovery)
 	}
 	if payload.IdentityDetails.Title == "" || len(payload.IdentityDetails.Fields) == 0 {
@@ -207,15 +207,16 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid flag: status %d", rec.Code)
 	}
-
-	readsBeforeOptOut := risingReads
+	readsBeforeRisingOptOut := risingReads
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=false", nil))
-	var lean profilePublicSummaryResponse
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &lean) != nil ||
-		lean.RelatedDiscovery.RisingProfiles == nil || len(lean.RelatedDiscovery.RisingProfiles) != 0 ||
-		len(lean.RelatedDiscovery.RelatedProfiles) != 1 || risingReads != readsBeforeOptOut || readsBeforeOptOut == 0 {
-		t.Fatalf("rising opt-out: reads=%d response=%s", risingReads, rec.Body.String())
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=false&include_recent_notes=false", nil))
+	var lean map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &lean) != nil {
+		t.Fatalf("invalid lean response: %s", rec.Body.String())
+	}
+	delete(compact["related_discovery"].(map[string]any), "rising_profiles")
+	if readsBeforeRisingOptOut == 0 || risingReads != readsBeforeRisingOptOut || !reflect.DeepEqual(compact, lean) {
+		t.Fatal("rising opt-out must skip the read and preserve every other field")
 	}
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=invalid", nil))
