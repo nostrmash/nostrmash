@@ -46,6 +46,9 @@ func TestPublicReadCacheRateLimitsOneAddress(t *testing.T) {
 	}
 	second := httptest.NewRecorder()
 	handler.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/api/v1/threads/def", nil))
+	if got := second.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("Retry-After = %q", got)
+	}
 	if second.Code != http.StatusTooManyRequests {
 		t.Fatalf("second status %d", second.Code)
 	}

@@ -95,6 +95,7 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 		}
 		if !c.allow(clientAddress(r), time.Now()) {
 			w.Header().Set("Content-Type", "application/json")
+			setRateLimitRetryAfter(w, 1/c.rate)
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write([]byte(`{"error":{"code":"rate_limited","message":"too many requests"}}` + "\n"))
 			return
