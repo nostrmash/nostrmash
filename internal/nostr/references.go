@@ -124,3 +124,26 @@ func ReplyParentEventID(tags [][]string) string {
 	}
 	return FirstETagByRelation(refs, "root")
 }
+
+func FirstExactTag(tags [][]string, name string) string {
+	for _, tag := range tags {
+		if len(tag) >= 2 && tag[0] == name {
+			if value := strings.TrimSpace(tag[1]); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func FirstAddress(tags [][]string, name string) string {
+	for _, tag := range tags {
+		if len(tag) < 2 || tag[0] != name {
+			continue
+		}
+		if addr, ok := ParseAddressCoordinate(tag[1]); ok {
+			return addr.String()
+		}
+	}
+	return ""
+}

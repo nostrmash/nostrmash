@@ -80,7 +80,7 @@ func (s *Read) SearchNotes(
 				) AS rank
 			FROM events
 			LEFT JOIN note_discovery_stats nds ON nds.event_id = events.id
-			WHERE events.kind IN (`+nostr.IndexedNoteKindsSQL+`)
+			WHERE NOT events.compact_reply AND events.kind IN (`+nostr.IndexedNoteKindsSQL+`)
 			  AND `+nostr.EventStillLiveSQL("events")+`
 			  AND ($3::bigint IS NULL OR events.created_at >= (extract(epoch from now())::bigint - $3::bigint))
 			  AND (
@@ -167,7 +167,7 @@ func (s *Read) SearchNotesBefore(
 		SELECT events.raw_json::text
 		FROM events
 		LEFT JOIN note_discovery_stats nds ON nds.event_id = events.id
-		WHERE events.kind IN (`+nostr.IndexedNoteKindsSQL+`)
+		WHERE NOT events.compact_reply AND events.kind IN (`+nostr.IndexedNoteKindsSQL+`)
 		  AND `+nostr.EventStillLiveSQL("events")+`
 		  AND (events.created_at, events.id) < ($2::bigint, $3::text)
 		  AND ($4::bigint IS NULL OR events.created_at >= (extract(epoch from now())::bigint - $4::bigint))

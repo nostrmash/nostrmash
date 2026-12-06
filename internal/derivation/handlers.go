@@ -109,6 +109,16 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 
 // DeriveEventBundle runs low-cost per-event derivations as a single queued job.
 func (h *Handlers) DeriveEventBundle(ctx context.Context, eventID string) error {
+	if h == nil || h.pool == nil {
+		return fmt.Errorf("handlers are not initialized")
+	}
+	var compact bool
+	if err := h.pool.QueryRow(ctx, `SELECT compact_reply FROM events WHERE id=$1`, eventID).Scan(&compact); err != nil {
+		return fmt.Errorf("load event for derivation: %w", err)
+	}
+	if compact {
+		return nil
+	}
 	steps := []func(context.Context, string) error{
 		h.DeriveEventRelationships,
 		h.UpdateReplaceableState,

@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/eventtags"
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -62,22 +65,37 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		relaySeenAt = firstSeenAt
 	}
 
-	expandedTags := ExpandEventTags(event.ID, event.Kind, tags)
-
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	targets := replyTargets(event.Kind, tags)
+	policy := "regular"
+	if targets.isReply {
+		policy, err = replyIngestPolicy(ctx, tx, event)
+		if err != nil {
+			return outcome, err
+		}
+		if policy == "block" {
+			if err := recordBlockedReply(ctx, tx, event, targets); err != nil {
+				return outcome, err
+			}
+			outcome.ReplyBlocked = true
+			return outcome, tx.Commit(ctx)
+		}
+	}
+
 	err = tx.QueryRow(ctx, `
 		INSERT INTO events (
-			id, pubkey, created_at, kind, sig, content, raw_json, first_seen_at, inserted_at
+			id, pubkey, created_at, kind, sig, content, raw_json, first_seen_at, inserted_at, compact_reply
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (id) DO UPDATE
 		SET first_seen_at = LEAST(events.first_seen_at, EXCLUDED.first_seen_at)
-		RETURNING (xmax = 0) AS inserted
+		WHERE NOT EXCLUDED.compact_reply AND NOT events.compact_reply
+		RETURNING (xmax = 0) AS inserted, compact_reply
 	`,
 		event.ID,
 		event.Pubkey,
@@ -87,12 +105,26 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		event.Content,
 		event.RawJSON,
 		firstSeenAt,
-		insertedAt,
-	).Scan(&outcome.EventInserted)
+		insertedAt, policy == "compact",
+	).Scan(&outcome.EventInserted, &outcome.SkipRelaySightings)
+	if errors.Is(err, pgx.ErrNoRows) {
+		outcome.SkipRelaySightings = true
+		return outcome, tx.Commit(ctx)
+	}
 	if err != nil {
 		return outcome, fmt.Errorf("upsert event: %w", err)
 	}
 
+	if outcome.SkipRelaySightings || policy == "compact" {
+		outcome.SkipRelaySightings = true
+		if outcome.EventInserted {
+			if err := insertCompactReplyLinks(ctx, tx, event, tags, targets); err != nil {
+				return outcome, err
+			}
+		}
+		return outcome, tx.Commit(ctx)
+	}
+	expandedTags := ExpandEventTags(event.ID, event.Kind, tags)
 	if len(expandedTags) > 0 {
 		// Insert all expanded tags in a single round-trip via unnest arrays
 		// instead of one Exec per tag. Tag-heavy events (e.g. large kind-3
@@ -191,9 +223,11 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	if seenAt.IsZero() {
 		seenAt = time.Now().UTC()
 	}
-	_, err = s.pool.Exec(ctx, `
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO event_relays (event_id, relay_url, seen_at, pubkey)
-		VALUES ($1, $2, $3, $4)
+		SELECT $1::text,$2::text,$3::timestamptz,$4::text
+		WHERE NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$4)
+		  AND NOT EXISTS (SELECT FROM confirmed_reply_patterns WHERE author_pubkey=$4)
 		ON CONFLICT (event_id, relay_url) DO UPDATE
 		SET seen_at = LEAST(event_relays.seen_at, EXCLUDED.seen_at),
 		    pubkey = EXCLUDED.pubkey
@@ -205,6 +239,9 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	)
 	if err != nil {
 		return fmt.Errorf("upsert event relay provenance: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRecheckReplyPolicy
 	}
 	return nil
 }

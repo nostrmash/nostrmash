@@ -222,6 +222,7 @@ func computeTopHashtagsFromDaily(ctx context.Context, tx pgx.Tx, minCreatedAt in
 		FROM hashtag_author_daily h
 		INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = h.author_pubkey
 		WHERE h.day >= $1::date
+		  AND h.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND h.hashtag !~ '^[0-9]+$'
 		GROUP BY h.hashtag
 		ORDER BY
@@ -275,6 +276,7 @@ func computeTopHashtagsByLanguageFromDaily(ctx context.Context, tx pgx.Tx, minCr
 			FROM hashtag_author_daily h
 			INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = h.author_pubkey
 			WHERE h.day >= $1::date
+			  AND h.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND h.language = ANY($2::text[])
 			  AND h.language <> ''
 			  AND h.hashtag !~ '^[0-9]+$'
@@ -372,6 +374,7 @@ func computeTopDomains30dByLanguageFromDaily(
 		INNER JOIN note_discovery_stats nds ON nds.event_id = u.event_id
 		INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = u.author_pubkey
 		WHERE u.created_at >= $3
+		  AND u.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND NOT u.is_media
 		  AND u.canonical_domain = ANY($4::text[])
 		  AND nds.primary_language = ANY($5::text[])
@@ -426,6 +429,7 @@ func dailyDomainCandidates(ctx context.Context, tx pgx.Tx, cutoff30d int64, lang
 			FROM domain_author_daily d
 			INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = d.author_pubkey
 			WHERE d.day >= $1::date
+			  AND d.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			GROUP BY d.canonical_domain
 			ORDER BY COUNT(DISTINCT d.author_pubkey) DESC, d.canonical_domain ASC
 			LIMIT $2
@@ -442,6 +446,7 @@ func dailyDomainCandidates(ctx context.Context, tx pgx.Tx, cutoff30d int64, lang
 				FROM domain_author_daily d
 				INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = d.author_pubkey
 				WHERE d.day >= $1::date
+				  AND d.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND d.language = ANY($3::text[])
 				  AND d.language <> ''
 				GROUP BY d.language, d.canonical_domain
@@ -488,6 +493,7 @@ func exactDomainActivity(ctx context.Context, tx pgx.Tx, cutoff24h, cutoff7d, cu
 		FROM event_urls u
 		INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = u.author_pubkey
 		WHERE u.created_at >= $3
+		  AND u.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND NOT u.is_media
 		  AND u.canonical_domain = ANY($4::text[])
 		GROUP BY u.canonical_domain

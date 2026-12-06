@@ -121,6 +121,7 @@ func (s *Read) getTopDomains(
 				COUNT(DISTINCT author_pubkey)::bigint AS unique_authors
 			FROM event_urls
 			WHERE created_at >= $1
+			  AND author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND %s
 			GROUP BY canonical_domain
 			ORDER BY
@@ -210,6 +211,7 @@ func (s *Read) GetTrendingDomains(
 		FROM event_urls
 		%s
 		WHERE event_urls.created_at >= $3
+		  AND event_urls.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND %s
 		  %s
 		GROUP BY event_urls.canonical_domain

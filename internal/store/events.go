@@ -31,11 +31,16 @@ type PostgresStore struct {
 
 // CanonicalInsertResult exposes idempotent upsert outcomes for metrics.
 type CanonicalInsertResult struct {
-	EventInserted bool
+	EventInserted      bool
+	SkipRelaySightings bool
+	ReplyBlocked       bool
 }
 
 // ErrNotFound is re-exported from readmodel so query-layer callers can compare
 // against it without importing the concrete store package.
+// ErrRecheckReplyPolicy sends a cached sighting back through validated ingestion.
+var ErrRecheckReplyPolicy = errors.New("recheck reply policy")
+
 var ErrNotFound = readmodel.ErrNotFound
 
 // ProfileProjection is the latest projected profile metadata for one pubkey.

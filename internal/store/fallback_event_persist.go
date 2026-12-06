@@ -23,11 +23,13 @@ func (s *PostgresStore) PersistFallbackEvent(ctx context.Context, eventID string
 	}
 
 	var envelope struct {
-		ID        string `json:"id"`
-		Pubkey    string `json:"pubkey"`
-		CreatedAt int64  `json:"created_at"`
-		Kind      int    `json:"kind"`
-		Content   string `json:"content"`
+		ID        string     `json:"id"`
+		Pubkey    string     `json:"pubkey"`
+		CreatedAt int64      `json:"created_at"`
+		Kind      int        `json:"kind"`
+		Content   string     `json:"content"`
+		Sig       string     `json:"sig"`
+		Tags      [][]string `json:"tags"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return fmt.Errorf("unmarshal fallback event: %w", err)
@@ -44,11 +46,12 @@ func (s *PostgresStore) PersistFallbackEvent(ctx context.Context, eventID string
 		Pubkey:      envelope.Pubkey,
 		CreatedAt:   envelope.CreatedAt,
 		Kind:        envelope.Kind,
+		Sig:         envelope.Sig,
 		Content:     envelope.Content,
 		RawJSON:     raw,
 		FirstSeenAt: time.Now().UTC(),
 	}
-	if err := s.InsertCanonicalEvent(ctx, evt, nil, model.FallbackRelayURL, evt.FirstSeenAt); err != nil {
+	if err := s.InsertCanonicalEvent(ctx, evt, envelope.Tags, model.FallbackRelayURL, evt.FirstSeenAt); err != nil {
 		if isIdempotentConflict(err) {
 			return nil
 		}

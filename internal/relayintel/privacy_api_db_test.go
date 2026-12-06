@@ -205,6 +205,7 @@ func TestStackedMigrationsAreUniqueAndRepeatable(t *testing.T) {
 		"migrations/000152_profiles_latest_nip05_normalized.sql",
 		"migrations/000153_popular_relay_scopes.sql",
 		"migrations/000154_confirmed_reply_patterns.sql",
+		"migrations/000155_spam_account_moderation.sql",
 		"migrations/000156_related_profile_cache_state.sql",
 	}
 	if len(got) != len(want) {
