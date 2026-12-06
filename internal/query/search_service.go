@@ -72,12 +72,12 @@ func (s Service) searchByHexIdentifier(ctx context.Context, key string, includeS
 	profile, profileErr := (profileService{reader: s.reader}).GetProfile(ctx, key)
 	diag.AddDuration("profiles", time.Since(started))
 
-	if s.fallback != nil && IsNotFound(eventErr) && IsNotFound(profileErr) {
+	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil && ctx.Err() == nil {
 		// Global search permits an event fallback. The optional profile
 		// suggestion also permits a profile fallback on the same deadline.
 		policy := s.fallbackPolicy()
 		var wg sync.WaitGroup
-		if includeSuggestions {
+		if includeSuggestions && IsNotFound(profileErr) {
 			wg.Go(func() {
 				start := time.Now()
 				profiles := profileService{reader: s.reader, fallback: s.fallback, persister: s.fallbackPersister, policy: policy}

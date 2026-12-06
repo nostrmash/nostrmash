@@ -206,6 +206,28 @@ func TestSearchHexIdentifierRelayFallback(t *testing.T) {
 	}
 }
 
+func TestSearchHexProfileReadErrorPreservesEventFallback(t *testing.T) {
+	const key = "f6e7657f7c0c6b03d4de2f2648c64d13f53cf9ce9e840ff6f3f4f85f8b5c5f55"
+	svc := mustNewServiceWithOptions(t, fakeReader{
+		getProfileByPubkeyFn: func(context.Context, string) (store.ProfileProjection, error) {
+			return store.ProfileProjection{}, fmt.Errorf("profile read failed")
+		},
+	}, ServiceOptions{FallbackReader: fakeFallbackReader{
+		fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
+			return map[string]json.RawMessage{key: json.RawMessage(`{"kind":1}`)}, nil
+		},
+		fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
+			t.Error("profile read error triggered relay fallback")
+			return nil, nil
+		},
+	}})
+	ctx := WithSearchDiagnostics(context.Background())
+	out, err := svc.SearchPrepared(ctx, GlobalSearchParams{Query: key, IncludeSuggestions: true})
+	if err != nil || len(out.Events) != 1 || CurrentSearchDiagnostics(ctx).Profiles.Error == "" {
+		t.Fatalf("expected event and a profile diagnostic, got %+v, %v", out, err)
+	}
+}
+
 func TestSearchNotes_EmptyQueryReturnsEmpty(t *testing.T) {
 	svc := mustNewService(t, fakeReader{})
 	out, err := svc.SearchNotes(context.Background(), NotesSearchParams{
