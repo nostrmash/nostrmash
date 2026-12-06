@@ -31,6 +31,12 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nostrmash
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nostrmash_runtime;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO nostrmash_runtime;
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.schema_migrations_audit FROM nostrmash_runtime;
+DO $$ BEGIN
+    IF to_regclass('public.confirmed_reply_patterns') IS NOT NULL THEN
+        REVOKE ALL ON public.confirmed_reply_patterns FROM nostrmash_runtime;
+        GRANT SELECT ON public.confirmed_reply_patterns TO nostrmash_runtime;
+    END IF;
+END $$;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO nostrmash_runtime;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO nostrmash_runtime;

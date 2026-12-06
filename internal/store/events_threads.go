@@ -115,7 +115,7 @@ func (s *PostgresStore) GetEventReplies(
 	var rows pgx.Rows
 	if cursor == nil {
 		rows, err = s.pool.Query(ctx, `
-			SELECT te.child_event_id, te.child_created_at, e.raw_json::text
+			SELECT te.child_event_id, te.child_created_at, reply_display_json(e.raw_json, e.pubkey, e.content)::text
 			FROM thread_edges te
 			INNER JOIN events e ON e.id = te.child_event_id
 			WHERE te.parent_event_id = $1
@@ -124,7 +124,7 @@ func (s *PostgresStore) GetEventReplies(
 		`, eventID, limit+1)
 	} else {
 		rows, err = s.pool.Query(ctx, `
-			SELECT te.child_event_id, te.child_created_at, e.raw_json::text
+			SELECT te.child_event_id, te.child_created_at, reply_display_json(e.raw_json, e.pubkey, e.content)::text
 			FROM thread_edges te
 			INNER JOIN events e ON e.id = te.child_event_id
 			WHERE te.parent_event_id = $1
@@ -223,7 +223,7 @@ func (s *PostgresStore) GetEventRepliesDescending(
 	var rows pgx.Rows
 	if cursor == nil {
 		rows, err = s.pool.Query(ctx, `
-			SELECT te.child_event_id, te.child_created_at, e.raw_json::text
+			SELECT te.child_event_id, te.child_created_at, reply_display_json(e.raw_json, e.pubkey, e.content)::text
 			FROM thread_edges te
 			INNER JOIN events e ON e.id = te.child_event_id
 			WHERE te.parent_event_id = $1
@@ -252,7 +252,7 @@ func (s *PostgresStore) GetEventRepliesDescending(
 			return []json.RawMessage{}, nil, nil
 		}
 		rows, err = s.pool.Query(ctx, `
-			SELECT te.child_event_id, te.child_created_at, e.raw_json::text
+			SELECT te.child_event_id, te.child_created_at, reply_display_json(e.raw_json, e.pubkey, e.content)::text
 			FROM thread_edges te
 			INNER JOIN events e ON e.id = te.child_event_id
 			WHERE te.parent_event_id = $1

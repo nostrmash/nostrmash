@@ -280,7 +280,7 @@ func (s *Read) GetEventComments(ctx context.Context, eventID string, limit int) 
 			JOIN addr ON c.parent_address = addr.address
 			WHERE c.parent_address <> ''
 		)
-		SELECT e.raw_json::text
+		SELECT reply_display_json(e.raw_json, e.pubkey, e.content)::text
 		FROM matched
 		JOIN events e ON e.id = matched.source_event_id
 		ORDER BY matched.created_at ASC, matched.source_event_id ASC
