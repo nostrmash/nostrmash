@@ -1062,3 +1062,25 @@ Operational expectations:
 - `user_of_ln_address` resolves from `profiles_latest.nip05` and emits kind `10000138`; ensure metadata ingestion is healthy when troubleshooting LN-address lookup gaps.
 
 For deeper telemetry detail, use [observability.md](observability.md). For rollout safety and policy, use [migrations.md](migrations.md), [compatibility.md](compatibility.md), and [../RELEASE.md](../RELEASE.md).
+
+### Registry and Manager relay probes
+
+Registry's controller owns an anonymous kind-0 check on its five-minute default
+schedule, with live, discovery, and extra catalog targets. Relay Intelligence's
+worker maintenance loop runs ordinary Manager candidates on roughly 30-second
+turns, with a durable claim before network I/O. Only an explicit Registry
+`connect_failed` observation from the last two minutes defers an ordinary
+Manager candidate. This covers about four Manager turns and expires before
+Registry's next default cycle. A later successful handshake restores eligibility
+even when the subsequent subscription fails. The scheduler tries the next
+shortlisted candidate in the same turn. This deferral happens before the hourly
+or per-host budget and leaves scheduled retention reads on their existing
+timing and retry policy.
+
+`nostrmash_relay_probe_websocket_dials_total` counts outbound handshakes by family
+and outcome. Use `nostrmash_relay_probe_results_total` for Registry checks and
+`nostrmash_relay_intel_probe_total` for Manager outcomes, including
+`deferred_transport` and `skipped`. Detached verification has its own dial
+family. Run `psql "$READONLY_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/observability/relay-probe-overlap.sql`
+to count near-simultaneous same-endpoint visits in a 24-hour snapshot. That count
+measures temporal overlap. A Manager visit may make multiple handshakes.

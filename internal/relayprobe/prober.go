@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
 )
 
@@ -56,6 +57,7 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 		HandshakeTimeout: p.cfg.ConnectTimeout,
 	}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
+	metrics.IncRelayProbeDial(metrics.ProbeRegistry, err)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
