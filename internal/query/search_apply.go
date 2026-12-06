@@ -90,9 +90,7 @@ func (s Service) SearchPrepared(ctx context.Context, params GlobalSearchParams) 
 	if eventID := canonicalizeEventIdentifier(stripped); eventID.EventID != "" {
 		return s.searchByEventIdentifier(ctx, eventID)
 	}
-	if consumer, ok := s.meilisearch.(interface{ ConsumeHighlights() map[string]any }); ok {
-		_ = consumer.ConsumeHighlights()
-	}
+	ctx, takeHighlights := readmodel.WithSearchHighlights(ctx)
 
 	profileQuery := normalizeProfileSearchQuery(params.Query)
 	text := profileQuery.NormalizedQuery
@@ -194,9 +192,7 @@ func (s Service) SearchPrepared(ctx context.Context, params GlobalSearchParams) 
 		Identities:   identities,
 		SearchEngine: engine,
 	}
-	if consumer, ok := s.meilisearch.(interface{ ConsumeHighlights() map[string]any }); ok {
-		result.Highlights = consumer.ConsumeHighlights()
-	}
+	result.Highlights = takeHighlights()
 	return result, nil
 }
 

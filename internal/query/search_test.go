@@ -206,6 +206,51 @@ func TestSearchHexIdentifierRelayFallback(t *testing.T) {
 	}
 }
 
+func TestOverlappingSearchesOwnTheirHighlights(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	arrived := make(chan string, 2)
+	release := make(chan struct{})
+	svc := mustNewServiceWithOptions(t, fakeReader{}, ServiceOptions{MeilisearchSearcher: fakeMeiliSearcher{
+		searchProfilesFn: func(ctx context.Context, term, sort string, limit, offset int) ([]Profile, error) {
+			readmodel.RecordSearchHighlights(ctx, map[string]any{"profile-" + term: term})
+			arrived <- term
+			select {
+			case <-release:
+				return []Profile{{Pubkey: "profile-" + term}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		},
+	}})
+	type response struct {
+		term   string
+		result SearchResult
+		err    error
+	}
+	results := make(chan response, 2)
+	for _, term := range []string{"alice", "bob"} {
+		go func() {
+			out, err := svc.Search(ctx, term, 3)
+			results <- response{term, out, err}
+		}()
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatal("searches did not overlap")
+		}
+	}
+	close(release)
+	for range 2 {
+		r := <-results
+		if r.err != nil || len(r.result.Highlights) != 1 || r.result.Highlights["profile-"+r.term] != r.term {
+			t.Fatalf("search %s highlights %v, error %v", r.term, r.result.Highlights, r.err)
+		}
+	}
+}
+
 func TestSearchHexProfileReadErrorPreservesEventFallback(t *testing.T) {
 	const key = "f6e7657f7c0c6b03d4de2f2648c64d13f53cf9ce9e840ff6f3f4f85f8b5c5f55"
 	svc := mustNewServiceWithOptions(t, fakeReader{
