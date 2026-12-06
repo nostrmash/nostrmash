@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +33,8 @@ type Client struct {
 	// every profile fallback stuck at the timeout ceiling. Relays in
 	// cooldown are skipped (freeing their fanout slot for a healthy
 	// relay) and re-probed after the cooldown expires.
+	profiles profileLookups
+
 	cooldownMu        sync.Mutex
 	dialCooldownUntil map[string]time.Time
 	now               func() time.Time
@@ -71,6 +74,7 @@ func NewSplitClient(cfg Config) *Client {
 		maxFanout = max(len(eventRelays), len(profileRelays))
 	}
 	return &Client{
+		profiles:          newProfileLookups(),
 		eventRelays:       eventRelays,
 		profileRelays:     profileRelays,
 		timeout:           timeout,
@@ -332,32 +336,25 @@ func (c *Client) fetchEventsByAuthorRelays(ctx context.Context, pubkey string, k
 	return out, nil
 }
 
-func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]store.ProfileProjection, error) {
-	if !c.Enabled() {
-		return map[string]store.ProfileProjection{}, nil
-	}
-	normalizedPubkeys := normalizeStrings(pubkeys)
-	if len(normalizedPubkeys) == 0 {
-		return map[string]store.ProfileProjection{}, nil
-	}
-
-	events, err := c.collectFromRelays(ctx, c.profileLookupRelays(), map[string]any{
+func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[string]store.ProfileProjection, bool, error) {
+	page, err := c.collectRelayPages(ctx, c.profileLookupRelays(), map[string]any{
 		"kinds":   []int{0},
-		"authors": normalizedPubkeys,
-		"limit":   len(normalizedPubkeys) * 2,
-	}, len(normalizedPubkeys)*2)
+		"authors": pubkeys,
+		"limit":   len(pubkeys) * 2,
+	}, len(pubkeys)*2, c.maxFanout)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	requestedSet := make(map[string]struct{}, len(normalizedPubkeys))
-	for _, pubkey := range normalizedPubkeys {
+	requestedSet := make(map[string]struct{}, len(pubkeys))
+	for _, pubkey := range pubkeys {
 		requestedSet[pubkey] = struct{}{}
 	}
 
-	winners := make(map[string]store.ProfileProjection, len(normalizedPubkeys))
-	for _, raw := range events {
-		evt, validatedRaw, validateErr := validateFetchedEvent(raw)
+	winners := make(map[string]store.ProfileProjection, len(pubkeys))
+	for _, raw := range page.events {
+		evt, _, validateErr := validateFetchedEvent(raw)
 		if validateErr != nil {
+			page.complete = false
 			c.log.Debug("fallback_profile_validation_failed", "error", validateErr)
 			continue
 		}
@@ -394,9 +391,8 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 			MetadataCreatedAt: evt.CreatedAt,
 			ProfileJSON:       profileJSON,
 		}
-		_ = validatedRaw // explicitly validated; use event fields and normalized profile body
 	}
-	return winners, nil
+	return winners, page.complete, nil
 }
 
 func (c *Client) collectFromRelays(ctx context.Context, relays []string, filter map[string]any, maxEvents int) ([]json.RawMessage, error) {
@@ -404,17 +400,30 @@ func (c *Client) collectFromRelays(ctx context.Context, relays []string, filter 
 }
 
 func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, filter map[string]any, maxEvents int, fanout int) ([]json.RawMessage, error) {
+	page, err := c.collectRelayPages(ctx, relays, filter, maxEvents, fanout)
+	return page.events, err
+}
+
+// complete records a matching end-of-stored-events response from every selected
+// relay. Other readers can still use partial event data after a timeout.
+type relayPage struct {
+	events   []json.RawMessage
+	complete bool
+}
+
+func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter map[string]any, maxEvents int, fanout int) (relayPage, error) {
+	configured := relays
 	relays = c.withoutCooledDownRelays(relays)
 	if fanout > 0 && fanout < len(relays) {
 		relays = relays[:fanout]
 	}
 	if len(relays) == 0 {
-		return []json.RawMessage{}, nil
+		return relayPage{}, nil
 	}
 
 	type relayResult struct {
-		events []json.RawMessage
-		err    error
+		page relayPage
+		err  error
 	}
 	results := make(chan relayResult, len(relays))
 	relayCtx, cancelAll := context.WithCancel(ctx)
@@ -431,7 +440,7 @@ func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, f
 			}()
 			relayCallCtx, cancel := context.WithTimeout(relayCtx, c.timeout)
 			defer cancel()
-			events, err := queryRelay(relayCallCtx, relayURL, filter, maxEvents)
+			page, err := queryRelay(relayCallCtx, relayURL, filter, maxEvents)
 			var dialErr *relayDialError
 			switch {
 			case errors.As(err, &dialErr):
@@ -444,7 +453,7 @@ func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, f
 			case err == nil:
 				c.markDialSuccess(relayURL)
 			}
-			results <- relayResult{events: events, err: err}
+			results <- relayResult{page: page, err: err}
 		}(relayURL)
 	}
 
@@ -453,21 +462,23 @@ func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, f
 		close(results)
 	}()
 
-	out := make([]json.RawMessage, 0)
+	out := relayPage{complete: slices.Equal(configured[:len(relays)], relays)}
 	successes := 0
 	for result := range results {
 		if result.err != nil {
+			out.complete = false
 			c.log.Debug("fallback_relay_query_failed", "error", result.err)
 			continue
 		}
 		successes++
-		out = append(out, result.events...)
-		if maxEvents > 0 && len(out) >= maxEvents {
+		out.complete = out.complete && result.page.complete
+		out.events = append(out.events, result.page.events...)
+		if maxEvents > 0 && len(out.events) >= maxEvents {
 			cancelAll()
 		}
 	}
 	if successes == 0 {
-		return nil, fmt.Errorf("all fallback relay queries failed")
+		return relayPage{}, fmt.Errorf("all fallback relay queries failed")
 	}
 	return out, nil
 }
@@ -486,14 +497,14 @@ func (e *relayDialError) Error() string {
 
 func (e *relayDialError) Unwrap() error { return e.err }
 
-func queryRelay(ctx context.Context, relayURL string, filter map[string]any, maxEvents int) ([]json.RawMessage, error) {
+func queryRelay(ctx context.Context, relayURL string, filter map[string]any, maxEvents int) (relayPage, error) {
 	dialer := websocket.Dialer{}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
 	if err != nil {
-		return nil, &relayDialError{relayURL: relayURL, err: err}
+		return relayPage{}, &relayDialError{relayURL: relayURL, err: err}
 	}
 	defer conn.Close()
 
@@ -514,10 +525,10 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 	req := []any{"REQ", subID, filter}
 	rawReq, err := json.Marshal(req)
 	if err != nil {
-		return nil, fmt.Errorf("marshal fallback REQ: %w", err)
+		return relayPage{}, fmt.Errorf("marshal fallback REQ: %w", err)
 	}
 	if err := conn.WriteMessage(websocket.TextMessage, rawReq); err != nil {
-		return nil, fmt.Errorf("write fallback REQ: %w", err)
+		return relayPage{}, fmt.Errorf("write fallback REQ: %w", err)
 	}
 
 	// Set a single read deadline for the entire read phase. gorilla/websocket
@@ -527,7 +538,7 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 		_ = conn.SetReadDeadline(deadline)
 	}
 
-	out := make([]json.RawMessage, 0, 8)
+	out := relayPage{events: make([]json.RawMessage, 0, 8)}
 	for {
 		_, frame, err := conn.ReadMessage()
 		if err != nil {
@@ -543,14 +554,16 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 		}
 		switch envelopeType {
 		case "EOSE":
+			var subscription string
+			out.complete = len(envelope) >= 2 && json.Unmarshal(envelope[1], &subscription) == nil && subscription == subID
 			goto done
 		case "EVENT":
 			if len(envelope) >= 3 {
 				rawEvent := json.RawMessage(strings.TrimSpace(string(envelope[2])))
 				if len(rawEvent) > 0 {
-					out = append(out, rawEvent)
+					out.events = append(out.events, rawEvent)
 				}
-				if maxEvents > 0 && len(out) >= maxEvents {
+				if maxEvents > 0 && len(out.events) >= maxEvents {
 					goto done
 				}
 			}

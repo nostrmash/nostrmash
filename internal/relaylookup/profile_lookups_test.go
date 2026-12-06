@@ -1,0 +1,143 @@
+package relaylookup
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Record the keys actually sent to the relay, and let each test end the read
+// with either EOSE or a disconnected socket.
+func profileLookupRelay(t *testing.T, respond func(*websocket.Conn, string, []string)) string {
+	t.Helper()
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		var frame []json.RawMessage
+		if err := conn.ReadJSON(&frame); err != nil || len(frame) != 3 {
+			t.Errorf("invalid REQ: %v", err)
+			return
+		}
+		var sub string
+		var filter struct{ Authors []string }
+		if err := json.Unmarshal(frame[1], &sub); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := json.Unmarshal(frame[2], &filter); err != nil {
+			t.Error(err)
+			return
+		}
+		respond(conn, sub, filter.Authors)
+	}))
+	t.Cleanup(server.Close)
+	return "ws" + strings.TrimPrefix(server.URL, "http")
+}
+
+func TestProfileLookupOverlappingBatchesAndExpiry(t *testing.T) {
+	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	requests := make(chan []string, 4)
+	release := make(chan struct{})
+	relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, keys []string) {
+		requests <- keys
+		<-release
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+	})
+	client := NewClient([]string{relay}, 3*time.Second, 1)
+	now := time.Now()
+	client.now = func() time.Time { return now }
+	lookup := func(ctx context.Context, keys ...string) error {
+		_, err := client.FetchProfilesByPubkeys(ctx, keys)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	firstCtx, cancelFirst := context.WithCancel(ctx)
+	defer cancelFirst()
+	result := make(chan error, 2)
+	go func() { result <- lookup(firstCtx, a, b) }()
+	var first, second []string
+	select {
+	case first = <-requests:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() { result <- lookup(ctx, b, c) }()
+	select {
+	case second = <-requests:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cancelFirst()
+	close(release)
+	if len(first) != 2 || len(second) != 1 || second[0] != c {
+		t.Fatalf("relay batches %v, %v", first, second)
+	}
+	for range 2 {
+		if err := <-result; err != nil && err != context.Canceled {
+			t.Fatal(err)
+		}
+	}
+	if err := lookup(ctx, a, b, c); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case keys := <-requests:
+		t.Fatalf("repeated confirmed misses %v", keys)
+	default:
+	}
+	now = now.Add(time.Minute)
+	if err := lookup(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case keys := <-requests:
+		if len(keys) != 1 || keys[0] != a {
+			t.Fatal(keys)
+		}
+	default:
+		t.Fatal("expired miss was not retried")
+	}
+}
+
+func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
+	for _, test := range []string{"disconnect", "timeout", "wrong subscription", "partial relay failure"} {
+		t.Run(test, func(t *testing.T) {
+			var calls atomic.Int32
+			one := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+				calls.Add(1)
+				switch test {
+				case "timeout":
+					_, _, _ = conn.ReadMessage()
+				case "wrong subscription":
+					_ = conn.WriteJSON([]any{"EOSE", "another"})
+				case "partial relay failure":
+					_ = conn.WriteJSON([]any{"EOSE", sub})
+				}
+			})
+			relays := []string{one}
+			if test == "partial relay failure" {
+				relays = append(relays, profileLookupRelay(t, func(*websocket.Conn, string, []string) {}))
+			}
+			client := NewClient(relays, 200*time.Millisecond, len(relays))
+			for range 2 {
+				_, _ = client.FetchProfilesByPubkeys(context.Background(), []string{strings.Repeat("a", 64)})
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("relay requests = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
