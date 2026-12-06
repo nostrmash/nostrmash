@@ -1402,11 +1402,12 @@ type RelayEffectiveMembership struct {
 }
 
 type RelayEndpointAdoption struct {
-	UrlKey        string
-	EndpointUrl   string
-	EndpointType  string
-	DistinctUsers int64
-	ComputedAt    pgtype.Timestamptz
+	UrlKey              string
+	EndpointUrl         string
+	EndpointType        string
+	DistinctUsers       int64
+	ComputedAt          pgtype.Timestamptz
+	PublicDistinctUsers pgtype.Int8
 }
 
 type RelayHealthDaily struct {
@@ -1450,13 +1451,14 @@ type RelayIntelRepair struct {
 }
 
 type RelayIntelSnapshot struct {
-	ID             bool
-	ComputedAt     pgtype.Timestamptz
-	KindCounts     []byte
-	RoleDeclarers  []byte
-	LastDurationMs pgtype.Int8
-	LastError      pgtype.Text
-	LastFailureAt  pgtype.Timestamptz
+	ID                      bool
+	ComputedAt              pgtype.Timestamptz
+	KindCounts              []byte
+	RoleDeclarers           []byte
+	LastDurationMs          pgtype.Int8
+	LastError               pgtype.Text
+	LastFailureAt           pgtype.Timestamptz
+	PopularRelaysComputedAt pgtype.Timestamptz
 }
 
 type RelayIntelWorkCursor struct {

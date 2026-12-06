@@ -46,7 +46,7 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	if minInterval > 0 {
 		var computed time.Time
 		var failedAt *time.Time
-		err := tx.QueryRow(ctx, `SELECT computed_at, last_failure_at FROM relay_intel_snapshot WHERE id`).Scan(&computed, &failedAt)
+		err := tx.QueryRow(ctx, `SELECT computed_at, last_failure_at FROM relay_intel_snapshot WHERE id AND popular_relays_computed_at = computed_at`).Scan(&computed, &failedAt)
 		if err == nil && time.Since(computed) < minInterval && (failedAt == nil || !failedAt.After(computed)) {
 			return ErrStatsFresh
 		}
@@ -87,7 +87,7 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	if _, err := tx.Exec(ctx, `DELETE FROM relay_endpoint_adoption`); err != nil {
 		return fmt.Errorf("clear endpoint adoption: %w", err)
 	}
-	if _, err := tx.Exec(ctx, refreshAdoptionSQL, RoleBlocked); err != nil {
+	if _, err := tx.Exec(ctx, refreshAdoptionSQL, RoleBlocked, RolePublicInbox, RolePublicOutbox); err != nil {
 		return fmt.Errorf("insert endpoint adoption: %w", err)
 	}
 	phase = "history"
@@ -169,14 +169,15 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	kindJSON, _ := json.Marshal(kindCounts)
 	roleJSON, _ := json.Marshal(roleCounts)
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO relay_intel_snapshot (id, computed_at, kind_counts, role_declarers, last_duration_ms, last_error)
-		VALUES (true, now(), $1::jsonb, $2::jsonb, $3, NULL)
+		INSERT INTO relay_intel_snapshot (id, computed_at, kind_counts, role_declarers, last_duration_ms, last_error, popular_relays_computed_at)
+		VALUES (true, now(), $1::jsonb, $2::jsonb, $3, NULL, now())
 		ON CONFLICT (id) DO UPDATE
 		SET computed_at = EXCLUDED.computed_at,
 		    kind_counts = EXCLUDED.kind_counts,
 		    role_declarers = EXCLUDED.role_declarers,
 		    last_duration_ms = EXCLUDED.last_duration_ms,
-		    last_error = NULL
+		    last_error = NULL,
+		    popular_relays_computed_at = EXCLUDED.popular_relays_computed_at
 	`, kindJSON, roleJSON, time.Since(started).Milliseconds()); err != nil {
 		return fmt.Errorf("upsert relay intel snapshot: %w", err)
 	}
@@ -235,8 +236,9 @@ GROUP BY base.url_key, base.role
 `
 
 const refreshAdoptionSQL = `
-INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at)
-SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now()
+INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at, public_distinct_users)
+SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now(),
+       count(DISTINCT pubkey) FILTER (WHERE role IN ($2, $3))
 FROM pg_temp.relay_stats_input
 WHERE role <> $1
 GROUP BY url_key

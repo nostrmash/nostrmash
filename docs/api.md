@@ -78,6 +78,12 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Popular relays
+
+`GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.
+
+Each scoped response echoes the requested scope. The three-account minimum applies to that scope before computing `total` and slicing the page. Unregistered endpoints can qualify. Registry policy and endpoint eligibility still apply, and probe health is separate. A missing scoped snapshot returns `503 not_available`. An available snapshot can return an empty list. Omitting `scope` keeps the Registry discovery ranking.
+
 Discovery-oriented native reads have an explicit namespace under `/api/v1/discovery/...`.
 
 - keep discovery surfaces grouped under `/api/v1/discovery/...` (for example notes/profiles/hashtags trending and network/content stats)

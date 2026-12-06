@@ -91,3 +91,6 @@ For migration-related changes, include in PR description:
 
 - This project does **not** promise instant reversible down-migrations for every change.
 - Safety is achieved through phased schema design, staged rollout, and operational readiness rather than aggressive automatic rollback tooling.
+
+
+Migration 000153 adds nullable current public adoption counts and a snapshot timestamp. A successful Relay Intelligence statistics refresh publishes them together. The old Popular Relays request path is available during the worker upgrade. The first upgraded refresh builds the scoped snapshot without waiting for the normal refresh interval.
