@@ -119,6 +119,79 @@ func (s Service) SearchSuggestions(ctx context.Context, text string, limit int) 
 	})
 }
 
+// ProfileSearchPage carries the position in the ranked results when an exact
+// profile occupies the first slot. A filtered duplicate still consumes a slot.
+type ProfileSearchPage struct {
+	Profiles   []Profile
+	AfterExact bool
+	NextOffset int
+}
+
+func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchParams, afterExact bool) (ProfileSearchPage, error) {
+	key := normalizeProfileSearchQuery(params.Query).CanonicalIdentifier
+	if key == "" {
+		rows, err := s.SearchProfiles(ctx, params)
+		return ProfileSearchPage{Profiles: rows}, err
+	}
+	started := time.Now()
+	diag := readmodel.SearchDiagnosticsFrom(ctx)
+	defer func() { diag.AddDuration("profiles", time.Since(started)) }()
+	params, err := normalizeProfileSearchParams(params)
+	if err != nil {
+		return ProfileSearchPage{}, err
+	}
+	params.Query = key
+	if !afterExact {
+		profile, err := s.GetProfile(ctx, key)
+		if err != nil && !IsNotFound(err) {
+			diag.SetSectionError("profiles", err)
+			return ProfileSearchPage{}, err
+		}
+		afterExact = err == nil
+		if afterExact && params.Offset == 0 {
+			rows := []Profile{profile}
+			s.attachProfileSignals(ctx, rows)
+			return ProfileSearchPage{Profiles: rows, AfterExact: true, NextOffset: 1}, nil
+		}
+	}
+	if !afterExact {
+		rows, err := s.searchProfilesTrustAware(ctx, params)
+		if err != nil {
+			diag.SetSectionError("profiles", err)
+		}
+		return ProfileSearchPage{Profiles: rows}, err
+	}
+	// Offset one resumes at the first ranked row. Read past a page that
+	// contains only the exact match so even limit=1 can reach related rows.
+	// Meilisearch translates a full public key to an equality filter. The
+	// text reader can also find profiles whose metadata mentions the key.
+	s.meilisearch = nil
+	params.Offset = max(0, params.Offset-1)
+	for {
+		rows, err := s.searchProfilesTrustAware(ctx, params)
+		if err != nil {
+			diag.SetSectionError("profiles", err)
+			return ProfileSearchPage{}, err
+		}
+		count := len(rows)
+		params.Offset += count
+		related := make([]Profile, 0, count)
+		for _, row := range rows {
+			if row.Pubkey != key {
+				related = append(related, row)
+			}
+		}
+		page := ProfileSearchPage{Profiles: related, AfterExact: true}
+		if count < params.Limit || params.Offset >= 5000 {
+			return page, nil
+		}
+		if len(related) > 0 {
+			page.NextOffset = params.Offset + 1
+			return page, nil
+		}
+	}
+}
+
 func (s Service) SearchNotes(ctx context.Context, params NotesSearchParams) (out []json.RawMessage, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.search_notes")
 	defer func() { span.End(err) }()

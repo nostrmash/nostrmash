@@ -367,6 +367,45 @@ func TestSearchCombinedRoute_ExactHex(t *testing.T) {
 	}
 }
 
+func TestProfileIdentifierPageDefersRelatedSearch(t *testing.T) {
+	const key = "f6e7657f7c0c6b03d4de2f2648c64d13f53cf9ce9e840ff6f3f4f85f8b5c5f55"
+	var direct, ranked int
+	h := mustNewHandlers(t, fakeEventReader{
+		getProfileByPubkey: func(context.Context, string) (store.ProfileProjection, error) {
+			direct++
+			return store.ProfileProjection{Pubkey: key}, nil
+		},
+		searchProfilesWithOptionsFn: func(_ context.Context, q, sort string, limit, offset int) ([]store.ProfileProjection, error) {
+			ranked++
+			rows := []store.ProfileProjection{{Pubkey: key}, {Pubkey: "related-a"}, {Pubkey: "related-b"}}
+			return rows[min(offset, len(rows)):min(offset+limit, len(rows))], nil
+		},
+	}, 200)
+	cursor := ""
+	for i, want := range []string{key, "related-a", "related-b", ""} {
+		rec := httptest.NewRecorder()
+		h.SearchProfiles(rec, httptest.NewRequest(http.MethodGet, "/api/v1/search/profiles?q="+key+"&limit=1&cursor="+cursor, nil))
+		var body struct {
+			Profiles []struct{ Pubkey string }
+			Cursor   string `json:"next_cursor"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("page %d: %s", i, rec.Body)
+		}
+		if want == "" {
+			if len(body.Profiles) != 0 || body.Cursor != "" {
+				t.Fatalf("expected exhausted results, got %s", rec.Body)
+			}
+		} else if len(body.Profiles) != 1 || body.Profiles[0].Pubkey != want || body.Cursor == "" {
+			t.Fatalf("page %d: %s", i, rec.Body)
+		}
+		if direct != 1 || (i == 0 && ranked != 0) {
+			t.Fatalf("page %d, direct %d ranked %d", i, direct, ranked)
+		}
+		cursor = body.Cursor
+	}
+}
+
 func TestSearchCombinedRoute_IncludeSuggest(t *testing.T) {
 	h := mustNewHandlers(t, fakeEventReader{
 		searchEventsFn: func(_ context.Context, q string, limit int) ([]json.RawMessage, error) {

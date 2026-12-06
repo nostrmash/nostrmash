@@ -24,12 +24,13 @@ var errSearchCursorMismatch = errors.New("cursor does not match the current sear
 // can resume without deep OFFSET scans. Offset is always present as the
 // fallback position for offset-only readers.
 type searchCursorPayload struct {
-	V         int    `json:"v"`
-	QHash     string `json:"q"`
-	Sort      string `json:"sort"`
-	Offset    int    `json:"offset"`
-	CreatedAt int64  `json:"created_at,omitempty"`
-	ID        string `json:"id,omitempty"`
+	V          int    `json:"v"`
+	QHash      string `json:"q"`
+	Sort       string `json:"sort"`
+	Offset     int    `json:"offset"`
+	AfterExact bool   `json:"after_exact,omitempty"`
+	CreatedAt  int64  `json:"created_at,omitempty"`
+	ID         string `json:"id,omitempty"`
 }
 
 // searchCursorScopeHash fingerprints the search parameters a cursor belongs

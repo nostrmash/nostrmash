@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	ms "github.com/meilisearch/meilisearch-go"
@@ -24,13 +23,11 @@ type eventHydrator interface {
 }
 
 type Searcher struct {
-	client     *Client
-	events     eventHydrator
-	enabled    bool
-	timeout    time.Duration
-	circuit    *searchCircuit
-	mu         sync.Mutex
-	highlights map[string]any
+	client  *Client
+	events  eventHydrator
+	enabled bool
+	timeout time.Duration
+	circuit *searchCircuit
 }
 
 func NewSearcher(client *Client, events eventHydrator) *Searcher {
@@ -38,12 +35,11 @@ func NewSearcher(client *Client, events eventHydrator) *Searcher {
 		return &Searcher{}
 	}
 	return &Searcher{
-		client:     client,
-		events:     events,
-		enabled:    true,
-		timeout:    DefaultSearchTimeout,
-		circuit:    newSearchCircuit(),
-		highlights: make(map[string]any),
+		client:  client,
+		events:  events,
+		enabled: true,
+		timeout: DefaultSearchTimeout,
+		circuit: newSearchCircuit(),
 	}
 }
 
@@ -181,7 +177,7 @@ func (s *Searcher) SearchNotes(
 			}
 		}
 	}
-	s.recordHighlights(localHighlights)
+	readmodel.RecordSearchHighlights(ctx, localHighlights)
 	if len(ids) == 0 {
 		return []json.RawMessage{}, nil
 	}
@@ -252,7 +248,7 @@ func (s *Searcher) SearchProfiles(
 		}
 		out = append(out, profileFromMeiliHit(hit))
 	}
-	s.recordHighlights(localHighlights)
+	readmodel.RecordSearchHighlights(ctx, localHighlights)
 	return out, nil
 }
 
@@ -303,7 +299,7 @@ func (s *Searcher) SuggestProfiles(ctx context.Context, searchQuery string, limi
 		}
 		out = append(out, profileFromMeiliHit(hit))
 	}
-	s.recordHighlights(localHighlights)
+	readmodel.RecordSearchHighlights(ctx, localHighlights)
 	return out, nil
 }
 
@@ -539,32 +535,4 @@ func hitFormatted(hit ms.Hit) map[string]string {
 		return nil
 	}
 	return payload
-}
-
-func (s *Searcher) recordHighlights(rows map[string]any) {
-	if len(rows) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.highlights == nil {
-		s.highlights = make(map[string]any, len(rows))
-	}
-	for key, value := range rows {
-		s.highlights[key] = value
-	}
-}
-
-func (s *Searcher) ConsumeHighlights() map[string]any {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.highlights) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(s.highlights))
-	for key, value := range s.highlights {
-		out[key] = value
-	}
-	s.highlights = make(map[string]any)
-	return out
 }

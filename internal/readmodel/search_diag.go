@@ -66,6 +66,41 @@ type SearchDiagnostics struct {
 
 type searchDiagKey struct{}
 
+type highlightsKey struct{}
+
+type searchHighlights struct {
+	mu   sync.Mutex
+	rows map[string]any
+}
+
+// WithSearchHighlights collects formatted note and profile fragments for one
+// combined search. Its caller takes ownership after the parallel sections finish.
+func WithSearchHighlights(ctx context.Context) (context.Context, func() map[string]any) {
+	h := &searchHighlights{}
+	return context.WithValue(ctx, highlightsKey{}, h), func() map[string]any {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		rows := h.rows
+		h.rows = nil
+		return rows
+	}
+}
+
+func RecordSearchHighlights(ctx context.Context, rows map[string]any) {
+	h, _ := ctx.Value(highlightsKey{}).(*searchHighlights)
+	if h == nil || len(rows) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.rows == nil {
+		h.rows = make(map[string]any, len(rows))
+	}
+	for key, value := range rows {
+		h.rows[key] = value
+	}
+}
+
 // WithSearchDiagnostics returns a context that carries a fresh diagnostics bag.
 func WithSearchDiagnostics(ctx context.Context) (context.Context, *SearchDiagnostics) {
 	diag := &SearchDiagnostics{

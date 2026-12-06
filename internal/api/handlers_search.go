@@ -395,23 +395,28 @@ func (h Handlers) SearchProfiles(w http.ResponseWriter, r *http.Request) {
 	ctx = query.WithSearchDiagnostics(ctx)
 	defer logSearchSubqueries(ctx, "search_profiles", queryText, started)
 
-	profiles, err := h.service.SearchProfiles(ctx, query.ProfileSearchParams{
+	page, err := h.service.SearchProfilesPage(ctx, query.ProfileSearchParams{
 		Query:    queryText,
 		Limit:    limit,
 		Offset:   offset,
 		Sort:     sort,
 		Language: language,
 		Window:   window,
-	})
+	}, cursor != nil && cursor.AfterExact)
 	degraded := false
 	if err != nil {
 		recordDiscoveryDegrade(r.Context(), "search_profiles", "backend", err, nil)
-		profiles = nil
 		degraded = true
 	}
 	snap := query.CurrentSearchDiagnostics(ctx)
-	projected := projectSearchProfiles(snap, profiles)
+	projected := projectSearchProfiles(snap, page.Profiles)
 	total, estimate := sectionCorpusTotal(snap.Profiles, len(projected), limit)
+	if page.AfterExact {
+		if offset > 0 && total < int64(len(projected)+1) {
+			total = int64(len(projected) + 1)
+		}
+		estimate = true
+	}
 	response := map[string]any{
 		"query":              queryText,
 		"sort":               sort,
@@ -434,7 +439,12 @@ func (h Handlers) SearchProfiles(w http.ResponseWriter, r *http.Request) {
 		response["degraded"] = true
 		response["search_engine"] = "degraded"
 	}
-	if !degraded {
+	if page.AfterExact && !degraded {
+		if page.NextOffset > 0 {
+			next, _ := encodeSearchCursor(searchCursorPayload{QHash: scopeHash, Sort: sort, Offset: page.NextOffset, AfterExact: true})
+			response["next_cursor"] = next
+		}
+	} else if !degraded {
 		if nextCursor := searchPageCursor("profiles", queryText, sort, windowLabel, language, offset, len(projected), limit, total, nil); nextCursor != "" {
 			response["next_cursor"] = nextCursor
 		}
