@@ -17,6 +17,9 @@ func TestAccountStatsCountsPostingWindowsAndDormantProfiles(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
 		t.Fatal(err)
 	}
+	if ts, err := accountstats.LastComputedUnix(ctx, pool); err != nil || ts != 0 {
+		t.Fatalf("unpublished snapshot timestamp %v, %v", ts, err)
+	}
 	_, err := pool.Exec(ctx, `
 		INSERT INTO profile_fields (pubkey, derivation_version) VALUES ('daily',1),('monthly',1),('dormant',1);
 		INSERT INTO author_activity_daily (pubkey, activity_date, post_count)
@@ -42,6 +45,9 @@ func TestAccountStatsCountsPostingWindowsAndDormantProfiles(t *testing.T) {
 
 	if err := accountstats.Refresh(ctx, pool); err != nil {
 		t.Fatal(err)
+	}
+	if ts, err := accountstats.LastComputedUnix(ctx, pool); err != nil || ts <= 0 {
+		t.Fatalf("published snapshot timestamp %v, %v", ts, err)
 	}
 	if _, err := pool.Exec(ctx, "DELETE FROM profile_fields"); err != nil {
 		t.Fatal(err)

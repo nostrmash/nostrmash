@@ -11,6 +11,8 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/store"
 	storeread "github.com/nostrmash/nostrmash/internal/store/read"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
 func TestGetProfilePublicSummary_ReturnsProductShapedPayload(t *testing.T) {
@@ -205,4 +207,49 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 		t.Fatalf("invalid flag: status %d", rec.Code)
 	}
 
+}
+
+func TestProfileDisplayProjection(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "profile display"), "profile_display")
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	h := Handlers{pool: pool}
+	d := h.profileDisplay(ctx, "author")
+	if d == nil || string(d.Identity) != "null" || len(d.Badges) == 0 || len(d.Status) == 0 || len(d.Engagement) == 0 {
+		t.Fatalf("complete empty profile sections: %+v", d)
+	}
+	_, err := pool.Exec(ctx, `
+		INSERT INTO user_status_latest (pubkey, d_tag, content) VALUES ('author','','online');
+		INSERT INTO profile_fields (pubkey, nip05_domain, derivation_version) VALUES ('author','example.com',1);
+		INSERT INTO author_engagement_stats (pubkey, window_days, post_count, engagement_received) VALUES ('author',7,2,3);
+		INSERT INTO profile_badges_latest (pubkey, accepted) VALUES ('author','["badge"]');
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d = h.profileDisplay(ctx, "author")
+	if d == nil {
+		t.Fatal("missing display")
+	}
+	for _, c := range []struct {
+		raw  json.RawMessage
+		key  string
+		want any
+	}{
+		{d.Identity, "active_statuses", float64(1)}, {d.Identity, "nip05_domain", "example.com"},
+		{d.Status, "statuses", []any{map[string]any{"d_tag": "", "content": "online", "link": "", "expires_at": nil}}},
+		{d.Badges, "accepted", []any{"badge"}}, {d.Engagement, "windows", []any{map[string]any{"window": "7d", "engagement_rate_per_post": 1.5}}},
+	} {
+		var m map[string]any
+		if err := json.Unmarshal(c.raw, &m); err != nil || !reflect.DeepEqual(m[c.key], c.want) {
+			t.Fatalf("%s: %s (%v)", c.key, c.raw, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO user_status_latest(pubkey,d_tag) VALUES ('author','extra')`); err != nil {
+		t.Fatal(err)
+	}
+	d = h.profileDisplay(ctx, "author")
+	if d == nil || d.Status != nil || d.Identity == nil {
+		t.Fatal("ambiguous status should fall back independently")
+	}
 }

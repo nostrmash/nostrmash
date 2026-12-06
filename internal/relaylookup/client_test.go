@@ -84,8 +84,8 @@ func TestQueryRelay_CollectsEventsUntilEOSE(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query relay: %v", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("expected one event from relay, got %d", len(got))
+	if len(got.events) != 1 {
+		t.Fatalf("expected one event from relay, got %d", len(got.events))
 	}
 }
 

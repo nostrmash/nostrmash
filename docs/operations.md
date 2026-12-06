@@ -920,6 +920,8 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
 - `NostrMashTrustSnapshotStale`
   - Meaning: the most recent successful trust snapshot is older than the freshness target.
   - Check next: trigger or inspect `POST /admin/v1/trust/runs`, verify `trust_worker` liveness, and confirm Redis/Postgres trust phases are completing.
+- `NostrMashAccountStatsSnapshotStale`
+  - Check the worker scrape, `nostrmash_account_stats_snapshot_refresh_failures_total`, and the worker's `account_stats_snapshot_refresh_failed` logs. The age comes from the committed `account_stats_30d` row. The API can fall back to live calculation when the row reaches fifteen minutes.
 - `NostrMashRelayWindowSnapshotStale`
   - Meaning: the homepage `home_window_24h` snapshot is older than 15 minutes (refresh runs every 5m, with one retry on failure).
   - Check next: worker `relay_window_snapshots_refresh_failed` logs (often `statement timeout` on the 7d `event_relays` aggregate under retention IO), worker liveness, and whether a retention catchup is saturating disk. Refresh transactions raise `statement_timeout` to 100s locally; sustained failures usually mean heavier IO contention than a single retry can absorb.

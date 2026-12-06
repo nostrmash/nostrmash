@@ -23,6 +23,16 @@ func Snapshot(ctx context.Context, pool *pgxpool.Pool, maxAge time.Duration) ([]
 	return payload, time.Duration(ageSeconds * float64(time.Second)), err
 }
 
+// LastComputedUnix returns zero until the first complete snapshot is published.
+func LastComputedUnix(ctx context.Context, pool *pgxpool.Pool) (float64, error) {
+	var timestamp float64
+	err := pool.QueryRow(ctx, `
+		SELECT coalesce(extract(epoch FROM max(computed_at)), 0)::float8
+		FROM relay_window_snapshots WHERE snapshot_label = $1
+	`, snapshotLabel).Scan(&timestamp)
+	return timestamp, err
+}
+
 // Refresh replaces the last complete snapshot atomically. Use a single database
 // connection and run the component scans in sequence to limit foreground I/O contention.
 func Refresh(ctx context.Context, pool *pgxpool.Pool) error {

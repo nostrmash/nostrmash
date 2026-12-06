@@ -8,9 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/query"
 	"github.com/nostrmash/nostrmash/internal/store"
 	storeread "github.com/nostrmash/nostrmash/internal/store/read"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
 func TestGetAuthorAnalyticsSummary_ReturnsWindows(t *testing.T) {
@@ -582,6 +584,54 @@ func TestProfileInsightsKeepsAvailableSections(t *testing.T) {
 		}
 		if partial && rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("partial insights must be retried")
+		}
+	}
+}
+
+func TestAuthorFollowerChangesUseIndependentWindows(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "author follower change"), "followerchange")
+	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
+		t.Fatal(err)
+	}
+	h := mustNewHandlers(t, fakeEventReader{
+		getAuthorAnalyticsSummaryFn: func(context.Context, string) ([]store.AuthorAnalyticsSummaryProjection, error) {
+			return nil, nil
+		},
+	}, 10)
+	h.pool = pool
+	read := func() map[string]any {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/authors/person/analytics/summary", nil)
+		req.SetPathValue("pubkey", "person")
+		rec := httptest.NewRecorder()
+		h.GetAuthorAnalyticsSummary(rec, req)
+		var data map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil || rec.Code != 200 {
+			t.Fatalf("analytics response %d: %s", rec.Code, rec.Body.String())
+		}
+		return data
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO follower_gain_events(followed_pubkey,follower_pubkey,gained_at)
+		SELECT 'person',id,extract(epoch FROM now())::bigint - days*86400
+		FROM (VALUES ('a',2),('b',14),('c',35)) v(id,days);
+		INSERT INTO follower_loss_events(followed_pubkey,follower_pubkey,lost_at)
+		VALUES ('person','d',extract(epoch FROM now())::bigint - 86400);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	data := read()
+	if data["net_follower_change_7d"] != float64(0) || data["net_follower_change_30d"] != float64(1) {
+		t.Fatalf("unexpected windows: %v", data)
+	}
+	// Simulate an unavailable projection within this test's isolated schema.
+	if _, err := pool.Exec(ctx, "ALTER TABLE follower_loss_events RENAME TO unavailable_loss_events"); err != nil {
+		t.Fatal(err)
+	}
+	data = read()
+	for _, key := range []string{"net_follower_change_7d", "net_follower_change_30d"} {
+		if _, ok := data[key]; ok {
+			t.Fatalf("unavailable %s returned", key)
 		}
 	}
 }

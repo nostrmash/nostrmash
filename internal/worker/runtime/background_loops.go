@@ -537,12 +537,16 @@ func runAccountStatsSnapshots(ctx context.Context, log Logger, pool *pgxpool.Poo
 	if pool == nil {
 		return
 	}
-	ticker := time.NewTicker(accountstats.RefreshInterval)
+	// Check eligibility each minute. A slightly early five-minute tick would skip a full cycle.
+	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	observeAccountStatsSnapshot(ctx, log, pool)
 	for {
 		if err := accountstats.Refresh(ctx, pool); err != nil && ctx.Err() == nil {
+			metrics.IncAccountStatsRefreshFailures()
 			log.Error("account_stats_snapshot_refresh_failed", "error", err)
 		}
+		observeAccountStatsSnapshot(ctx, log, pool)
 		select {
 		case <-ctx.Done():
 			return
@@ -551,30 +555,13 @@ func runAccountStatsSnapshots(ctx context.Context, log Logger, pool *pgxpool.Poo
 	}
 }
 
-// Each tick claims at most one moderation decision and spends a bounded
-// amount of worker time draining affected targets. Multiple workers can share it.
-func runSpamRankRefresh(ctx context.Context, log Logger, h *derivation.Handlers) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if err := h.ExpandSpamRankChange(ctx); err != nil {
-				log.Error("spam_rank_expand_failed", "error", err)
-			}
-			end := time.Now().Add(2 * time.Second)
-			for time.Now().Before(end) && ctx.Err() == nil {
-				worked, err := h.RefreshNextSpamRank(ctx)
-				if err != nil {
-					log.Error("spam_rank_refresh_failed", "error", err)
-					break
-				}
-				if !worked {
-					break
-				}
-			}
-		}
+func observeAccountStatsSnapshot(ctx context.Context, log Logger, pool *pgxpool.Pool) {
+	observeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	timestamp, err := accountstats.LastComputedUnix(observeCtx, pool)
+	cancel()
+	if err == nil {
+		metrics.SetAccountStatsSnapshotTimestamp(timestamp)
+	} else if ctx.Err() == nil {
+		log.Error("account_stats_snapshot_timestamp_failed", "error", err)
 	}
 }

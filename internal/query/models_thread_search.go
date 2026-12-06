@@ -191,12 +191,14 @@ type EventSeenOnResult struct {
 }
 
 type NoteEngagementCounts struct {
-	ReplyCount    int64 `json:"reply_count"`
-	ReactionCount int64 `json:"reaction_count"`
-	RepostCount   int64 `json:"repost_count"`
-	ZapCount      int64 `json:"zap_count"`
-	ZapMSats      int64 `json:"zap_msats"`
-	QuoteCount    int64 `json:"quote_count,omitempty"`
+	TrustedEngagementShare *float64 `json:"-"`
+	NoReactionBreakdown    bool     `json:"-"`
+	ReplyCount             int64    `json:"reply_count"`
+	ReactionCount          int64    `json:"reaction_count"`
+	RepostCount            int64    `json:"repost_count"`
+	ZapCount               int64    `json:"zap_count"`
+	ZapMSats               int64    `json:"zap_msats"`
+	QuoteCount             int64    `json:"quote_count,omitempty"`
 }
 
 type NoteMediaFlags struct {

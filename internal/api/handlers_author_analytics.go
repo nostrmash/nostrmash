@@ -46,19 +46,25 @@ func (h Handlers) GetAuthorAnalyticsSummary(w http.ResponseWriter, r *http.Reque
 		if plus+minus > 0 {
 			payload["downvote_ratio_bps"] = minus * 10000 / (plus + minus)
 		}
-		var gained, lost int64
-		_ = h.pool.QueryRow(r.Context(), `
-			SELECT
-				(SELECT count(*) FROM follower_gain_events WHERE followed_pubkey = $1 AND gained_at >= EXTRACT(EPOCH FROM now())::bigint - 86400 * 7),
-				(SELECT count(*) FROM follower_loss_events WHERE followed_pubkey = $1 AND lost_at >= EXTRACT(EPOCH FROM now())::bigint - 86400 * 7)
-		`, pubkey).Scan(&gained, &lost)
-		payload["net_follower_change_7d"] = gained - lost
-		_ = h.pool.QueryRow(r.Context(), `
-			SELECT
-				(SELECT count(*) FROM follower_gain_events WHERE followed_pubkey = $1 AND gained_at >= EXTRACT(EPOCH FROM now())::bigint - 86400 * 30),
-				(SELECT count(*) FROM follower_loss_events WHERE followed_pubkey = $1 AND lost_at >= EXTRACT(EPOCH FROM now())::bigint - 86400 * 30)
-		`, pubkey).Scan(&gained, &lost)
-		payload["net_follower_change_30d"] = gained - lost
+		var week, month int64
+		err := h.pool.QueryRow(r.Context(), `
+			WITH gains AS (
+				SELECT count(*) FILTER (WHERE gained_at >= extract(epoch FROM now())::bigint - 7 * 86400) AS week,
+					count(*) AS month
+				FROM follower_gain_events
+				WHERE followed_pubkey = $1 AND gained_at >= extract(epoch FROM now())::bigint - 30 * 86400
+			), losses AS (
+				SELECT count(*) FILTER (WHERE lost_at >= extract(epoch FROM now())::bigint - 7 * 86400) AS week,
+					count(*) AS month
+				FROM follower_loss_events
+				WHERE followed_pubkey = $1 AND lost_at >= extract(epoch FROM now())::bigint - 30 * 86400
+			)
+			SELECT gains.week - losses.week, gains.month - losses.month FROM gains CROSS JOIN losses
+		`, pubkey).Scan(&week, &month)
+		if err == nil {
+			payload["net_follower_change_7d"] = week
+			payload["net_follower_change_30d"] = month
+		}
 	}
 	writeJSON(w, http.StatusOK, payload)
 }
