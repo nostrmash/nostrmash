@@ -1,7 +1,9 @@
 package api
 
 import (
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,11 +39,17 @@ func WithHTTPRateLimit(opts HTTPRateLimitOptions, next http.Handler) http.Handle
 			clientIP = "unknown"
 		}
 		if !limiter.allow(clientIP+":"+plan.bucket, plan.rpm, plan.burst, time.Now()) {
+			setRateLimitRetryAfter(w, 60/float64(plan.rpm))
 			writeError(r.Context(), w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// Advertise a full token refill interval, rounded up to HTTP delay-seconds.
+func setRateLimitRetryAfter(w http.ResponseWriter, seconds float64) {
+	w.Header().Set("Retry-After", strconv.FormatFloat(math.Ceil(seconds), 'f', 0, 64))
 }
 
 func isRateLimitExemptPath(path string) bool {

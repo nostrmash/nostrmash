@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ func TestGetAuthorTopNotes_OrderingAndWindow(t *testing.T) {
 	mustInsertEventRow(t, pool, "note_low", "author_x", now-5400, 1)
 	mustInsertEventRow(t, pool, "note_old", "author_x", now-(40*24*60*60), 1)
 
+	mustInsertEventHashtag(t, pool, "note_high", "author_x", now-3600, "zap")
 	mustInsertEventHashtag(t, pool, "note_high", "author_x", now-3600, "nostr")
 	mustInsertEventHashtag(t, pool, "note_low", "author_x", now-5400, "bitcoin")
 	mustInsertEventTag(t, pool, "note_high", "image", 0, 0, "https://img.example/high.png")
@@ -53,6 +55,11 @@ func TestGetAuthorTopNotes_OrderingAndWindow(t *testing.T) {
 	if rows[0].PrimaryTopicHashtag == nil || *rows[0].PrimaryTopicHashtag != "nostr" {
 		t.Fatalf("expected primary topic hashtag, got %#v", rows[0].PrimaryTopicHashtag)
 	}
+	winner, err := pgStore.GetAuthorTopNotes(ctx, "author_x", 30, 1)
+	if err != nil || !reflect.DeepEqual(winner, rows[:1]) {
+		t.Fatalf("top-1 hydration differs: got %#v err=%v", winner, err)
+	}
+
 }
 
 func TestAuthorQuoteRepostRollupsAndRecentActivity(t *testing.T) {

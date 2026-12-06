@@ -253,6 +253,9 @@ func TestWithHTTPRateLimit_ProxyHeadersSeparateClients(t *testing.T) {
 	repeat.Header.Set("X-Forwarded-For", "203.0.113.10")
 	repeatRec := httptest.NewRecorder()
 	limited.ServeHTTP(repeatRec, repeat)
+	if got := repeatRec.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q", got)
+	}
 	if repeatRec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected repeat client to be rate limited, got %d", repeatRec.Code)
 	}

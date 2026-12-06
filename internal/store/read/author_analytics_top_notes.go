@@ -29,7 +29,7 @@ func (s *Read) GetAuthorTopNotes(
 	cutoff := time.Now().UTC().Unix() - int64(windowDays*24*60*60)
 	rows, err := s.pool.Query(ctx, `
 		WITH notes AS (
-			SELECT e.id, e.created_at, e.content, e.raw_json::jsonb AS raw_json
+			SELECT e.id, e.created_at
 			FROM events e
 			WHERE e.pubkey = $1
 			  AND e.kind = 1
@@ -64,41 +64,28 @@ func (s *Read) GetAuthorTopNotes(
 			WHERE z.created_at >= $2
 			GROUP BY z.event_id
 		),
-		note_topics AS (
-			SELECT
-				eh.event_id,
-				eh.hashtag,
-				ROW_NUMBER() OVER (PARTITION BY eh.event_id ORDER BY eh.hashtag ASC) AS rn
-			FROM event_hashtags eh
-			JOIN notes n ON n.id = eh.event_id
-		),
-		note_media_tags AS (
-			SELECT
-				et.event_id,
-				BOOL_OR(et.tag_name IN ('video', 'm') AND COALESCE(NULLIF(BTRIM(et.value), ''), '') <> '') AS has_video_tag,
-				BOOL_OR(et.tag_name = 'image') AS has_image_tag,
-				BOOL_OR(et.tag_name IN ('article', 'a')) AS has_article_tag,
-				BOOL_OR(et.tag_name IN ('r', 'url', 'u')) AS has_link_tag
-			FROM event_tags et
-			JOIN notes n ON n.id = et.event_id
-			GROUP BY et.event_id
+		ranked AS MATERIALIZED (
+			SELECT n.id, n.created_at,
+				COALESCE(rc.count_value, 0) AS replies, COALESCE(rxc.count_value, 0) AS reactions,
+				COALESCE(rpc.count_value, 0) AS reposts, COALESCE(zc.count_value, 0) AS zaps,
+				COALESCE(zc.msats, 0) AS msats,
+				(
+					(COALESCE(rc.count_value, 0)::double precision * $4) +
+					(COALESCE(rpc.count_value, 0)::double precision * $5) +
+					(COALESCE(rxc.count_value, 0)::double precision * $6) +
+					(COALESCE(zc.count_value, 0)::double precision * $7) +
+					(COALESCE(zc.msats, 0)::double precision / $8)
+				) AS weighted_engagement
+			FROM notes n
+			LEFT JOIN reply_counts rc ON rc.event_id = n.id
+			LEFT JOIN reaction_counts rxc ON rxc.event_id = n.id
+			LEFT JOIN repost_counts rpc ON rpc.event_id = n.id
+			LEFT JOIN zap_counts zc ON zc.event_id = n.id
+			ORDER BY weighted_engagement DESC, n.created_at DESC, n.id ASC
+			LIMIT $3
 		)
-		SELECT
-			n.id,
-			n.created_at,
-			COALESCE(n.content, ''),
-			COALESCE(rc.count_value, 0),
-			COALESCE(rxc.count_value, 0),
-			COALESCE(rpc.count_value, 0),
-			COALESCE(zc.count_value, 0),
-			COALESCE(zc.msats, 0),
-			(
-				(COALESCE(rc.count_value, 0)::double precision * $4) +
-				(COALESCE(rpc.count_value, 0)::double precision * $5) +
-				(COALESCE(rxc.count_value, 0)::double precision * $6) +
-				(COALESCE(zc.count_value, 0)::double precision * $7) +
-				(COALESCE(zc.msats, 0)::double precision / $8)
-			) AS weighted_engagement,
+		SELECT r.id, r.created_at, COALESCE(e.content, ''),
+			r.replies, r.reactions, r.reposts, r.zaps, r.msats, r.weighted_engagement,
 			CASE
 				WHEN COALESCE(nds.has_video, nmt.has_video_tag, FALSE) THEN 'video'
 				WHEN COALESCE(nds.has_image, nmt.has_image_tag, FALSE) THEN 'image'
@@ -106,17 +93,19 @@ func (s *Read) GetAuthorTopNotes(
 				WHEN COALESCE(nds.has_link, nmt.has_link_tag, FALSE) THEN 'link'
 				ELSE 'text'
 			END AS media_segment,
-			t.hashtag
-		FROM notes n
-		LEFT JOIN reply_counts rc ON rc.event_id = n.id
-		LEFT JOIN reaction_counts rxc ON rxc.event_id = n.id
-		LEFT JOIN repost_counts rpc ON rpc.event_id = n.id
-		LEFT JOIN zap_counts zc ON zc.event_id = n.id
-		LEFT JOIN note_discovery_stats nds ON nds.event_id = n.id
-		LEFT JOIN note_media_tags nmt ON nmt.event_id = n.id
-		LEFT JOIN note_topics t ON t.event_id = n.id AND t.rn = 1
-		ORDER BY weighted_engagement DESC, n.created_at DESC, n.id ASC
-		LIMIT $3
+			(SELECT eh.hashtag FROM event_hashtags eh WHERE eh.event_id = r.id ORDER BY eh.hashtag LIMIT 1)
+		FROM ranked r
+		JOIN events e ON e.id = r.id
+		LEFT JOIN note_discovery_stats nds ON nds.event_id = r.id
+		LEFT JOIN LATERAL (
+			SELECT
+				BOOL_OR(et.tag_name IN ('video', 'm') AND COALESCE(NULLIF(BTRIM(et.value), ''), '') <> '') AS has_video_tag,
+				BOOL_OR(et.tag_name = 'image') AS has_image_tag,
+				BOOL_OR(et.tag_name IN ('article', 'a')) AS has_article_tag,
+				BOOL_OR(et.tag_name IN ('r', 'url', 'u')) AS has_link_tag
+			FROM event_tags et WHERE et.event_id = r.id
+		) nmt ON true
+		ORDER BY r.weighted_engagement DESC, r.created_at DESC, r.id ASC
 	`, pubkey, cutoff, limit,
 		authorWeightedReplyWeight,
 		authorWeightedRepostWeight,

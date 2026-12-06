@@ -68,31 +68,31 @@ func (s *Read) GetRelatedProfiles(ctx context.Context, pubkey string, limit int)
 	}
 	// Best-effort materialization; read path must not fail if the write races.
 	storeCtx, storeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = s.storeRelatedProfilesProjection(storeCtx, pubkey, out)
+	_ = s.storeRelatedProfilesProjection(storeCtx, pubkey, limit, out)
 	storeCancel()
 	return out, nil
 }
 
 func (s *Read) loadRelatedProfilesProjection(ctx context.Context, pubkey string, limit int) ([]RelatedProfile, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT
-			related_pubkey,
-			topic_overlap,
-			reply_adjacency,
-			interaction_adjacency,
-			quote_repost_adjacency,
-			reasons,
-			score
-		FROM related_profiles
-		WHERE focal_pubkey = $1
-		  AND updated_at >= now() - make_interval(secs => $3::int)
-		ORDER BY score DESC, related_pubkey ASC
-		LIMIT $2
+		SELECT related_pubkey, topic_overlap, reply_adjacency, interaction_adjacency,
+			quote_repost_adjacency, reasons, score, updated_at
+		FROM (
+			SELECT related_pubkey, topic_overlap, reply_adjacency, interaction_adjacency,
+				quote_repost_adjacency, reasons, score, updated_at
+			FROM related_profiles
+			WHERE focal_pubkey = $1 AND updated_at >= now() - make_interval(secs => $3::int)
+			ORDER BY score DESC, related_pubkey ASC
+			LIMIT $2
+		) ranked
+		ORDER BY score DESC, quote_repost_adjacency DESC, reply_adjacency DESC,
+			topic_overlap DESC, interaction_adjacency DESC, related_pubkey ASC
 	`, pubkey, limit, int(relatedProfilesProjectionMaxAge.Seconds()))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	var computedAt time.Time
 	out := make([]RelatedProfile, 0, limit)
 	for rows.Next() {
 		var row RelatedProfile
@@ -103,7 +103,7 @@ func (s *Read) loadRelatedProfilesProjection(ctx context.Context, pubkey string,
 			&row.InteractionAdjacency,
 			&row.QuoteRepostAdjacency,
 			&row.Reasons,
-			&row.Score,
+			&row.Score, &computedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -112,18 +112,45 @@ func (s *Read) loadRelatedProfilesProjection(ctx context.Context, pubkey string,
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if len(out) == 0 {
-		return nil, nil
+	if len(out) == limit {
+		return out, nil
+	}
+	// A short page is authoritative only if its calculation exhausted all
+	// candidates. Legacy rows and results cut off by a smaller limit are misses.
+	var exhausted bool
+	err = s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM related_profile_cache_state
+			WHERE focal_pubkey = $1 AND result_count = $2 AND result_count < requested_limit
+			  AND computed_at >= now() - make_interval(secs => $3::int)
+			  AND ($2 = 0 OR computed_at = $4)
+		)
+	`, pubkey, len(out), int(relatedProfilesProjectionMaxAge.Seconds()), computedAt).Scan(&exhausted)
+	if err != nil || !exhausted {
+		return nil, err
 	}
 	return out, nil
 }
 
-func (s *Read) storeRelatedProfilesProjection(ctx context.Context, pubkey string, rows []RelatedProfile) error {
+func (s *Read) storeRelatedProfilesProjection(ctx context.Context, pubkey string, limit int, rows []RelatedProfile) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// The upsert serializes publication per author. A concurrent narrow request
+	// cannot replace a fresh, wider calculation. Edges and state commit together.
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO related_profile_cache_state AS state (focal_pubkey, requested_limit, result_count, computed_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (focal_pubkey) DO UPDATE SET requested_limit = EXCLUDED.requested_limit,
+			result_count = EXCLUDED.result_count, computed_at = EXCLUDED.computed_at
+		WHERE state.computed_at < now() - make_interval(secs => $4::int)
+		   OR state.requested_limit <= EXCLUDED.requested_limit
+	`, pubkey, limit, len(rows), int(relatedProfilesProjectionMaxAge.Seconds()))
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM related_profiles WHERE focal_pubkey = $1`, pubkey); err != nil {
 		return err
 	}

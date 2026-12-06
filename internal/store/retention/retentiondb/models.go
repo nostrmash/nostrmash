@@ -1316,6 +1316,13 @@ type RelatedProfile struct {
 	UpdatedAt            pgtype.Timestamptz
 }
 
+type RelatedProfileCacheState struct {
+	FocalPubkey    string
+	RequestedLimit int32
+	ResultCount    int32
+	ComputedAt     pgtype.Timestamptz
+}
+
 type RelayActivityHourly struct {
 	BucketStart pgtype.Timestamptz
 	RelayUrl    string

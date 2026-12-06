@@ -148,6 +148,20 @@ func TestGetRelatedProfiles_RankedAndBounded(t *testing.T) {
 	}
 	drainPendingProfileStatsForStoreTest(t, ctx, handlers)
 
+	for _, tc := range []struct {
+		limit  int
+		legacy bool
+	}{{1, false}, {2, true}, {3, false}} {
+		if tc.legacy {
+			if _, err := pool.Exec(ctx, "DELETE FROM related_profile_cache_state WHERE focal_pubkey = 'focal_author'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page, err := pgStore.GetRelatedProfiles(ctx, "focal_author", tc.limit)
+		if err != nil || len(page) != tc.limit {
+			t.Fatalf("limit %d: got %d related profiles, err=%v", tc.limit, len(page), err)
+		}
+	}
 	related, err := pgStore.GetRelatedProfiles(ctx, "focal_author", 3)
 	if err != nil {
 		t.Fatalf("GetRelatedProfiles: %v", err)
@@ -169,6 +183,20 @@ func TestGetRelatedProfiles_RankedAndBounded(t *testing.T) {
 			t.Fatalf("expected heuristic reasons, got %#v", row)
 		}
 	}
+	// Select tied winners by key at the cutoff, then apply the same signal
+	// tie-breakers as the uncached response within the selected page.
+	if _, err := pool.Exec(ctx, `INSERT INTO related_profiles
+		(focal_pubkey, related_pubkey, score, quote_repost_adjacency)
+		VALUES ('focal_author','cached_tie_a',9999,0), ('focal_author','cached_tie_b',9999,1)`); err != nil {
+		t.Fatal(err)
+	}
+	for width, first := range map[int]string{1: "cached_tie_a", 2: "cached_tie_b"} {
+		page, err := pgStore.GetRelatedProfiles(ctx, "focal_author", width)
+		if err != nil || len(page) != width || page[0].Pubkey != first {
+			t.Fatalf("cached tie at width %d: page=%#v err=%v", width, page, err)
+		}
+	}
+
 }
 
 // Once the Web of Trust snapshot is populated, related-profile candidates
@@ -259,6 +287,27 @@ func TestGetRelatedProfiles_SparseAndMissing(t *testing.T) {
 	}
 	if len(sparseRelated) != 0 {
 		t.Fatalf("expected sparse author to have no related profiles, got %#v", sparseRelated)
+	}
+
+	for _, requested := range []int{20, 5} {
+		page, err := pgStore.GetRelatedProfiles(ctx, "sparse_author", requested)
+		if err != nil || page == nil || len(page) != 0 {
+			t.Fatalf("expected cached empty page, got %#v err=%v", page, err)
+		}
+	}
+	var limit, count int
+	stateQuery := "SELECT requested_limit, result_count FROM related_profile_cache_state WHERE focal_pubkey = 'sparse_author'"
+	if err := pool.QueryRow(ctx, stateQuery).Scan(&limit, &count); err != nil || limit != 10 || count != 0 {
+		t.Fatalf("empty page recomputed: limit=%d count=%d err=%v", limit, count, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE related_profile_cache_state SET computed_at = now() - interval '2 days' WHERE focal_pubkey = 'sparse_author'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgStore.GetRelatedProfiles(ctx, "sparse_author", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, stateQuery).Scan(&limit, &count); err != nil || limit != 5 || count != 0 {
+		t.Fatalf("expired page not refreshed: limit=%d count=%d err=%v", limit, count, err)
 	}
 
 	_, err = pgStore.GetRelatedProfiles(ctx, "missing_author", 10)
