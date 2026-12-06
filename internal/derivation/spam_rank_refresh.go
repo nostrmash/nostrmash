@@ -23,29 +23,30 @@ func (h *Handlers) ExpandSpamRankChange(ctx context.Context) error {
 		}
 		cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour).Unix()
 		_, err = tx.Exec(ctx, `
-   WITH engagements(note,profile) AS (
-    SELECT target_event_id,target_pubkey FROM reply_count_contributions WHERE source_pubkey=$1 AND source_created_at >= $2
-    UNION ALL SELECT target_event_id,target_pubkey FROM reaction_events WHERE reactor_pubkey=$1 AND created_at >= $2
-    UNION ALL SELECT target_event_id,target_pubkey FROM repost_events WHERE reposter_pubkey=$1 AND created_at >= $2
-    UNION ALL SELECT event_id,receiver_pubkey FROM zap_receipts WHERE sender_pubkey=$1 AND created_at >= $2
-   ), affected(kind,id) AS (
-    SELECT 'note',note FROM engagements
-    UNION SELECT 'note',te.root_event_id FROM events e JOIN thread_edges te ON te.child_event_id=e.id
-      WHERE e.pubkey=$1 AND e.kind=1 AND e.created_at >= $2 AND NOT e.compact_reply
-    UNION SELECT 'profile',profile FROM engagements
-    UNION SELECT 'profile',f.followed_pubkey FROM follower_gain_events f WHERE f.follower_pubkey=$1 AND f.gained_at >= $2
-    UNION SELECT 'profile',f.followed_pubkey FROM follower_edges f WHERE f.follower_pubkey=$1
-    UNION SELECT 'profile',$1
-    UNION SELECT 'bookmark',be.target_event_id FROM bookmark_edges be WHERE be.bookmarker_pubkey=$1
-    UNION SELECT 'bookmark',rs.event_id FROM bookmark_edges be JOIN replaceable_state rs
-      ON rs.kind=30023 AND rs.pubkey=split_part(be.target_address,':',2)
-      AND be.target_address=('30023:'||rs.pubkey||':'||rs.d_tag)
-      WHERE be.bookmarker_pubkey=$1 AND be.target_address<>''
-   )
-   INSERT INTO spam_rank_refresh(target_type,target_id)
-   SELECT kind,id FROM affected WHERE id<>'' ORDER BY kind,id
-   ON CONFLICT(target_type,target_id) DO UPDATE SET retry_at='-infinity'
-  `, author, cutoff)
+		WITH engagements(note,profile) AS (
+		 SELECT target_event_id,target_pubkey FROM reply_count_contributions WHERE source_pubkey=$1 AND source_created_at >= $2
+		 UNION ALL SELECT target_event_id,target_pubkey FROM reaction_events WHERE reactor_pubkey=$1 AND created_at >= $2
+		 UNION ALL SELECT target_event_id,target_pubkey FROM repost_events WHERE reposter_pubkey=$1 AND created_at >= $2
+		 UNION ALL SELECT event_id,receiver_pubkey FROM zap_receipts WHERE sender_pubkey=$1 AND created_at >= $2
+		), affected(kind,id) AS (
+		 SELECT 'note',note FROM engagements
+		 UNION SELECT 'note',te.root_event_id FROM events e JOIN thread_edges te ON te.child_event_id=e.id
+		   WHERE e.pubkey=$1 AND e.kind=1 AND e.created_at >= $2 AND NOT e.compact_reply
+		 UNION SELECT 'profile',profile FROM engagements
+		 UNION SELECT 'profile',e.pubkey FROM engagements g JOIN events e ON e.id=g.note WHERE g.profile IS NULL
+		 UNION SELECT 'profile',f.followed_pubkey FROM follower_gain_events f WHERE f.follower_pubkey=$1 AND f.gained_at >= $2
+		 UNION SELECT 'profile',f.followed_pubkey FROM follower_edges f WHERE f.follower_pubkey=$1
+		 UNION SELECT 'profile',$1
+		 UNION SELECT 'bookmark',be.target_event_id FROM bookmark_edges be WHERE be.bookmarker_pubkey=$1
+		 UNION SELECT 'bookmark',rs.event_id FROM bookmark_edges be JOIN replaceable_state rs
+		   ON rs.kind=30023 AND rs.pubkey=split_part(be.target_address,':',2)
+		   AND be.target_address=('30023:'||rs.pubkey||':'||rs.d_tag)
+		   WHERE be.bookmarker_pubkey=$1 AND be.target_address<>''
+		)
+		INSERT INTO spam_rank_refresh(target_type,target_id)
+		SELECT kind,id FROM affected WHERE id<>'' ORDER BY kind,id
+		ON CONFLICT(target_type,target_id) DO UPDATE SET retry_at='-infinity'
+		`, author, cutoff)
 		if err != nil {
 			return fmt.Errorf("queue affected ranks: %w", err)
 		}

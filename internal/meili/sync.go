@@ -86,7 +86,7 @@ var noteDocumentSelect = `
 // indexedNotesWhere is the notes-index corpus. Kind 30311 is only the
 // current replaceable winner, so each live activity is one document.
 const indexedNotesWhere = `
-	e.kind IN (` + nostr.IndexedNoteKindsSQL + `)
+	NOT e.compact_reply AND e.kind IN (` + nostr.IndexedNoteKindsSQL + `)
 	AND (
 		e.kind <> 30311
 		OR EXISTS (

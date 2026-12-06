@@ -28,6 +28,7 @@ func (s *PostgresStore) PersistFallbackEvent(ctx context.Context, eventID string
 		CreatedAt int64      `json:"created_at"`
 		Kind      int        `json:"kind"`
 		Content   string     `json:"content"`
+		Sig       string     `json:"sig"`
 		Tags      [][]string `json:"tags"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
@@ -45,6 +46,7 @@ func (s *PostgresStore) PersistFallbackEvent(ctx context.Context, eventID string
 		Pubkey:      envelope.Pubkey,
 		CreatedAt:   envelope.CreatedAt,
 		Kind:        envelope.Kind,
+		Sig:         envelope.Sig,
 		Content:     envelope.Content,
 		RawJSON:     raw,
 		FirstSeenAt: time.Now().UTC(),

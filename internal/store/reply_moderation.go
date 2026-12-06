@@ -50,6 +50,16 @@ func replyIngestPolicy(ctx context.Context, tx pgx.Tx, event model.Event) (strin
 }
 
 func recordBlockedReply(ctx context.Context, tx pgx.Tx, event model.Event, t moderationTargets) error {
+	parent := t.parent
+	if parent == "" {
+		parent = t.parentAddress
+	}
+	if parent == "" {
+		parent = t.root
+	}
+	if parent == "" {
+		parent = t.rootAddress
+	}
 	_, err := tx.Exec(ctx, `
         WITH stamp AS (SELECT (now() AT TIME ZONE 'UTC')::date AS day)
         INSERT INTO spam_reply_daily(pubkey,slot,day,observations,samples)
@@ -62,7 +72,7 @@ func recordBlockedReply(ctx context.Context, tx pgx.Tx, event model.Event, t mod
                        WHEN jsonb_array_length(spam_reply_daily.samples)<3 AND
                             NOT spam_reply_daily.samples @> jsonb_build_array(jsonb_build_object('id',$2::text))
                        THEN spam_reply_daily.samples || EXCLUDED.samples ELSE spam_reply_daily.samples END`,
-		event.Pubkey, event.ID, t.parent, event.Content)
+		event.Pubkey, event.ID, parent, event.Content)
 	if err != nil {
 		return fmt.Errorf("record suppressed reply observation: %w", err)
 	}

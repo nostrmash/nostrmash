@@ -55,9 +55,11 @@ func (s *PostgresStore) GetEventCounts(ctx context.Context, eventID string) (Eve
 
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(
-		         (SELECT reply_count FROM thread_summaries WHERE root_event_id = $1),
-		         (SELECT count FROM reply_counts WHERE event_id = $1),
-		         0
+		         NULLIF(COALESCE(
+		           (SELECT reply_count FROM thread_summaries WHERE root_event_id = $1),
+		           (SELECT count FROM reply_counts WHERE event_id = $1)
+		         ), 0),
+		         (SELECT count(*) FROM thread_edges WHERE parent_event_id = $1)
 		       ) + `+nostr.CommentCountSQL("$1")+`,
 		       COALESCE((SELECT count FROM reaction_counts WHERE event_id = $1), 0),
 		       COALESCE((SELECT count FROM repost_counts WHERE event_id = $1), 0) + `+nostr.AddressRepostCountSQL("$1")+`,

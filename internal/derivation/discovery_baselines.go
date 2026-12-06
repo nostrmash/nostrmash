@@ -76,6 +76,7 @@ func rebuildHashtagBaselinesTx(ctx context.Context, tx pgx.Tx, today time.Time) 
 			SELECT h.hashtag, h.day, COUNT(DISTINCT h.author_pubkey)::float8 AS authors
 			FROM hashtag_author_daily h
 			INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = h.author_pubkey
+			  AND h.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			WHERE h.day >= $1::date - 30
 			  AND h.day < $1::date
 			  AND h.hashtag !~ '^[0-9]+$'
@@ -108,6 +109,7 @@ func rebuildDomainBaselinesTx(ctx context.Context, tx pgx.Tx, today time.Time) e
 			       COUNT(DISTINCT d.author_pubkey)::float8 AS authors
 			FROM domain_author_daily d
 			INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = d.author_pubkey
+			  AND d.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			WHERE d.day >= $1::date - 30
 			  AND d.day < $1::date
 			GROUP BY d.canonical_domain, d.day
@@ -147,6 +149,7 @@ func rebuildDomainMomentumTx(ctx context.Context, tx pgx.Tx, today time.Time) er
 			       ) AS prior
 			FROM domain_author_daily d
 			INNER JOIN trust_graph_snapshot trusted ON trusted.pubkey = d.author_pubkey
+			  AND d.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			WHERE d.day >= $1::date - 14 AND d.day < $1::date
 			GROUP BY d.canonical_domain
 		) windows

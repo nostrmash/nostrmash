@@ -58,6 +58,10 @@ func TestModeratedReplyStorage(t *testing.T) {
   AND EXISTS(SELECT FROM comment_edges WHERE source_event_id='comment' AND parent_event_id='parent')
   AND NOT EXISTS(SELECT FROM event_relays) AND NOT EXISTS(SELECT FROM jobs)
   AND NOT EXISTS(SELECT FROM event_tags) AND NOT EXISTS(SELECT FROM search_documents WHERE entity_type='note')`)
+	counts, err := s.GetEventCounts(ctx, "parent")
+	if err != nil || counts.ReplyCount < 1 {
+		t.Fatalf("compact replies must be discoverable from their parent: %+v, %v", counts, err)
+	}
 	exec(`INSERT INTO spam_accounts VALUES(repeat('a',64))`)
 	for i := 0; i < 6; i++ {
 		if out := insert(fmt.Sprintf("blocked%d", i), 1, tags, "different"); !out.ReplyBlocked || out.EventInserted {
