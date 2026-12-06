@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/relaylookup"
@@ -443,7 +444,13 @@ func (s *Store) PublishDesiredSet(ctx context.Context, relayURLs []string, sourc
 
 // InsertProbeObservation persists a single probe result.
 func (s *Store) InsertProbeObservation(ctx context.Context, obs ProbeObservation) error {
-	_, err := s.pool.Exec(ctx, `
+	return insertProbeObservation(ctx, s.pool, obs)
+}
+
+func insertProbeObservation(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, obs ProbeObservation) error {
+	_, err := db.Exec(ctx, `
 		INSERT INTO relay_probe_observations (
 			url_key, probed_at, connect_ok, subscribe_ok, eose_ok,
 			connect_latency_ms, eose_latency_ms,

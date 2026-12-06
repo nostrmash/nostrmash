@@ -45,6 +45,7 @@ type RelayRegistryDiscoveryConfig struct {
 
 // RelayRegistryProbingConfig controls local health probing of relay candidates.
 type RelayRegistryProbingConfig struct {
+	CombinedOutbox bool
 	Enabled        bool
 	Interval       time.Duration
 	TimeoutConnect time.Duration
@@ -137,6 +138,7 @@ func LoadRelayRegistryConfig() (RelayRegistryConfig, error) {
 			MaxVariantsPerHost:     getEnvInt("RELAY_REGISTRY_DISCOVERY_MAX_VARIANTS_PER_HOST", 3),
 		},
 		Probing: RelayRegistryProbingConfig{
+			CombinedOutbox:   getEnvBool("RELAY_REGISTRY_PROBING_COMBINED_OUTBOX", false),
 			Enabled:          getEnvBool("RELAY_REGISTRY_PROBING_ENABLED", false),
 			Interval:         probeInterval,
 			TimeoutConnect:   probeTimeoutConnect,

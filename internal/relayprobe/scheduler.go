@@ -3,12 +3,17 @@ package relayprobe
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"sync"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
+	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
 // Scheduler runs periodic probe cycles against registry relays.
@@ -45,18 +50,10 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 		return nil
 	}
 
-	base, err := s.registryStore.ListRelaysForProbing(ctx, s.cfg.MaxParallel*2)
+	relays, catalogAdded, err := s.candidates(ctx)
 	if err != nil {
 		return err
 	}
-	var catalog []relayregistry.RelayRecord
-	if budget := CatalogProbeBudget(s.cfg.CatalogHead, s.cfg.Interval, s.cfg.CatalogFreshness); budget > 0 {
-		catalog, err = s.registryStore.ListCatalogProbeTargets(ctx, s.cfg.CatalogHead, budget)
-		if err != nil {
-			return err
-		}
-	}
-	relays := mergeProbeTargets(base, catalog)
 	if len(relays) == 0 {
 		return nil
 	}
@@ -64,10 +61,11 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 	sem := make(chan struct{}, s.cfg.MaxParallel)
 	var wg sync.WaitGroup
 
+schedule:
 	for _, relay := range relays {
 		select {
 		case <-ctx.Done():
-			break
+			break schedule
 		case sem <- struct{}{}:
 		}
 
@@ -76,24 +74,98 @@ func (s *Scheduler) RunOnce(ctx context.Context) error {
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			result := s.prober.Probe(ctx, rec.NormalizedURL)
-			metrics.IncRelayProbeResult(string(result.Status))
-			if result.ConnectOK {
-				metrics.ObserveRelayProbeLatency("connect", result.ConnectLatencyMs/1000.0)
+			visit, err := s.claimBaseline(ctx, rec)
+			if err != nil {
+				s.log.Warn("relay_probe_claim_failed", "relay", rec.NormalizedURL, "error", err)
+				return
 			}
-			if result.EOSEOK {
-				metrics.ObserveRelayProbeLatency("eose", result.EOSELatencyMs/1000.0)
+			if visit != nil {
+				visit.complete(ctx, s.prober.Probe(ctx, rec.NormalizedURL))
 			}
-			s.persistResult(ctx, rec, result)
 		}(relay)
 	}
 
 	wg.Wait()
 	s.log.Info("relay_probe_cycle_completed",
-		"probed", len(relays),
-		"catalog_added", len(relays)-len(base),
+		"selected", len(relays),
+		"catalog_added", catalogAdded,
 	)
 	return nil
+}
+
+func (s *Scheduler) candidates(ctx context.Context) ([]relayregistry.RelayRecord, int, error) {
+	base, err := s.registryStore.ListRelaysForProbing(ctx, s.cfg.MaxParallel*2)
+	if err != nil {
+		return nil, 0, err
+	}
+	var catalog []relayregistry.RelayRecord
+	if budget := CatalogProbeBudget(s.cfg.CatalogHead, s.cfg.Interval, s.cfg.CatalogFreshness); budget > 0 {
+		catalog, err = s.registryStore.ListCatalogProbeTargets(ctx, s.cfg.CatalogHead, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	relays := mergeProbeTargets(base, catalog)
+	return relays, len(relays) - len(base), nil
+}
+
+// ClaimDueOutboxBaseline checks the Registry scheduler's own target set and
+// cadence. A Manager worker can claim here only after its ordinary active claim.
+func (s *Scheduler) ClaimDueOutboxBaseline(ctx context.Context, key, endpoint string) relayvisit.Baseline {
+	// Keep the full configured baseline deadline while leaving ample room in
+	// the active claim's 120-second lease for publication and read-back.
+	if !s.cfg.Enabled || s.prober.cfg.EOSETimeout > 30*time.Second || registryUsesProxy(endpoint) {
+		return nil
+	}
+	targets, _, err := s.candidates(ctx)
+	if err != nil {
+		s.log.Warn("relay_probe_combined_selection_failed", "error", err)
+		return nil
+	}
+	for _, rec := range targets {
+		if rec.URLKey != key || rec.NormalizedURL != endpoint ||
+			(rec.LastProbeAt != nil && time.Since(*rec.LastProbeAt) < s.cfg.Interval) {
+			continue
+		}
+		visit, err := s.claimBaseline(ctx, rec)
+		if err != nil {
+			s.log.Warn("relay_probe_combined_claim_failed", "relay", endpoint, "error", err)
+		}
+		if visit != nil {
+			return visit
+		}
+		return nil
+	}
+	return nil
+}
+
+func registryUsesProxy(endpoint string) bool {
+	probeURL, err := url.Parse(endpoint)
+	if err != nil {
+		return true
+	}
+	// Gorilla applies proxy settings after changing the scheme to HTTP(S).
+	if probeURL.Scheme == "wss" {
+		probeURL.Scheme = "https"
+	} else {
+		probeURL.Scheme = "http"
+	}
+	proxy, err := http.ProxyFromEnvironment(&http.Request{URL: probeURL})
+	return err != nil || proxy != nil
+}
+
+type baselineVisit struct {
+	scheduler *Scheduler
+	record    relayregistry.RelayRecord
+	token     string
+}
+
+func (s *Scheduler) claimBaseline(ctx context.Context, rec relayregistry.RelayRecord) (*baselineVisit, error) {
+	token, err := s.registryStore.ClaimBaseline(ctx, rec, s.prober.cfg.ConnectTimeout+s.prober.cfg.EOSETimeout+10*time.Second)
+	if err != nil || token == "" {
+		return nil, err
+	}
+	return &baselineVisit{scheduler: s, record: rec, token: token}, nil
 }
 
 // CatalogProbeBudget is how many extra catalog-head dials one cycle needs so
@@ -160,8 +232,31 @@ func (s *Scheduler) RunLoop(ctx context.Context) {
 	}
 }
 
-func (s *Scheduler) persistResult(ctx context.Context, rec relayregistry.RelayRecord, result ProbeResult) {
-	now := time.Now().UTC()
+func (v *baselineVisit) ConnectTimeout() time.Duration {
+	return min(5*time.Second, v.scheduler.prober.cfg.ConnectTimeout)
+}
+
+func (v *baselineVisit) Check(ctx context.Context, conn *websocket.Conn, elapsed time.Duration) relayvisit.Session {
+	baseline := v.scheduler.prober.checkBaseline(ctx, conn, elapsed)
+	v.complete(ctx, baseline.Result)
+	return baseline.Session
+}
+
+func (v *baselineVisit) Release(ctx context.Context) {
+	if err := v.scheduler.registryStore.ReleaseBaseline(ctx, v.record.URLKey, v.token); err != nil {
+		v.scheduler.log.Warn("relay_probe_claim_release_failed", "relay", v.record.NormalizedURL, "error", err)
+	}
+}
+
+func (v *baselineVisit) complete(ctx context.Context, result ProbeResult) {
+	s, rec := v.scheduler, v.record
+	metrics.IncRelayProbeResult(string(result.Status))
+	if result.ConnectOK {
+		metrics.ObserveRelayProbeLatency("connect", result.ConnectLatencyMs/1000.0)
+	}
+	if result.EOSEOK {
+		metrics.ObserveRelayProbeLatency("eose", result.EOSELatencyMs/1000.0)
+	}
 	var errCode, errText *string
 	if result.ErrorCode != "" {
 		errCode = &result.ErrorCode
@@ -180,7 +275,7 @@ func (s *Scheduler) persistResult(ctx context.Context, rec relayregistry.RelayRe
 
 	obs := relayregistry.ProbeObservation{
 		URLKey:           rec.URLKey,
-		ProbedAt:         now,
+		ProbedAt:         result.ObservedAt,
 		ConnectOK:        result.ConnectOK,
 		SubscribeOK:      result.SubscribeOK,
 		EOSEOK:           result.EOSEOK,
@@ -193,29 +288,7 @@ func (s *Scheduler) persistResult(ctx context.Context, rec relayregistry.RelayRe
 		obs.SampleYieldCount = &result.SampleYieldCount
 	}
 
-	if err := s.registryStore.InsertProbeObservation(ctx, obs); err != nil {
-		s.log.Warn("relay_probe_observation_persist_failed",
-			"relay", rec.NormalizedURL,
-			"error", err,
-		)
-	}
-
-	probeFailRate := rec.ProbeFailRate
-	if result.Status == relayregistry.ProbeStatusOK {
-		probeFailRate = probeFailRate * 0.9
-	} else {
-		probeFailRate = probeFailRate*0.9 + 0.1
-	}
-
-	if err := s.registryStore.UpdateProbeRollup(
-		ctx, rec.URLKey, result.Status,
-		result.ConnectOK, result.SubscribeOK, result.EOSEOK,
-		connectLatency, eoseLatency,
-		probeFailRate, rec.YieldScore, rec.DuplicateRatio,
-	); err != nil {
-		s.log.Warn("relay_probe_rollup_update_failed",
-			"relay", rec.NormalizedURL,
-			"error", err,
-		)
+	if _, err := s.registryStore.FinishBaseline(ctx, v.token, obs, result.Status); err != nil {
+		s.log.Warn("relay_probe_observation_persist_failed", "relay", rec.NormalizedURL, "error", err)
 	}
 }

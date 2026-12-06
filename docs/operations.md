@@ -1084,3 +1084,41 @@ and outcome. Use `nostrmash_relay_probe_results_total` for Registry checks and
 family. Run `psql "$READONLY_DATABASE_URL" -X -v ON_ERROR_STOP=1 -f scripts/observability/relay-probe-overlap.sql`
 to count near-simultaneous same-endpoint visits in a 24-hour snapshot. That count
 measures temporal overlap. A Manager visit may make multiple handshakes.
+
+### Shared baseline and outbox pilot
+
+`RELAY_REGISTRY_PROBING_COMBINED_OUTBOX` defaults to false. Set it on the worker
+only after all worker replicas have the baseline lease implementation. Registry
+probing and Manager active probing must both be enabled. Switch it back to
+false to restore standalone visits. Both paths use the same per-endpoint
+Registry baseline lease even with sharing disabled.
+
+Only a Manager outbox candidate with an active lease can borrow a Registry
+visit. The endpoint must be in the Registry scheduler's current live, candidate
+or catalog selection and have no baseline within its configured interval. The
+Registry scheduler can win the lease first. Registry keeps its own target
+coverage and the shared baseline costs no additional Manager budget claim.
+Registry baseline and Manager outbox write distinct outcomes. Manager still
+reads basic connectivity and subscription evidence from the Registry rollup.
+
+Signed operations always use Manager's protected dial path. The shared dial
+uses the stricter handshake timeout. Endpoints that Registry reaches through a
+proxy stay standalone. If the protected handshake fails, the worker releases
+the baseline lease for Registry's normal dial. The kind-0 subscription keeps Registry's
+configured EOSE deadline. If that deadline exceeds 30 seconds the visit stays
+standalone. A rejected anonymous subscription with a usable socket does not
+block signed publication. If the socket is already unusable after a failed
+baseline, Manager dials again before any publication. A usable anonymous
+session can also read the published event. Authenticated publication opens a
+separate protected session for anonymous read-back. Gift-wrap and scheduled
+retention checks keep their separate sessions.
+
+Compare matched windows with the pilot off and on. Use the actual handshake
+counter, including the `combined_baseline_outbox` family and any outbox
+fallbacks, divided by Registry baseline results plus finished Manager outbox
+checks. Track the share of the existing Registry catalog head with a
+`last_eose_success_at` inside catalog freshness, the age of active evidence
+by capability in the current role pools, and hourly budget claims by family
+using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
+accept the baseline and signed round trip with one handshake. Production
+results depend on due-time overlap and the relay's authentication behavior.

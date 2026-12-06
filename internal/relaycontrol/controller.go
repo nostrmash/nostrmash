@@ -48,6 +48,14 @@ func NewController(log *slog.Logger, store *relayregistry.Store, pool *pgxpool.P
 	return c
 }
 
+// OutboxBaseline returns the Registry scheduler when the shared visit pilot is enabled.
+func (c *Controller) OutboxBaseline() *relayprobe.Scheduler {
+	if !c.cfg.Probing.CombinedOutbox {
+		return nil
+	}
+	return c.probeScheduler
+}
+
 // BootstrapSeeds makes RELAY_REGISTRY_SEED_RELAYS authoritative: configured
 // seeds are upserted as competitive bootstrap entries (active, not pinned),
 // and any former source_seed relay no longer in the configured set loses the
