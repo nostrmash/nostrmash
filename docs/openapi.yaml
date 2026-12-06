@@ -2955,6 +2955,10 @@ paths:
           name: pubkey
           required: true
           schema: { type: string }
+        - in: query
+          name: include_recent_notes
+          description: Set to false to skip loading and returning recent_notes and recent_note_previews.
+          schema: { type: boolean, default: true }
       responses:
         '200':
           description: |
