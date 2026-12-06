@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/model"
 )
 
@@ -56,5 +58,41 @@ func TestSearchProfiles_PrefersLatestMetadataWhenProjectionIsStale(t *testing.T)
 	}
 	if rows[0].MetadataEventID != newEvent.ID {
 		t.Fatalf("expected search to prefer latest metadata event, got %#v", rows[0])
+	}
+}
+
+func TestSearchProjectedProfileMatches(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	pgStore := NewPostgresStore(pool)
+	handlers := derivation.NewHandlers(pool)
+	key := strings.Repeat("ab", 32)
+	now := time.Now().UTC()
+	for _, event := range []model.Event{
+		newDiscoveryEvent("meta_exact", key, now, 0, nil, `{"name":"Exact"}`),
+		newDiscoveryEvent("meta_mention", "related", now, 0, nil, `{"about":"prefix`+strings.ToUpper(key)+`suffix"}`),
+		newDiscoveryEvent("meta_other", "other", now, 0, nil, `{"name":"Other"}`),
+	} {
+		tags := extractDiscoveryTagsForStoreTest(t, event.RawJSON)
+		if err := pgStore.InsertCanonicalEvent(ctx, event, tags, "wss://relay.one", event.FirstSeenAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.ProjectProfilesLatest(ctx, event.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for offset, want := range []string{key, "related", ""} {
+		rows, err := pgStore.SearchProjectedProfileMatches(ctx, key, 1, offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" {
+			if len(rows) != 0 {
+				t.Fatalf("expected exhausted page, got %v", rows)
+			}
+		} else if len(rows) != 1 || rows[0].Pubkey != want {
+			t.Fatalf("offset %d: want %q, got %v", offset, want, rows)
+		}
 	}
 }

@@ -136,6 +136,8 @@ type ProfileSearchParams struct {
 	Sort     string
 	Language string
 	Window   *time.Duration
+
+	projectedMatches bool
 }
 
 // SearchDocument is re-exported from the neutral readmodel package.

@@ -279,6 +279,13 @@ func (s Service) searchProfilesPage(ctx context.Context, params ProfileSearchPar
 }
 
 func (s Service) searchProfilesFromStore(ctx context.Context, params ProfileSearchParams) ([]Profile, error) {
+	if params.projectedMatches {
+		if reader, ok := s.reader.(interface {
+			SearchProjectedProfileMatches(context.Context, string, int, int) ([]Profile, error)
+		}); ok {
+			return reader.SearchProjectedProfileMatches(ctx, params.Query, params.Limit, params.Offset)
+		}
+	}
 	if advanced, ok := s.reader.(profilesSearchReader); ok {
 		return advanced.SearchProfilesWithOptions(ctx, params.Query, params.Sort, params.Limit, params.Offset)
 	}

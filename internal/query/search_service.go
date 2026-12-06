@@ -166,6 +166,7 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 	// Meilisearch translates a full public key to an equality filter. The
 	// text reader can also find profiles whose metadata mentions the key.
 	s.meilisearch = nil
+	params.projectedMatches = true
 	params.Offset = max(0, params.Offset-1)
 	for {
 		rows, err := s.searchProfilesTrustAware(ctx, params)

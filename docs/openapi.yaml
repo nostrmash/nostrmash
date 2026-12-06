@@ -1482,7 +1482,7 @@ paths:
       summary: Search profiles by text or exact public key
       description: >-
         A full hex public key or npub returns a matching profile on the first
-        page. Follow next_cursor to search for related profiles. The related
+        page. Follow next_cursor to search indexed metadata for related profiles. The related
         page can be empty. Text and identifiers without an exact match use
         ranked search.
       parameters:

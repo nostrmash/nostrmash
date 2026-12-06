@@ -248,20 +248,32 @@ func (a readModelReaderAdapter) SearchProfilesWithOptions(
 	offset int,
 ) ([]Profile, error) {
 	if advanced, ok := a.readModel.(readModelProfilesSearchReader); ok {
-		rows, err := advanced.SearchProfilesWithOptions(ctx, query, sort, limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		out := make([]Profile, 0, len(rows))
-		for _, row := range rows {
-			out = append(out, profileFromStore(row))
-		}
-		return out, nil
+		return mappedProfileRows(advanced.SearchProfilesWithOptions(ctx, query, sort, limit, offset))
 	}
 	if sort == "relevant" && offset == 0 {
 		return a.SearchProfiles(ctx, query, limit)
 	}
 	return nil, unsupportedCapabilityError("advanced profile search")
+}
+
+func (a readModelReaderAdapter) SearchProjectedProfileMatches(ctx context.Context, key string, limit, offset int) ([]Profile, error) {
+	if reader, ok := a.readModel.(interface {
+		SearchProjectedProfileMatches(context.Context, string, int, int) ([]readmodel.ProfileProjection, error)
+	}); ok {
+		return mappedProfileRows(reader.SearchProjectedProfileMatches(ctx, key, limit, offset))
+	}
+	return a.SearchProfilesWithOptions(ctx, key, "relevant", limit, offset)
+}
+
+func mappedProfileRows(rows []readmodel.ProfileProjection, err error) ([]Profile, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Profile, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, profileFromStore(row))
+	}
+	return out, nil
 }
 
 func (a readModelReaderAdapter) SuggestProfiles(ctx context.Context, query string, limit int) ([]Profile, error) {
