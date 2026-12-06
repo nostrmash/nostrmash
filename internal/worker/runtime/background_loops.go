@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nostrmash/nostrmash/internal/accountstats"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
@@ -530,4 +531,22 @@ func advanceDiscoveryDailyRollup(ctx context.Context, log Logger, handlers *deri
 		log.Error("discovery_daily_rollup_failed", "error", err)
 	}
 	return more, err
+}
+
+func runAccountStatsSnapshots(ctx context.Context, log Logger, pool *pgxpool.Pool) {
+	if pool == nil {
+		return
+	}
+	ticker := time.NewTicker(accountstats.RefreshInterval)
+	defer ticker.Stop()
+	for {
+		if err := accountstats.Refresh(ctx, pool); err != nil && ctx.Err() == nil {
+			log.Error("account_stats_snapshot_refresh_failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
