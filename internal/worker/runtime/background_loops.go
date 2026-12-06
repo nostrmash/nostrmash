@@ -540,23 +540,28 @@ func runAccountStatsSnapshots(ctx context.Context, log Logger, pool *pgxpool.Poo
 	// Check eligibility each minute. A slightly early five-minute tick would skip a full cycle.
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	observeAccountStatsSnapshot(ctx, log, pool)
 	for {
 		if err := accountstats.Refresh(ctx, pool); err != nil && ctx.Err() == nil {
 			metrics.IncAccountStatsRefreshFailures()
 			log.Error("account_stats_snapshot_refresh_failed", "error", err)
 		}
-		observeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		timestamp, err := accountstats.LastComputedUnix(observeCtx, pool)
-		cancel()
-		if err == nil {
-			metrics.SetAccountStatsSnapshotTimestamp(timestamp)
-		} else if ctx.Err() == nil {
-			log.Error("account_stats_snapshot_timestamp_failed", "error", err)
-		}
+		observeAccountStatsSnapshot(ctx, log, pool)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func observeAccountStatsSnapshot(ctx context.Context, log Logger, pool *pgxpool.Pool) {
+	observeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	timestamp, err := accountstats.LastComputedUnix(observeCtx, pool)
+	cancel()
+	if err == nil {
+		metrics.SetAccountStatsSnapshotTimestamp(timestamp)
+	} else if ctx.Err() == nil {
+		log.Error("account_stats_snapshot_timestamp_failed", "error", err)
 	}
 }

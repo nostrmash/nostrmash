@@ -183,7 +183,7 @@ groups:
       - alert: NostrMashAccountStatsSnapshotStale
         expr: |
           time() - max(max_over_time(nostrmash_account_stats_snapshot_timestamp_seconds{binary_role="worker"}[15m])) > 600
-          or absent_over_time(nostrmash_account_stats_snapshot_timestamp_seconds{binary_role="worker"}[10m])
+          or max(absent_over_time(nostrmash_account_stats_snapshot_timestamp_seconds{binary_role="worker"}[10m]))
         for: 1m
         labels:
           severity: warning

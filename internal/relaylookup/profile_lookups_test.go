@@ -113,7 +113,7 @@ func TestProfileLookupOverlappingBatchesAndExpiry(t *testing.T) {
 }
 
 func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
-	for _, test := range []string{"disconnect", "timeout", "wrong subscription", "partial relay failure"} {
+	for _, test := range []string{"disconnect", "timeout", "wrong subscription", "partial relay failure", "relay cooling down"} {
 		t.Run(test, func(t *testing.T) {
 			var calls atomic.Int32
 			one := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
@@ -123,15 +123,18 @@ func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
 					_, _, _ = conn.ReadMessage()
 				case "wrong subscription":
 					_ = conn.WriteJSON([]any{"EOSE", "another"})
-				case "partial relay failure":
+				case "partial relay failure", "relay cooling down":
 					_ = conn.WriteJSON([]any{"EOSE", sub})
 				}
 			})
 			relays := []string{one}
-			if test == "partial relay failure" {
+			if test == "partial relay failure" || test == "relay cooling down" {
 				relays = append(relays, profileLookupRelay(t, func(*websocket.Conn, string, []string) {}))
 			}
 			client := NewClient(relays, 200*time.Millisecond, len(relays))
+			if test == "relay cooling down" {
+				client.markDialFailure(relays[1])
+			}
 			for range 2 {
 				_, _ = client.FetchProfilesByPubkeys(context.Background(), []string{strings.Repeat("a", 64)})
 			}

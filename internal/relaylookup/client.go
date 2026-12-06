@@ -413,6 +413,9 @@ type relayPage struct {
 
 func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter map[string]any, maxEvents int, fanout int) (relayPage, error) {
 	configured := relays
+	if fanout > 0 && fanout < len(configured) {
+		configured = configured[:fanout]
+	}
 	relays = c.withoutCooledDownRelays(relays)
 	if fanout > 0 && fanout < len(relays) {
 		relays = relays[:fanout]
@@ -462,7 +465,7 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 		close(results)
 	}()
 
-	out := relayPage{complete: slices.Equal(configured[:len(relays)], relays)}
+	out := relayPage{complete: slices.Equal(configured, relays)}
 	successes := 0
 	for result := range results {
 		if result.err != nil {
