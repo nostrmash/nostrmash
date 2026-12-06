@@ -103,7 +103,7 @@ func TestGetProfilePublicSummary_MissingProfileReturnsNotFound(t *testing.T) {
 }
 
 func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T) {
-	noteReads := 0
+	noteReads, risingReads := 0, 0
 	handlers := mustNewHandlers(t, fakeEventReader{
 		getProfileByPubkey: func(context.Context, string) (store.ProfileProjection, error) {
 			return store.ProfileProjection{
@@ -134,6 +134,7 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 			}, nil
 		},
 		getRisingProfilesFn: func(context.Context, time.Duration, int, int) ([]storeread.TrendingProfile, error) {
+			risingReads++
 			return []storeread.TrendingProfile{
 				{Pubkey: "pk_rising", Score: 88},
 			}, nil
@@ -205,6 +206,21 @@ func TestGetProfilePublicSummary_IncludesRecentAndDiscoverySections(t *testing.T
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_recent_notes=invalid", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid flag: status %d", rec.Code)
+	}
+
+	readsBeforeOptOut := risingReads
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=false", nil))
+	var lean profilePublicSummaryResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &lean) != nil ||
+		lean.RelatedDiscovery.RisingProfiles == nil || len(lean.RelatedDiscovery.RisingProfiles) != 0 ||
+		len(lean.RelatedDiscovery.RelatedProfiles) != 1 || risingReads != readsBeforeOptOut || readsBeforeOptOut == 0 {
+		t.Fatalf("rising opt-out: reads=%d response=%s", risingReads, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_target/summary?include_rising_profiles=invalid", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid rising flag: status %d", rec.Code)
 	}
 
 }

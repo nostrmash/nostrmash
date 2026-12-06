@@ -268,6 +268,11 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	includeRising, err := parseBoolQuery(r, "include_rising_profiles", true)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	summary, err := h.service.GetProfilePublicSummary(r.Context(), pubkey)
 	if err != nil {
 		if query.IsNotFound(err) {
@@ -293,7 +298,7 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		notesSection = &ProfileRecentNotesSection{}
 		notesSection.RecentNotes, notesSection.RecentNotePreviews, notesPartial = h.loadProfileRecentNotes(r, summary.Profile.Pubkey)
 	}
-	relatedDiscovery, discoveryPartial := h.loadProfileRelatedDiscovery(r, summary.Profile.Pubkey)
+	relatedDiscovery, discoveryPartial := h.loadProfileRelatedDiscovery(r, summary.Profile.Pubkey, includeRising)
 	heroCounters := profileSummaryStatsFrom(summary.Stats)
 	identityDetails := profileIdentityDetails{
 		Title:  "Identity details",
@@ -357,7 +362,7 @@ func (h Handlers) loadProfileRecentNotes(r *http.Request, pubkey string) ([]json
 	return notes, buildRawNotePreviewItems(notes), false
 }
 
-func (h Handlers) loadProfileRelatedDiscovery(r *http.Request, pubkey string) (profileRelatedDiscovery, bool) {
+func (h Handlers) loadProfileRelatedDiscovery(r *http.Request, pubkey string, includeRising bool) (profileRelatedDiscovery, bool) {
 	out := profileRelatedDiscovery{
 		RelatedProfiles: []map[string]any{},
 		RisingProfiles:  []map[string]any{},
@@ -371,15 +376,14 @@ func (h Handlers) loadProfileRelatedDiscovery(r *http.Request, pubkey string) (p
 		rising                []query.TrendingProfile
 		relatedErr, risingErr error
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		related, relatedErr = h.service.GetRelatedProfiles(ctx, pubkey, 8)
-	}()
-	go func() {
-		defer wg.Done()
-		rising, risingErr = h.service.GetRisingProfiles(ctx, 7*24*time.Hour, query.DiscoveryScope{}, 8, 0)
-	}()
+	if includeRising {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rising, risingErr = h.service.GetRisingProfiles(ctx, 7*24*time.Hour, query.DiscoveryScope{}, 8, 0)
+		}()
+	}
+	related, relatedErr = h.service.GetRelatedProfiles(ctx, pubkey, 8)
 	wg.Wait()
 
 	partial := h.noteEnrichmentFailure(r, "profile_public_summary", "related_profiles", pubkey, relatedErr)

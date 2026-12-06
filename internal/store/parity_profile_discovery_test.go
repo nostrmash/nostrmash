@@ -148,6 +148,20 @@ func TestGetRelatedProfiles_RankedAndBounded(t *testing.T) {
 	}
 	drainPendingProfileStatsForStoreTest(t, ctx, handlers)
 
+	for _, tc := range []struct {
+		limit  int
+		legacy bool
+	}{{1, false}, {2, true}, {3, false}} {
+		if tc.legacy {
+			if _, err := pool.Exec(ctx, "DELETE FROM related_profile_cache_state WHERE focal_pubkey = 'focal_author'"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page, err := pgStore.GetRelatedProfiles(ctx, "focal_author", tc.limit)
+		if err != nil || len(page) != tc.limit {
+			t.Fatalf("limit %d: got %d related profiles, err=%v", tc.limit, len(page), err)
+		}
+	}
 	related, err := pgStore.GetRelatedProfiles(ctx, "focal_author", 3)
 	if err != nil {
 		t.Fatalf("GetRelatedProfiles: %v", err)
@@ -259,6 +273,27 @@ func TestGetRelatedProfiles_SparseAndMissing(t *testing.T) {
 	}
 	if len(sparseRelated) != 0 {
 		t.Fatalf("expected sparse author to have no related profiles, got %#v", sparseRelated)
+	}
+
+	for _, requested := range []int{20, 5} {
+		page, err := pgStore.GetRelatedProfiles(ctx, "sparse_author", requested)
+		if err != nil || page == nil || len(page) != 0 {
+			t.Fatalf("expected cached empty page, got %#v err=%v", page, err)
+		}
+	}
+	var limit, count int
+	stateQuery := "SELECT requested_limit, result_count FROM related_profile_cache_state WHERE focal_pubkey = 'sparse_author'"
+	if err := pool.QueryRow(ctx, stateQuery).Scan(&limit, &count); err != nil || limit != 10 || count != 0 {
+		t.Fatalf("empty page recomputed: limit=%d count=%d err=%v", limit, count, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE related_profile_cache_state SET computed_at = now() - interval '2 days' WHERE focal_pubkey = 'sparse_author'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pgStore.GetRelatedProfiles(ctx, "sparse_author", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, stateQuery).Scan(&limit, &count); err != nil || limit != 5 || count != 0 {
+		t.Fatalf("expired page not refreshed: limit=%d count=%d err=%v", limit, count, err)
 	}
 
 	_, err = pgStore.GetRelatedProfiles(ctx, "missing_author", 10)
