@@ -117,6 +117,7 @@ func TestRunClaimLoop_ProcessesJobsConcurrently(t *testing.T) {
 			atomic.AddInt64(&active, -1)
 			return nil
 		},
+		nil,
 	)
 
 	if atomic.LoadInt64(&maxActive) < 2 {
@@ -160,6 +161,7 @@ func TestRunClaimLoop_DrainsQueuedJobsAfterShutdownSignal(t *testing.T) {
 			time.Sleep(15 * time.Millisecond)
 			return nil
 		},
+		nil,
 	)
 
 	queue.mu.Lock()
@@ -193,6 +195,7 @@ func TestRunClaimLoop_RecoversFromPanicAndFailsJob(t *testing.T) {
 		func(_ context.Context, _ jobs.Job) error {
 			panic("job panic")
 		},
+		nil,
 	)
 
 	queue.mu.Lock()

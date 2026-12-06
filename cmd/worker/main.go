@@ -43,6 +43,7 @@ func runWorker(ctx context.Context, log interface {
 	if cfg.RelayIntel.ProbeConfigError != nil {
 		log.Error("relay_intel_probe_disabled", "error", cfg.RelayIntel.ProbeConfigError)
 	}
+	heartbeat := startWorkerHeartbeat(ctx, cfg)
 	return workerruntime.Run(ctx, log, cfg, workerruntime.BuildInfo{
 		Version: buildVersion,
 		Commit:  buildCommit,
@@ -70,6 +71,7 @@ func runWorker(ctx context.Context, log interface {
 			pollInterval,
 			retryDelay,
 			processJob,
+			heartbeat,
 		)
 	})
 }

@@ -191,6 +191,14 @@ WORKER_WATCHDOG_URL=https://<watchdog-host>/v1/heartbeats/nostrmash-worker
 WORKER_WATCHDOG_HMAC_SECRET=<nostrmash-worker heartbeat secret>
 ```
 
+The worker sends one signed heartbeat every 30 seconds for the process. It
+combines progress across enabled claim pools and reports the oldest pool's
+claim-loop timestamp. After a claim error, that pool contributes its last
+successful claim timestamp. A healthy pool therefore cannot overwrite evidence
+that another pool stopped claiming work. A recovery still requires real
+worker progress.
+
+
 Recommended production defaults:
 
 ```bash
