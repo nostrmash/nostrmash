@@ -180,6 +180,19 @@ groups:
           description: "Most recent succeeded trust run is older than 6 hours. Trigger a trust run and verify trust_worker health."
           runbook: "docs/operations.md#alert-response-playbook"
 
+      - alert: NostrMashAccountStatsSnapshotStale
+        expr: |
+          time() - max(max_over_time(nostrmash_account_stats_snapshot_timestamp_seconds{binary_role="worker"}[15m])) > 600
+          or max(absent_over_time(nostrmash_account_stats_snapshot_timestamp_seconds{binary_role="worker"}[10m]))
+        for: 1m
+        labels:
+          severity: warning
+          slo: worker-throughput
+        annotations:
+          summary: "Account statistics snapshot is stale or missing"
+          description: "Account statistics have gone over ten minutes without a fresh snapshot or worker telemetry is missing. Check nostrmash_account_stats_snapshot_refresh_failures_total and the worker logs before the API falls back to live calculation at fifteen minutes."
+          runbook: "docs/operations.md#alert-response-playbook"
+
       - alert: NostrMashRelayWindowSnapshotStale
         expr: nostrmash:discovery:relay_window_snapshot_age_seconds > 900
         for: 15m

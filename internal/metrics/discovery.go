@@ -12,6 +12,10 @@ import "github.com/prometheus/client_golang/prometheus"
 // computed_at value on /api/v1/discovery/home that nobody is watching.
 var relayWindowSnapshotAgeSeconds prometheus.Gauge
 
+var accountStatsSnapshotTimestamp prometheus.Gauge
+var accountStatsRefreshFailures prometheus.Counter
+var profileRelayReuse *prometheus.CounterVec
+
 func registerDiscoveryMetrics() {
 	relayWindowSnapshotAgeSeconds = prometheus.NewGauge(
 		prometheus.GaugeOpts{
@@ -20,7 +24,19 @@ func registerDiscoveryMetrics() {
 		},
 	)
 
-	registry.MustRegister(relayWindowSnapshotAgeSeconds)
+	accountStatsSnapshotTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "nostrmash_account_stats_snapshot_timestamp_seconds",
+		Help: "Unix time of the last complete account statistics snapshot in PostgreSQL.",
+	})
+	accountStatsRefreshFailures = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "nostrmash_account_stats_snapshot_refresh_failures_total",
+		Help: "Number of failed worker attempts to refresh account statistics.",
+	})
+	profileRelayReuse = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_profile_relay_reused_keys_total",
+		Help: "Profile keys that reused a confirmed relay miss or shared a pending lookup.",
+	}, []string{"reason"})
+	registry.MustRegister(relayWindowSnapshotAgeSeconds, accountStatsSnapshotTimestamp, accountStatsRefreshFailures, profileRelayReuse)
 }
 
 // SetRelayWindowSnapshotAge reports the current age of the homepage's
@@ -32,4 +48,20 @@ func SetRelayWindowSnapshotAge(seconds float64) {
 		seconds = 0
 	}
 	relayWindowSnapshotAgeSeconds.Set(seconds)
+}
+
+func SetAccountStatsSnapshotTimestamp(timestamp float64) {
+	ensureRegistered()
+	accountStatsSnapshotTimestamp.Set(timestamp)
+}
+
+func IncAccountStatsRefreshFailures() {
+	ensureRegistered()
+	accountStatsRefreshFailures.Inc()
+}
+
+func ObserveProfileRelayReuse(cached, waiting int) {
+	ensureRegistered()
+	profileRelayReuse.WithLabelValues("confirmed_miss").Add(float64(cached))
+	profileRelayReuse.WithLabelValues("in_flight").Add(float64(waiting))
 }
