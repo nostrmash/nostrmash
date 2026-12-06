@@ -259,6 +259,8 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 		log.Info("profile_stats_sweeper_disabled")
 	}
 
+	spawn(func(c context.Context) { runSpamRankRefresh(c, log, bootstrap.Handlers) })
+
 	if cfg.MeilisearchSweeper.Enabled && bootstrap.MeiliClient != nil && bootstrap.MeiliClient.Enabled() {
 		for i := 0; i < cfg.MeilisearchSweeper.Concurrency; i++ {
 			workerIdx := i

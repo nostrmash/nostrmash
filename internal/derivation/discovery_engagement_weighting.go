@@ -92,6 +92,7 @@ func loadWindowedEngagementWeights(
 		WHERE c.target_event_id = $1
 		  AND e.created_at >= $2
 		  AND e.pubkey <> $3
+		  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 	`, args...)
 	if err != nil {
 		return out, fmt.Errorf("load windowed reply weight: %w", err)
@@ -108,6 +109,7 @@ func loadWindowedEngagementWeights(
 			WHERE target_event_id = $1
 			  AND created_at >= $2
 			  AND reposter_pubkey <> $3
+			  AND reposter_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		) g
 		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = g.pubkey
 	`, args...)
@@ -123,6 +125,7 @@ func loadWindowedEngagementWeights(
 			WHERE target_event_id = $1
 			  AND created_at >= $2
 			  AND reactor_pubkey <> $3
+			  AND reactor_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		) g
 		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = g.pubkey
 	`, args...)
@@ -137,6 +140,7 @@ func loadWindowedEngagementWeights(
 			WHERE event_id = $1
 			  AND created_at >= $2
 			  AND sender_pubkey <> $3
+			  AND sender_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		) g
 		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = g.pubkey
 	`, args...)
@@ -154,6 +158,7 @@ func loadWindowedEngagementWeights(
 		WHERE z.event_id = $1
 		  AND z.created_at >= $2
 		  AND z.sender_pubkey <> $3
+		  AND z.sender_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 	`, args...)
 	if err != nil {
 		return out, fmt.Errorf("load windowed zap msats weight: %w", err)
@@ -181,7 +186,9 @@ func loadWindowedThreadReplyWeight(
 		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = child.pubkey
 		WHERE te.root_event_id = $1
 		  AND te.child_created_at >= $2
+		  AND NOT child.compact_reply
 		  AND child.pubkey <> $3
+		  AND child.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 	`, rootEventID, cutoff, authorPubkey, weighting.TrustWeighted, weighting.MaxHops, weighting.UntrustedWeight)
 	if err != nil {
 		return replyWeightSum{}, fmt.Errorf("load windowed thread reply weight: %w", err)

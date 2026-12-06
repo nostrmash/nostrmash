@@ -32,7 +32,8 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 	// the page that survives them.
 	query := fmt.Sprintf(`
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		parts AS (
 			SELECT r.target_event_id AS event_id,
@@ -46,6 +47,7 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 			  ON r.reactor_pubkey = f.pubkey
 			 AND r.created_at >= $2
 			WHERE r.target_pubkey IS NOT NULL
+			  AND r.target_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND r.reactor_pubkey <> r.target_pubkey
 			GROUP BY r.target_event_id
 			UNION ALL
@@ -60,6 +62,7 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 			  ON p.reposter_pubkey = f.pubkey
 			 AND p.created_at >= $2
 			WHERE p.target_pubkey IS NOT NULL
+			  AND p.target_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND p.reposter_pubkey <> p.target_pubkey
 			GROUP BY p.target_event_id
 			UNION ALL
@@ -74,6 +77,7 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 			  ON c.source_pubkey = f.pubkey
 			 AND c.source_created_at >= $2
 			WHERE c.target_pubkey IS NOT NULL
+			  AND c.target_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND c.source_pubkey <> c.target_pubkey
 			GROUP BY c.target_event_id
 			UNION ALL
@@ -89,6 +93,7 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 			 AND z.created_at >= $2
 			JOIN events te ON te.id = z.event_id
 			WHERE z.sender_pubkey <> te.pubkey
+			  AND te.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			GROUP BY z.event_id
 		),
 		agg AS (
@@ -119,6 +124,7 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 			JOIN events e ON e.id = shortlist.event_id
 			JOIN note_discovery_stats s ON s.event_id = e.id
 			WHERE e.kind = ANY($4::int[])
+			  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND s.created_at >= $2
 			  AND NOT EXISTS (
 				SELECT 1 FROM thread_edges te WHERE te.child_event_id = e.id
@@ -222,7 +228,8 @@ func (s *Read) GetCohortHotConversations(ctx context.Context, follows []string, 
 	cutoff := time.Now().UTC().Add(-windowDuration).Unix()
 	query := fmt.Sprintf(`
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		cohort AS (
 			SELECT te.root_event_id,
@@ -235,8 +242,9 @@ func (s *Read) GetCohortHotConversations(ctx context.Context, follows []string, 
 			JOIN thread_edges te ON te.child_event_id = child.id
 			JOIN events root ON root.id = te.root_event_id
 			WHERE te.root_event_id IS NOT NULL
-			  AND child.pubkey <> root.pubkey
+			  AND NOT child.compact_reply AND child.pubkey <> root.pubkey
 			  AND root.kind = 1
+			  AND root.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			GROUP BY te.root_event_id
 		)
 		SELECT
@@ -364,7 +372,8 @@ func (s *Read) GetCohortRisingProfiles(ctx context.Context, viewer string, follo
 	}
 	query := fmt.Sprintf(`
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		cohort AS (
 			SELECT g.followed_pubkey AS pubkey, COUNT(*)::float8 AS cohort_count
@@ -373,6 +382,7 @@ func (s *Read) GetCohortRisingProfiles(ctx context.Context, viewer string, follo
 			  ON g.follower_pubkey = f.pubkey
 			 AND g.gained_at >= $2
 			WHERE g.followed_pubkey <> $3
+			  AND g.followed_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			GROUP BY g.followed_pubkey
 		),
 		shortlist AS (
@@ -434,7 +444,8 @@ func (s *Read) cohortProfiles(ctx context.Context, follows []string, window time
 	}
 	query := fmt.Sprintf(`
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		parts AS (
 			SELECT r.target_pubkey AS pubkey, COUNT(DISTINCT r.reactor_pubkey)::float8 AS weight
@@ -443,6 +454,7 @@ func (s *Read) cohortProfiles(ctx context.Context, follows []string, window time
 			  ON r.reactor_pubkey = f.pubkey
 			 AND r.created_at >= $2
 			WHERE r.target_pubkey IS NOT NULL
+			  AND r.target_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND r.reactor_pubkey <> r.target_pubkey
 			GROUP BY r.target_pubkey
 			UNION ALL
@@ -452,6 +464,7 @@ func (s *Read) cohortProfiles(ctx context.Context, follows []string, window time
 			  ON p.reposter_pubkey = f.pubkey
 			 AND p.created_at >= $2
 			WHERE p.target_pubkey IS NOT NULL
+			  AND p.target_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND p.reposter_pubkey <> p.target_pubkey
 			GROUP BY p.target_pubkey
 			UNION ALL
@@ -461,6 +474,7 @@ func (s *Read) cohortProfiles(ctx context.Context, follows []string, window time
 			  ON c.source_pubkey = f.pubkey
 			 AND c.source_created_at >= $2
 			WHERE c.target_pubkey IS NOT NULL
+			  AND c.target_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND c.source_pubkey <> c.target_pubkey
 			GROUP BY c.target_pubkey
 			UNION ALL
@@ -470,6 +484,7 @@ func (s *Read) cohortProfiles(ctx context.Context, follows []string, window time
 			  ON z.sender_pubkey = f.pubkey
 			 AND z.created_at >= $2
 			WHERE z.receiver_pubkey IS NOT NULL
+			  AND z.receiver_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND z.sender_pubkey <> z.receiver_pubkey
 			GROUP BY z.receiver_pubkey
 		),

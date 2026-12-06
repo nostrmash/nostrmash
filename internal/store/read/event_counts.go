@@ -24,9 +24,11 @@ func (s *Read) GetEventCountsByIDs(ctx context.Context, ids []string) (map[strin
 		SELECT
 			x.id,
 			COALESCE(
-				(SELECT reply_count FROM thread_summaries WHERE root_event_id = x.id),
-				(SELECT count FROM reply_counts WHERE event_id = x.id),
-				0
+				NULLIF(COALESCE(
+				  (SELECT reply_count FROM thread_summaries WHERE root_event_id = x.id),
+				  (SELECT count FROM reply_counts WHERE event_id = x.id)
+				), 0),
+				(SELECT count(*) FROM thread_edges WHERE parent_event_id = x.id)
 			) + `+nostr.CommentCountSQL("x.id")+`,
 			COALESCE((SELECT count FROM reaction_counts WHERE event_id = x.id), 0),
 			COALESCE((SELECT count FROM repost_counts WHERE event_id = x.id), 0) + `+nostr.AddressRepostCountSQL("x.id")+`,

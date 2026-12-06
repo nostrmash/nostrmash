@@ -35,10 +35,10 @@ func (h *Handlers) projectCommentEdgesWithVersion(ctx context.Context, eventID s
 	}
 	rootID, rootAddr, parentID, parentAddr := "", "", "", ""
 	if kind == 1111 {
-		rootID = firstExactTag(tags, "E")
-		rootAddr = firstAddress(tags, "A")
-		parentID = firstExactTag(tags, "e")
-		parentAddr = firstAddress(tags, "a")
+		rootID = nostr.FirstExactTag(tags, "E")
+		rootAddr = nostr.FirstAddress(tags, "A")
+		parentID = nostr.FirstExactTag(tags, "e")
+		parentAddr = nostr.FirstAddress(tags, "a")
 	}
 
 	tx, err := h.pool.Begin(ctx)
@@ -252,29 +252,6 @@ func (h *Handlers) projectAddressRepostContributions(ctx context.Context, eventI
 		return fmt.Errorf("commit address reposts: %w", err)
 	}
 	return nil
-}
-
-func firstExactTag(tags [][]string, name string) string {
-	for _, tag := range tags {
-		if len(tag) >= 2 && tag[0] == name {
-			if value := strings.TrimSpace(tag[1]); value != "" {
-				return value
-			}
-		}
-	}
-	return ""
-}
-
-func firstAddress(tags [][]string, name string) string {
-	for _, tag := range tags {
-		if len(tag) < 2 || tag[0] != name {
-			continue
-		}
-		if addr, ok := nostr.ParseAddressCoordinate(tag[1]); ok {
-			return addr.String()
-		}
-	}
-	return ""
 }
 
 func reportTypeFromTag(tag []string) string {

@@ -123,9 +123,14 @@ func (h *Handlers) refreshProfileDiscoveryStatsTx(
 	score24h := computeProfileTrendingScore(24*time.Hour, nowUnix, inputs.motionAt24h, w24.postCount, w24.replyCount, inputs.trendingEngagement24h, inputs.trendingZapMSats24h, w24.activeDays)
 	score7d := computeProfileTrendingScore(7*24*time.Hour, nowUnix, inputs.motionAt7d, w7.postCount, w7.replyCount, inputs.trendingEngagement7d, inputs.trendingZapMSats7d, w7.activeDays)
 	score30d := computeProfileTrendingScore(30*24*time.Hour, nowUnix, inputs.motionAt30d, w30.postCount, w30.replyCount, inputs.trendingEngagement30d, inputs.trendingZapMSats30d, w30.activeDays)
-	risingScore24h := computeProfileRisingScore(score24h, metrics.followerCount, inputs.newFollowers24h, inputs.risingEngagement24h, w24.postCount, w24.replyCount, w24.activeDays)
-	risingScore7d := computeProfileRisingScore(score7d, metrics.followerCount, inputs.newFollowers7d, inputs.risingEngagement7d, w7.postCount, w7.replyCount, w7.activeDays)
-	risingScore30d := computeProfileRisingScore(score30d, metrics.followerCount, inputs.newFollowers30d, inputs.risingEngagement30d, w30.postCount, w30.replyCount, w30.activeDays)
+	spamFollowers, err := queryInt64Tx(ctx, tx, `SELECT count(*) FROM spam_accounts s JOIN follower_edges f ON f.follower_pubkey=s.pubkey WHERE f.followed_pubkey=$1`, pubkey)
+	if err != nil {
+		return fmt.Errorf("count excluded followers: %w", err)
+	}
+	rankedFollowers := max(int64(0), metrics.followerCount-spamFollowers)
+	risingScore24h := computeProfileRisingScore(score24h, rankedFollowers, inputs.newFollowers24h, inputs.risingEngagement24h, w24.postCount, w24.replyCount, w24.activeDays)
+	risingScore7d := computeProfileRisingScore(score7d, rankedFollowers, inputs.newFollowers7d, inputs.risingEngagement7d, w7.postCount, w7.replyCount, w7.activeDays)
+	risingScore30d := computeProfileRisingScore(score30d, rankedFollowers, inputs.newFollowers30d, inputs.risingEngagement30d, w30.postCount, w30.replyCount, w30.activeDays)
 
 	if score30d <= 0 && risingScore30d <= 0 && w30.postCount == 0 && w30.replyCount == 0 && w30.engagement == 0 {
 		if _, err := tx.Exec(ctx, `DELETE FROM profile_discovery_stats WHERE pubkey = $1`, pubkey); err != nil {

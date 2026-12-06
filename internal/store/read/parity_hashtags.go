@@ -38,6 +38,7 @@ func (s *Read) GetTrendingHashtags(ctx context.Context, window time.Duration, la
 			COUNT(DISTINCT author_pubkey) AS unique_authors
 		FROM event_hashtags
 		WHERE created_at >= $1
+		  AND author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND hashtag !~ '^[0-9]+$'
 		GROUP BY hashtag
 		ORDER BY
@@ -57,6 +58,7 @@ func (s *Read) GetTrendingHashtags(ctx context.Context, window time.Duration, la
 		FROM event_hashtags
 		JOIN note_discovery_stats nds ON nds.event_id = event_hashtags.event_id
 		WHERE event_hashtags.created_at >= $1
+		  AND event_hashtags.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND event_hashtags.hashtag !~ '^[0-9]+$'
 		  AND ` + languagelabel.FilterSQL("nds", "$4::text") + `
 		GROUP BY event_hashtags.hashtag

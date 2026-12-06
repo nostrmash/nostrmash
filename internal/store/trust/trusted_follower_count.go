@@ -111,6 +111,7 @@ func recountTrustedFollowerCountsOnce(ctx context.Context, pool *pgxpool.Pool, p
 		FROM follower_edges fe
 		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = fe.follower_pubkey
 		WHERE fe.follower_pubkey <> fe.followed_pubkey
+		  AND fe.follower_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		  AND (
 		    $1::double precision > 0
 		    OR (t.min_hops IS NOT NULL AND t.min_hops <= $2::int)

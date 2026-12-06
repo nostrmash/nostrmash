@@ -798,12 +798,6 @@ func (s *Read) GetPrimalTrendingNotes(ctx context.Context, scoreColumn string, m
 	default:
 		return nil, fmt.Errorf("unsupported trending score column")
 	}
-	orderColumn := rankExpr
-	scoreExpr := "ROUND(" + rankExpr + ")::float8"
-	if byZaps {
-		orderColumn = "s.zap_msats"
-		scoreExpr = "ROUND(s.zap_msats / 1000.0)::float8"
-	}
 	if limit <= 0 {
 		limit = 20
 	}
@@ -819,13 +813,13 @@ func (s *Read) GetPrimalTrendingNotes(ctx context.Context, scoreColumn string, m
 	cursorSQL := ""
 	args := []any{minCreatedAt, limit, offset}
 	if maxRank != nil {
-		cursorSQL = "AND " + orderColumn + " < $4"
+		cursorSQL = "AND " + rankExpr + " < $4"
 		args = append(args, primalTrendingCursorValue(*maxRank, byZaps))
 	}
+	query := primalTrendingSQL(rankExpr, "ROUND("+rankExpr+")::float8", cursorSQL)
 	if byZaps {
-		cursorSQL = "AND s.zap_msats > 0 " + cursorSQL
+		query = primalZappedTrendingSQL(maxRank != nil)
 	}
-	query := primalTrendingSQL(orderColumn, scoreExpr, cursorSQL)
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get primal trending notes: %w", err)
@@ -857,6 +851,21 @@ func (s *Read) GetPrimalTrendingNotes(ctx context.Context, scoreColumn string, m
 	return out, nil
 }
 
+const primalTrendingEligibilitySQL = `
+		WHERE s.created_at >= $1
+		  AND e.kind = 1
+		  AND s.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
+		  AND NOT EXISTS (
+			SELECT 1 FROM thread_edges te WHERE te.child_event_id = s.event_id
+		  )
+		  AND (
+			EXISTS (SELECT 1 FROM profiles_latest pl WHERE pl.pubkey = s.author_pubkey)
+			OR EXISTS (
+				SELECT 1 FROM events metadata
+				WHERE metadata.pubkey = s.author_pubkey AND metadata.kind = 0
+			)
+		  )`
+
 func primalTrendingSQL(orderColumn, scoreExpr, cursorSQL string) string {
 	return fmt.Sprintf(`
 		SELECT
@@ -873,22 +882,56 @@ func primalTrendingSQL(orderColumn, scoreExpr, cursorSQL string) string {
 			%s AS score
 		FROM note_discovery_stats s
 		JOIN events e ON e.id = s.event_id
-		WHERE s.created_at >= $1
-		  AND e.kind = 1
-		  AND NOT EXISTS (
-			SELECT 1 FROM thread_edges te WHERE te.child_event_id = s.event_id
-		  )
-		  AND (
-			EXISTS (SELECT 1 FROM profiles_latest pl WHERE pl.pubkey = s.author_pubkey)
-			OR EXISTS (
-				SELECT 1 FROM events metadata
-				WHERE metadata.pubkey = s.author_pubkey AND metadata.kind = 0
-			)
-		  )
+`+primalTrendingEligibilitySQL+`
 		  %s
 		ORDER BY %s DESC, s.created_at DESC, s.event_id ASC
 		LIMIT $2 OFFSET $3
 	`, scoreExpr, cursorSQL, orderColumn)
+}
+
+// The unadjusted branch can still stop at the existing zap rank index.
+// Only recipients of zaps from a flagged sender need a new sort key.
+func primalZappedTrendingSQL(hasCursor bool) string {
+	cursor, adjustedCursor := "", ""
+	if hasCursor {
+		cursor = "AND s.zap_msats < $4"
+		adjustedCursor = "AND s.zap_msats - removed.msats < $4"
+	}
+	return `
+        WITH removed AS MATERIALIZED (
+            SELECT z.event_id, SUM(z.amount_sats * 1000)::bigint AS msats
+            FROM spam_accounts a
+            JOIN zap_receipts z ON z.sender_pubkey=a.pubkey
+            JOIN events e ON e.id=z.event_id
+            WHERE e.kind=1 AND e.created_at >= $1
+            GROUP BY z.event_id
+        ), ranked AS (
+            (SELECT s.event_id,s.created_at,s.zap_msats AS rank_msats
+             FROM note_discovery_stats s JOIN events e ON e.id=s.event_id
+             ` + primalTrendingEligibilitySQL + `
+               AND s.zap_msats>0
+               AND NOT EXISTS (SELECT FROM removed WHERE removed.event_id=s.event_id)
+               ` + cursor + `
+             ORDER BY s.zap_msats DESC,s.created_at DESC,s.event_id ASC
+             LIMIT ($2::bigint+$3::bigint))
+            UNION ALL
+            (SELECT s.event_id,s.created_at,s.zap_msats-removed.msats AS rank_msats
+             FROM removed JOIN note_discovery_stats s ON s.event_id=removed.event_id
+             JOIN events e ON e.id=s.event_id
+             ` + primalTrendingEligibilitySQL + `
+               AND s.zap_msats>removed.msats
+               ` + adjustedCursor + `
+             ORDER BY rank_msats DESC,s.created_at DESC,s.event_id ASC
+             LIMIT ($2::bigint+$3::bigint))
+        ), page AS (
+            SELECT * FROM ranked
+            ORDER BY rank_msats DESC,created_at DESC,event_id ASC LIMIT $2 OFFSET $3
+        )
+        SELECT s.event_id,s.author_pubkey,s.created_at,''::text,''::text,
+               s.reply_count,s.repost_count,s.reaction_count,s.zap_count,s.zap_msats,
+               ROUND(page.rank_msats/1000.0)::float8
+        FROM page JOIN note_discovery_stats s ON s.event_id=page.event_id
+        ORDER BY page.rank_msats DESC,page.created_at DESC,page.event_id ASC`
 }
 
 // primalTrendingCursorValue is the exclusive upper bound for the next page.

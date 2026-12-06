@@ -19,7 +19,8 @@ func (s *Read) GetCohortBookmarkedNotes(ctx context.Context, follows []string, l
 	limit = clampCohortLimit(limit)
 	query := fmt.Sprintf(`
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		cohort AS (
 			SELECT be.target_event_id AS event_id,
@@ -28,6 +29,7 @@ func (s *Read) GetCohortBookmarkedNotes(ctx context.Context, follows []string, l
 			JOIN bookmark_edges be ON be.bookmarker_pubkey = f.pubkey
 			JOIN events author_event ON author_event.id = be.target_event_id
 			WHERE be.target_event_id <> ''
+			  AND author_event.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND be.bookmarker_pubkey <> author_event.pubkey
 			  AND author_event.kind IN (1, 30023)
 			GROUP BY be.target_event_id
@@ -84,7 +86,8 @@ func (s *Read) GetCohortZappedNotes(ctx context.Context, follows []string, windo
 	cutoff := time.Now().UTC().Add(-window).Unix()
 	query := fmt.Sprintf(`
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		cohort AS (
 			SELECT z.event_id,
@@ -95,6 +98,7 @@ func (s *Read) GetCohortZappedNotes(ctx context.Context, follows []string, windo
 			 AND z.created_at >= $2
 			JOIN events e ON e.id = z.event_id
 			WHERE z.event_id IS NOT NULL
+			  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND z.sender_pubkey <> e.pubkey
 			  AND e.created_at >= $2
 			  AND e.kind IN (1, 30023)
@@ -192,7 +196,8 @@ func (s *Read) GetCohortFollowedProfiles(ctx context.Context, viewer string, fol
 	// whole follow graph.
 	rows, err := s.pool.Query(ctx, `
 		WITH follows AS (
-			SELECT unnest($1::text[]) AS pubkey
+			SELECT pubkey FROM unnest($1::text[]) f(pubkey)
+			WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 		),
 		counted AS (
 			SELECT fe.followed_pubkey AS pubkey,
@@ -200,6 +205,7 @@ func (s *Read) GetCohortFollowedProfiles(ctx context.Context, viewer string, fol
 			FROM follows f
 			JOIN follower_edges fe ON fe.follower_pubkey = f.pubkey
 			WHERE fe.followed_pubkey <> $2
+			  AND fe.followed_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			GROUP BY fe.followed_pubkey
 		)
 		SELECT
@@ -264,11 +270,12 @@ func (s *Read) GetCohortSupportedProfiles(ctx context.Context, follows []string,
 			       SUM(LEAST(sender_sats, $4::bigint))::float8 AS cohort_sats
 			FROM (
 				SELECT z.receiver_pubkey, z.sender_pubkey, SUM(z.amount_sats) AS sender_sats
-				FROM unnest($1::text[]) AS follow(pubkey)
+				FROM (SELECT pubkey FROM unnest($1::text[]) f(pubkey) WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)) AS follow
 				JOIN zap_receipts z
 				  ON z.sender_pubkey = follow.pubkey
 				 AND z.created_at >= $2
 				WHERE z.receiver_pubkey IS NOT NULL
+				  AND z.receiver_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 				  AND z.sender_pubkey <> z.receiver_pubkey
 				GROUP BY z.receiver_pubkey, z.sender_pubkey
 			) senders
@@ -337,7 +344,7 @@ func (s *Read) GetCohortTrendingHashtags(ctx context.Context, follows []string, 
 		SELECT event_hashtags.hashtag,
 		       COUNT(DISTINCT event_hashtags.event_id),
 		       COUNT(DISTINCT event_hashtags.author_pubkey)
-		FROM unnest($1::text[]) AS follow(pubkey)
+		FROM (SELECT pubkey FROM unnest($1::text[]) f(pubkey) WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)) AS follow
 		JOIN event_hashtags
 		  ON event_hashtags.author_pubkey = follow.pubkey
 		 AND event_hashtags.created_at >= $2
@@ -354,7 +361,7 @@ func (s *Read) GetCohortTrendingHashtags(ctx context.Context, follows []string, 
 		SELECT event_hashtags.hashtag,
 		       COUNT(DISTINCT event_hashtags.event_id),
 		       COUNT(DISTINCT event_hashtags.author_pubkey)
-		FROM unnest($1::text[]) AS follow(pubkey)
+		FROM (SELECT pubkey FROM unnest($1::text[]) f(pubkey) WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)) AS follow
 		JOIN event_hashtags
 		  ON event_hashtags.author_pubkey = follow.pubkey
 		 AND event_hashtags.created_at >= $2
@@ -413,7 +420,7 @@ func (s *Read) GetCohortTrendingDomains(ctx context.Context, follows []string, w
 		       COUNT(*),
 		       COUNT(DISTINCT event_urls.event_id),
 		       COUNT(DISTINCT event_urls.author_pubkey)
-		FROM unnest($1::text[]) AS follow(pubkey)
+		FROM (SELECT pubkey FROM unnest($1::text[]) f(pubkey) WHERE f.pubkey NOT IN (SELECT pubkey FROM spam_accounts)) AS follow
 		JOIN event_urls
 		  ON event_urls.author_pubkey = follow.pubkey
 		 AND event_urls.created_at >= $2

@@ -55,9 +55,11 @@ func (s *PostgresStore) GetEventCounts(ctx context.Context, eventID string) (Eve
 
 	if err := s.pool.QueryRow(ctx, `
 		SELECT COALESCE(
-		         (SELECT reply_count FROM thread_summaries WHERE root_event_id = $1),
-		         (SELECT count FROM reply_counts WHERE event_id = $1),
-		         0
+		         NULLIF(COALESCE(
+		           (SELECT reply_count FROM thread_summaries WHERE root_event_id = $1),
+		           (SELECT count FROM reply_counts WHERE event_id = $1)
+		         ), 0),
+		         (SELECT count(*) FROM thread_edges WHERE parent_event_id = $1)
 		       ) + `+nostr.CommentCountSQL("$1")+`,
 		       COALESCE((SELECT count FROM reaction_counts WHERE event_id = $1), 0),
 		       COALESCE((SELECT count FROM repost_counts WHERE event_id = $1), 0) + `+nostr.AddressRepostCountSQL("$1")+`,
@@ -375,7 +377,7 @@ func (s *PostgresStore) walkAncestorIDs(ctx context.Context, eventID string, max
 		WITH RECURSIVE walk AS (
 			SELECT
 				e.parent_event_id,
-				e.parent_missing,
+				(e.parent_missing AND NOT EXISTS (SELECT FROM events parent WHERE parent.id=e.parent_event_id)) AS parent_missing,
 				1 AS depth,
 				ARRAY[e.child_event_id, e.parent_event_id] AS seen
 			FROM thread_edges e
@@ -387,7 +389,7 @@ func (s *PostgresStore) walkAncestorIDs(ctx context.Context, eventID string, max
 
 			SELECT
 				e.parent_event_id,
-				e.parent_missing,
+				(e.parent_missing AND NOT EXISTS (SELECT FROM events parent WHERE parent.id=e.parent_event_id)) AS parent_missing,
 				w.depth + 1,
 				w.seen || e.parent_event_id
 			FROM walk w

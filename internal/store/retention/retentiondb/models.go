@@ -532,16 +532,17 @@ type EntityBaselineState struct {
 }
 
 type Event struct {
-	ID          string
-	Pubkey      string
-	CreatedAt   int64
-	Kind        int32
-	Sig         string
-	Content     string
-	RawJson     []byte
-	FirstSeenAt pgtype.Timestamptz
-	InsertedAt  pgtype.Timestamptz
-	ContentTsv  interface{}
+	ID           string
+	Pubkey       string
+	CreatedAt    int64
+	Kind         int32
+	Sig          string
+	Content      string
+	RawJson      []byte
+	FirstSeenAt  pgtype.Timestamptz
+	InsertedAt   pgtype.Timestamptz
+	ContentTsv   interface{}
+	CompactReply bool
 }
 
 type EventAttribute struct {
@@ -1776,6 +1777,28 @@ type SearchDocument struct {
 	TrustScore     pgtype.Float8
 	UpdatedAt      pgtype.Timestamptz
 	SearchTsv      interface{}
+}
+
+type SpamAccount struct {
+	Pubkey string
+}
+
+type SpamRankChange struct {
+	Pubkey string
+}
+
+type SpamRankRefresh struct {
+	TargetType string
+	TargetID   string
+	RetryAt    pgtype.Timestamptz
+}
+
+type SpamReplyDaily struct {
+	Pubkey       string
+	Slot         int16
+	Day          pgtype.Date
+	Observations int64
+	Samples      []byte
 }
 
 // Hourly append-only history of rolling 24-hour public discovery metrics, written by RefreshRelayWindowSnapshots.
