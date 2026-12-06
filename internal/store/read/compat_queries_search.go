@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nostrmash/nostrmash/internal/languagelabel"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
@@ -368,6 +370,36 @@ func (s *Read) SearchProfilesWithOptions(
 	if err != nil {
 		return nil, fmt.Errorf("search profiles with options: %w", err)
 	}
+	return scanProfileSearchRows(rows, limit)
+}
+
+// SearchProjectedProfileMatches reads indexed metadata for the related page
+// after an exact profile hit. The tsvector includes the full public key and
+// the trigram expression also matches keys embedded inside metadata fields.
+func (s *Read) SearchProjectedProfileMatches(ctx context.Context, key string, limit, offset int) ([]ProfileProjection, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+	if limit < 1 || limit > 100 || offset < 0 || offset > 5000 {
+		return nil, fmt.Errorf("invalid projected profile search page")
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT pubkey, metadata_event_id, metadata_created_at, profile_json::text
+		FROM profiles_latest
+		WHERE search_tsv @@ plainto_tsquery('simple', $1)
+		   OR (coalesce(name, '') || ' ' || coalesce(display_name, '') || ' ' ||
+		       coalesce(about, '') || ' ' || coalesce(nip05, '')) ILIKE '%' || $1 || '%'
+		ORDER BY ts_rank_cd(search_tsv, plainto_tsquery('simple', $1)) DESC,
+		         metadata_created_at DESC, metadata_event_id DESC
+		LIMIT $2 OFFSET $3
+	`, key, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("search projected profile matches: %w", err)
+	}
+	return scanProfileSearchRows(rows, limit)
+}
+
+func scanProfileSearchRows(rows pgx.Rows, limit int) ([]ProfileProjection, error) {
 	defer rows.Close()
 
 	out := make([]ProfileProjection, 0, limit)
