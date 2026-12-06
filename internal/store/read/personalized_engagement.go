@@ -124,6 +124,7 @@ func (s *Read) GetCohortTrendingNotes(ctx context.Context, follows []string, kin
 			JOIN events e ON e.id = shortlist.event_id
 			JOIN note_discovery_stats s ON s.event_id = e.id
 			WHERE e.kind = ANY($4::int[])
+			  AND e.pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND s.created_at >= $2
 			  AND NOT EXISTS (
 				SELECT 1 FROM thread_edges te WHERE te.child_event_id = e.id
