@@ -62,3 +62,20 @@ tests:
       - expr: 'count(ALERTS{alertname="NostrMashAPIRestarted",instance="api",alertstate="firing"})'
         eval_time: 12m
         exp_samples: [{labels: '{}', value: 1}]
+  - interval: 1m
+    input_series:
+      - series: 'nostrmash_retention_purge_runs_total{job="worker",instance="a",target="upgrading",result="error"}'
+        values: '0 1 2 3 0x7'
+      - series: 'nostrmash_retention_run_interval_seconds{job="worker",instance="a",target="upgrading"}'
+        values: '_ _ _ _ 3600x7'
+      - series: 'nostrmash_retention_purge_runs_total{job="worker",instance="a",target="upgrading",result="ok"}'
+        values: '_ _ _ _ 0x2 1x4'
+      - series: 'nostrmash_retention_last_success_timestamp_seconds{job="worker",instance="a",target="upgrading"}'
+        values: '_ _ _ _ _ _ _ 420x4'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",target="upgrading",alertstate="firing"})'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",target="upgrading",alertstate="firing"})'
+        eval_time: 8m
+        exp_samples: []

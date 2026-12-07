@@ -939,7 +939,7 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
   - Check next: ingest freshness/checkpoints and recent data locality.
 - `NostrMashRetentionPurgeRepeatedFailures` and `NostrMashRetentionRunOverdue`
   - Open **Retention and deployments** in Grafana. Compare the target's latest success with its worker error. A successful empty batch counts as recovery. Inspect the specific database error before changing batch size or retry settings.
-  - The overdue warning allows two configured intervals and five minutes of grace. Only enabled loops publish their schedule. The 24-hour error count remains available for trend review.
+  - The overdue warning allows two configured intervals and five minutes of grace. Only enabled loops publish their schedule. On upgrade, a target with repeated errors and no observed successful batch in the previous day carries its warning forward. The 24-hour error count remains available for trend review.
 - `NostrMashRetentionBatchDurationHigh`
   - Meaning: a retention purge/prune/groom DB operation has sustained high batch p95 latency (6h p95 > 30s for 3h).
   - Check next: `nostrmash:retention:batch_duration_p95_seconds:6h` by `operation`, worker retention logs, and EXPLAIN for that query. Prefer query shapes whose cost is bounded by the batch/backlog, not total table size (no correlated self-EXISTS / full-table GROUP BY on each tick).
