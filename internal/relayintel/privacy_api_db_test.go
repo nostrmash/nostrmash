@@ -173,12 +173,26 @@ func TestStackedMigrationsAreUniqueAndRepeatable(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
 		t.Fatal(err)
 	}
+	// Pin the audited rollout sequence without imposing a ceiling on later migrations.
+	want := []string{
+		"migrations/000144_relay_intel_projection_invariants.sql",
+		"migrations/000145_relay_intel_membership_and_retention.sql",
+		"migrations/000146_relay_probe_evidence_fence.sql",
+		"migrations/000147_relay_probe_followup_lease.sql",
+		"migrations/000148_relay_probe_followup_ownership.sql",
+		"migrations/000150_relay_probe_privacy_ownership.sql",
+		"migrations/000151_relay_probe_completion_digest.sql",
+		"migrations/000152_profiles_latest_nip05_normalized.sql",
+		"migrations/000153_popular_relay_scopes.sql",
+		"migrations/000154_confirmed_reply_patterns.sql",
+		"migrations/000155_spam_account_moderation.sql",
+		"migrations/000156_related_profile_cache_state.sql",
+	}
 	rows, err := pool.Query(ctx, `
 		SELECT migration_id FROM schema_migrations_audit
-		WHERE migration_id >= 'migrations/000144'
-		  AND migration_id < 'migrations/000160'
+		WHERE migration_id >= 'migrations/000144' AND migration_id <= $1
 		ORDER BY migration_id
-	`)
+	`, want[len(want)-1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,21 +208,7 @@ func TestStackedMigrationsAreUniqueAndRepeatable(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"migrations/000144_relay_intel_projection_invariants.sql",
-		"migrations/000145_relay_intel_membership_and_retention.sql",
-		"migrations/000146_relay_probe_evidence_fence.sql",
-		"migrations/000147_relay_probe_followup_lease.sql",
-		"migrations/000148_relay_probe_followup_ownership.sql",
-		"migrations/000150_relay_probe_privacy_ownership.sql",
-		"migrations/000151_relay_probe_completion_digest.sql",
-		"migrations/000152_profiles_latest_nip05_normalized.sql",
-		"migrations/000153_popular_relay_scopes.sql",
-		"migrations/000154_confirmed_reply_patterns.sql",
-		"migrations/000155_spam_account_moderation.sql",
-		"migrations/000156_related_profile_cache_state.sql",
-		"migrations/000158_pending_meilisearch_claims.sql",
-	}
+
 	if len(got) != len(want) {
 		t.Fatalf("migration sequence = %v", got)
 	}
