@@ -95,10 +95,7 @@ func RunAuthorAnalyticsSweeperLoop(
 // index update" so per-event bundle latency is not dominated by the
 // 30-second per-event Meili sync timeout.
 //
-// Multiple sweeper goroutines can run in parallel — claims use FOR
-// UPDATE SKIP LOCKED so they never block each other. The per-event sync
-// is idempotent (Meilisearch upserts), so a duplicate claim from a race
-// is correctness-safe, just slightly wasteful.
+// Multiple sweepers can publish independent leased batches concurrently.
 func RunMeilisearchSweeperLoop(
 	ctx context.Context,
 	log Logger,

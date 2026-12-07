@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -13,14 +12,6 @@ import (
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
-
-// reinsertClaimedMeilisearchSyncsTimeout bounds the best-effort
-// re-queue of a claimed batch when SyncEventsBatch failed because the
-// caller's context was canceled or expired. It uses
-// context.Background() so the re-queue still completes during graceful
-// shutdown or after a per-batch deadline trip; the timeout protects
-// against an unrelated DB stall wedging the sweeper goroutine.
-const reinsertClaimedMeilisearchSyncsTimeout = 5 * time.Second
 
 // MarkMeilisearchDirty replaces the in-bundle SyncMeilisearch call with a
 // cheap upsert into pending_meilisearch_syncs for events that need search
@@ -62,7 +53,7 @@ func (h *Handlers) MarkMeilisearchDirty(ctx context.Context, eventID string) err
 		}
 		return fmt.Errorf("load event for meilisearch dirty marking: %w", err)
 	}
-	if kind == 1059 {
+	if kind != 0 && !nostr.IsIndexedNoteKind(kind) {
 		return nil
 	}
 	synthetic, err := relayintel.LookupSynthetic(ctx, h.pool, pubkey)
@@ -72,10 +63,6 @@ func (h *Handlers) MarkMeilisearchDirty(ctx context.Context, eventID string) err
 	if synthetic {
 		return nil
 	}
-	if kind != 0 && !nostr.IsIndexedNoteKind(kind) {
-		return nil
-	}
-
 	// Bump marked_at on conflict so a re-mark during an in-flight FullSync
 	// survives the post-sync prune (which only deletes marked_at <= sync start).
 	if _, err := h.pool.Exec(ctx, `
@@ -103,16 +90,6 @@ const (
 	meiliClaimProfiles
 	meiliClaimNotes
 )
-
-// meiliClaim is one homogeneous batch already removed from
-// pending_meilisearch_syncs. SyncIDs is what Meilisearch should upsert
-// (one event per profile pubkey; every note). Picked is how many rows the
-// LIMIT locked before profile duplicates were collapsed, and is the signal
-// that more of this kind is still waiting.
-type meiliClaim struct {
-	syncIDs []string
-	picked  int
-}
 
 // DrainPendingMeilisearchSyncBatch claims one kind — whichever pending row
 // is oldest — and syncs it. Profile rows for the same author collapse to a
@@ -148,6 +125,7 @@ func (h *Handlers) IndexedNoteSyncDue(ctx context.Context, batchSize int, maxWai
 		       COALESCE(EXTRACT(EPOCH FROM (now() - MIN(marked_at))), 0)
 		FROM pending_meilisearch_syncs
 		WHERE kind IN (`+nostr.IndexedNoteKindsSQL+`)
+          AND (claim_until IS NULL OR claim_until <= now())
 	`).Scan(&pending, &oldestSeconds); err != nil {
 		return false, fmt.Errorf("read pending note sync stats: %w", err)
 	}
@@ -170,353 +148,113 @@ func NoteSyncDue(pending int, oldest time.Duration, batchSize int, maxWait time.
 	return maxWait > 0 && oldest >= maxWait
 }
 
-func (h *Handlers) partitionSyntheticEvents(ctx context.Context, eventIDs []string) (indexable, deferred []string, err error) {
-	rows, err := h.pool.Query(ctx, `SELECT id, pubkey, kind FROM events WHERE id = ANY($1::text[])`, eventIDs)
+// Read the durable identity registry in the same snapshot as the events. This
+// avoids one identity-epoch round trip per author and also sees registrations
+// from other workers. In-process registrations can precede their database write.
+func (h *Handlers) indexableMeilisearchEvents(ctx context.Context, eventIDs []string) ([]string, error) {
+	rows, err := h.pool.Query(ctx, `
+  SELECT e.id, e.pubkey, i.pubkey IS NOT NULL
+    FROM events e
+    LEFT JOIN relay_probe_identities i ON i.pubkey = lower(btrim(e.pubkey))
+        AND (i.expires_at IS NULL OR i.expires_at > statement_timestamp())
+    WHERE e.id = ANY($1::text[]) AND (e.kind = 0 OR e.kind IN (`+nostr.IndexedNoteKindsSQL+`))`, eventIDs)
 	if err != nil {
-		return nil, eventIDs, fmt.Errorf("load events for synthetic exclusion: %w", err)
+		return nil, err
 	}
-	type loadedEvent struct {
-		id, pubkey string
-		kind       int
-	}
-	var loaded []loadedEvent
+	defer rows.Close()
+	ids := make([]string, 0, len(eventIDs))
 	for rows.Next() {
-		var item loadedEvent
-		if err := rows.Scan(&item.id, &item.pubkey, &item.kind); err != nil {
-			rows.Close()
-			return nil, eventIDs, err
+		var id, pubkey string
+		var registered bool
+		if err := rows.Scan(&id, &pubkey, &registered); err != nil {
+			return nil, err
 		}
-		loaded = append(loaded, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, eventIDs, err
-	}
-	rows.Close()
-	for _, item := range loaded {
-		if item.kind == 1059 {
+		if registered {
+			relayintel.RememberSynthetic(pubkey)
 			continue
 		}
-		synthetic, lookupErr := relayintel.LookupSynthetic(ctx, h.pool, item.pubkey)
-		if lookupErr != nil {
-			deferred = append(deferred, item.id)
-			continue
+		if !relayintel.SyntheticPubkey(pubkey) {
+			ids = append(ids, id)
 		}
-		if synthetic {
-			continue
-		}
-		indexable = append(indexable, item.id)
 	}
-	return indexable, deferred, nil
+	return ids, rows.Err()
 }
 
-func (h *Handlers) drainPendingMeilisearchSyncBatch(ctx context.Context, limit int, target meiliClaimTarget) (int, int, error) {
+func (h *Handlers) drainPendingMeilisearchSyncBatch(ctx context.Context, limit int, target meiliClaimTarget) (synced, picked int, err error) {
 	if h == nil || h.pool == nil {
 		return 0, 0, fmt.Errorf("handlers are not initialized")
 	}
-	if h.meili == nil || !h.meili.Enabled() {
+	if limit <= 0 || h.meili == nil || !h.meili.Enabled() {
 		return 0, 0, nil
 	}
-	if limit <= 0 {
-		return 0, 0, nil
+	// Production supplies the sweeper's configured deadline. Give a standalone
+	// drain the same default bound so its claim can always expire after a crash.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
 	}
-
-	claimed, err := h.claimPendingMeilisearchSyncs(ctx, limit, target)
-	if err != nil {
+	claim, err := h.claimPendingMeilisearchSyncs(ctx, limit, target)
+	if err != nil || claim.picked == 0 {
 		return 0, 0, err
 	}
-	eventIDs := claimed.syncIDs
-	if len(eventIDs) == 0 {
-		return 0, claimed.picked, nil
-	}
-	indexable, deferred, err := h.partitionSyntheticEvents(ctx, eventIDs)
+	// A token represents one note or one author's metadata updates. Acknowledge
+	// only verified exclusions and confirmed Meilisearch writes.
+	var completed []string
+	var rotateFailed bool
+	defer func() {
+		if finishErr := h.finishMeilisearchClaim(claim, completed, rotateFailed); finishErr != nil {
+			synced = 0
+			err = errors.Join(err, fmt.Errorf("finish meilisearch claim: %w", finishErr))
+		}
+	}()
+	ids, err := h.indexableMeilisearchEvents(ctx, claim.ids)
 	if err != nil {
-		if reErr := h.reinsertClaimedMeilisearchSyncs(eventIDs); reErr != nil {
-			return 0, claimed.picked, fmt.Errorf("requeue events after synthetic exclusion failed: %w", reErr)
-		}
-		return 0, claimed.picked, err
+		return 0, claim.picked, fmt.Errorf("check synthetic identities: %w", err)
 	}
-	if len(deferred) > 0 {
-		if reErr := h.reinsertClaimedMeilisearchSyncs(deferred); reErr != nil {
-			return 0, claimed.picked, fmt.Errorf("requeue events whose probe identity could not be checked: %w", reErr)
-		}
+	if len(ids) == 0 {
+		completed = claim.tokens
+		return 0, claim.picked, nil
 	}
-	if len(indexable) == 0 {
-		if len(deferred) > 0 {
-			return 0, claimed.picked, fmt.Errorf("synthetic identity lookup deferred %d search documents", len(deferred))
-		}
-		return 0, claimed.picked, nil
-	}
-	eventIDs = indexable
-
-	// The claim is one kind, so SyncEventsBatch opens the notes index or
-	// the profiles index, plus search documents for that kind, and does
-	// not commit the other one.
-	batchErr := h.meili.SyncEventsBatch(ctx, h.pool, eventIDs)
+	batchErr := h.meili.SyncEventsBatch(ctx, h.pool, ids)
 	if batchErr == nil {
-		return len(eventIDs), claimed.picked, nil
+		completed = claim.tokens
+		return len(ids), claim.picked, nil
 	}
-
-	// Distinguish "Meili saturated / context expired" from "data
-	// poisoning". The per-event fallback below is designed to isolate
-	// a single bad document so it does not poison an otherwise healthy
-	// batch — but when Meilisearch itself is overloaded (its
-	// per-index task queue is the bottleneck) every per-event call
-	// will hit the same saturation and time out. With concurrency=N
-	// goroutines that turns into a hard livelock: each cycle deletes
-	// 500 rows during claim, then per-event fails for ~all of them and
-	// re-inserts ~all of them, so net drain ≈ 0 while production keeps
-	// adding work.
-	//
-	// On context.DeadlineExceeded / context.Canceled, re-insert the
-	// sync ids and let the next cycle retry them as a batch when Meili
-	// recovers. Same-author profile duplicates stay deleted: one pending
-	// row per pubkey is enough, because the sync loads the latest
-	// profile. This is correctness-safe because (a) MarkMeilisearchDirty
-	// is idempotent on event_id and (b) Meilisearch upserts are
-	// idempotent, so a duplicate sync from a race is wasteful but not
-	// corrupting.
-	if errors.Is(batchErr, context.DeadlineExceeded) || errors.Is(batchErr, context.Canceled) {
-		if reErr := h.reinsertClaimedMeilisearchSyncs(eventIDs); reErr != nil {
-			slog.Error(
-				"meilisearch_sweeper_reinsert_failed",
-				"reason", "context_expired",
-				"claimed", len(eventIDs),
-				"reinsert_error", reErr,
-				"batch_error", batchErr,
-			)
-			return 0, 0, fmt.Errorf("reinsert claimed events after meilisearch timeout (%w): %w", batchErr, reErr)
+	if errors.Is(batchErr, context.DeadlineExceeded) || errors.Is(batchErr, context.Canceled) || ctx.Err() != nil {
+		return 0, 0, fmt.Errorf("meilisearch batch sync interrupted: %w", batchErr)
+	}
+	// Isolate a bad document. Any remaining work, including a canceled
+	// fallback, is retried in a later batch.
+	rotateFailed = true
+	retry := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		retry[id] = true
+	}
+	var fallbackErr error
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			fallbackErr = errors.Join(fallbackErr, ctx.Err())
+			break
 		}
-		slog.Warn(
-			"meilisearch_batch_timeout_reinsert",
-			"claimed", len(eventIDs),
-			"batch_error", batchErr,
-		)
-		return 0, 0, fmt.Errorf("meilisearch batch sync timed out, re-queued %d events: %w", len(eventIDs), batchErr)
-	}
-
-	// Non-timeout error: fall back to per-event sync so good events
-	// still drain and bad events get isolated (re-marked individually
-	// for the next cycle's retry rather than poisoning the entire
-	// batch).
-	processed := 0
-	var firstErr error
-	for _, eventID := range eventIDs {
-		if err := h.meili.SyncEvent(ctx, h.pool, eventID); err != nil {
-			if firstErr == nil {
-				firstErr = fmt.Errorf("meilisearch sync for %s: %w", eventID, err)
-			}
-			if _, reinsertErr := h.pool.Exec(ctx, `
-				INSERT INTO pending_meilisearch_syncs (event_id, kind)
-				SELECT id, kind FROM events WHERE id = $1
-				ON CONFLICT (event_id) DO NOTHING
-			`, eventID); reinsertErr != nil && firstErr == nil {
-				firstErr = fmt.Errorf("re-mark failed event %s: %w", eventID, reinsertErr)
+		if e := h.meili.SyncEvent(ctx, h.pool, id); e != nil {
+			if fallbackErr == nil {
+				fallbackErr = fmt.Errorf("meilisearch sync for %s: %w", id, e)
 			}
 			continue
 		}
-		processed++
+		delete(retry, id)
+		synced++
 	}
-	if firstErr == nil && processed > 0 {
-		// Whole batch recovered via per-event fallback; surface the
-		// original batch error so logs/metrics still record that
-		// the fast path failed.
-		return processed, claimed.picked, fmt.Errorf("meilisearch batch sync fell back to per-event: %w", batchErr)
-	}
-	return processed, claimed.picked, firstErr
-}
-
-// reinsertClaimedMeilisearchSyncs re-queues a previously-claimed
-// (DELETEd) batch using a fresh background context so it succeeds even
-// when the caller's context is canceled (graceful shutdown) or already
-// past its deadline (per-batch timeout). Idempotent via the PRIMARY KEY
-// on event_id.
-func (h *Handlers) reinsertClaimedMeilisearchSyncs(eventIDs []string) error {
-	if h == nil || h.pool == nil {
-		return fmt.Errorf("handlers are not initialized")
-	}
-	if len(eventIDs) == 0 {
-		return nil
-	}
-	bgCtx, cancel := context.WithTimeout(context.Background(), reinsertClaimedMeilisearchSyncsTimeout)
-	defer cancel()
-	if _, err := h.pool.Exec(bgCtx, `
-		INSERT INTO pending_meilisearch_syncs (event_id, kind)
-		SELECT id, kind
-		FROM events
-		WHERE id = ANY($1::text[])
-		ON CONFLICT (event_id) DO NOTHING
-	`, eventIDs); err != nil {
-		return fmt.Errorf("reinsert claimed meilisearch syncs: %w", err)
-	}
-	return nil
-}
-
-// claimPendingMeilisearchSyncs atomically removes one kind of pending row.
-// A crash between the DELETE-commit and the sync commit drops that sync;
-// the next event from the same author re-marks the row, and FullSync can
-// reconcile, so eventual consistency is preserved.
-//
-// Kind 0 keeps a single sync id per pubkey and deletes every other pending
-// metadata event for that author. Those duplicates would each reindex the
-// same latest profile.
-func (h *Handlers) claimPendingMeilisearchSyncs(ctx context.Context, limit int, target meiliClaimTarget) (meiliClaim, error) {
-	if target == meiliClaimOldest {
-		kind, ok, err := h.peekOldestPendingMeiliKind(ctx)
-		if err != nil || !ok {
-			return meiliClaim{}, err
-		}
-		if kind == 0 {
-			target = meiliClaimProfiles
-		} else if nostr.IsIndexedNoteKind(kind) {
-			target = meiliClaimNotes
-		} else {
-			return meiliClaim{}, nil
+	for i, id := range claim.ids {
+		if !retry[id] {
+			completed = append(completed, claim.tokens[i])
 		}
 	}
-	switch target {
-	case meiliClaimProfiles:
-		return h.claimPendingProfileSyncs(ctx, limit)
-	case meiliClaimNotes:
-		return h.claimPendingNoteSyncs(ctx, limit)
-	default:
-		return meiliClaim{}, fmt.Errorf("unknown meilisearch claim target %d", target)
+	if fallbackErr == nil {
+		fallbackErr = fmt.Errorf("meilisearch batch sync fell back to per-event: %w", batchErr)
 	}
-}
-
-func (h *Handlers) peekOldestPendingMeiliKind(ctx context.Context) (int, bool, error) {
-	var kind int
-	err := h.pool.QueryRow(ctx, `
-		SELECT kind
-		FROM pending_meilisearch_syncs
-		ORDER BY marked_at ASC, event_id ASC
-		LIMIT 1
-	`).Scan(&kind)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("peek oldest pending meilisearch kind: %w", err)
-	}
-	return kind, true, nil
-}
-
-func (h *Handlers) claimPendingNoteSyncs(ctx context.Context, limit int) (meiliClaim, error) {
-	tx, err := h.pool.Begin(ctx)
-	if err != nil {
-		return meiliClaim{}, fmt.Errorf("begin pending note sync claim tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// The kind list must match the predicate of
-	// idx_pending_meilisearch_syncs_note_marked_at. That partial index
-	// is what keeps this scan off the older profile prefix.
-	rows, err := tx.Query(ctx, `
-		WITH claimed AS (
-			SELECT p.event_id
-			FROM pending_meilisearch_syncs p
-			WHERE p.kind IN (`+nostr.IndexedNoteKindsSQL+`)
-			ORDER BY p.marked_at ASC, p.event_id ASC
-			FOR UPDATE OF p SKIP LOCKED
-			LIMIT $1
-		)
-		DELETE FROM pending_meilisearch_syncs p
-		USING claimed c
-		WHERE p.event_id = c.event_id
-		RETURNING p.event_id
-	`, limit)
-	if err != nil {
-		return meiliClaim{}, fmt.Errorf("claim pending note syncs: %w", err)
-	}
-	defer rows.Close()
-
-	eventIDs := make([]string, 0, limit)
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return meiliClaim{}, fmt.Errorf("scan claimed note id: %w", err)
-		}
-		eventIDs = append(eventIDs, id)
-	}
-	if err := rows.Err(); err != nil {
-		return meiliClaim{}, fmt.Errorf("read claimed note ids: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return meiliClaim{}, fmt.Errorf("commit pending note sync claim: %w", err)
-	}
-	return meiliClaim{syncIDs: eventIDs, picked: len(eventIDs)}, nil
-}
-
-func (h *Handlers) claimPendingProfileSyncs(ctx context.Context, limit int) (meiliClaim, error) {
-	tx, err := h.pool.Begin(ctx)
-	if err != nil {
-		return meiliClaim{}, fmt.Errorf("begin pending profile sync claim tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	rows, err := tx.Query(ctx, `
-		SELECT p.event_id, e.pubkey
-		FROM pending_meilisearch_syncs p
-		JOIN events e ON e.id = p.event_id
-		WHERE p.kind = 0
-		ORDER BY p.marked_at ASC, p.event_id ASC
-		FOR UPDATE OF p SKIP LOCKED
-		LIMIT $1
-	`, limit)
-	if err != nil {
-		return meiliClaim{}, fmt.Errorf("pick pending profile syncs: %w", err)
-	}
-
-	syncIDs := make([]string, 0, limit)
-	pubkeys := make([]string, 0, limit)
-	seen := make(map[string]struct{}, limit)
-	picked := 0
-	for rows.Next() {
-		var eventID, pubkey string
-		if err := rows.Scan(&eventID, &pubkey); err != nil {
-			rows.Close()
-			return meiliClaim{}, fmt.Errorf("scan pending profile sync: %w", err)
-		}
-		picked++
-		if _, ok := seen[pubkey]; ok {
-			continue
-		}
-		seen[pubkey] = struct{}{}
-		syncIDs = append(syncIDs, eventID)
-		pubkeys = append(pubkeys, pubkey)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return meiliClaim{}, fmt.Errorf("read pending profile syncs: %w", err)
-	}
-	rows.Close()
-	if picked == 0 {
-		if err := tx.Commit(ctx); err != nil {
-			return meiliClaim{}, fmt.Errorf("commit empty profile sync claim: %w", err)
-		}
-		return meiliClaim{}, nil
-	}
-
-	// Drop every pending metadata event for the authors we just picked,
-	// including rows newer than the LIMIT window. The sync publishes the
-	// latest profile, so the extras would repeat that work.
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM pending_meilisearch_syncs p
-		WHERE p.event_id IN (
-			SELECT p2.event_id
-			FROM pending_meilisearch_syncs p2
-			JOIN events e ON e.id = p2.event_id
-			WHERE p2.kind = 0
-			  AND e.pubkey = ANY($1::text[])
-			FOR UPDATE OF p2 SKIP LOCKED
-		)
-	`, pubkeys); err != nil {
-		return meiliClaim{}, fmt.Errorf("collapse pending profile syncs: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return meiliClaim{}, fmt.Errorf("commit pending profile sync claim: %w", err)
-	}
-	return meiliClaim{syncIDs: syncIDs, picked: picked}, nil
+	return synced, claim.picked, fallbackErr
 }
 
 // PendingMeilisearchSyncBacklog returns the current depth of the dirty

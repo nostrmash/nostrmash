@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/relayintel"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
@@ -22,6 +23,7 @@ type fakeMeiliSyncer struct {
 
 	enabled bool
 
+	duringBatch   func()
 	batchErr      error
 	batchCalls    int
 	batchEventIDs [][]string
@@ -49,6 +51,9 @@ func (f *fakeMeiliSyncer) SyncEventsBatch(_ context.Context, _ *pgxpool.Pool, ev
 	cp := make([]string, len(eventIDs))
 	copy(cp, eventIDs)
 	f.batchEventIDs = append(f.batchEventIDs, cp)
+	if f.duringBatch != nil {
+		f.duringBatch()
+	}
 	return f.batchErr
 }
 
@@ -405,7 +410,7 @@ func TestNoteClaimPlanUsesPartialIndex(t *testing.T) {
 		EXPLAIN
 		SELECT p.event_id
 		FROM pending_meilisearch_syncs p
-		WHERE p.kind IN (`+nostr.IndexedNoteKindsSQL+`)
+		WHERE p.kind IN (`+nostr.IndexedNoteKindsSQL+`) AND (p.claim_until IS NULL OR p.claim_until<=now())
 		ORDER BY p.marked_at ASC, p.event_id ASC
 		FOR UPDATE OF p SKIP LOCKED
 		LIMIT 10
@@ -466,4 +471,96 @@ func itoa(n int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+func TestDrainPendingSyncPreservesConcurrentMarks(t *testing.T) {
+	for _, kind := range []int{0, 1} {
+		t.Run(fmt.Sprintf("kind%d", kind), func(t *testing.T) {
+			pool, meili, worker, ctx := setupMeiliSweeperTest(t)
+			seedPendingMeilisearchSyncsKind(t, ctx, pool, []string{"original"}, kind, meiliSweeperTestPubkey, time.Minute)
+			other := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{MeiliClient: &fakeMeiliSyncer{enabled: true}})
+			meili.duringBatch = func() {
+				if err := worker.MarkMeilisearchDirty(ctx, "original"); err != nil {
+					t.Fatal(err)
+				}
+				if kind == 0 {
+					seedPendingMeilisearchSyncsKind(t, ctx, pool, []string{"new_metadata"}, kind, meiliSweeperTestPubkey, 0)
+				}
+				if n, err := other.DrainPendingMeilisearchSyncBatch(ctx, 10); err != nil || n != 0 {
+					t.Fatalf("concurrent drain = %d, %v", n, err)
+				}
+			}
+			if n, err := worker.DrainPendingMeilisearchSyncBatch(ctx, 10); err != nil || n != 1 {
+				t.Fatalf("first drain = %d, %v", n, err)
+			}
+			want := 1
+			if kind == 0 {
+				want = 2
+			}
+			if n := countPendingMeilisearchSyncs(t, ctx, pool); n != want {
+				t.Fatalf("pending after concurrent marks = %d, want %d", n, want)
+			}
+			if n, err := other.DrainPendingMeilisearchSyncBatch(ctx, 10); err != nil || n != 1 {
+				t.Fatalf("retry = %d, %v", n, err)
+			}
+			if n := countPendingMeilisearchSyncs(t, ctx, pool); n != 0 {
+				t.Fatalf("pending after retry = %d", n)
+			}
+		})
+	}
+}
+
+func TestDrainProfileRetriesSiblingsWhenRepresentativeDisappears(t *testing.T) {
+	pool, meili, worker, ctx := setupMeiliSweeperTest(t)
+	seedPendingMeilisearchSyncsKind(t, ctx, pool, []string{"a", "b"}, 0, meiliSweeperTestPubkey, 0)
+	meili.duringBatch = func() {
+		id := meili.batchEventIDs[0][0]
+		if _, err := pool.Exec(ctx, `DELETE FROM events WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := worker.DrainPendingProfileMeilisearchSyncBatch(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if n := countPendingMeilisearchSyncs(t, ctx, pool); n != 1 {
+		t.Fatalf("pending siblings = %d, want 1", n)
+	}
+	meili.duringBatch = nil
+	if n, _, err := worker.DrainPendingProfileMeilisearchSyncBatch(ctx, 1); err != nil || n != 1 {
+		t.Fatalf("retry = %d, %v", n, err)
+	}
+}
+
+func TestDrainPendingSyncChecksProbeIdentitiesInBulk(t *testing.T) {
+	pool, meili, worker, ctx := setupMeiliSweeperTest(t)
+	local, durable := strings.Repeat("3b", 32), strings.Repeat("7d", 32)
+	relayintel.RememberSynthetic(local)
+	if _, err := pool.Exec(ctx, `INSERT INTO relay_probe_identities (pubkey) VALUES ($1)`, durable); err != nil {
+		t.Fatal(err)
+	}
+	seedPendingMeilisearchSyncsKind(t, ctx, pool, []string{"local_probe"}, 1, local, 0)
+	seedPendingMeilisearchSyncsKind(t, ctx, pool, []string{"stored_probe", "stored_probe_again"}, 1, durable, 0)
+	seedPendingMeilisearchSyncs(t, ctx, pool, []string{"ordinary"})
+	// An unavailable registry leaves the entire batch eligible for a retry.
+	if _, err := pool.Exec(ctx, `ALTER TABLE relay_probe_identities RENAME TO unavailable_identities`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := worker.DrainPendingMeilisearchSyncBatch(ctx, 10); err == nil || n != 0 || meili.batchCalls != 0 {
+		t.Fatalf("unverified batch = %d, %v; calls %d", n, err, meili.batchCalls)
+	}
+	if n := countPendingMeilisearchSyncs(t, ctx, pool); n != 4 {
+		t.Fatalf("only %d rows survived", n)
+	}
+	if _, err := pool.Exec(ctx, `ALTER TABLE unavailable_identities RENAME TO relay_probe_identities`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := worker.DrainPendingMeilisearchSyncBatch(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("verified batch = %d, %v", n, err)
+	}
+	if len(meili.batchEventIDs) != 1 || len(meili.batchEventIDs[0]) != 1 || meili.batchEventIDs[0][0] != "ordinary" {
+		t.Fatalf("published = %v", meili.batchEventIDs)
+	}
+	if n := countPendingMeilisearchSyncs(t, ctx, pool); n != 0 {
+		t.Fatalf("pending after retry = %d", n)
+	}
 }

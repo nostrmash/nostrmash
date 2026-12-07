@@ -207,6 +207,7 @@ func TestStackedMigrationsAreUniqueAndRepeatable(t *testing.T) {
 		"migrations/000154_confirmed_reply_patterns.sql",
 		"migrations/000155_spam_account_moderation.sql",
 		"migrations/000156_related_profile_cache_state.sql",
+		"migrations/000157_pending_meilisearch_claims.sql",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("migration sequence = %v", got)

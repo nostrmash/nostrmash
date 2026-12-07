@@ -1000,9 +1000,12 @@ type PendingAuthorAnalyticsRecompute struct {
 }
 
 type PendingMeilisearchSync struct {
-	EventID  string
-	MarkedAt pgtype.Timestamptz
-	Kind     int32
+	EventID    string
+	MarkedAt   pgtype.Timestamptz
+	Kind       int32
+	ClaimToken pgtype.Text
+	ClaimUntil pgtype.Timestamptz
+	Remarked   bool
 }
 
 type PendingProfileStatsRecompute struct {
