@@ -270,3 +270,37 @@ func TestProfileDisplayProjection(t *testing.T) {
 		t.Fatal("ambiguous status should fall back independently")
 	}
 }
+
+func TestSummaryReportCountUsesCurrentTargetRows(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "report summaries"), "report_summary")
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test")
+	h := Handlers{pool: pool}
+	check := func(tag string, want int64) {
+		t.Helper()
+		before := time.Now().UTC()
+		result := h.summaryReportCount(ctx, tag, "target")
+		if result == nil || result.Count != want || result.CheckedAt.Before(before) || result.CheckedAt.After(time.Now()) {
+			t.Fatalf("report count for %s: got %+v, want %d", tag, result, want)
+		}
+	}
+	check("e", 0)
+	if _, err := pool.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) SELECT id,'reporter',1,1984,'sig','','{}' FROM unnest(ARRAY['first','second','third']) AS ids(id)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO report_targets(report_event_id,tag_name,target_value,reporter_pubkey,report_type,created_at,derivation_version) VALUES
+ ('first','p','target','user','spam',1,1),('second','p','target','user','spam',2,1),('third','e','target','user','spam',3,1)`); err != nil {
+		t.Fatal(err)
+	}
+	check("p", 2)
+	check("e", 1)
+	if _, err := pool.Exec(ctx, `DELETE FROM report_targets WHERE tag_name='p'`); err != nil {
+		t.Fatal(err)
+	}
+	check("p", 0)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if h.summaryReportCount(canceled, "e", "target") != nil {
+		t.Fatal("failed count reported as authoritative")
+	}
+}

@@ -16,6 +16,11 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "event id is required")
 		return
 	}
+	includeReportCount, err := parseBoolQuery(r, "include_report_count", false)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	includeActivity, err := parseBoolQuery(r, "include_activity", true)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -84,6 +89,11 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 			"reference_event":    summary.ReferenceEvent,
 		},
 		"consistency": summary.Consistency,
+	}
+	if includeReportCount && !summary.Partial {
+		if status := h.summaryReportCount(r.Context(), "e", summary.EventID); status != nil {
+			payload["report_status"] = status
+		}
 	}
 	if summary.Partial {
 		w.Header().Set("Cache-Control", "no-store")
