@@ -70,7 +70,7 @@ func (s Service) searchByHexIdentifier(ctx context.Context, key string, includeS
 	event, eventErr := (eventService{reader: s.reader}).GetEventByID(ctx, key)
 	diag.AddDuration("notes", time.Since(started))
 	started = time.Now()
-	profile, profileErr := ps.lookupLocalProfile(ctx, key)
+	profile, profileErr := (profileService{reader: s.reader}).lookupLocalProfile(ctx, key)
 	diag.AddDuration("profiles", time.Since(started))
 
 	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil && ctx.Err() == nil {
