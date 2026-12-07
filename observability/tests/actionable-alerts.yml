@@ -5,7 +5,7 @@ tests:
   - interval: 1m
     input_series:
       - series: 'process_start_time_seconds{job="nostrmash-worker",instance="worker"}'
-        values: '0x15'
+        values: '0x5 360x9'
       - series: 'nostrmash_retention_run_interval_seconds{job="nostrmash-worker",instance="worker",target="active"}'
         values: '60x15'
       - series: 'nostrmash_retention_last_success_timestamp_seconds{job="nostrmash-worker",instance="worker",target="active"}'

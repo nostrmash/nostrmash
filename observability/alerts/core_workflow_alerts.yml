@@ -275,12 +275,16 @@ groups:
 
       # Keep the last confirmed success across process restarts. A new target
       # gets its worker's start time as a scheduling baseline, never as a success.
+      - record: nostrmash:retention:enabled_worker_start_seconds
+        expr: |
+          0 * nostrmash_retention_run_interval_seconds
+            + on (job, instance) group_left process_start_time_seconds
+
       - record: nostrmash:retention:last_success_or_start_seconds
         expr: |
           (max_over_time(nostrmash_retention_last_success_timestamp_seconds[7d])
-            and nostrmash_retention_run_interval_seconds)
-          or (0 * nostrmash_retention_run_interval_seconds
-            + on (job, instance) group_left process_start_time_seconds)
+            or min_over_time(nostrmash:retention:enabled_worker_start_seconds[7d]))
+          and nostrmash_retention_run_interval_seconds
 
       - record: nostrmash:retention:repeated_failure_observed_seconds
         # On upgrade, preserve a target that repeatedly failed on the old
