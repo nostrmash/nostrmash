@@ -439,7 +439,7 @@ func prunePendingMeilisearchSyncs(ctx context.Context, pool *pgxpool.Pool, syncS
 	}
 	tag, err := pool.Exec(ctx, `
 		DELETE FROM pending_meilisearch_syncs
-		WHERE marked_at <= $1
+		WHERE marked_at <= $1 AND claim_token IS NULL
 	`, syncStartedAt)
 	if err != nil {
 		return 0, fmt.Errorf("prune pending meilisearch syncs after full sync: %w", err)
