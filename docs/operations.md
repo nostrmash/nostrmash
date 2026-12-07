@@ -875,9 +875,9 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
 - `NostrMashAPIDown`
   - Meaning: Prometheus cannot scrape `api:8080/metrics` for 2m. This is the operator-facing signal for Traefik `503 no available server`.
   - Check next: Coolify API container status, `docker events` / OOM kills at the 512MiB default cap, then `GET /health` vs `GET /ready`.
-- `NostrMashAPIRestarted`
-  - Meaning: `process_start_time_seconds` for the API scrape job flipped in the last 15m.
-  - Check next: Coolify deploy history first (planned restarts look the same). Unexpected flips: OOM at `NOSTRMASH_SERVICE_MEM_LIMIT` (default 512MiB) or a crash-loop in API logs.
+- `NostrMashAPIRestarted` and `NostrMashAPINotReady`
+  - The restart warning covers multiple restarts within 15 minutes or a restart without a verified revision change and a successful database readiness probe. Check Coolify deployment records and the API container's restart count and OOM status.
+  - Grafana records a single healthy revision change in **Retention and deployments**. A failed readiness probe for two minutes has its own warning.
 - `NostrMashAPIHighErrorRate`
   - Meaning: sustained API `5xx` ratio above SLO early-warning level.
   - Check next: per-route `status_code` mix, then `http.request -> query.* -> store.*` traces.
@@ -937,9 +937,9 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
 - `NostrMashLocalMissRatioHigh`
   - Meaning: per-surface local cache/index hit ratio degraded for fallback-enabled lookups.
   - Check next: ingest freshness/checkpoints and recent data locality.
-- `NostrMashRetentionPurgeFailing`
-  - Meaning: worker retention loops are repeatedly erroring.
-  - Check next: worker logs for purge target (`jobs` vs `invalid_events`), DB connectivity, and retention env configuration.
+- `NostrMashRetentionPurgeRepeatedFailures` and `NostrMashRetentionRunOverdue`
+  - Open **Retention and deployments** in Grafana. Compare the target's latest success with its worker error. A successful empty batch counts as recovery. Inspect the specific database error before changing batch size or retry settings.
+  - The overdue warning allows two configured intervals and five minutes of grace. Only enabled loops publish their schedule. The 24-hour error count remains available for trend review.
 - `NostrMashRetentionBatchDurationHigh`
   - Meaning: a retention purge/prune/groom DB operation has sustained high batch p95 latency (6h p95 > 30s for 3h).
   - Check next: `nostrmash:retention:batch_duration_p95_seconds:6h` by `operation`, worker retention logs, and EXPLAIN for that query. Prefer query shapes whose cost is bounded by the batch/backlog, not total table size (no correlated self-EXISTS / full-table GROUP BY on each tick).

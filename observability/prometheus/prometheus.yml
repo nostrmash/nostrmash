@@ -37,6 +37,13 @@ scrape_configs:
         labels:
           binary_role: api
 
+  - job_name: nostrmash-api-readiness
+    metrics_path: /ready
+    params:
+      format: ["prometheus"]
+    static_configs:
+      - targets: ["api:8080"]
+
   - job_name: nostrmash-worker
     metrics_path: /metrics
     static_configs:

@@ -1,0 +1,64 @@
+rule_files:
+  - ../alerts/core_workflow_alerts.yml
+evaluation_interval: 30s
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="nostrmash-worker",instance="worker"}'
+        values: '0x15'
+      - series: 'nostrmash_retention_run_interval_seconds{job="nostrmash-worker",instance="worker",target="active"}'
+        values: '60x15'
+      - series: 'nostrmash_retention_last_success_timestamp_seconds{job="nostrmash-worker",instance="worker",target="active"}'
+        values: '_ 60x5 stale 480x8'
+      - series: 'nostrmash_retention_consecutive_failures{job="nostrmash-worker",instance="worker",target="active"}'
+        values: '_ 0 1 2x2 stale _ 1 0x7'
+      - series: 'nostrmash_retention_run_interval_seconds{job="nostrmash-worker",instance="worker",target="never_ran"}'
+        values: '60x15'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",alertstate="firing"})'
+        eval_time: 2m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",target="active",alertstate="firing"})'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",target="active",alertstate="firing"})'
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",alertstate="firing"})'
+        eval_time: 9m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertname="NostrMashRetentionRunOverdue",alertstate="firing"}) by (target)'
+        eval_time: 10m
+        exp_samples: [{labels: '{target="never_ran"}', value: 1}]
+  - interval: 1m
+    input_series:
+      - series: 'process_start_time_seconds{job="nostrmash-api",instance="api"}'
+        values: '1x2 180x5 540x6'
+      - series: 'nostrmash_build_info{job="nostrmash-api",instance="api",commit="1234567"}'
+        values: '1x2 stale'
+      - series: 'nostrmash_build_info{job="nostrmash-api",instance="api",commit="abcdef0"}'
+        values: '_ _ _ 1x12'
+      - series: 'up{job="nostrmash-api-readiness",instance="api"}'
+        values: '1x4 0x2 1x8'
+      - series: 'process_start_time_seconds{job="nostrmash-api",instance="same-revision"}'
+        values: '1x2 180x12'
+      - series: 'nostrmash_build_info{job="nostrmash-api",instance="same-revision",commit="abcdef0"}'
+        values: '1x15'
+      - series: 'up{job="nostrmash-api-readiness",instance="same-revision"}'
+        values: '1x15'
+    promql_expr_test:
+      - expr: 'count(nostrmash:api:healthy_rollout_restart) by (instance)'
+        eval_time: 4m
+        exp_samples: [{labels: '{instance="api"}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashAPIRestarted",alertstate="firing"}) by (instance)'
+        eval_time: 5m
+        exp_samples: [{labels: '{instance="same-revision"}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashAPINotReady",alertstate="firing"})'
+        eval_time: 7m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(nostrmash:api:healthy_rollout_restart)'
+        eval_time: 11m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertname="NostrMashAPIRestarted",instance="api",alertstate="firing"})'
+        eval_time: 12m
+        exp_samples: [{labels: '{}', value: 1}]

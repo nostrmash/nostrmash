@@ -9,6 +9,35 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+func TestRetentionFailureStreakClearsOnEmptySuccessfulBatch(t *testing.T) {
+	const target = "test_retention_recovery"
+	SetRetentionInterval(target, time.Hour)
+	t.Cleanup(func() {
+		retentionInterval.DeleteLabelValues(target)
+		retentionConsecutiveFailures.DeleteLabelValues(target)
+		retentionLastSuccess.DeleteLabelValues(target)
+		retentionPurgeRunsTotal.DeleteLabelValues(target, "ok")
+		retentionPurgeRunsTotal.DeleteLabelValues(target, "error")
+	})
+	IncRetentionPurgeRun(target, "error")
+	IncRetentionPurgeRun(target, "error")
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+	if body := scrape(); !strings.Contains(body, `nostrmash_retention_consecutive_failures{target="test_retention_recovery"} 2`) ||
+		strings.Contains(body, `nostrmash_retention_last_success_timestamp_seconds{target="test_retention_recovery"}`) {
+		t.Fatal("incorrect metrics before recovery")
+	}
+	IncRetentionPurgeRun(target, "ok")
+	if body := scrape(); !strings.Contains(body, `nostrmash_retention_consecutive_failures{target="test_retention_recovery"} 0`) ||
+		!strings.Contains(body, `nostrmash_retention_last_success_timestamp_seconds{target="test_retention_recovery"}`) ||
+		!strings.Contains(body, `nostrmash_retention_purge_runs_total{result="error",target="test_retention_recovery"} 2`) {
+		t.Fatal("incorrect metrics after recovery")
+	}
+}
+
 func TestHandlerIncludesGoRuntimeMetrics(t *testing.T) {
 	ObserveAPI("GET", "/health", 200, 5*time.Millisecond)
 	ObserveDBOperation("get_event_raw_by_id", "ok", 2*time.Millisecond)

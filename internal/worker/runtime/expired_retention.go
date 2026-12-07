@@ -23,6 +23,7 @@ func RunExpiredEventRetentionLoop(ctx context.Context, log Logger, st *store.Pos
 		return
 	}
 	log.Info("expired_event_retention_enabled", "grace", cfg.Grace.String(), "interval", cfg.RunInterval.String())
+	metrics.SetRetentionInterval("expired_events", cfg.RunInterval)
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
@@ -32,6 +33,9 @@ func RunExpiredEventRetentionLoop(ctx context.Context, log Logger, st *store.Pos
 		case <-ticker.C:
 			deleted, err := st.PurgeExpiredNIP40Events(ctx, time.Now().UTC().Add(-cfg.Grace), cfg.DeleteBatchLimit)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				metrics.IncRetentionPurgeRun("expired_events", "error")
 				log.Error("expired_event_retention_failed", "error", err)
 				continue

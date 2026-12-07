@@ -115,6 +115,9 @@ func (d retentionDrain) run(ctx context.Context) {
 	for {
 		deleted, purgedFields, err := d.purge(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			metrics.IncRetentionPurgeRun(d.metricTarget, "error")
 			d.log.Error(d.failedEvent, d.withStatic("error", err)...)
 			return
@@ -154,6 +157,9 @@ func (d retentionDrain) withStatic(extra ...any) []any {
 // running every drain per tick until ctx is cancelled. Multiple drains model
 // loops that groom several scopes on the same cadence.
 func runRetentionTicker(ctx context.Context, runInterval time.Duration, drains ...retentionDrain) {
+	for _, drain := range drains {
+		metrics.SetRetentionInterval(drain.metricTarget, runInterval)
+	}
 	ticker := time.NewTicker(runInterval)
 	defer ticker.Stop()
 	for {

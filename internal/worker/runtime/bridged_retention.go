@@ -51,6 +51,7 @@ func RunBridgedEventRetentionLoop(ctx context.Context, log Logger, st BridgedEve
 		"batch_pause", cfg.BatchPause.String(),
 		"delete_batch_limit", cfg.DeleteBatchLimit,
 	)
+	metrics.SetRetentionInterval("bridged_events", cfg.RunInterval)
 	for {
 		result, err := st.PurgeBridgedEvents(ctx, cfg.DeleteBatchLimit)
 		wait := cfg.RunInterval

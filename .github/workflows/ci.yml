@@ -112,7 +112,10 @@ jobs:
         run: make contract-drift
 
       - name: Validate Prometheus rules
-        run: make rules-check
+        run: |
+          make rules-check
+          docker run --rm --network none -v "$PWD/observability:/rules:ro" -w /rules \
+            --entrypoint /bin/promtool prom/prometheus:v3.15.1 test rules tests/actionable-alerts.yml
 
       - name: Verify configuration docs are up to date
         run: make configdoc-check
