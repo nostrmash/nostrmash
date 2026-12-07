@@ -57,6 +57,7 @@ func RunDeletionLedgerRetentionLoop(ctx context.Context, log RetentionLogger, pu
 		"scan_batch_limit", cfg.ScanBatchLimit,
 	)
 
+	metrics.SetRetentionInterval(deletionLedgerRetentionTarget, cfg.RunInterval)
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
@@ -82,6 +83,9 @@ func runDeletionLedgerSweep(ctx context.Context, log RetentionLogger, purger Del
 			ctx, cursorCreatedAt, cursorEventID, createdBefore, cfg.ScanBatchLimit,
 		)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			metrics.IncRetentionPurgeRun(deletionLedgerRetentionTarget, "error")
 			log.Error("deletion_ledger_retention_purge_failed", "error", err)
 			return

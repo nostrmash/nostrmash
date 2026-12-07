@@ -1,19 +1,26 @@
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 var (
-	storageDatabaseBytes        prometheus.Gauge
-	storageTableBytes           *prometheus.GaugeVec
-	storageTableIndexBytes      *prometheus.GaugeVec
-	storageTierBytes            *prometheus.GaugeVec
-	storageTableRows            *prometheus.GaugeVec
-	storagePressureRatio        prometheus.Gauge
-	storagePressureLevel        prometheus.Gauge
-	retentionPurgeRunsTotal     *prometheus.CounterVec
-	retentionPurgedRowsTotal    *prometheus.CounterVec
-	jobsRowsByStatusType        *prometheus.GaugeVec
-	jobsOldestFinishedAgeByStat *prometheus.GaugeVec
+	storageDatabaseBytes         prometheus.Gauge
+	storageTableBytes            *prometheus.GaugeVec
+	storageTableIndexBytes       *prometheus.GaugeVec
+	storageTierBytes             *prometheus.GaugeVec
+	storageTableRows             *prometheus.GaugeVec
+	storagePressureRatio         prometheus.Gauge
+	storagePressureLevel         prometheus.Gauge
+	retentionPurgeRunsTotal      *prometheus.CounterVec
+	retentionInterval            *prometheus.GaugeVec
+	retentionLastSuccess         *prometheus.GaugeVec
+	retentionConsecutiveFailures *prometheus.GaugeVec
+	retentionPurgedRowsTotal     *prometheus.CounterVec
+	jobsRowsByStatusType         *prometheus.GaugeVec
+	jobsOldestFinishedAgeByStat  *prometheus.GaugeVec
 )
 
 func registerStorageMetrics() {
@@ -63,6 +70,15 @@ func registerStorageMetrics() {
 			Help: "Storage pressure level: 0 normal, 1 warn, 2 aggressive, 3 disable_hydration, 4 pause_candidate.",
 		},
 	)
+	retentionInterval = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_retention_run_interval_seconds", Help: "Configured interval for each enabled retention loop.",
+	}, []string{"target"})
+	retentionLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_retention_last_success_timestamp_seconds", Help: "Unix time of the last successful batch, including successful empty batches.",
+	}, []string{"target"})
+	retentionConsecutiveFailures = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_retention_consecutive_failures", Help: "Consecutive failed retention batches in this process, reset by a successful batch.",
+	}, []string{"target"})
 	retentionPurgeRunsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_retention_purge_runs_total",
@@ -101,6 +117,7 @@ func registerStorageMetrics() {
 		storagePressureRatio,
 		storagePressureLevel,
 		retentionPurgeRunsTotal,
+		retentionInterval, retentionLastSuccess, retentionConsecutiveFailures,
 		retentionPurgedRowsTotal,
 		jobsRowsByStatusType,
 		jobsOldestFinishedAgeByStat,
@@ -158,9 +175,24 @@ func SetStoragePressure(ratio float64, level int) {
 	storagePressureLevel.Set(float64(level))
 }
 
+// SetRetentionInterval declares an enabled target before it attempts any work.
+func SetRetentionInterval(target string, interval time.Duration) {
+	ensureRegistered()
+	retentionInterval.WithLabelValues(target).Set(interval.Seconds())
+	retentionPurgeRunsTotal.WithLabelValues(target, "error").Add(0)
+	retentionPurgeRunsTotal.WithLabelValues(target, "ok").Add(0)
+}
+
 func IncRetentionPurgeRun(target, result string) {
 	ensureRegistered()
 	retentionPurgeRunsTotal.WithLabelValues(target, result).Inc()
+	switch result {
+	case "ok":
+		retentionLastSuccess.WithLabelValues(target).SetToCurrentTime()
+		retentionConsecutiveFailures.WithLabelValues(target).Set(0)
+	case "error":
+		retentionConsecutiveFailures.WithLabelValues(target).Inc()
+	}
 }
 
 func AddRetentionPurgedRows(target string, rows int64) {

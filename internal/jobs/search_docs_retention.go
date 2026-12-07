@@ -55,6 +55,7 @@ func RunSearchDocsRetentionLoop(ctx context.Context, log RetentionLogger, groome
 		"batch_limit", cfg.BatchLimit,
 	)
 
+	metrics.SetRetentionInterval(searchDocsTrimTarget, cfg.RunInterval)
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
@@ -73,6 +74,9 @@ func runSearchDocsRetentionDrain(ctx context.Context, log RetentionLogger, groom
 		freshnessBefore := time.Now().UTC().Add(-cfg.BodyMaxAge)
 		trimmed, pruned, err := groomer.GroomSearchDocuments(ctx, freshnessBefore, cfg.BodyMaxChars, cfg.BatchLimit)
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			metrics.IncRetentionPurgeRun(searchDocsTrimTarget, "error")
 			log.Error("search_docs_retention_groom_failed", "error", err)
 			return

@@ -3,6 +3,8 @@ package jobs
 import (
 	"context"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 const (
@@ -63,6 +65,12 @@ func RunTrustRetentionHooksLoop(ctx context.Context, log RetentionLogger, store 
 		"delete_batch_limit", cfg.DeleteBatchLimit,
 	)
 
+	if cfg.DiscoveryCandidates.Enabled {
+		metrics.SetRetentionInterval(trustDiscoveryCandidatesTarget, cfg.RunInterval)
+	}
+	if cfg.EnrichmentState.Enabled {
+		metrics.SetRetentionInterval(trustAccountStatesTarget, cfg.RunInterval)
+	}
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {

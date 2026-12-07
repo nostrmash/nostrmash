@@ -42,6 +42,10 @@ func RunInvalidEventsRetentionLoop(ctx context.Context, log Logger, store Invali
 		"payload_trim_batch_limit", cfg.PayloadTrim.BatchLimit,
 	)
 
+	metrics.SetRetentionInterval("invalid_events", cfg.RunInterval)
+	if cfg.PayloadTrim.Enabled {
+		metrics.SetRetentionInterval("invalid_events_payload", cfg.RunInterval)
+	}
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
@@ -52,6 +56,9 @@ func RunInvalidEventsRetentionLoop(ctx context.Context, log Logger, store Invali
 			cutoff := time.Now().UTC().Add(-cfg.MaxAge)
 			deleted, err := store.PurgeInvalidEventsOlderThan(ctx, cutoff, cfg.DeleteBatchLimit)
 			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				metrics.IncRetentionPurgeRun("invalid_events", "error")
 				log.Error("invalid_events_retention_purge_failed", "error", err)
 				continue
@@ -68,6 +75,9 @@ func RunInvalidEventsRetentionLoop(ctx context.Context, log Logger, store Invali
 			trimCutoff := time.Now().UTC().Add(-cfg.PayloadTrim.MaxAge)
 			trimmed, trimErr := store.TrimInvalidEventPayloadsOlderThan(ctx, trimCutoff, cfg.PayloadTrim.BatchLimit)
 			if trimErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				metrics.IncRetentionPurgeRun("invalid_events_payload", "error")
 				log.Error("invalid_events_payload_trim_failed", "error", trimErr)
 				continue

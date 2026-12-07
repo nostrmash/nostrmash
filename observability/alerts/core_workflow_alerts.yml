@@ -13,15 +13,40 @@ groups:
           description: "Prometheus cannot scrape api:8080/metrics for 2m. Traefik will return 503 no available server to clients. Check Coolify/API container status, OOM kills at the 512MiB default cap, and recent deploys."
           runbook: "docs/operations.md#alert-response-playbook"
 
+      # A new commit and a successful database readiness probe identify a healthy
+      # rollout. Same-revision restarts and multiple restarts stay actionable.
+      - record: nostrmash:api:healthy_rollout_restart
+        expr: |
+          (changes(process_start_time_seconds{job="nostrmash-api"}[15m]) == 1)
+          and on (job, instance)
+            (count by (job, instance) (count by (job, instance, commit) (
+              present_over_time(nostrmash_build_info{job="nostrmash-api",commit=~"[0-9a-f]{7,64}"}[15m])
+            )) == 2)
+          and on (job, instance) nostrmash_build_info{job="nostrmash-api",commit=~"[0-9a-f]{7,64}"}
+          and on (instance) (up{job="nostrmash-api-readiness"} == 1)
+
       - alert: NostrMashAPIRestarted
-        expr: changes(process_start_time_seconds{job="nostrmash-api"}[15m]) >= 1
+        expr: |
+          (changes(process_start_time_seconds{job="nostrmash-api"}[15m]) >= 1)
+          unless on (job, instance) nostrmash:api:healthy_rollout_restart
         for: 2m
         labels:
           severity: warning
           slo: api-availability
         annotations:
-          summary: "API process start time flipped"
-          description: "The API process restarted within the last 15m. Includes planned Coolify deploys; unexpected flips are usually an OOM at the 512MiB default cap or a crash-loop. Correlate with Coolify history and docker events."
+          summary: "Unexpected or repeated API restart"
+          description: "Check Coolify deployment history, readiness, OOM events and the API logs."
+          runbook: "docs/operations.md#alert-response-playbook"
+
+      - alert: NostrMashAPINotReady
+        expr: up{job="nostrmash-api-readiness"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          slo: api-availability
+        annotations:
+          summary: "API readiness has failed for two minutes"
+          description: "Check the /ready response and PostgreSQL connectivity."
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashAPIHighErrorRate
@@ -248,26 +273,53 @@ groups:
           description: "More than half of fallback-enabled lookups are local misses for 20m. Investigate ingest freshness and hot-data locality."
           runbook: "docs/operations.md#alert-response-playbook"
 
-      - alert: NostrMashRetentionPurgeFailing
-        expr: nostrmash:retention:purge_error_rate5m > 0
-        for: 15m
-        labels:
-          severity: warning
-          slo: worker-throughput
-        annotations:
-          summary: "Retention purge loop is failing"
-          description: "Retention purge runs are erroring over 15m. Inspect worker logs and retention configuration for jobs/invalid_events."
-          runbook: "docs/operations.md#alert-response-playbook"
+      # Keep the last confirmed success across process restarts. A new target
+      # gets its worker's start time as a scheduling baseline, never as a success.
+      - record: nostrmash:retention:enabled_worker_start_seconds
+        expr: |
+          0 * nostrmash_retention_run_interval_seconds
+            + on (job, instance) group_left process_start_time_seconds
+
+      - record: nostrmash:retention:last_success_or_start_seconds
+        expr: |
+          (max_over_time(nostrmash_retention_last_success_timestamp_seconds[7d])
+            or min_over_time(nostrmash:retention:enabled_worker_start_seconds[7d]))
+          and nostrmash_retention_run_interval_seconds
+
+      - record: nostrmash:retention:repeated_failure_observed_seconds
+        # On upgrade, preserve a target that repeatedly failed on the old
+        # worker and had no observed successful batch. A success ends the bridge.
+        expr: |
+          timestamp(nostrmash_retention_consecutive_failures >= 2)
+          or (timestamp(nostrmash_retention_run_interval_seconds)
+            and (sum without (result) (increase(nostrmash_retention_purge_runs_total{result="error"}[24h])) >= 2)
+            unless (sum without (result) (max_over_time(nostrmash_retention_purge_runs_total{result="ok"}[24h])) > 0)
+            unless max_over_time(nostrmash_retention_last_success_timestamp_seconds[7d]))
 
       - alert: NostrMashRetentionPurgeRepeatedFailures
-        expr: sum by (target) (increase(nostrmash_retention_purge_runs_total{result="error"}[24h])) >= 2
-        for: 5m
+        expr: |
+          (max_over_time(nostrmash:retention:repeated_failure_observed_seconds[7d])
+            > (max_over_time(nostrmash_retention_last_success_timestamp_seconds[7d])
+              or 0 * nostrmash_retention_run_interval_seconds))
+          and nostrmash_retention_run_interval_seconds
         labels:
           severity: warning
           slo: worker-throughput
         annotations:
-          summary: "Repeated retention failures for {{ $labels.target }}"
-          description: "At least two purge failures were observed in 24 hours. Inspect worker logs for this target and verify its next run succeeds."
+          summary: "Consecutive retention failures for {{ $labels.target }}"
+          description: "Two consecutive batches failed. Check this target's worker error. The next successful batch clears the warning."
+
+      - alert: NostrMashRetentionRunOverdue
+        expr: |
+          (time() - nostrmash:retention:last_success_or_start_seconds)
+            > (2 * nostrmash_retention_run_interval_seconds + 300)
+        for: 1m
+        labels:
+          severity: warning
+          slo: worker-throughput
+        annotations:
+          summary: "Retention is overdue for {{ $labels.target }}"
+          description: "The enabled target has gone two configured intervals plus five minutes without a successful batch."
 
       - alert: NostrMashRetentionBatchDurationHigh
         expr: nostrmash:retention:batch_duration_p95_seconds:6h > 30 and sum by (operation) (rate(nostrmash_db_operation_duration_seconds_count{operation=~"purge_.*|prune_.*|groom_.*"}[6h])) > 0.01
