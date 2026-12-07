@@ -290,6 +290,10 @@ paths:
       tags: [public]
       summary: Product-shaped summary payload for one note page
       parameters:
+        - in: query
+          name: include_report_count
+          description: Include an optional report_status with an exact NIP-56 target count and RFC 3339 checked_at time. A missing status means the reports endpoint must be consulted.
+          schema: { type: boolean, default: false }
         - in: path
           name: event_id
           required: true
@@ -3020,6 +3024,10 @@ paths:
       tags: [public]
       summary: Public profile explorer summary for one user
       parameters:
+        - in: query
+          name: include_report_count
+          description: Include an optional report_status with an exact NIP-56 target count and RFC 3339 checked_at time. A missing status means the reports endpoint must be consulted.
+          schema: { type: boolean, default: false }
         - in: path
           name: pubkey
           required: true

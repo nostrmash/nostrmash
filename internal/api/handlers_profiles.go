@@ -62,6 +62,7 @@ type ProfileRecentNotesSection struct {
 }
 
 type profilePublicSummaryResponse struct {
+	ReportStatus      *summaryReportStatus        `json:"report_status,omitempty"`
 	Display           *profileDisplay             `json:"display,omitempty"`
 	Pubkey            string                      `json:"pubkey"`
 	MetadataEventID   string                      `json:"metadata_event_id"`
@@ -258,6 +259,11 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "pubkey is required")
 		return
 	}
+	includeReportCount, err := parseBoolQuery(r, "include_report_count", false)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	includeNotes, err := parseBoolQuery(r, "include_recent_notes", true)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -305,8 +311,13 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		Fields: buildIdentityDetailFields(summary.Profile, identity),
 	}
 	displayRead.Wait()
+	var reportStatus *summaryReportStatus
+	if includeReportCount && !notesPartial && !discoveryPartial {
+		reportStatus = h.summaryReportCount(r.Context(), "p", summary.Profile.Pubkey)
+	}
 	writeJSON(w, http.StatusOK, profilePublicSummaryResponse{
 		Display:           display,
+		ReportStatus:      reportStatus,
 		Pubkey:            summary.Profile.Pubkey,
 		MetadataEventID:   summary.Profile.MetadataEventID,
 		MetadataCreatedAt: summary.Profile.MetadataCreatedAt,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/query"
 )
@@ -440,6 +441,27 @@ func (h Handlers) writeAuthorEvents(
 		"items":       items,
 		"consistency": "eventual",
 	})
+}
+
+// A zero must describe the same rows the reports endpoint would return.
+// The aggregate statistics can lag changes to those rows after a re-projection.
+type summaryReportStatus struct {
+	Count     int64     `json:"count"`
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+func (h Handlers) summaryReportCount(ctx context.Context, tag, target string) *summaryReportStatus {
+	if h.pool == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, profileSummaryEnrichmentTimeout)
+	defer cancel()
+	status := summaryReportStatus{CheckedAt: time.Now().UTC()}
+	err := h.pool.QueryRow(ctx, `SELECT COUNT(*) FROM report_targets WHERE tag_name = $1 AND target_value = $2`, tag, target).Scan(&status.Count)
+	if err != nil {
+		return nil
+	}
+	return &status
 }
 
 func (h Handlers) writeReports(w http.ResponseWriter, r *http.Request, target string, byEvent bool) {
