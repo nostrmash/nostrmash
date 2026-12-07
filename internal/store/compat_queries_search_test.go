@@ -61,6 +61,99 @@ func TestSearchProfiles_PrefersLatestMetadataWhenProjectionIsStale(t *testing.T)
 	}
 }
 
+func TestSearchProfiles_BoundsRecentMetadataWithoutDroppingMatches(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	pgStore := NewPostgresStore(pool)
+	now := time.Now().UTC()
+
+	insertProfile := func(id, pubkey, name, about string, ts time.Time) {
+		t.Helper()
+		event := newDiscoveryEvent(id, pubkey, ts, 0, nil, `{"name":"`+name+`","about":"`+about+`"}`)
+		if err := pgStore.InsertCanonicalEvent(ctx, event, nil, "wss://relay.one", event.FirstSeenAt); err != nil {
+			t.Fatalf("insert %s: %v", id, err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO profiles_latest (
+				pubkey, metadata_event_id, metadata_created_at, profile_json, name, display_name, about, nip05, derivation_version
+			) VALUES ($1, $2, $3, $4::jsonb, $5, '', $6, '', 1)
+		`, pubkey, event.ID, event.CreatedAt, event.Content, name, about); err != nil {
+			t.Fatalf("project %s: %v", pubkey, err)
+		}
+	}
+	insertProfile("meta_page_alpha", "pk_page_alpha", "alpha", "sharedtoken", now.Add(-3*time.Hour))
+	insertProfile("meta_page_beta", "pk_page_beta", "beta", "sharedtoken", now.Add(-2*time.Hour))
+	insertProfile("meta_stale_projected", "pk_fresh_name", "stale-handle", "", now.Add(-4*time.Hour))
+
+	fresh := newDiscoveryEvent(
+		"meta_fresh_name",
+		"pk_fresh_name",
+		now.Add(time.Minute),
+		0,
+		nil,
+		`{"name":"fresh-handle"}`,
+	)
+	if err := pgStore.InsertCanonicalEvent(ctx, fresh, nil, "wss://relay.one", fresh.FirstSeenAt); err != nil {
+		t.Fatalf("insert fresh metadata: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
+		SELECT 'kind0_flood_' || g::text,
+		       'pk_flood_' || g::text,
+		       $1,
+		       0,
+		       'sig',
+		       '{"name":"unrelated-flood"}',
+		       jsonb_build_object('id', 'kind0_flood_' || g::text)
+		FROM generate_series(1, 1200) AS g
+	`, now.Unix()); err != nil {
+		t.Fatalf("insert kind-0 flood: %v", err)
+	}
+
+	searchCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	freshRows, err := pgStore.SearchProfilesWithOptions(searchCtx, "fresh-handle", "relevant", 5, 0)
+	if err != nil {
+		t.Fatalf("search fresh metadata: %v", err)
+	}
+	if len(freshRows) != 1 || freshRows[0].MetadataEventID != fresh.ID {
+		t.Fatalf("newer metadata inside the catchup limit = %#v", freshRows)
+	}
+
+	projected, err := pgStore.SearchProfilesWithOptions(searchCtx, "sharedtoken", "relevant", 1, 0)
+	if err != nil {
+		t.Fatalf("search first page: %v", err)
+	}
+	continued, err := pgStore.SearchProfilesWithOptions(searchCtx, "sharedtoken", "relevant", 1, 1)
+	if err != nil {
+		t.Fatalf("search second page: %v", err)
+	}
+	if len(projected) != 1 || len(continued) != 1 || projected[0].Pubkey == continued[0].Pubkey {
+		t.Fatalf("pagination = %#v / %#v", projected, continued)
+	}
+	seen := map[string]bool{projected[0].Pubkey: true, continued[0].Pubkey: true}
+	if !seen["pk_page_alpha"] || !seen["pk_page_beta"] {
+		t.Fatalf("projected matches = %#v / %#v", projected, continued)
+	}
+	empty, err := pgStore.SearchProfilesWithOptions(searchCtx, "sharedtoken", "relevant", 1, 2)
+	if err != nil {
+		t.Fatalf("search exhausted page: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("expected exhausted page, got %#v", empty)
+	}
+
+	miss, err := pgStore.SearchProfilesWithOptions(searchCtx, "zzqxvnomatch7dec", "relevant", 5, 0)
+	if err != nil {
+		t.Fatalf("search miss: %v", err)
+	}
+	if len(miss) != 0 {
+		t.Fatalf("expected no miss hits, got %#v", miss)
+	}
+}
+
 func TestSearchProjectedProfileMatches(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))

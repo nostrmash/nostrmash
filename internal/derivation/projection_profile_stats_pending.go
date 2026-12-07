@@ -146,13 +146,13 @@ const profileStatsClaimLease = 5 * time.Minute
 // See that function's doc comment for the full rationale.
 //
 // Phase 2 here runs BOTH ProjectProfilePublicStats AND
-// ProjectProfileDiscoveryStats inside a single transaction. We use
-// the profile_public_stats namespace for the phase-1 advisory-lock
-// claim filter as a coarse per-pubkey mutex; the discovery_stats
-// projection acquires its own (different-namespace) lock inside
-// projectProfileDiscoveryStats, but because phase 1 already
-// established that no other sweeper goroutine is operating on this
-// pubkey, that acquisition is uncontested in the sweeper path.
+// ProjectProfileDiscoveryStats inside a single transaction. Phase 1
+// try-locks only the profile_public_stats namespace, and that lock is
+// released when the claim transaction commits. The rebuild then takes
+// the discovery_stats lock in a new transaction. A derive bundle can
+// hold that lock across many pubkeys, so the rebuild must not block
+// on it: a busy lock leaves the claim leased and the batch moves on.
+// A busy skip is not a batch failure.
 //
 // Returns the number of pubkeys whose recompute completed successfully
 // and the first error encountered (if any). On error, the failed
@@ -175,6 +175,9 @@ func (h *Handlers) DrainPendingProfileStatsBatch(ctx context.Context, limit int)
 			return processed, err
 		}
 		ok, err := h.processNextPendingProfileStatsPubkey(ctx)
+		if errors.Is(err, errProfileStatsLockBusy) {
+			continue
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -199,6 +202,12 @@ func (h *Handlers) processNextPendingProfileStatsPubkey(ctx context.Context) (bo
 	}
 
 	if rebuildErr := h.rebuildClaimedProfileStatsPubkey(ctx, pubkey); rebuildErr != nil {
+		if errors.Is(rebuildErr, errProfileStatsLockBusy) {
+			// Leave claimed_at set. The claim lease hides this pubkey
+			// until it expires, instead of releasing it for the next
+			// iteration of this batch to block on the same lock.
+			return false, errProfileStatsLockBusy
+		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = h.releasePendingProfileStatsClaim(releaseCtx, pubkey, claimToken)
 		releaseCancel()
@@ -271,12 +280,19 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 	return pubkey, claimToken, markedAt, true, nil
 }
 
+// errProfileStatsLockBusy means another transaction holds this pubkey's
+// discovery or public-stats advisory lock. The sweeper leaves the claim
+// leased and tries a different pubkey. Waiting here used to burn the 45s
+// statement timeout, release the claim, and retry the same head-of-line
+// key for the rest of the batch.
+var errProfileStatsLockBusy = errors.New("profile stats pubkey lock is busy")
+
 // rebuildClaimedProfileStatsPubkey runs the phase-2 rebuild
 // transaction, performing both projections under a single tx. The
-// per-pubkey advisory locks for both namespaces are acquired
-// (blocking) inside the projection helpers; both acquires are
-// uncontested in the sweeper path because phase 1's claim filter
-// guarantees we are the only sweeper touching this pubkey.
+// locks the projection helpers take are reserved with try-lock first.
+// Those helpers then call the blocking form, which succeeds immediately
+// in this transaction. A busy lock returns errProfileStatsLockBusy
+// before any writes.
 func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey string) error {
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
@@ -302,6 +318,27 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 			return fmt.Errorf("commit skipped profile stats rebuild: %w", err)
 		}
 		return nil
+	}
+
+	// Reserve the locks this rebuild will take. pg_advisory_xact_lock waits
+	// inside the 45s statement timeout, and a derive bundle can hold
+	// profile_discovery_stats until its multi-pubkey transaction commits.
+	// Try-lock fails immediately; the caller keeps the claim leased.
+	if !h.incrementalProfilePublicStats {
+		locked, err := tryLockPubkeyForWriteTx(ctx, tx, pubkey, pubkeyLockNamespaceProfilePublicStats)
+		if err != nil {
+			return err
+		}
+		if !locked {
+			return errProfileStatsLockBusy
+		}
+	}
+	locked, err := tryLockPubkeyForWriteTx(ctx, tx, pubkey, pubkeyLockNamespaceProfileDiscoveryStats)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return errProfileStatsLockBusy
 	}
 
 	// When incremental profile_public_stats is enabled, note/reply/follower

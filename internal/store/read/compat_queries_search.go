@@ -236,22 +236,57 @@ func (s *Read) SearchProfiles(ctx context.Context, query string, limit int) ([]P
 }
 
 // recentProfileMetadataCatchupWindow bounds how far back SearchProfilesWithOptions
-// and SuggestProfiles scan events(kind=0) for kind-0 metadata that has not yet
-// been projected into profiles_latest. ProjectProfilesLatest runs synchronously
-// during ingest, so real-world lag is ~0 (verified empirically: 0 pending rows
-// found even with a 24h window against 1.3M+ historical kind=0 events); this
-// window exists only to survive a transient derivation backlog.
+// and SuggestProfiles look for kind-0 metadata that has not yet been projected
+// into profiles_latest. ProjectProfilesLatest runs synchronously during ingest,
+// so the window only has to cover a transient derivation backlog.
 //
-// Widening it makes the scan proportionally more expensive: it drives a
-// nested-loop join against profiles_latest keyed off idx_events_kind_created,
-// so cost scales with kind-0 events in the window, not with total table size.
-// Before this bound existed, the scan covered ALL-TIME kind=0 events on every
-// single profile search/suggest call (a full scan+sort of 1.3M+ rows), which
-// could exceed statement_timeout outright and was the dominant contributor to
-// NostrMashSearchLatencyHigh once Meilisearch was slow enough to trigger this
-// Postgres fallback. Keep this generous relative to actual need (6h vs a
-// real-world lag of ~0) rather than shaving it to the minimum.
-const recentProfileMetadataCatchupWindow = 6 * time.Hour
+// The window alone is not a bound on work. It drives a nested-loop join
+// against profiles_latest keyed off idx_events_kind_created, so cost scales
+// with kind-0 events in the window, not with the search term or with total
+// table size. A 6h window on production was planned as a parallel scan of
+// about 37k kind-0 rows; executing that plan was canceled by a 3s statement
+// timeout. Text search falls back to Postgres with a 900ms budget, so every
+// Meilisearch miss paid that scan and came back degraded.
+//
+// recentProfileMetadataCatchupLimit caps the newest kind-0 events inside the
+// window. The inner ORDER BY matches idx_events_kind_created
+// (kind, created_at DESC, id DESC), and the CTE is MATERIALIZED so the limit
+// stays a hard stop. On the same production data the bounded plan read 1,024
+// index entries and finished in 26ms. 1,024 events is several minutes of
+// kind-0 traffic, which covers the synchronous projection gap. A newer
+// metadata event inside that set still wins over a stale profiles_latest row.
+const (
+	recentProfileMetadataCatchupWindow = 6 * time.Hour
+	recentProfileMetadataCatchupLimit  = 1024
+)
+
+// latestMetadataCatchupCTE is the shared prefix of the profile text-search
+// and suggestion queries. sinceParam and limitParam are the SQL placeholders
+// ($4, $5, ...) for the window start and recentProfileMetadataCatchupLimit.
+func latestMetadataCatchupCTE(sinceParam, limitParam string) string {
+	return fmt.Sprintf(`
+		recent_kind0 AS MATERIALIZED (
+			SELECT pubkey, id, created_at, content
+			FROM events
+			WHERE kind = 0
+			  AND created_at >= %s::bigint
+			ORDER BY created_at DESC, id DESC
+			LIMIT %s
+		),
+		latest_metadata AS (
+			SELECT DISTINCT ON (events.pubkey)
+				events.pubkey,
+				events.id AS metadata_event_id,
+				events.created_at AS metadata_created_at,
+				events.content AS profile_text
+			FROM recent_kind0 events
+			LEFT JOIN profiles_latest ON profiles_latest.pubkey = events.pubkey
+			WHERE profiles_latest.pubkey IS NULL
+			   OR events.created_at > profiles_latest.metadata_created_at
+			   OR (events.created_at = profiles_latest.metadata_created_at AND events.id < profiles_latest.metadata_event_id)
+			ORDER BY events.pubkey, events.created_at DESC, events.id ASC
+		)`, sinceParam, limitParam)
+}
 
 // SearchProfilesWithOptions returns latest profile projections matching query with minimal sorting/pagination options.
 func (s *Read) SearchProfilesWithOptions(
@@ -291,23 +326,7 @@ func (s *Read) SearchProfilesWithOptions(
 	catchupSince := time.Now().Add(-recentProfileMetadataCatchupWindow).Unix()
 
 	rows, err := s.pool.Query(ctx, `
-		WITH latest_metadata AS (
-			SELECT DISTINCT ON (events.pubkey)
-				events.pubkey,
-				events.id AS metadata_event_id,
-				events.created_at AS metadata_created_at,
-				events.content AS profile_text
-			FROM events
-			LEFT JOIN profiles_latest ON profiles_latest.pubkey = events.pubkey
-			WHERE events.kind = 0
-			  AND events.created_at >= $4::bigint
-			  AND (
-				profiles_latest.pubkey IS NULL
-				OR events.created_at > profiles_latest.metadata_created_at
-				OR (events.created_at = profiles_latest.metadata_created_at AND events.id < profiles_latest.metadata_event_id)
-			  )
-			ORDER BY events.pubkey, events.created_at DESC, events.id ASC
-		),
+		WITH `+latestMetadataCatchupCTE("$4", "$5")+`,
 		-- Filters directly on profiles_latest columns/expressions (not a
 		-- derived CTE) so the planner can use the existing GIN indexes:
 		-- idx_profiles_latest_search_tsv, idx_profiles_latest_pubkey_trgm,
@@ -337,9 +356,8 @@ func (s *Read) SearchProfilesWithOptions(
 				) ILIKE '%' || $1 || '%'
 			  )
 		),
-		-- latest_metadata rows are bounded by recentProfileMetadataCatchupWindow
-		-- (small; verified 0 rows in the common case), so a plain scan here is
-		-- cheap regardless of indexing.
+		-- latest_metadata is capped by recentProfileMetadataCatchupLimit, so a
+		-- plain scan of this branch stays cheap regardless of indexing.
 		pending_matches AS (
 			SELECT
 				pubkey,
@@ -366,7 +384,7 @@ func (s *Read) SearchProfilesWithOptions(
 		ORDER BY rank DESC, metadata_created_at DESC, metadata_event_id DESC
 		LIMIT $2
 		OFFSET $3
-	`, query, limit, offset, catchupSince)
+	`, query, limit, offset, catchupSince, recentProfileMetadataCatchupLimit)
 	if err != nil {
 		return nil, fmt.Errorf("search profiles with options: %w", err)
 	}
@@ -442,23 +460,7 @@ func (s *Read) SuggestProfiles(ctx context.Context, query string, limit int) ([]
 	catchupSince := time.Now().Add(-recentProfileMetadataCatchupWindow).Unix()
 
 	rows, err := s.pool.Query(ctx, `
-		WITH latest_metadata AS (
-			SELECT DISTINCT ON (events.pubkey)
-				events.pubkey,
-				events.id AS metadata_event_id,
-				events.created_at AS metadata_created_at,
-				events.content AS profile_text
-			FROM events
-			LEFT JOIN profiles_latest ON profiles_latest.pubkey = events.pubkey
-			WHERE events.kind = 0
-			  AND events.created_at >= $3::bigint
-			  AND (
-				profiles_latest.pubkey IS NULL
-				OR events.created_at > profiles_latest.metadata_created_at
-				OR (events.created_at = profiles_latest.metadata_created_at AND events.id < profiles_latest.metadata_event_id)
-			  )
-			ORDER BY events.pubkey, events.created_at DESC, events.id ASC
-		),
+		WITH `+latestMetadataCatchupCTE("$3", "$4")+`,
 		-- See SearchProfilesWithOptions: filters directly on profiles_latest
 		-- so the planner can use idx_profiles_latest_pubkey_trgm and
 		-- idx_profiles_latest_search_text_trgm instead of sequentially
@@ -519,7 +521,7 @@ func (s *Read) SuggestProfiles(ctx context.Context, query string, limit int) ([]
 		FROM ranked
 		ORDER BY prefix_score DESC, sim DESC, metadata_created_at DESC, metadata_event_id DESC
 		LIMIT $2
-	`, query, limit, catchupSince)
+	`, query, limit, catchupSince, recentProfileMetadataCatchupLimit)
 	if err != nil {
 		return nil, fmt.Errorf("suggest profiles: %w", err)
 	}

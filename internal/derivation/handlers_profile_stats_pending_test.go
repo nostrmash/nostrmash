@@ -2,6 +2,7 @@ package derivation_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -318,5 +319,175 @@ func TestDeriveEventBundle_Kind3MarksProfileStatsViaContactListsOnly(t *testing.
 	}
 	if len(pubkeys) != 2 || pubkeys[0] != "alice" || pubkeys[1] != "bob" {
 		t.Fatalf("unexpected pending pubkeys after kind=3 bundle: %v", pubkeys)
+	}
+}
+
+func TestProfileStatsDrain_SkipsLockedPubkeyUntilLeaseExpires(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	handlers := derivation.NewHandlers(pool)
+	pgStore := store.NewPostgresStore(pool)
+	baseTime := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
+	for _, pubkey := range []string{"stats_busy", "stats_free_a", "stats_free_b"} {
+		event := newEventForTest("note_"+pubkey, pubkey, baseTime.Unix(), 1, nil, "hello", baseTime)
+		if err := pgStore.InsertCanonicalEvent(ctx, event, nil, "wss://relay.one", event.FirstSeenAt); err != nil {
+			t.Fatalf("insert %s: %v", pubkey, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at)
+		VALUES
+			('stats_busy', now() - interval '3 hours'),
+			('stats_free_a', now() - interval '2 hours'),
+			('stats_free_b', now() - interval '1 hour')
+	`); err != nil {
+		t.Fatalf("seed profile queue: %v", err)
+	}
+	var markedAt time.Time
+	if err := pool.QueryRow(ctx, `
+		SELECT marked_at FROM pending_profile_stats_recomputes WHERE pubkey = 'stats_busy'
+	`).Scan(&markedAt); err != nil {
+		t.Fatalf("read busy marked_at: %v", err)
+	}
+
+	holder, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire lock holder: %v", err)
+	}
+	defer holder.Release()
+	lockTx, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin lock holder: %v", err)
+	}
+	defer func() { _ = lockTx.Rollback(ctx) }()
+	if _, err := lockTx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(
+			hashtextextended($1, 0) # hashtextextended($2, 1)
+		)
+	`, "stats_busy", "profile_discovery_stats"); err != nil {
+		t.Fatalf("hold discovery lock: %v", err)
+	}
+
+	drain := func(t *testing.T, h *derivation.Handlers) (int, error) {
+		t.Helper()
+		drainCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		type result struct {
+			n   int
+			err error
+		}
+		out := make(chan result, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				n, err := h.DrainPendingProfileStatsBatch(drainCtx, 10)
+				out <- result{n, err}
+			}()
+		}
+		wg.Wait()
+		close(out)
+		processed := 0
+		var first error
+		for item := range out {
+			processed += item.n
+			if item.err != nil && first == nil {
+				first = item.err
+			}
+		}
+		return processed, first
+	}
+
+	processed, err := drain(t, handlers)
+	if err != nil {
+		t.Fatalf("overlapping drain: %v", err)
+	}
+	if processed != 2 {
+		t.Fatalf("overlapping drain processed %d, want 2", processed)
+	}
+	var busyMarked time.Time
+	var busyClaimed bool
+	if err := pool.QueryRow(ctx, `
+		SELECT marked_at, claimed_at IS NOT NULL
+		FROM pending_profile_stats_recomputes
+		WHERE pubkey = 'stats_busy'
+	`).Scan(&busyMarked, &busyClaimed); err != nil {
+		t.Fatalf("read busy claim: %v", err)
+	}
+	if !busyMarked.Equal(markedAt) || !busyClaimed {
+		t.Fatalf("busy row marked=%s claimed=%v, want marked unchanged and claimed", busyMarked, busyClaimed)
+	}
+	var freeLeft int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM pending_profile_stats_recomputes
+		WHERE pubkey IN ('stats_free_a', 'stats_free_b')
+	`).Scan(&freeLeft); err != nil {
+		t.Fatalf("count free rows: %v", err)
+	}
+	if freeLeft != 0 {
+		t.Fatalf("free rows left = %d", freeLeft)
+	}
+
+	restarted := derivation.NewHandlers(pool)
+	processed, err = drain(t, restarted)
+	if err != nil {
+		t.Fatalf("restarted drain: %v", err)
+	}
+	if processed != 0 {
+		t.Fatalf("restarted drain processed %d, want 0 while the lease is held", processed)
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE pending_profile_stats_recomputes
+		SET claimed_at = now() - interval '6 minutes'
+		WHERE pubkey = 'stats_busy'
+	`); err != nil {
+		t.Fatalf("expire busy lease: %v", err)
+	}
+	processed, err = drain(t, restarted)
+	if err != nil {
+		t.Fatalf("retry while locked: %v", err)
+	}
+	if processed != 0 {
+		t.Fatalf("retry while locked processed %d, want 0", processed)
+	}
+	var claimedRecently bool
+	if err := pool.QueryRow(ctx, `
+		SELECT marked_at = $1 AND claimed_at > now() - interval '1 minute'
+		FROM pending_profile_stats_recomputes
+		WHERE pubkey = 'stats_busy'
+	`, markedAt).Scan(&claimedRecently); err != nil {
+		t.Fatalf("read refreshed claim: %v", err)
+	}
+	if !claimedRecently {
+		t.Fatalf("expected the busy claim to be refreshed without moving marked_at")
+	}
+
+	if err := lockTx.Rollback(ctx); err != nil {
+		t.Fatalf("release discovery lock: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE pending_profile_stats_recomputes
+		SET claimed_at = now() - interval '6 minutes'
+		WHERE pubkey = 'stats_busy'
+	`); err != nil {
+		t.Fatalf("expire lease after unlock: %v", err)
+	}
+	processed, err = drain(t, restarted)
+	if err != nil {
+		t.Fatalf("drain after unlock: %v", err)
+	}
+	if processed != 1 {
+		t.Fatalf("drain after unlock processed %d, want 1", processed)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pending_profile_stats_recomputes`).Scan(&left); err != nil {
+		t.Fatalf("count queue: %v", err)
+	}
+	if left != 0 {
+		t.Fatalf("queue left = %d", left)
 	}
 }
