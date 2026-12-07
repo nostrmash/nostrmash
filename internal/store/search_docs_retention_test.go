@@ -65,7 +65,12 @@ func TestGroomSearchDocuments(t *testing.T) {
 	// Pruned: note document with no backing event.
 	insertSearchDoc(t, ctx, pool, "note", "note_orphan", "orphan body", recentFresh)
 
-	trimmed, pruned, err := NewPostgresStore(pool).GroomSearchDocuments(ctx, freshnessBefore, 280, 100)
+	svc := NewPostgresStore(pool)
+	trimmed, err := svc.TrimSearchDocumentBodies(ctx, freshnessBefore, 280, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned, _, err := svc.PruneOrphanedSearchDocuments(ctx, 100)
 	if err != nil {
 		t.Fatalf("groom: %v", err)
 	}

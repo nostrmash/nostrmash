@@ -373,8 +373,8 @@ func (s *Read) SearchProfilesWithOptions(
 	return scanProfileSearchRows(rows, limit)
 }
 
-// SearchProjectedProfileMatches reads indexed metadata for the related page
-// after an exact profile hit. The tsvector includes the full public key and
+// SearchProjectedProfileMatches reads indexed metadata for profiles mentioning
+// a canonical identifier. The tsvector includes the full public key and
 // the trigram expression also matches keys embedded inside metadata fields.
 func (s *Read) SearchProjectedProfileMatches(ctx context.Context, key string, limit, offset int) ([]ProfileProjection, error) {
 	if s == nil || s.pool == nil {

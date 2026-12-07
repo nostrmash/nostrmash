@@ -41,6 +41,25 @@ revisiting the single-server RAM plan.
 Coolify already registers Compose service aliases (`api`, `worker`, …) on the
 `coolify` network, so DNS resolution works across applications on the same host.
 
+### Deploy or verify rule changes
+
+On the monitoring host, use a checkout or release bundle containing the
+versioned rule directories and deployment script. The host needs Python 3,
+PyYAML and access to the Prometheus Docker container. Run the following
+command for each rule release.
+
+```bash
+python3 scripts/observability/deploy_rules.py --apply
+```
+
+The command validates the rules with the running version of promtool,
+installs changed files, reloads Prometheus, and checks its rule API for the
+expected groups, expressions, durations, labels, annotations and evaluation
+health. It restores the prior files if validation or reload fails. Run the
+same command without `--apply` to check drift. Version any additional files
+in the managed rule directories before deployment. Use `--live-root`,
+`--container` and `--url` for installations with different paths or networking.
+
 ### Verify
 
 From the Prometheus container (or via the Prometheus UI over SSH tunnel):

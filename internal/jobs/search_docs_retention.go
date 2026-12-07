@@ -4,6 +4,9 @@ import (
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nostrmash/nostrmash/internal/maintenance"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
@@ -15,7 +18,8 @@ const (
 // SearchDocsGroomer trims stale note bodies and prunes orphaned note
 // documents in search_documents. Satisfied by *store.PostgresStore.
 type SearchDocsGroomer interface {
-	GroomSearchDocuments(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (trimmed int64, pruned int64, err error)
+	TrimSearchDocumentBodies(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, error)
+	PruneOrphanedSearchDocuments(ctx context.Context, limit int) (int64, bool, error)
 }
 
 // SearchDocsRetentionConfig is the narrow projection of
@@ -32,7 +36,7 @@ type SearchDocsRetentionConfig struct {
 // bodies are trimmed (shrinking the generated tsvector and its GIN index) and
 // orphaned note documents are pruned. Uses the shared auto-pacing drain.
 // Blocks until ctx is done.
-func RunSearchDocsRetentionLoop(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, cfg SearchDocsRetentionConfig) {
+func RunSearchDocsRetentionLoop(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, pool *pgxpool.Pool, cfg SearchDocsRetentionConfig) {
 	if !cfg.Enabled {
 		log.Info("search_docs_retention_disabled")
 		return
@@ -56,57 +60,59 @@ func RunSearchDocsRetentionLoop(ctx context.Context, log RetentionLogger, groome
 	)
 
 	metrics.SetRetentionInterval(searchDocsTrimTarget, cfg.RunInterval)
-	ticker := time.NewTicker(cfg.RunInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		runSearchDocsRetentionDrain(ctx, log, groomer, cfg)
-	}
+	metrics.SetRetentionInterval(searchDocsPruneTarget, cfg.RunInterval)
+	maintenance.RunScheduled(ctx, pool, log, "search_documents", cfg.RunInterval, func(ctx context.Context) error {
+		return runSearchDocsRetentionDrain(ctx, log, groomer, cfg)
+	})
 }
 
-func runSearchDocsRetentionDrain(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, cfg SearchDocsRetentionConfig) {
-	consecutiveSaturated := 0
-	for {
-		freshnessBefore := time.Now().UTC().Add(-cfg.BodyMaxAge)
-		trimmed, pruned, err := groomer.GroomSearchDocuments(ctx, freshnessBefore, cfg.BodyMaxChars, cfg.BatchLimit)
+func runSearchDocsRetentionDrain(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, cfg SearchDocsRetentionConfig) error {
+	freshnessBefore := time.Now().UTC().Add(-cfg.BodyMaxAge)
+	trim := retentionDrain{
+		log:          log,
+		metricTarget: searchDocsTrimTarget,
+		batchLimit:   cfg.BatchLimit,
+		purgedEvent:  "search_docs_retention_trimmed",
+		failedEvent:  "search_docs_retention_trim_failed",
+		catchupEvent: "search_docs_retention_trim_catchup",
+		purge: func(ctx context.Context) (int64, []any, error) {
+			trimmed, err := groomer.TrimSearchDocumentBodies(ctx, freshnessBefore, cfg.BodyMaxChars, cfg.BatchLimit)
+			return trimmed, nil, err
+		},
+	}
+	if err := trim.runCycle(ctx); err != nil {
+		return err
+	}
+	return runOrphanPages(ctx, log, searchDocsPruneTarget, func(ctx context.Context) (int64, bool, error) {
+		return groomer.PruneOrphanedSearchDocuments(ctx, cfg.BatchLimit)
+	})
+}
+
+// A sparse page may contain no orphans. Advance until the store reports
+// the end of the keyspace, pacing each committed page to share I/O.
+func runOrphanPages(ctx context.Context, log RetentionLogger, target string, page func(context.Context) (int64, bool, error)) error {
+	for ctx.Err() == nil {
+		deleted, more, err := page(ctx)
 		if err != nil {
-			if ctx.Err() != nil {
-				return
+			if ctx.Err() == nil {
+				metrics.IncRetentionPurgeRun(target, "error")
+				log.Error("orphan_retention_failed", "target", target, "error", err)
 			}
-			metrics.IncRetentionPurgeRun(searchDocsTrimTarget, "error")
-			log.Error("search_docs_retention_groom_failed", "error", err)
-			return
+			return err
 		}
-		metrics.IncRetentionPurgeRun(searchDocsTrimTarget, "ok")
-		metrics.AddRetentionPurgedRows(searchDocsTrimTarget, trimmed)
-		metrics.AddRetentionPurgedRows(searchDocsPruneTarget, pruned)
-		if trimmed > 0 || pruned > 0 {
-			log.Info(
-				"search_docs_retention_groomed",
-				"trimmed", trimmed,
-				"pruned", pruned,
-				"freshness_before", freshnessBefore.Format(time.RFC3339),
-			)
+		metrics.IncRetentionPurgeRun(target, "ok")
+		metrics.AddRetentionPurgedRows(target, deleted)
+		if deleted > 0 {
+			log.Info("orphan_retention_pruned", "target", target, "deleted", deleted)
 		}
-		if int(trimmed) < cfg.BatchLimit && int(pruned) < cfg.BatchLimit {
-			return
-		}
-		consecutiveSaturated++
-		if consecutiveSaturated%retentionCatchupReportEvery == 0 {
-			log.Info(
-				"search_docs_retention_catchup",
-				"consecutive_full_batches", consecutiveSaturated,
-				"batch_limit", cfg.BatchLimit,
-			)
+		if !more {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-time.After(retentionCatchupPause):
 		}
 	}
+	return ctx.Err()
 }

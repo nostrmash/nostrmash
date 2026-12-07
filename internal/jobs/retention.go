@@ -111,16 +111,20 @@ type retentionDrain struct {
 // run executes one scheduled retention cycle. It returns when a batch comes
 // back below the limit, the purge errors, or ctx is cancelled.
 func (d retentionDrain) run(ctx context.Context) {
+	_ = d.runCycle(ctx)
+}
+
+func (d retentionDrain) runCycle(ctx context.Context) error {
 	consecutiveSaturated := 0
 	for {
 		deleted, purgedFields, err := d.purge(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
-				return
+				return ctx.Err()
 			}
 			metrics.IncRetentionPurgeRun(d.metricTarget, "error")
 			d.log.Error(d.failedEvent, d.withStatic("error", err)...)
-			return
+			return err
 		}
 		metrics.IncRetentionPurgeRun(d.metricTarget, "ok")
 		metrics.AddRetentionPurgedRows(d.metricTarget, deleted)
@@ -128,7 +132,7 @@ func (d retentionDrain) run(ctx context.Context) {
 			d.log.Info(d.purgedEvent, d.withStatic(append([]any{"deleted", deleted}, purgedFields...)...)...)
 		}
 		if int(deleted) < d.batchLimit {
-			return
+			return nil
 		}
 		consecutiveSaturated++
 		if consecutiveSaturated%retentionCatchupReportEvery == 0 {
@@ -136,7 +140,7 @@ func (d retentionDrain) run(ctx context.Context) {
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		case <-time.After(retentionCatchupPause):
 		}
 	}

@@ -1,0 +1,37 @@
+groups:
+  - name: nostrmash-storage-and-ingest
+    rules:
+      - alert: NostrMashHostDiskLow
+        expr: nostrmash_host_available_bytes < 100e9
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Production has less than 100 GB available"
+      - alert: NostrMashHostDiskCritical
+        expr: nostrmash_host_available_bytes < 50e9
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Production has less than 50 GB available"
+      - alert: NostrMashHostDiskHeadroomFalling
+        expr: |
+          predict_linear(nostrmash_host_available_bytes[24h], 7 * 86400) < 100e9
+          and nostrmash_host_available_bytes >= 100e9
+          and nostrmash_host_available_bytes < nostrmash_host_available_bytes offset 24h
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: "Available disk is on course to fall below 100 GB within a week"
+      - alert: NostrMashFollowerBurst
+        expr: increase(nostrmash_follow_gains_inserted_total[1h]) > 200000
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Over 200,000 new follower relationships recorded in one hour"
+          description: "Use the storage monitor's relays command to inspect first-seen sources."
+      - alert: NostrMashStorageMonitorStale
+        expr: (time() - nostrmash_storage_check_timestamp_seconds > 900) or absent(nostrmash_storage_check_timestamp_seconds{check="disk"}) or absent(nostrmash_storage_check_timestamp_seconds{check="gains"}) or absent(nostrmash_storage_check_timestamp_seconds{check="relays"}) or absent(nostrmash_storage_check_timestamp_seconds{check="replies"})
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A production storage or spam check is missing or stale"

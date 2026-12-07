@@ -1,5 +1,7 @@
 rule_files:
   - ../alerts/core_workflow_alerts.yml
+  - ../alerts/storage_and_follow_alerts.yml
+  - ../recording_rules/slo_and_workflow_rules.yml
 evaluation_interval: 30s
 tests:
   - interval: 1m

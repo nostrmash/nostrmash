@@ -3,14 +3,20 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
 
 func main() {
-	files := []string{
-		"observability/recording_rules/slo_and_workflow_rules.yml",
-		"observability/alerts/core_workflow_alerts.yml",
+	var files []string
+	for _, directory := range []string{"observability/recording_rules", "observability/alerts"} {
+		paths, err := filepath.Glob(filepath.Join(directory, "*.yml"))
+		if err != nil || len(paths) == 0 {
+			fmt.Fprintf(os.Stderr, "missing rule files under %s\n", directory)
+			os.Exit(1)
+		}
+		files = append(files, paths...)
 	}
 	hasErr := false
 	for _, file := range files {

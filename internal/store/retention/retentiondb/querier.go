@@ -15,7 +15,6 @@ type Querier interface {
 	// exact set deleted (no re-evaluating the candidate predicate a second time
 	// against a possibly-changed table state).
 	DeleteEventsByID(ctx context.Context, ids []string) (int64, error)
-	GroomSearchDocumentsPrune(ctx context.Context, rowLimit int32) (int64, error)
 	GroomSearchDocumentsTrim(ctx context.Context, arg GroomSearchDocumentsTrimParams) (int64, error)
 	PruneAuthorRecentEventsByAge(ctx context.Context, arg PruneAuthorRecentEventsByAgeParams) (int64, error)
 	// Only authors touched recently can newly exceed the per-author cap; the age
@@ -59,21 +58,6 @@ type Querier interface {
 	// infrequent run cadence (WORKER_RETENTION_EVENT_TAGS_RUN_INTERVAL); it is
 	// NOT cheap on an empty tick the way the disallowed-names query above is.
 	PruneFilteredEventTagsKindScoped(ctx context.Context, rowLimit int32) (int64, error)
-	// Deletes applied_stat_deltas ledger rows whose source event no longer
-	// exists in events. This is the only condition under which a ledger row is
-	// guaranteed to serve no further purpose: as long as the event exists,
-	// projection_incremental_stats.go's unclaimStatDeltaTx path may still need
-	// the row to gate a future decrement (see reverseAndDeleteTx in retention.go,
-	// which atomically reverses deltas and deletes the event together, itself
-	// deleting the ledger rows it unclaims). Once the event row is gone — via
-	// that reversal-aware path, or via a purge that never touched incremental
-	// stats (PurgeSupersededReplaceableEvents, PurgeProcessedDeletionEvents) —
-	// any ledger row still referencing that event_id is a pure orphan.
-	//
-	// applied_before is a conservative grace buffer on top of the orphan check
-	// (not itself a correctness requirement) that keeps freshly-inserted rows
-	// out of the scan and bounds it via idx_applied_stat_deltas_applied_at.
-	PruneOrphanedAppliedStatDeltas(ctx context.Context, arg PruneOrphanedAppliedStatDeltasParams) (int64, error)
 	// Static retention sweeps for the retention bounded context. Every statement
 	// is a bounded DELETE/UPDATE that returns the number of affected rows
 	// (:execrows). The hand-written wrappers in internal/store/retention own
@@ -119,6 +103,10 @@ type Querier interface {
 	// wrapper is the supported caller — it reverses incremental stats and
 	// drops the candidate rows in the same transaction.
 	PurgeUntrustedAuthorEvents(ctx context.Context, arg PurgeUntrustedAuthorEventsParams) (int64, error)
+	// Limit inspection before the age and membership tests, even when every
+	// source is still live. The primary key also breaks ties between projections.
+	ScanOrphanedAppliedStatDeltas(ctx context.Context, arg ScanOrphanedAppliedStatDeltasParams) (ScanOrphanedAppliedStatDeltasRow, error)
+	ScanOrphanedSearchDocuments(ctx context.Context, arg ScanOrphanedSearchDocumentsParams) (ScanOrphanedSearchDocumentsRow, error)
 	// Read-only counterpart to PurgeExpiredEngagementEvents' candidates CTE,
 	// used by the Go wrapper to reverse incremental author-stat deltas for each
 	// candidate before deleting it (see internal/store/retention/events_retention.go).

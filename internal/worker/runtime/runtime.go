@@ -69,7 +69,8 @@ type AuthorRecentRetentionStore interface {
 // SearchDocsRetentionStore grooms the search_documents projection.
 // Satisfied by *store.PostgresStore.
 type SearchDocsRetentionStore interface {
-	GroomSearchDocuments(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (trimmed int64, pruned int64, err error)
+	TrimSearchDocumentBodies(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, error)
+	PruneOrphanedSearchDocuments(ctx context.Context, limit int) (int64, bool, error)
 }
 
 // EventRelaysRetentionStore prunes stale event_relays provenance rows.
@@ -88,7 +89,7 @@ type EventTagsRetentionStore interface {
 // rows (see docs/design/incremental-author-stats.md). Satisfied by
 // *store.PostgresStore.
 type AppliedStatDeltasRetentionStore interface {
-	PruneOrphanedAppliedStatDeltas(ctx context.Context, appliedBefore time.Time, limit int) (int64, error)
+	PruneOrphanedAppliedStatDeltas(ctx context.Context, appliedBefore time.Time, limit int) (int64, bool, error)
 }
 
 // FollowerGainEventsRetentionStore prunes aged follower_gain_events rows

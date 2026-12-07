@@ -123,7 +123,7 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 		})
 	})
 	spawn(func(c context.Context) {
-		jobs.RunSearchDocsRetentionLoop(c, log, bootstrap.SearchDocsStore, jobs.SearchDocsRetentionConfig{
+		jobs.RunSearchDocsRetentionLoop(c, log, bootstrap.SearchDocsStore, bootstrap.Pool, jobs.SearchDocsRetentionConfig{
 			Enabled:      cfg.SearchDocsRetention.Enabled,
 			BodyMaxAge:   cfg.SearchDocsRetention.BodyMaxAge,
 			BodyMaxChars: cfg.SearchDocsRetention.BodyMaxChars,
@@ -147,7 +147,7 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 		})
 	})
 	spawn(func(c context.Context) {
-		jobs.RunAppliedStatDeltasRetentionLoop(c, log, bootstrap.AppliedStatDeltasStore, jobs.AppliedStatDeltasRetentionConfig{
+		jobs.RunAppliedStatDeltasRetentionLoop(c, log, bootstrap.AppliedStatDeltasStore, bootstrap.Pool, jobs.AppliedStatDeltasRetentionConfig{
 			Enabled:          cfg.AppliedStatDeltasRetention.Enabled,
 			GracePeriod:      cfg.AppliedStatDeltasRetention.GracePeriod,
 			RunInterval:      cfg.AppliedStatDeltasRetention.RunInterval,
@@ -163,7 +163,7 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 		})
 	})
 	spawn(func(c context.Context) {
-		jobs.RunTrustRetentionHooksLoop(c, log, bootstrap.TrustRetention, jobs.TrustRetentionHooksLoopConfig{
+		jobs.RunTrustRetentionHooksLoop(c, log, bootstrap.TrustRetention, bootstrap.Pool, jobs.TrustRetentionHooksLoopConfig{
 			DiscoveryCandidates: jobs.TrustRetentionHookScope{
 				Enabled:          cfg.TrustRetentionHooks.DiscoveryProjectionCandidates.Enabled,
 				TrustedHorizon:   cfg.TrustRetentionHooks.DiscoveryProjectionCandidates.TrustedHorizon,

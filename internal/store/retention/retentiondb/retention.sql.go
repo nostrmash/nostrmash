@@ -29,30 +29,6 @@ func (q *Queries) DeleteEventsByID(ctx context.Context, ids []string) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const groomSearchDocumentsPrune = `-- name: GroomSearchDocumentsPrune :execrows
-WITH candidates AS (
-    SELECT entity_type, entity_id
-    FROM search_documents sd
-    WHERE sd.entity_type = 'note'
-      AND NOT EXISTS (
-        SELECT 1 FROM events e WHERE e.id = sd.entity_id
-      )
-    LIMIT $1
-)
-DELETE FROM search_documents sd
-USING candidates c
-WHERE sd.entity_type = c.entity_type
-  AND sd.entity_id = c.entity_id
-`
-
-func (q *Queries) GroomSearchDocumentsPrune(ctx context.Context, rowLimit int32) (int64, error) {
-	result, err := q.db.Exec(ctx, groomSearchDocumentsPrune, rowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const groomSearchDocumentsTrim = `-- name: GroomSearchDocumentsTrim :execrows
 WITH candidates AS (
     SELECT cand.entity_type, cand.entity_id
@@ -278,49 +254,6 @@ WHERE et.event_id = c.event_id
 // NOT cheap on an empty tick the way the disallowed-names query above is.
 func (q *Queries) PruneFilteredEventTagsKindScoped(ctx context.Context, rowLimit int32) (int64, error) {
 	result, err := q.db.Exec(ctx, pruneFilteredEventTagsKindScoped, rowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const pruneOrphanedAppliedStatDeltas = `-- name: PruneOrphanedAppliedStatDeltas :execrows
-WITH candidates AS (
-    SELECT d.event_id, d.projection
-    FROM applied_stat_deltas d
-    WHERE d.applied_at < $1
-      AND NOT EXISTS (
-        SELECT 1 FROM events e WHERE e.id = d.event_id
-      )
-    LIMIT $2
-)
-DELETE FROM applied_stat_deltas d
-USING candidates c
-WHERE d.event_id = c.event_id
-  AND d.projection = c.projection
-`
-
-type PruneOrphanedAppliedStatDeltasParams struct {
-	AppliedBefore pgtype.Timestamptz
-	RowLimit      int32
-}
-
-// Deletes applied_stat_deltas ledger rows whose source event no longer
-// exists in events. This is the only condition under which a ledger row is
-// guaranteed to serve no further purpose: as long as the event exists,
-// projection_incremental_stats.go's unclaimStatDeltaTx path may still need
-// the row to gate a future decrement (see reverseAndDeleteTx in retention.go,
-// which atomically reverses deltas and deletes the event together, itself
-// deleting the ledger rows it unclaims). Once the event row is gone — via
-// that reversal-aware path, or via a purge that never touched incremental
-// stats (PurgeSupersededReplaceableEvents, PurgeProcessedDeletionEvents) —
-// any ledger row still referencing that event_id is a pure orphan.
-//
-// applied_before is a conservative grace buffer on top of the orphan check
-// (not itself a correctness requirement) that keeps freshly-inserted rows
-// out of the scan and bounds it via idx_applied_stat_deltas_applied_at.
-func (q *Queries) PruneOrphanedAppliedStatDeltas(ctx context.Context, arg PruneOrphanedAppliedStatDeltasParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneOrphanedAppliedStatDeltas, arg.AppliedBefore, arg.RowLimit)
 	if err != nil {
 		return 0, err
 	}
@@ -839,6 +772,97 @@ func (q *Queries) PurgeUntrustedAuthorEvents(ctx context.Context, arg PurgeUntru
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const scanOrphanedAppliedStatDeltas = `-- name: ScanOrphanedAppliedStatDeltas :one
+WITH page AS MATERIALIZED (
+    SELECT event_id, projection, applied_at
+    FROM applied_stat_deltas
+    WHERE (event_id, projection) > ($1::text, $2::text)
+    ORDER BY event_id, projection
+    LIMIT $3
+), removed AS (
+    DELETE FROM applied_stat_deltas d USING page p
+    WHERE d.event_id = p.event_id AND d.projection = p.projection AND d.applied_at = p.applied_at
+      AND d.applied_at < $4
+      AND (SELECT 1 FROM events e WHERE e.id = p.event_id LIMIT 1) IS NULL
+    RETURNING 1
+), last_key AS (
+    SELECT event_id, projection FROM page ORDER BY event_id DESC, projection DESC LIMIT 1
+)
+SELECT coalesce((SELECT event_id FROM last_key), '')::text AS last_id,
+       coalesce((SELECT projection FROM last_key), '')::text AS last_subkey,
+       (SELECT count(*) FROM page)::bigint AS scanned,
+       (SELECT count(*) FROM removed)::bigint AS deleted
+`
+
+type ScanOrphanedAppliedStatDeltasParams struct {
+	LastID        string
+	LastSubkey    string
+	RowLimit      int32
+	AppliedBefore pgtype.Timestamptz
+}
+
+type ScanOrphanedAppliedStatDeltasRow struct {
+	LastID     string
+	LastSubkey string
+	Scanned    int64
+	Deleted    int64
+}
+
+// Limit inspection before the age and membership tests, even when every
+// source is still live. The primary key also breaks ties between projections.
+func (q *Queries) ScanOrphanedAppliedStatDeltas(ctx context.Context, arg ScanOrphanedAppliedStatDeltasParams) (ScanOrphanedAppliedStatDeltasRow, error) {
+	row := q.db.QueryRow(ctx, scanOrphanedAppliedStatDeltas,
+		arg.LastID,
+		arg.LastSubkey,
+		arg.RowLimit,
+		arg.AppliedBefore,
+	)
+	var i ScanOrphanedAppliedStatDeltasRow
+	err := row.Scan(
+		&i.LastID,
+		&i.LastSubkey,
+		&i.Scanned,
+		&i.Deleted,
+	)
+	return i, err
+}
+
+const scanOrphanedSearchDocuments = `-- name: ScanOrphanedSearchDocuments :one
+WITH page AS MATERIALIZED (
+    SELECT sd.entity_id, sd.updated_at
+    FROM search_documents sd
+    WHERE sd.entity_type = 'note' AND sd.entity_id > $1::text
+    ORDER BY sd.entity_id
+    LIMIT $2
+), removed AS (
+    DELETE FROM search_documents d USING page p
+    WHERE d.entity_type = 'note' AND d.entity_id = p.entity_id AND d.updated_at = p.updated_at
+      AND (SELECT 1 FROM events e WHERE e.id = p.entity_id LIMIT 1) IS NULL
+    RETURNING 1
+)
+SELECT coalesce((SELECT entity_id FROM page ORDER BY entity_id DESC LIMIT 1), '')::text AS last_id,
+       (SELECT count(*) FROM page)::bigint AS scanned,
+       (SELECT count(*) FROM removed)::bigint AS deleted
+`
+
+type ScanOrphanedSearchDocumentsParams struct {
+	LastID   string
+	RowLimit int32
+}
+
+type ScanOrphanedSearchDocumentsRow struct {
+	LastID  string
+	Scanned int64
+	Deleted int64
+}
+
+func (q *Queries) ScanOrphanedSearchDocuments(ctx context.Context, arg ScanOrphanedSearchDocumentsParams) (ScanOrphanedSearchDocumentsRow, error) {
+	row := q.db.QueryRow(ctx, scanOrphanedSearchDocuments, arg.LastID, arg.RowLimit)
+	var i ScanOrphanedSearchDocumentsRow
+	err := row.Scan(&i.LastID, &i.Scanned, &i.Deleted)
+	return i, err
 }
 
 const selectExpiredEngagementEventCandidates = `-- name: SelectExpiredEngagementEventCandidates :many

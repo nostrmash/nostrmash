@@ -259,21 +259,11 @@ func (s Service) searchProfilesPage(ctx context.Context, params ProfileSearchPar
 		if err == nil && len(rows) > 0 {
 			return rows, nil
 		}
-		if err != nil {
-			fallbackCtx, cancel := context.WithTimeout(ctx, postgresFallbackBudget)
-			defer cancel()
-			ctx = fallbackCtx
-		}
-		if s.queryIsObviousMiss(ctx, storeParams.Query) {
-			return []Profile{}, nil
-		}
-		if err == nil && len(rows) == 0 {
-			pgRows, pgErr := s.searchProfilesFromStore(ctx, storeParams)
-			if pgErr == nil && len(pgRows) > 0 {
-				return pgRows, nil
-			}
-			return rows, nil
-		}
+		// A successful empty Meilisearch response also takes the SQL fallback.
+		// Return its error so a timeout is distinguishable from a genuine miss.
+		fallbackCtx, cancel := context.WithTimeout(ctx, postgresFallbackBudget)
+		defer cancel()
+		return s.searchProfilesFromStore(fallbackCtx, storeParams)
 	}
 	return s.searchProfilesFromStore(ctx, storeParams)
 }

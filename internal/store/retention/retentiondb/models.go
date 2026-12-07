@@ -897,6 +897,11 @@ type MediaMimeDaily struct {
 	MediaCount int64
 }
 
+type MeilisearchCleanupGeneration struct {
+	IndexUid  string
+	CreatedAt pgtype.Timestamptz
+}
+
 type MuteEdge struct {
 	Muter string
 	Muted string
@@ -1772,6 +1777,12 @@ type RepostEvent struct {
 	TargetPubkey      pgtype.Text
 }
 
+type RetentionScanCursor struct {
+	Target     string
+	LastID     string
+	LastSubkey string
+}
+
 type SchemaMigrationsAudit struct {
 	MigrationID string
 	AppliedAt   pgtype.Timestamptz
@@ -2079,6 +2090,11 @@ type UserStatusLatest struct {
 	Link      string
 	ExpiresAt pgtype.Int8
 	UpdatedAt pgtype.Timestamptz
+}
+
+type WorkerMaintenanceSchedule struct {
+	Target    string
+	NextDueAt pgtype.Timestamptz
 }
 
 type ZapDaily struct {

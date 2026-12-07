@@ -10,7 +10,9 @@ import (
 
 type fakeSearchDocsGroomer struct {
 	mu                  sync.Mutex
-	results             [][2]int64
+	trimResults         []int64
+	pruneResults        []int64
+	pruneCalls          int
 	calls               int
 	err                 error
 	lastFreshnessBefore time.Time
@@ -18,7 +20,7 @@ type fakeSearchDocsGroomer struct {
 	lastBatchLimit      int
 }
 
-func (f *fakeSearchDocsGroomer) GroomSearchDocuments(_ context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, int64, error) {
+func (f *fakeSearchDocsGroomer) TrimSearchDocumentBodies(_ context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -26,14 +28,24 @@ func (f *fakeSearchDocsGroomer) GroomSearchDocuments(_ context.Context, freshnes
 	f.lastMaxBodyChars = maxBodyChars
 	f.lastBatchLimit = batchLimit
 	if f.err != nil {
-		return 0, 0, f.err
+		return 0, f.err
 	}
-	if len(f.results) == 0 {
-		return 0, 0, nil
+	if len(f.trimResults) == 0 {
+		return 0, nil
 	}
-	r := f.results[0]
-	f.results = f.results[1:]
-	return r[0], r[1], nil
+	r := f.trimResults[0]
+	f.trimResults = f.trimResults[1:]
+	return r, nil
+}
+
+func (f *fakeSearchDocsGroomer) PruneOrphanedSearchDocuments(_ context.Context, _ int) (int64, bool, error) {
+	f.pruneCalls++
+	if len(f.pruneResults) == 0 {
+		return 0, false, nil
+	}
+	n := f.pruneResults[0]
+	f.pruneResults = f.pruneResults[1:]
+	return n, len(f.pruneResults) > 0, nil
 }
 
 func (f *fakeSearchDocsGroomer) callCount() int {
@@ -58,7 +70,7 @@ func TestRunSearchDocsRetentionLoop_DisabledNoOp(t *testing.T) {
 	cfg := searchDocsCfg()
 	cfg.Enabled = false
 
-	RunSearchDocsRetentionLoop(context.Background(), log, groomer, cfg)
+	RunSearchDocsRetentionLoop(context.Background(), log, groomer, nil, cfg)
 
 	if groomer.callCount() != 0 {
 		t.Fatalf("disabled loop must not groom, got %d calls", groomer.callCount())
@@ -74,7 +86,7 @@ func TestRunSearchDocsRetentionLoop_InvalidConfig(t *testing.T) {
 	cfg := searchDocsCfg()
 	cfg.BodyMaxChars = 0
 
-	RunSearchDocsRetentionLoop(context.Background(), log, groomer, cfg)
+	RunSearchDocsRetentionLoop(context.Background(), log, groomer, nil, cfg)
 
 	if groomer.callCount() != 0 {
 		t.Fatalf("invalid config must not groom, got %d calls", groomer.callCount())
@@ -86,17 +98,19 @@ func TestRunSearchDocsRetentionLoop_InvalidConfig(t *testing.T) {
 
 func TestRunSearchDocsRetentionDrain_PacingOnEitherSaturatedPass(t *testing.T) {
 	withShortCatchupPause(t, time.Millisecond)
-	// First batch saturates trim, second saturates prune, third is below limit.
-	groomer := &fakeSearchDocsGroomer{results: [][2]int64{{100, 0}, {0, 100}, {10, 10}}}
+	// A full trim page and a sparse orphan page each need a follow-up.
+	groomer := &fakeSearchDocsGroomer{trimResults: []int64{100, 10}, pruneResults: []int64{0, 100, 10}}
 	log := &recorderLogger{}
 	cfg := searchDocsCfg()
 
 	before := time.Now().UTC()
-	runSearchDocsRetentionDrain(context.Background(), log, groomer, cfg)
+	if err := runSearchDocsRetentionDrain(context.Background(), log, groomer, cfg); err != nil {
+		t.Fatal(err)
+	}
 	after := time.Now().UTC()
 
-	if groomer.callCount() != 3 {
-		t.Fatalf("expected 3 groom calls, got %d", groomer.callCount())
+	if groomer.callCount() != 2 || groomer.pruneCalls != 3 {
+		t.Fatalf("expected 2 trim and 3 prune calls, got %d and %d", groomer.callCount(), groomer.pruneCalls)
 	}
 	if groomer.lastMaxBodyChars != cfg.BodyMaxChars || groomer.lastBatchLimit != cfg.BatchLimit {
 		t.Fatalf("unexpected args: maxBodyChars=%d batchLimit=%d", groomer.lastMaxBodyChars, groomer.lastBatchLimit)
@@ -111,12 +125,14 @@ func TestRunSearchDocsRetentionDrain_StopsOnError(t *testing.T) {
 	groomer := &fakeSearchDocsGroomer{err: errors.New("db down")}
 	log := &recorderLogger{}
 
-	runSearchDocsRetentionDrain(context.Background(), log, groomer, searchDocsCfg())
+	if err := runSearchDocsRetentionDrain(context.Background(), log, groomer, searchDocsCfg()); !errors.Is(err, groomer.err) {
+		t.Fatalf("expected store failure, got %v", err)
+	}
 
 	if groomer.callCount() != 1 {
 		t.Fatalf("expected drain to stop after first error, got %d calls", groomer.callCount())
 	}
-	if log.countInfo("search_docs_retention_groomed") != 0 {
+	if log.countInfo("search_docs_retention_trimmed") != 0 {
 		t.Fatal("must not log a groom on error")
 	}
 }
