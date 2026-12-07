@@ -241,3 +241,25 @@ func lockPubkeyForWriteTx(ctx context.Context, tx pgx.Tx, pubkey, namespace stri
 	}
 	return nil
 }
+
+// tryLockPubkeyForWriteTx attempts the same transaction-scoped lock as
+// lockPubkeyForWriteTx and returns immediately when another transaction
+// already holds it. A second call in the same transaction succeeds, so a
+// caller can reserve the lock and then call lockPubkeyForWriteTx.
+func tryLockPubkeyForWriteTx(ctx context.Context, tx pgx.Tx, pubkey, namespace string) (bool, error) {
+	if pubkey == "" {
+		return true, nil
+	}
+	if namespace == "" {
+		return false, fmt.Errorf("tryLockPubkeyForWriteTx: namespace is required")
+	}
+	var locked bool
+	if err := tx.QueryRow(ctx, `
+		SELECT pg_try_advisory_xact_lock(
+			hashtextextended($1, 0) # hashtextextended($2, 1)
+		)
+	`, pubkey, namespace).Scan(&locked); err != nil {
+		return false, fmt.Errorf("try per-pubkey write lock for %s ns=%s: %w", pubkey, namespace, err)
+	}
+	return locked, nil
+}
