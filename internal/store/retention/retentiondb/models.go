@@ -639,6 +639,10 @@ type FileMetadatum struct {
 	Blurhash  string
 }
 
+type FollowNotificationReceipt struct {
+	Fingerprint []byte
+}
+
 type FollowerEdge struct {
 	FollowedPubkey       string
 	FollowerPubkey       string

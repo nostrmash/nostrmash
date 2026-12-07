@@ -117,6 +117,9 @@ groups:
       - record: nostrmash:storage:heavy_table_growth_bytes_per_hour:6h
         expr: deriv(nostrmash_storage_table_bytes[6h]) * 3600
 
+      - record: nostrmash:storage:table_change_bytes:24h
+        expr: max by (table) (nostrmash_storage_table_bytes) - max by (table) (nostrmash_storage_table_bytes offset 24h)
+
       - record: nostrmash:retention:purge_error_rate5m
         expr: sum(rate(nostrmash_retention_purge_runs_total{result="error"}[5m]))
 

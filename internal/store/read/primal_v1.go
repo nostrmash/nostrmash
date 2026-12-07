@@ -639,6 +639,10 @@ func (s *Read) SetNotificationsSeen(ctx context.Context, pubkey string, seenUnti
 		return fmt.Errorf("begin notifications seen: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// Follow projection takes the matching shared lock before checking seen_until.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(15701, hashtext($1) & 255)`, pubkey); err != nil {
+		return fmt.Errorf("lock follow notification counts: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO primal_notifications_seen (pubkey, seen_until)
 		VALUES ($1, $2)

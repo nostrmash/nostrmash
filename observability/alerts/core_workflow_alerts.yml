@@ -259,6 +259,16 @@ groups:
           description: "Retention purge runs are erroring over 15m. Inspect worker logs and retention configuration for jobs/invalid_events."
           runbook: "docs/operations.md#alert-response-playbook"
 
+      - alert: NostrMashRetentionPurgeRepeatedFailures
+        expr: sum by (target) (increase(nostrmash_retention_purge_runs_total{result="error"}[24h])) >= 2
+        for: 5m
+        labels:
+          severity: warning
+          slo: worker-throughput
+        annotations:
+          summary: "Repeated retention failures for {{ $labels.target }}"
+          description: "At least two purge failures were observed in 24 hours. Inspect worker logs for this target and verify its next run succeeds."
+
       - alert: NostrMashRetentionBatchDurationHigh
         expr: nostrmash:retention:batch_duration_p95_seconds:6h > 30 and sum by (operation) (rate(nostrmash_db_operation_duration_seconds_count{operation=~"purge_.*|prune_.*|groom_.*"}[6h])) > 0.01
         for: 3h

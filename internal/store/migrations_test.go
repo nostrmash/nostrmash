@@ -125,6 +125,7 @@ func TestMigrateFreshBootstrapAndRerunSafe(t *testing.T) {
 		"primal_link_metadata",
 		"primal_media_metadata",
 		"primal_notification_counts",
+		"follow_notification_receipts",
 		"primal_notifications",
 		"primal_notifications_seen",
 		"reaction_count_contributions",
