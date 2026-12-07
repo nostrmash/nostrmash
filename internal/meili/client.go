@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	ms "github.com/meilisearch/meilisearch-go"
+	"github.com/nostrmash/nostrmash/internal/maintenance"
 )
 
 // DefaultHTTPTimeout bounds every Meilisearch HTTP call (search + sync).
@@ -344,13 +345,59 @@ func (c *Client) PurgeRareHashtags(ctx context.Context) (int64, error) {
 	return c.deleteByFilter(ctx, IndexDocuments, filter, "rare hashtags")
 }
 
-// PurgeNamelessProfiles deletes profiles index documents whose Postgres row
-// has neither a name nor a display name. Incremental sync deletes a profile
-// when its name is cleared; this walks the rows already in the index.
-func (c *Client) PurgeNamelessProfiles(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+// PurgeNamelessProfilesOnce cleans rows predating incremental name removal.
+func (c *Client) PurgeNamelessProfilesOnce(ctx context.Context, pool *pgxpool.Pool) (deleted int64, ran bool, err error) {
 	if !c.Enabled() || pool == nil {
-		return 0, nil
+		return 0, false, nil
 	}
+	generation := func() (time.Time, error) {
+		index, err := c.service.GetIndex(ctx, IndexProfiles)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if index.CreatedAt.IsZero() {
+			return time.Time{}, fmt.Errorf("profiles index has no creation time")
+		}
+		return index.CreatedAt.UTC().Truncate(time.Microsecond), nil
+	}
+	_, err = maintenance.WithLock(ctx, pool, "nameless_profiles", func(conn *pgx.Conn) error {
+		var err error
+		ran, err = cleanIndexGeneration(ctx, conn, IndexProfiles, generation, func() error {
+			var purgeErr error
+			deleted, purgeErr = c.purgeNamelessProfiles(ctx, pool)
+			return purgeErr
+		})
+		return err
+	})
+	return deleted, ran, err
+}
+
+func cleanIndexGeneration(ctx context.Context, conn *pgx.Conn, uid string, generation func() (time.Time, error), clean func() error) (bool, error) {
+	created, err := generation()
+	if err != nil {
+		return false, err
+	}
+	var done bool
+	err = conn.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM meilisearch_cleanup_generation WHERE index_uid=$1 AND created_at=$2)`, uid, created).Scan(&done)
+	if err != nil || done {
+		return false, err
+	}
+	if err := clean(); err != nil {
+		return true, err
+	}
+	current, err := generation()
+	if err != nil {
+		return true, err
+	}
+	if !created.Equal(current) {
+		return true, fmt.Errorf("index %s changed during cleanup", uid)
+	}
+	_, err = conn.Exec(ctx, `INSERT INTO meilisearch_cleanup_generation(index_uid,created_at) VALUES ($1,$2)
+ ON CONFLICT(index_uid) DO UPDATE SET created_at=EXCLUDED.created_at`, uid, created)
+	return true, err
+}
+
+func (c *Client) purgeNamelessProfiles(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	const page = 500
 	var (
 		deleted int64

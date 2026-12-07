@@ -2,8 +2,12 @@ package jobs
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nostrmash/nostrmash/internal/maintenance"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
@@ -44,7 +48,7 @@ func (c TrustRetentionHooksLoopConfig) anyEnabled() bool {
 // RunTrustRetentionHooksLoop periodically applies the durable trust-retention
 // hooks: stale trusted discovery candidates and idle low-value account_states
 // rows. Blocks until ctx is done.
-func RunTrustRetentionHooksLoop(ctx context.Context, log RetentionLogger, store TrustRetentionStore, cfg TrustRetentionHooksLoopConfig) {
+func RunTrustRetentionHooksLoop(ctx context.Context, log RetentionLogger, store TrustRetentionStore, pool *pgxpool.Pool, cfg TrustRetentionHooksLoopConfig) {
 	if !cfg.anyEnabled() {
 		log.Info("trust_retention_hooks_disabled")
 		return
@@ -71,31 +75,24 @@ func RunTrustRetentionHooksLoop(ctx context.Context, log RetentionLogger, store 
 	if cfg.EnrichmentState.Enabled {
 		metrics.SetRetentionInterval(trustAccountStatesTarget, cfg.RunInterval)
 	}
-	ticker := time.NewTicker(cfg.RunInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		runTrustRetentionHooksDrain(ctx, log, store, cfg)
-	}
+	maintenance.RunScheduled(ctx, pool, log, "trust_retention_hooks", cfg.RunInterval, func(ctx context.Context) error { return runTrustRetentionHooksDrain(ctx, log, store, cfg) })
 }
 
-func runTrustRetentionHooksDrain(ctx context.Context, log RetentionLogger, store TrustRetentionStore, cfg TrustRetentionHooksLoopConfig) {
+func runTrustRetentionHooksDrain(ctx context.Context, log RetentionLogger, store TrustRetentionStore, cfg TrustRetentionHooksLoopConfig) error {
+	var candidatesErr, accountErr error
 	if cfg.DiscoveryCandidates.Enabled {
-		drainTrustScope(
+		candidatesErr = drainTrustScope(
 			ctx, log, cfg, trustDiscoveryCandidatesTarget, cfg.DiscoveryCandidates,
 			store.PurgeStaleTrustedDiscoveryCandidates,
 		)
 	}
 	if cfg.EnrichmentState.Enabled {
-		drainTrustScope(
+		accountErr = drainTrustScope(
 			ctx, log, cfg, trustAccountStatesTarget, cfg.EnrichmentState,
 			store.PurgeIdleAccountStates,
 		)
 	}
+	return errors.Join(candidatesErr, accountErr)
 }
 
 func drainTrustScope(
@@ -105,7 +102,7 @@ func drainTrustScope(
 	target string,
 	scope TrustRetentionHookScope,
 	purge func(ctx context.Context, trustedBefore, untrustedBefore time.Time, limit int) (int64, error),
-) {
+) error {
 	drain := retentionDrain{
 		log:          log,
 		metricTarget: target,
@@ -128,5 +125,5 @@ func drainTrustScope(
 			}, nil
 		},
 	}
-	drain.run(ctx)
+	return drain.runCycle(ctx)
 }

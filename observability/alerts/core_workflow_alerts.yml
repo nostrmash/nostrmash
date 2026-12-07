@@ -95,6 +95,18 @@ groups:
           description: "/api/v1/search p95 exceeds 2s for 10m. Check search_subquery_timing for the slow section. For exact hex identifiers, check event and profile lookup times, database pool waits, and relay fallback. For text queries, check Meilisearch task depth and indexing lag."
           runbook: "docs/operations.md#alert-response-playbook"
 
+      - alert: NostrMashProfileSearchLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(nostrmash_api_request_duration_seconds_bucket{path_template="/api/v1/search/profiles"}[5m]))) > 2
+          and sum(increase(nostrmash_api_request_duration_seconds_count{path_template="/api/v1/search/profiles"}[5m])) >= 20
+        for: 10m
+        labels:
+          severity: warning
+          slo: api-latency
+        annotations:
+          summary: "Profile search p95 exceeds two seconds"
+          description: "Compare local lookup, relay fallback and ranked search by page in nostrmash_profile_search_phase_seconds."
+
       - alert: NostrMashDBPoolSaturation
         expr: nostrmash:db_pool:max_open_usage_ratio > 0.90 and nostrmash:db_pool:wait_rate5m > 0.20
         for: 10m

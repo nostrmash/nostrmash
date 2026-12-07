@@ -41,16 +41,19 @@ func (s profileService) GetProfile(ctx context.Context, pubkey string) (Profile,
 	if normalized == "" {
 		return Profile{}, fmt.Errorf("pubkey is required")
 	}
-	row, err := s.reader.GetProfileByPubkey(ctx, normalized)
-	if err == nil {
-		metrics.ObserveLookupLocal("profile_by_pubkey", true)
-		return row, nil
+	row, err := s.lookupLocalProfile(ctx, normalized)
+	if errors.Is(err, readmodel.ErrNotFound) {
+		return s.fetchMissingProfile(ctx, normalized, err)
 	}
-	if !errors.Is(err, readmodel.ErrNotFound) {
-		return Profile{}, err
+	return row, err
+}
+
+func (s profileService) lookupLocalProfile(ctx context.Context, key string) (Profile, error) {
+	row, err := s.reader.GetProfileByPubkey(ctx, key)
+	if err == nil || errors.Is(err, readmodel.ErrNotFound) {
+		metrics.ObserveLookupLocal("profile_by_pubkey", err == nil)
 	}
-	metrics.ObserveLookupLocal("profile_by_pubkey", false)
-	return s.fetchMissingProfile(ctx, normalized, err)
+	return row, err
 }
 
 func (s profileService) fetchMissingProfile(ctx context.Context, normalized string, miss error) (Profile, error) {

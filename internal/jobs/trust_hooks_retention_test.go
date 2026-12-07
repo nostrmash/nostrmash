@@ -78,7 +78,7 @@ func TestRunTrustRetentionHooksLoop_AllScopesDisabledNoOp(t *testing.T) {
 	cfg.DiscoveryCandidates.Enabled = false
 	cfg.EnrichmentState.Enabled = false
 
-	RunTrustRetentionHooksLoop(context.Background(), log, store, cfg)
+	RunTrustRetentionHooksLoop(context.Background(), log, store, nil, cfg)
 
 	if store.candidateCalls != 0 || store.accountCalls != 0 {
 		t.Fatalf("disabled loop must not purge, got candidates=%d accounts=%d", store.candidateCalls, store.accountCalls)
@@ -94,7 +94,7 @@ func TestRunTrustRetentionHooksLoop_InvalidConfig(t *testing.T) {
 	cfg := trustHooksCfg()
 	cfg.DeleteBatchLimit = 0
 
-	RunTrustRetentionHooksLoop(context.Background(), log, store, cfg)
+	RunTrustRetentionHooksLoop(context.Background(), log, store, nil, cfg)
 
 	if store.candidateCalls != 0 || store.accountCalls != 0 {
 		t.Fatalf("invalid config must not purge, got candidates=%d accounts=%d", store.candidateCalls, store.accountCalls)
@@ -114,7 +114,9 @@ func TestRunTrustRetentionHooksDrain_BothScopesAndCutoffs(t *testing.T) {
 	cfg := trustHooksCfg()
 
 	before := time.Now().UTC()
-	runTrustRetentionHooksDrain(context.Background(), log, store, cfg)
+	if err := runTrustRetentionHooksDrain(context.Background(), log, store, cfg); err != nil {
+		t.Fatal(err)
+	}
 	after := time.Now().UTC()
 
 	if store.candidateCalls != 2 {
@@ -139,7 +141,9 @@ func TestRunTrustRetentionHooksDrain_ScopeErrorDoesNotBlockOtherScope(t *testing
 	}
 	log := &recorderLogger{}
 
-	runTrustRetentionHooksDrain(context.Background(), log, store, trustHooksCfg())
+	if err := runTrustRetentionHooksDrain(context.Background(), log, store, trustHooksCfg()); !errors.Is(err, store.candidateErr) {
+		t.Fatalf("expected store failure, got %v", err)
+	}
 
 	if store.candidateCalls != 1 {
 		t.Fatalf("expected 1 failed candidate call, got %d", store.candidateCalls)

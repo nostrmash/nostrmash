@@ -3,7 +3,9 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -997,5 +999,41 @@ func TestSearchProfiles_DropsURLNamesForRelayQuery(t *testing.T) {
 	}
 	if len(profiles) != 1 || profiles[0].Pubkey != "human" {
 		t.Fatalf("profiles = %#v", profiles)
+	}
+}
+
+type projectedProfileReader struct {
+	Reader
+	called bool
+}
+
+func (r *projectedProfileReader) SearchProjectedProfileMatches(context.Context, string, int, int) ([]Profile, error) {
+	r.called = true
+	return []Profile{{Pubkey: "mentions-key"}}, nil
+}
+
+func TestProfilePageUsesProjectionOnIdentifierMiss(t *testing.T) {
+	reader := &projectedProfileReader{Reader: fakeReader{}}
+	svc := mustNewServiceWithOptions(t, reader, ServiceOptions{MeilisearchSearcher: fakeMeiliSearcher{searchProfilesFn: func(context.Context, string, string, int, int) ([]Profile, error) {
+		t.Fatal("identifier miss reached text search")
+		return nil, nil
+	}}})
+	page, err := svc.SearchProfilesPage(t.Context(), ProfileSearchParams{Query: strings.Repeat("a", 64), Limit: 5}, false)
+	if err != nil || !reader.called || len(page.Profiles) != 1 || page.Profiles[0].Pubkey != "mentions-key" {
+		t.Fatalf("page %#v error %v", page, err)
+	}
+}
+
+func TestProfilePageReturnsFallbackErrorAfterEmptyIndexResponse(t *testing.T) {
+	svc := mustNewServiceWithOptions(t, readerWithAdvancedSearch{Reader: fakeReader{}, searchProfilesFn: func(ctx context.Context, _ string, _ string, _ int, _ int) ([]Profile, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > postgresFallbackBudget {
+			t.Fatal("unbounded SQL fallback")
+		}
+		return nil, context.DeadlineExceeded
+	}}, ServiceOptions{MeilisearchSearcher: fakeMeiliSearcher{}})
+	_, err := svc.SearchProfilesPage(t.Context(), ProfileSearchParams{Query: "the meme bay", Limit: 5}, false)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v", err)
 	}
 }

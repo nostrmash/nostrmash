@@ -138,7 +138,6 @@ func RunMeilisearchIndexRetentionLoop(ctx context.Context, log Logger, client *m
 	if client == nil || !client.Enabled() {
 		return
 	}
-	profilesSwept := false
 	purge := func() {
 		started := time.Now()
 		deleted, err := client.PurgeAgedNotes(ctx)
@@ -171,11 +170,11 @@ func RunMeilisearchIndexRetentionLoop(ctx context.Context, log Logger, client *m
 				"duration_s", time.Since(started).Seconds(),
 			)
 		}
-		if profilesSwept || pool == nil || ctx.Err() != nil {
+		if pool == nil || ctx.Err() != nil {
 			return
 		}
 		started = time.Now()
-		unnamed, err := client.PurgeNamelessProfiles(ctx, pool)
+		unnamed, ran, err := client.PurgeNamelessProfilesOnce(ctx, pool)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -183,7 +182,9 @@ func RunMeilisearchIndexRetentionLoop(ctx context.Context, log Logger, client *m
 			log.Error("meilisearch_profile_retention_failed", "error", err, "duration_s", time.Since(started).Seconds())
 			return
 		}
-		profilesSwept = true
+		if !ran {
+			return
+		}
 		log.Info(
 			"meilisearch_profile_retention_purged",
 			"deleted_documents", unnamed,

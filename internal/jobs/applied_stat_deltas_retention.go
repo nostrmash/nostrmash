@@ -3,6 +3,11 @@ package jobs
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nostrmash/nostrmash/internal/maintenance"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 const appliedStatDeltasRetentionTarget = "applied_stat_deltas"
@@ -11,7 +16,7 @@ const appliedStatDeltasRetentionTarget = "applied_stat_deltas"
 // ledger rows (see docs/design/incremental-author-stats.md). Satisfied by
 // *store.PostgresStore.
 type AppliedStatDeltasRetentionPurger interface {
-	PruneOrphanedAppliedStatDeltas(ctx context.Context, appliedBefore time.Time, limit int) (int64, error)
+	PruneOrphanedAppliedStatDeltas(ctx context.Context, appliedBefore time.Time, limit int) (int64, bool, error)
 }
 
 // AppliedStatDeltasRetentionConfig is the narrow projection of
@@ -29,7 +34,7 @@ type AppliedStatDeltasRetentionConfig struct {
 // pruning condition — a live event's ledger rows must never be pruned early,
 // since a future retention purge may still need them to gate a decrement).
 // Uses the shared auto-pacing drain. Blocks until ctx is done.
-func RunAppliedStatDeltasRetentionLoop(ctx context.Context, log RetentionLogger, purger AppliedStatDeltasRetentionPurger, cfg AppliedStatDeltasRetentionConfig) {
+func RunAppliedStatDeltasRetentionLoop(ctx context.Context, log RetentionLogger, purger AppliedStatDeltasRetentionPurger, pool *pgxpool.Pool, cfg AppliedStatDeltasRetentionConfig) {
 	if !cfg.Enabled {
 		log.Info("applied_stat_deltas_retention_disabled")
 		return
@@ -50,28 +55,15 @@ func RunAppliedStatDeltasRetentionLoop(ctx context.Context, log RetentionLogger,
 		"delete_batch_limit", cfg.DeleteBatchLimit,
 	)
 
-	runRetentionTicker(ctx, cfg.RunInterval, appliedStatDeltasRetentionDrain(log, purger, cfg))
+	metrics.SetRetentionInterval(appliedStatDeltasRetentionTarget, cfg.RunInterval)
+	maintenance.RunScheduled(ctx, pool, log, appliedStatDeltasRetentionTarget, cfg.RunInterval, func(ctx context.Context) error {
+		return runAppliedStatDeltasRetentionDrain(ctx, log, purger, cfg)
+	})
 }
 
-func appliedStatDeltasRetentionDrain(log RetentionLogger, purger AppliedStatDeltasRetentionPurger, cfg AppliedStatDeltasRetentionConfig) retentionDrain {
-	return retentionDrain{
-		log:          log,
-		metricTarget: appliedStatDeltasRetentionTarget,
-		batchLimit:   cfg.DeleteBatchLimit,
-		purgedEvent:  "applied_stat_deltas_retention_purged",
-		failedEvent:  "applied_stat_deltas_retention_purge_failed",
-		catchupEvent: "applied_stat_deltas_retention_catchup",
-		purge: func(ctx context.Context) (int64, []any, error) {
-			appliedBefore := time.Now().UTC().Add(-cfg.GracePeriod)
-			deleted, err := purger.PruneOrphanedAppliedStatDeltas(ctx, appliedBefore, cfg.DeleteBatchLimit)
-			if err != nil {
-				return 0, nil, err
-			}
-			return deleted, []any{"applied_before", appliedBefore.Format(time.RFC3339)}, nil
-		},
-	}
-}
-
-func runAppliedStatDeltasRetentionDrain(ctx context.Context, log RetentionLogger, purger AppliedStatDeltasRetentionPurger, cfg AppliedStatDeltasRetentionConfig) {
-	appliedStatDeltasRetentionDrain(log, purger, cfg).run(ctx)
+func runAppliedStatDeltasRetentionDrain(ctx context.Context, log RetentionLogger, purger AppliedStatDeltasRetentionPurger, cfg AppliedStatDeltasRetentionConfig) error {
+	cutoff := time.Now().UTC().Add(-cfg.GracePeriod)
+	return runOrphanPages(ctx, log, appliedStatDeltasRetentionTarget, func(ctx context.Context) (int64, bool, error) {
+		return purger.PruneOrphanedAppliedStatDeltas(ctx, cutoff, cfg.DeleteBatchLimit)
+	})
 }

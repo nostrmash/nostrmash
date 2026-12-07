@@ -1,8 +1,23 @@
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 var apiPartialResponsesTotal *prometheus.CounterVec
+
+var profileSearchPhase = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "nostrmash_profile_search_phase_seconds",
+	Help:    "Time spent in each phase of the profile-search endpoint, by page type.",
+	Buckets: prometheus.DefBuckets,
+}, []string{"phase", "page"})
+
+func ObserveProfileSearchPhase(phase, page string, start time.Time) {
+	ensureRegistered()
+	profileSearchPhase.WithLabelValues(phase, page).Observe(time.Since(start).Seconds())
+}
 
 func registerAPIMetrics() {
 	apiPartialResponsesTotal = prometheus.NewCounterVec(
@@ -12,7 +27,7 @@ func registerAPIMetrics() {
 		},
 		[]string{"surface", "component"},
 	)
-	registry.MustRegister(apiPartialResponsesTotal)
+	registry.MustRegister(apiPartialResponsesTotal, profileSearchPhase)
 }
 
 // IncAPIPartialResponse records that a response surface returned partial data

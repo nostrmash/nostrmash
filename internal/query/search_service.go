@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/languagelabel"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
@@ -69,7 +70,7 @@ func (s Service) searchByHexIdentifier(ctx context.Context, key string, includeS
 	event, eventErr := (eventService{reader: s.reader}).GetEventByID(ctx, key)
 	diag.AddDuration("notes", time.Since(started))
 	started = time.Now()
-	profile, profileErr := (profileService{reader: s.reader}).GetProfile(ctx, key)
+	profile, profileErr := (profileService{reader: s.reader}).lookupLocalProfile(ctx, key)
 	diag.AddDuration("profiles", time.Since(started))
 
 	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil && ctx.Err() == nil {
@@ -127,9 +128,16 @@ type ProfileSearchPage struct {
 	NextOffset int
 }
 
+const profileSearchRelayBudget = 600 * time.Millisecond
+
 func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchParams, afterExact bool) (ProfileSearchPage, error) {
+	pageType := "first"
+	if afterExact || params.Offset > 0 {
+		pageType = "continuation"
+	}
 	key := normalizeProfileSearchQuery(params.Query).CanonicalIdentifier
 	if key == "" {
+		defer metrics.ObserveProfileSearchPhase("ranked", pageType, time.Now())
 		rows, err := s.SearchProfiles(ctx, params)
 		return ProfileSearchPage{Profiles: rows}, err
 	}
@@ -142,7 +150,17 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 	}
 	params.Query = key
 	if !afterExact {
-		profile, err := s.GetProfile(ctx, key)
+		ps := profileService{reader: s.reader, fallback: s.fallback, persister: s.fallbackPersister, policy: s.fallbackPolicy()}
+		localStart := time.Now()
+		profile, err := ps.lookupLocalProfile(ctx, key)
+		metrics.ObserveProfileSearchPhase("local", pageType, localStart)
+		if IsNotFound(err) && ps.fallback != nil {
+			relayStart := time.Now()
+			relayCtx, cancel := context.WithTimeout(ctx, profileSearchRelayBudget)
+			profile, err = ps.fetchMissingProfile(relayCtx, key, err)
+			cancel()
+			metrics.ObserveProfileSearchPhase("relay", pageType, relayStart)
+		}
 		if err != nil && !IsNotFound(err) {
 			diag.SetSectionError("profiles", err)
 			return ProfileSearchPage{}, err
@@ -154,6 +172,11 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 			return ProfileSearchPage{Profiles: rows, AfterExact: true, NextOffset: 1}, nil
 		}
 	}
+	// The local reader already consulted the latest raw metadata for the exact
+	// pubkey. For mentions of a key, use the indexed projection on every page.
+	s.meilisearch = nil
+	params.projectedMatches = true
+	defer metrics.ObserveProfileSearchPhase("ranked", pageType, time.Now())
 	if !afterExact {
 		rows, err := s.searchProfilesTrustAware(ctx, params)
 		if err != nil {
@@ -165,8 +188,6 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 	// contains only the exact match so even limit=1 can reach related rows.
 	// Meilisearch translates a full public key to an equality filter. The
 	// text reader can also find profiles whose metadata mentions the key.
-	s.meilisearch = nil
-	params.projectedMatches = true
 	params.Offset = max(0, params.Offset-1)
 	for {
 		rows, err := s.searchProfilesTrustAware(ctx, params)

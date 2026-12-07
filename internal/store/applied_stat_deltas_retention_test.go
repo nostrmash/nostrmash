@@ -66,7 +66,7 @@ func TestPruneOrphanedAppliedStatDeltas(t *testing.T) {
 	// grace period: must survive this pass regardless of orphan status.
 	insertAppliedStatDeltaRow(t, ctx, pool, "e_deleted_recent", "profile_public_stats", ref)
 
-	deleted, err := NewPostgresStore(pool).PruneOrphanedAppliedStatDeltas(ctx, appliedBefore, 100)
+	deleted, _, err := NewPostgresStore(pool).PruneOrphanedAppliedStatDeltas(ctx, appliedBefore, 100)
 	if err != nil {
 		t.Fatalf("prune: %v", err)
 	}
