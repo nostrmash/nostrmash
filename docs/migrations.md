@@ -94,3 +94,12 @@ For migration-related changes, include in PR description:
 
 
 Migration 000153 adds nullable current public adoption counts and a snapshot timestamp. A successful Relay Intelligence statistics refresh publishes them together. The old Popular Relays request path is available during the worker upgrade. The first upgraded refresh builds the scoped snapshot without waiting for the normal refresh interval.
+
+Migration 000157 adds compact follow-notification receipts. Each SHA-256 receipt
+identifies one recipient and source event across replays. Old workers can run
+during rollout or rollback. The compatibility trigger shares receipts with them.
+After upgrading all workers, run `psql -X -f scripts/ops/compact-follow-notifications.sql`
+against the application database. The script commits in 5,000-row batches and
+can be rerun after interruption. It preserves unread counts, seen timestamps,
+and notification history. Monitor disk headroom, WAL, and write latency while it
+runs. Normal vacuum makes the freed table space available to PostgreSQL.

@@ -44,38 +44,15 @@ func (h *Handlers) projectPrimalNotification(ctx context.Context, eventID string
 		}
 		return fmt.Errorf("load event for primal notifications: %w", err)
 	}
+	if kind == 3 {
+		return h.projectFollowNotifications(ctx, author, eventID, createdAt)
+	}
 	tags, err := h.loadEventTags(ctx, eventID)
 	if err != nil {
 		return err
 	}
 	parentID, parentAuthor, parentIsReply := h.threadParent(ctx, eventID)
 	drafts := primalNotificationDrafts(kind, author, eventID, content, tags, parentID, parentAuthor, parentIsReply)
-	if kind == 3 {
-		rows, err := h.pool.Query(ctx, `
-			SELECT followed_pubkey FROM follower_gain_events
-			WHERE follower_pubkey = $1 AND gained_at = $2
-		`, author, createdAt)
-		if err != nil && !isUndefinedTable(err) {
-			return fmt.Errorf("load follower gains: %w", err)
-		}
-		if err == nil {
-			for rows.Next() {
-				var followed string
-				if err := rows.Scan(&followed); err != nil {
-					rows.Close()
-					return err
-				}
-				if followed != "" && followed != author {
-					drafts = append(drafts, primalNotice{
-						Recipient: followed,
-						Type:      1,
-						Args:      map[string]any{"follower": author},
-					})
-				}
-			}
-			rows.Close()
-		}
-	}
 	if len(drafts) == 0 {
 		return nil
 	}
@@ -317,12 +294,6 @@ func (h *Handlers) RebuildPrimalNotifications(ctx context.Context, limit int) er
 		 FROM zap_receipts
 		 WHERE receiver_pubkey IS NOT NULL AND receiver_pubkey <> sender_pubkey
 		 ORDER BY created_at DESC LIMIT $1
-		 ON CONFLICT (dedupe_key) DO NOTHING`,
-		`INSERT INTO primal_notifications (dedupe_key, pubkey, type, created_at, args)
-		 SELECT '1:' || followed_pubkey || ':' || follower_pubkey, followed_pubkey, 1, gained_at,
-		        jsonb_build_object('follower', follower_pubkey)
-		 FROM follower_gain_events
-		 ORDER BY gained_at DESC LIMIT $1
 		 ON CONFLICT (dedupe_key) DO NOTHING`,
 	}
 	for _, statement := range statements {
