@@ -86,6 +86,7 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		"consistency": summary.Consistency,
 	}
 	if summary.Partial {
+		w.Header().Set("Cache-Control", "no-store")
 		payload["partial"] = true
 	}
 	if ads, adsErr := h.service.TopZapAdsByEventIDs(r.Context(), []string{eventID}); adsErr == nil {

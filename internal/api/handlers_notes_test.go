@@ -276,6 +276,9 @@ func TestGetNoteSummary_EnrichmentFailureReturnsPartial(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("decode summary response: %v", err)
 	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("partial cache policy = %q", got)
+	}
 	if payload["partial"] != true {
 		t.Fatalf("expected partial note summary, got %#v", payload)
 	}

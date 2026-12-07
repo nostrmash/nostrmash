@@ -1,6 +1,7 @@
 package api
 
 import (
+	"container/list"
 	"net"
 	"net/http"
 	"strings"
@@ -39,17 +40,23 @@ type PublicReadCache struct {
 	burst      float64
 
 	mu      sync.Mutex
-	items   map[string]publicReadEntry
-	order   []string
+	items   map[string]*list.Element
+	order   list.List
 	buckets map[string]publicReadBucket
 	flight  singleflight.Group
 }
 
+type publicReadItem struct {
+	key   string
+	entry publicReadEntry
+}
+
 type publicReadEntry struct {
-	status      int
-	contentType string
-	body        []byte
-	expires     time.Time
+	cacheControl string
+	status       int
+	contentType  string
+	body         []byte
+	expires      time.Time
 }
 
 type publicReadBucket struct {
@@ -79,7 +86,7 @@ func NewPublicReadCache(cfg PublicReadCacheConfig) *PublicReadCache {
 		maxBody:    cfg.MaxBodyBytes,
 		rate:       cfg.RatePerSecond,
 		burst:      float64(cfg.Burst),
-		items:      map[string]publicReadEntry{},
+		items:      map[string]*list.Element{},
 		buckets:    map[string]publicReadBucket{},
 	}
 }
@@ -112,11 +119,12 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 			captured := &publicReadCapture{header: make(http.Header)}
 			next.ServeHTTP(captured, r)
 			entry := publicReadEntry{
-				status:      captured.statusCode(),
-				contentType: captured.header.Get("Content-Type"),
-				body:        append([]byte(nil), captured.body...),
+				status:       captured.statusCode(),
+				contentType:  captured.header.Get("Content-Type"),
+				body:         captured.body,
+				cacheControl: strings.Join(captured.header.Values("Cache-Control"), ", "),
 			}
-			if entry.status == http.StatusOK && len(entry.body) > 0 && len(entry.body) <= c.maxBody {
+			if entry.cacheControl == "" && entry.status == http.StatusOK && len(entry.body) > 0 && len(entry.body) <= c.maxBody {
 				entry.expires = time.Now().Add(c.ttl)
 				c.set(key, entry)
 			}
@@ -129,8 +137,12 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 func (c *PublicReadCache) get(key string, now time.Time) (publicReadEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.items[key]
-	if !ok || !entry.expires.After(now) {
+	element := c.items[key]
+	if element == nil {
+		return publicReadEntry{}, false
+	}
+	entry := element.Value.(*publicReadItem).entry
+	if !entry.expires.After(now) {
 		return publicReadEntry{}, false
 	}
 	return entry, true
@@ -139,19 +151,18 @@ func (c *PublicReadCache) get(key string, now time.Time) (publicReadEntry, bool)
 func (c *PublicReadCache) set(key string, entry publicReadEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next := make([]string, 0, len(c.order)+1)
-	for _, item := range c.order {
-		if item != key {
-			next = append(next, item)
+	element := c.items[key]
+	if element == nil {
+		if len(c.items) < c.maxEntries {
+			c.items[key] = c.order.PushBack(&publicReadItem{key: key, entry: entry})
+			return
 		}
+		element = c.order.Front()
+		delete(c.items, element.Value.(*publicReadItem).key)
+		c.items[key] = element
 	}
-	c.order = append(next, key)
-	c.items[key] = entry
-	for len(c.items) > c.maxEntries && len(c.order) > 1 {
-		oldest := c.order[0]
-		c.order = c.order[1:]
-		delete(c.items, oldest)
-	}
+	*element.Value.(*publicReadItem) = publicReadItem{key: key, entry: entry}
+	c.order.MoveToBack(element)
 }
 
 func (c *PublicReadCache) allow(addr string, now time.Time) bool {
@@ -183,7 +194,9 @@ func writePublicReadEntry(w http.ResponseWriter, entry publicReadEntry, ttl time
 	if entry.contentType != "" {
 		w.Header().Set("Content-Type", entry.contentType)
 	}
-	if entry.status == http.StatusOK {
+	if entry.cacheControl != "" {
+		w.Header().Set("Cache-Control", entry.cacheControl)
+	} else if entry.status == http.StatusOK {
 		w.Header().Set("Cache-Control", "public, max-age="+itoa(int(ttl.Seconds())))
 	}
 	status := entry.status

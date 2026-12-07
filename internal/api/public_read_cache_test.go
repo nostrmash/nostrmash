@@ -71,3 +71,47 @@ func TestPublicReadCacheSkipsIdentifiedRequests(t *testing.T) {
 		t.Fatalf("identified requests were cached: %d", calls.Load())
 	}
 }
+
+func TestPublicReadCacheRetriesPartialResponse(t *testing.T) {
+	var calls int
+	cache := NewPublicReadCache(PublicReadCacheConfig{})
+	handler := cache.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 1 {
+			w.Header().Add("Cache-Control", "private")
+			w.Header().Add("Cache-Control", "no-store")
+			_, _ = w.Write([]byte("partial"))
+			return
+		}
+		_, _ = w.Write([]byte("complete"))
+	}))
+	for i, body := range []string{"partial", "complete", "complete"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/summary", nil))
+		if got := rec.Body.String(); got != body {
+			t.Fatalf("request %d: body %q, want %q", i, got, body)
+		}
+		if i == 0 && rec.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatal(rec.Header())
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("handler calls = %d, want 2", calls)
+	}
+}
+
+func TestPublicReadCacheEvictsInWriteOrder(t *testing.T) {
+	c := NewPublicReadCache(PublicReadCacheConfig{MaxEntries: 2})
+	now := time.Now()
+	for _, key := range []string{"a", "b", "a", "c"} {
+		c.set(key, publicReadEntry{expires: now.Add(time.Minute)})
+	}
+	for _, key := range []string{"a", "c"} {
+		if _, ok := c.get(key, now); !ok {
+			t.Fatalf("missing %s", key)
+		}
+	}
+	if _, ok := c.get("b", now); ok {
+		t.Fatal("oldest entry survived eviction")
+	}
+}
