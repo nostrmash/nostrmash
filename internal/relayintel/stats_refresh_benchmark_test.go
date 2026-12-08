@@ -272,7 +272,9 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 	var rankingArgs, declarerArgs []any
 	adoptionArgs := []any{RoleBlocked, RolePublicInbox, RolePublicOutbox}
 	if stage {
-		explainStatsRefreshBenchmark(t, ctx, tx, "membership staging", refreshMembershipsSQL, statsBenchmarkExcluded)
+		if err := stageRelayStatsInput(ctx, tx, statsBenchmarkExcluded); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := tx.Exec(ctx, "ANALYZE pg_temp.relay_stats_input"); err != nil {
 			t.Fatal(err)
 		}

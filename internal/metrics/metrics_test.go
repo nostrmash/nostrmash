@@ -43,6 +43,7 @@ func TestHandlerIncludesGoRuntimeMetrics(t *testing.T) {
 	ObserveDBOperation("get_event_raw_by_id", "ok", 2*time.Millisecond)
 	ObserveQueueOperation("enqueue", "error", 3*time.Millisecond)
 	ObserveWorkerJobExecution("derive_event_bundle", "succeeded", 10*time.Millisecond)
+	IncWorkerBackgroundLoopError("relay_intel_stats_refresh")
 	SetIngestCheckpointFreshness("live", "default_v1", 12)
 	SetWorkerQueueBacklogOldestPendingAge(34)
 	SetRebuildRunsActive(1)
@@ -78,6 +79,9 @@ func TestHandlerIncludesGoRuntimeMetrics(t *testing.T) {
 	}
 	if !strings.Contains(body, "nostrmash_worker_job_execution_duration_seconds") {
 		t.Fatalf("expected worker job execution metrics in /metrics output")
+	}
+	if !strings.Contains(body, "nostrmash_worker_background_loop_errors_total") {
+		t.Fatalf("expected worker background loop error metrics in /metrics output")
 	}
 	if !strings.Contains(body, "nostrmash_ingest_checkpoint_freshness_seconds") {
 		t.Fatalf("expected checkpoint freshness metrics in /metrics output")

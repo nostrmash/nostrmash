@@ -131,6 +131,7 @@ func RunMaintenance(ctx context.Context, log Logger, pool *pgxpool.Pool, cfg Mai
 			case errors.Is(err, ErrStatsBusy), errors.Is(err, ErrStatsFresh):
 				log.Info("relay_intel_stats_refresh_skipped")
 			default:
+				metrics.IncWorkerBackgroundLoopError("relay_intel_stats_refresh")
 				log.Error("relay_intel_stats_refresh", "error", err.Error(),
 					"consecutive_failures", stats.failures,
 					"retry_in", stats.next.Sub(finished).String())

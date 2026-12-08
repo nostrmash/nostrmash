@@ -212,7 +212,8 @@ Role-aware recommendations are on by default after migration `000133_relay_role_
 
 - Apply `000133` before expecting role rows. Until then, new event projection no-ops and the API returns 503 `schema_not_ready`. `GET /api/v1/relays/popular` does not read the new tables.
 - `RELAY_INTEL_ENABLED=false` returns 404 from the new routes and stops the worker loop. Existing rows stay.
-- The worker rebuilds `relay_role_stats` about every 10 minutes and backfills stored events at 200 per 5 seconds. That backfill does not crawl relays.
+- The worker rebuilds `relay_role_stats` about every 10 minutes and backfills stored events at 200 per 5 seconds. That backfill does not crawl relays. The statistics refresh stages live heads, then scans `relay_role_memberships` once. It does not read `relay_effective_memberships`.
+- Tie repair runs once. After that pass completes it stays idle until `relay_intel_work_cursor` for `tie_repair` is set idle false with `next_run_at = now()`. Deletion discovery reads `relay_intel_deletion_notices` instead of joining the deletion ledger on every wake. After `cursor_tag = membership_v1`, projection reconcile visits only heads with `needs_replay` or `membership_count = -1`.
 - Active probes are off by default. `RELAY_INTEL_ACTIVE_PROBES=true` and a dedicated `RELAY_INTEL_PROBE_SECRET_KEY` enable synthetic checks on up to 50 endpoints per role, ranked by current adoption. Set `RELAY_INTEL_GIFTWRAP_PROBES=true` to include DM privacy checks. Invalid probe settings disable publication while the API and ordinary worker jobs continue.
 - `RELAY_INTEL_ALLOW_PRIVATE_NETWORK` is for a self-hosted deployment that must verify loopback or RFC1918 relays. Link-local and metadata hosts stay blocked. Leave it false on the public deployment.
 - Rankings can be empty with `stats_not_ready` until the first successful aggregate refresh. That is not an outage of the popular-relays API. The statistics transaction has a two-minute per-statement timeout. Investigate refreshes above 60 seconds.
@@ -960,7 +961,10 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
   - Check next: restart the `worker` container to clear stuck goroutines (queue should start draining within seconds); `WORKER_MEILISEARCH_SWEEPER_BATCH_TIMEOUT` bounds each goroutine so a recurrence should self-heal within that timeout instead of hanging indefinitely. If it recurs, check Meilisearch CPU/health for the underlying cause.
 - `NostrMashRelayIntelStatsStale`
   - Meaning: the worker's role-stat snapshot is older than 30 minutes. Rankings keep serving the previous snapshot. `GET /api/v1/relays/popular` is a different query and can still be fresh.
-  - Check next: worker logs for relay-intel stats errors, database load, and whether `RELAY_INTEL_STATS_ENABLED` is true. A missing `000133` migration leaves this gauge untouched.
+  - Check next: worker logs for `relay_intel_stats_refresh`. The membership phase has a two-minute statement timeout. A missing `000133` migration leaves this gauge untouched.
+- `NostrMashWorkerBackgroundLoopErrors`
+  - Meaning: a worker loop outside the job queue logged more than 20 errors in 30 minutes. The `loop` label names it.
+  - Check next: that loop's error log. `relay_intel_stats_refresh` is the statistics rebuild, `relay_intel_canonical_repair` is tie repair and deletion notices, and `spam_rank_refresh` is one ranking target.
 - `NostrMashRelayIntelProbeErrors`
   - Meaning: active probes are failing. Probes are off unless `RELAY_INTEL_ACTIVE_PROBES=true`, so this stays quiet on the default deployment.
   - Check next: worker logs and the probe budget. Do not raise the hourly budget to push through errors. Gift-wrap probes are unimplemented and do not count as this alert.

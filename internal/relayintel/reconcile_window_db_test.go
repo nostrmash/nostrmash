@@ -9,6 +9,71 @@ import (
 	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
 
+func TestReconcileAfterUpgradeVisitsOnlyFlaggedHeadsWhenDue(t *testing.T) {
+	ctx := context.Background()
+	pool := repairPool(t, ctx)
+	pubkey := strings.Repeat("c", 64)
+	eventID := strings.Repeat("d", 64)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
+		VALUES ($1, $2, 1000, $3, repeat('a', 128), '',
+		        jsonb_build_object('id', $1::text, 'pubkey', $2::text, 'kind', $3::int, 'created_at', 1000,
+		            'tags', jsonb_build_array(jsonb_build_array('r', 'wss://flagged.example'))))
+	`, eventID, pubkey, relayintel.KindPublicRelayList); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO replaceable_state (pubkey, kind, d_tag, event_id, created_at, derivation_version)
+		VALUES ($1, $2, '', $3, 1000, 1)
+	`, pubkey, relayintel.KindPublicRelayList, eventID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_config_heads (
+			pubkey, source_kind, d_tag, event_id, created_at, declaration_source,
+			needs_replay, membership_count
+		) VALUES ($1, $2, '', $3, 1000, 'modern', true, 0)
+	`, pubkey, relayintel.KindPublicRelayList, eventID); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range relayintel.BackfillKinds() {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO relay_intel_backfill_cursor (source_kind, done) VALUES ($1, true)
+		`, kind); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_intel_work_cursor (
+			work_name, idle, next_run_at, cursor_tag
+		) VALUES ('projection_reconcile', true, now() + interval '15 minutes', 'membership_v1')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	visited := 0
+	relayintel.SetReconcileRowHook(func(string, int, string) { visited++ })
+	t.Cleanup(func() { relayintel.SetReconcileRowHook(nil) })
+	if err := relayintel.BackfillBatch(ctx, pool, 10); err != nil {
+		t.Fatal(err)
+	}
+	if visited != 0 {
+		t.Fatalf("reconcile ran before it was due, visits=%d", visited)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE relay_intel_work_cursor
+		SET next_run_at = now() - interval '1 second'
+		WHERE work_name = 'projection_reconcile'
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := relayintel.BackfillBatch(ctx, pool, 10); err != nil {
+		t.Fatal(err)
+	}
+	if visited != 1 {
+		t.Fatalf("flagged head visits=%d", visited)
+	}
+}
+
 func TestReconcileAdvancesPastFullWindowWithoutActionableHeads(t *testing.T) {
 	ctx := context.Background()
 	pool := repairPool(t, ctx)

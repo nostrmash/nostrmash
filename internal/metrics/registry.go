@@ -57,6 +57,7 @@ func ensureRegistered() {
 	registerCoreMetrics()
 	registerQueueMetrics()
 	registerWorkerMetrics()
+	registerWorkerLoopMetrics()
 	registerTrustMetrics()
 	registerIngestGateMetrics()
 	registerBuildMetrics()

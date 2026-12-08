@@ -20,6 +20,79 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
+func TestTieRepairStaysIdleAfterACompletedPass(t *testing.T) {
+	ctx := context.Background()
+	pool := repairPool(t, ctx)
+	callRepair(t, ctx, pool)
+	var idle, forever bool
+	if err := pool.QueryRow(ctx, `
+		SELECT idle, next_run_at = 'infinity'
+		FROM relay_intel_work_cursor
+		WHERE work_name = 'tie_repair'
+	`).Scan(&idle, &forever); err != nil {
+		t.Fatal(err)
+	}
+	if !idle || !forever {
+		t.Fatalf("after a completed pass idle=%v forever=%v", idle, forever)
+	}
+	callRepair(t, ctx, pool)
+	if err := pool.QueryRow(ctx, `
+		SELECT idle, next_run_at = 'infinity'
+		FROM relay_intel_work_cursor
+		WHERE work_name = 'tie_repair'
+	`).Scan(&idle, &forever); err != nil {
+		t.Fatal(err)
+	}
+	if !idle || !forever {
+		t.Fatalf("a later call restarted tie repair idle=%v forever=%v", idle, forever)
+	}
+}
+
+func TestDeletionNoticeEnqueuesOneRepair(t *testing.T) {
+	ctx := context.Background()
+	pool := repairPool(t, ctx)
+	pubkey := strings.Repeat("ab", 32)
+	winner := strings.Repeat("a", 64)
+	replacement := strings.Repeat("b", 64)
+	tomb := strings.Repeat("e", 64)
+	insertStoredEvent(t, ctx, pool, storedEvent{id: winner, pubkey: pubkey, kind: relayintel.KindPublicRelayList, created: 10, tags: [][]string{{"r", "wss://deleted.example"}}})
+	insertStoredEvent(t, ctx, pool, storedEvent{id: replacement, pubkey: pubkey, kind: relayintel.KindPublicRelayList, created: 30, tags: [][]string{{"r", "wss://kept.example"}}})
+	insertStoredEvent(t, ctx, pool, storedEvent{id: tomb, pubkey: pubkey, kind: 5, created: 20})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO replaceable_state (pubkey, kind, d_tag, event_id, created_at, derivation_version)
+		VALUES ($1, 10002, '', $2, 10, 1)
+	`, pubkey, winner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deletion_events (event_id, deleter_pubkey, target_event_id, created_at, derivation_version)
+		VALUES ($1, $2, $3, 20, 1)
+	`, tomb, pubkey, winner); err != nil {
+		t.Fatal(err)
+	}
+	var notices int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM relay_intel_deletion_notices`).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 1 {
+		t.Fatalf("notices = %d", notices)
+	}
+	callRepair(t, ctx, pool)
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM relay_intel_deletion_notices`).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 0 {
+		t.Fatalf("notices left = %d", notices)
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM relay_intel_repairs WHERE winner_event_id = $1`, winner).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "queued" {
+		t.Fatalf("repair status = %s", status)
+	}
+}
+
 func TestHistoricalTieRepairProtectsTheLowerID(t *testing.T) {
 	ctx := context.Background()
 	pool := repairPool(t, ctx)
