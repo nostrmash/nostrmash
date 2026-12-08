@@ -137,9 +137,9 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 					return fmt.Errorf("upsert follower edge: %w", err)
 				}
 			}
-			// A kind=3 contact list rewrite changes follower_edges for
-			// (the author + every previously-followed pubkey + every
-			// newly-followed pubkey). True edge-diff gains are always
+			// A kind=3 contact list rewrite changes the follow graph for
+			// the author and for every pubkey it starts or stops
+			// following. True edge-diff gains are always
 			// recorded to follower_gain_events (every "new followers"
 			// reader uses them). When incremental profile stats are
 			// enabled we additionally apply ±1 follower/following deltas
@@ -157,11 +157,7 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 			if err := h.applyFollowerCountDeltasTx(ctx, tx, winnerID, pubkey, previousFollowed, contacts, versionOverride); err != nil {
 				return err
 			}
-			impactedPubkeys := make([]string, 0, 1+len(previousFollowed)+len(contacts))
-			impactedPubkeys = append(impactedPubkeys, pubkey)
-			impactedPubkeys = append(impactedPubkeys, previousFollowed...)
-			impactedPubkeys = append(impactedPubkeys, contacts...)
-			impactedPubkeys = normalizeUniqueIDs(impactedPubkeys)
+			impactedPubkeys := contactListImpactedPubkeys(pubkey, previousFollowed, contacts)
 			if len(impactedPubkeys) == 0 {
 				return nil
 			}
@@ -178,6 +174,39 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 		return err
 	}
 	return h.projectRelayIntelEvent(ctx, eventID)
+}
+
+// contactListImpactedPubkeys returns the pubkeys whose profile stats a
+// contact-list rewrite can change: the author, and each pubkey the author
+// started or stopped following. A pubkey that is followed before and after
+// keeps the same followers, so its counts, mutuals, and trusted followers do
+// not move. Marking those too made every republished list of N follows queue
+// N recomputes that each produced an unchanged row.
+func contactListImpactedPubkeys(author string, previousFollowed, contacts []string) []string {
+	previous := make(map[string]struct{}, len(previousFollowed))
+	for _, p := range previousFollowed {
+		if p = strings.TrimSpace(p); p != "" {
+			previous[p] = struct{}{}
+		}
+	}
+	next := make(map[string]struct{}, len(contacts))
+	for _, p := range contacts {
+		if p = strings.TrimSpace(p); p != "" {
+			next[p] = struct{}{}
+		}
+	}
+	impacted := []string{author}
+	for p := range next {
+		if _, kept := previous[p]; !kept {
+			impacted = append(impacted, p)
+		}
+	}
+	for p := range previous {
+		if _, kept := next[p]; !kept {
+			impacted = append(impacted, p)
+		}
+	}
+	return normalizeUniqueIDs(impacted)
 }
 
 func (h *Handlers) ProjectRelayListsLatest(ctx context.Context, eventID string) error {

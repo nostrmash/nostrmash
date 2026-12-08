@@ -659,6 +659,18 @@ func TestLoadWorker_InvalidInvalidEventsRetentionConfigFails(t *testing.T) {
 	}
 }
 
+func TestLoadWorker_SearchDocsTrimLengthBelowIndexFloorFails(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS", "279")
+	if _, err := LoadWorker(); err == nil || !strings.Contains(err.Error(), "WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS must be >= 280") {
+		t.Fatalf("expected a WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS floor error, got %v", err)
+	}
+	t.Setenv("WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS", "280")
+	if _, err := LoadWorker(); err != nil {
+		t.Fatalf("the floor itself must load: %v", err)
+	}
+}
+
 func TestLoadWorker_InvalidInvalidEventsPayloadTrimConfigFails(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	t.Setenv("WORKER_INVALID_EVENTS_RETENTION_ENABLED", "true")

@@ -468,12 +468,14 @@ func envOrDefault(key, def string) string {
 	return def
 }
 
+type storageMetricsLogger interface {
+	Info(msg string, args ...any)
+	Error(msg string, args ...any)
+}
+
 func runStorageMetricsReporter(
 	ctx context.Context,
-	log interface {
-		Info(msg string, args ...any)
-		Error(msg string, args ...any)
-	},
+	log storageMetricsLogger,
 	pool *pgxpool.Pool,
 	every time.Duration,
 	tables []string,
@@ -481,32 +483,47 @@ func runStorageMetricsReporter(
 	if every <= 0 || len(tables) == 0 {
 		return
 	}
+	runNowAndEvery(ctx, every, func() { collectStorageMetrics(ctx, log, pool, tables) })
+}
+
+// runNowAndEvery calls work at once and then on every tick until ctx is
+// done. The database size gauge is registered at zero, so waiting a full
+// interval for the first collection made every API start report an empty
+// database for two minutes. The growth rule read the jump back to the real
+// size as gigabytes of growth per hour.
+func runNowAndEvery(ctx context.Context, every time.Duration, work func()) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
+		work()
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			snapshot, err := store.CollectStorageStats(ctx, pool, tables, store.StorageStatsOptions{
-				ExactRowCountMaxBytes: 0, // metrics path stays cheap on large tables
-			})
-			if err != nil {
-				log.Error("storage_metrics_collect_failed", "error", err)
-				continue
-			}
-			metrics.SetStorageDatabaseBytes(float64(snapshot.DatabaseBytes))
-			tierBytes := make(map[string]float64, 3)
-			for _, table := range snapshot.Tables {
-				metrics.SetStorageTableRows(table.TableName, float64(table.RowCount))
-				metrics.SetStorageTableBytes(table.TableName, float64(table.StorageBytes))
-				metrics.SetStorageTableIndexBytes(table.TableName, float64(table.IndexBytes))
-				tierBytes[api.StorageTableTier(table.TableName)] += float64(table.StorageBytes)
-			}
-			for _, tier := range []string{api.StorageTierCanonical, api.StorageTierDerived, api.StorageTierOperational} {
-				metrics.SetStorageTierBytes(tier, tierBytes[tier])
-			}
 		}
+	}
+}
+
+func collectStorageMetrics(ctx context.Context, log storageMetricsLogger, pool *pgxpool.Pool, tables []string) {
+	snapshot, err := store.CollectStorageStats(ctx, pool, tables, store.StorageStatsOptions{
+		ExactRowCountMaxBytes: 0, // metrics path stays cheap on large tables
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Error("storage_metrics_collect_failed", "error", err)
+		}
+		return
+	}
+	metrics.SetStorageDatabaseBytes(float64(snapshot.DatabaseBytes))
+	tierBytes := make(map[string]float64, 3)
+	for _, table := range snapshot.Tables {
+		metrics.SetStorageTableRows(table.TableName, float64(table.RowCount))
+		metrics.SetStorageTableBytes(table.TableName, float64(table.StorageBytes))
+		metrics.SetStorageTableIndexBytes(table.TableName, float64(table.IndexBytes))
+		tierBytes[api.StorageTableTier(table.TableName)] += float64(table.StorageBytes)
+	}
+	for _, tier := range []string{api.StorageTierCanonical, api.StorageTierDerived, api.StorageTierOperational} {
+		metrics.SetStorageTierBytes(tier, tierBytes[tier])
 	}
 }
 

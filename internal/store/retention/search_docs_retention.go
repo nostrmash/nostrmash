@@ -5,41 +5,52 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
 
-// TrimSearchDocumentBodies truncates aged note bodies in bounded batches.
+// SearchDocsTrimMinBodyChars is the shortest trim length the store accepts.
+// idx_search_documents_note_trim (migration 000162) holds only note bodies
+// longer than this, so a shorter trim would leave bodies between the two
+// lengths untouched.
+const SearchDocsTrimMinBodyChars = 280
+
+// TrimSearchDocumentBodies truncates one page of aged note bodies and
+// reports whether the pass has more pages. It reads the pages in freshness
+// order from the trim index and keeps its position in retention_scan_cursor,
+// so a page costs its own rows, not the table. Each page commits on its own,
+// which keeps its row locks short: deleting an event deletes its search
+// document, and a long trim transaction used to block those deletes.
 func (s *Retention) TrimSearchDocumentBodies(
 	ctx context.Context,
 	freshnessBefore time.Time,
 	maxBodyChars int,
 	batchLimit int,
-) (trimmed int64, err error) {
+) (trimmed int64, more bool, err error) {
 	if s == nil || s.pool == nil {
-		return 0, fmt.Errorf("store is not initialized")
+		return 0, false, fmt.Errorf("store is not initialized")
 	}
 	if freshnessBefore.IsZero() {
-		return 0, fmt.Errorf("freshnessBefore is required")
+		return 0, false, fmt.Errorf("freshnessBefore is required")
 	}
-	if maxBodyChars <= 0 || batchLimit <= 0 {
-		return 0, fmt.Errorf("maxBodyChars and batchLimit must be > 0")
+	if batchLimit <= 0 {
+		return 0, false, fmt.Errorf("batchLimit must be > 0")
+	}
+	if maxBodyChars < SearchDocsTrimMinBodyChars {
+		return 0, false, fmt.Errorf("maxBodyChars must be at least %d, got %d", SearchDocsTrimMinBodyChars, maxBodyChars)
 	}
 
-	trimStarted := time.Now()
-	err = s.guarded(ctx, func(q *retentiondb.Queries) error {
-		var err error
-		trimmed, err = q.GroomSearchDocumentsTrim(ctx, retentiondb.GroomSearchDocumentsTrimParams{
-			MaxBodyChars:    int32(maxBodyChars),
+	trimmed, more, err = s.scanCursorPage(ctx, "search_documents_trim", "groom_search_documents_trim", batchLimit, func(q *retentiondb.Queries, id, freshness string) (cursorPage, error) {
+		r, err := q.TrimSearchDocumentsPage(ctx, retentiondb.TrimSearchDocumentsPageParams{
 			FreshnessBefore: tsz(freshnessBefore.UTC()),
+			LastFreshness:   freshness,
+			LastID:          id,
 			RowLimit:        int32(batchLimit),
+			MaxBodyChars:    int32(maxBodyChars),
 		})
-		return err
+		return cursorPage{lastID: r.LastID, subkey: r.LastFreshness, scanned: r.Scanned, changed: r.Trimmed}, err
 	})
-	metrics.ObserveDBOperation("groom_search_documents_trim", dbResultFromErr(err), time.Since(trimStarted))
 	if err != nil {
-		return 0, fmt.Errorf("trim stale search document bodies: %w", err)
+		return 0, false, fmt.Errorf("trim stale search document bodies: %w", err)
 	}
-
-	return trimmed, nil
+	return trimmed, more, nil
 }

@@ -941,6 +941,8 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
 - `NostrMashRetentionPurgeRepeatedFailures` and `NostrMashRetentionRunOverdue`
   - Open **Retention and deployments** in Grafana. Compare the target's latest success with its worker error. A successful empty batch counts as recovery. Inspect the specific database error before changing batch size or retry settings.
   - The overdue warning allows two configured intervals and five minutes of grace. Only enabled loops publish their schedule. On upgrade, a target with repeated errors and no observed successful batch in the previous day carries its warning forward. The 24-hour error count remains available for trend review.
+  - Scheduled maintenance passes (the search-document trim and orphan pruning, `applied_stat_deltas`, and the trust retention hooks) retry a failed pass after one minute, then double the wait up to one hour or the pass interval. The `maintenance_schedule_failed` log line carries `consecutive_failures` and `retry_in`. Restarting the worker retries at once.
+  - `bridged_events` skips an event whose rows stay locked and continues with the batch (`skipped_locked` in `bridged_event_retention_purged`). It reports an error only when a batch deletes nothing because every event it tried was locked. Look for the long transaction holding those rows.
 - `NostrMashRetentionBatchDurationHigh`
   - Meaning: a retention purge/prune/groom DB operation has sustained high batch p95 latency (6h p95 > 30s for 3h).
   - Check next: `nostrmash:retention:batch_duration_p95_seconds:6h` by `operation`, worker retention logs, and EXPLAIN for that query. Prefer query shapes whose cost is bounded by the batch/backlog, not total table size (no correlated self-EXISTS / full-table GROUP BY on each tick).
@@ -948,7 +950,7 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
   - Meaning: `event_tags` retention is deleting at a sustained catchup rate for 12h+.
   - Check next: ingest allowlist/`ShouldPersist` regressions, whether new junk tag classes are being written, and `event_tags_retention_*` worker logs.
 - `NostrMashDatabaseGrowthSustained`
-  - Meaning: global database growth rate is above 400 MiB/hour for the 6h derivative window. Sustained growth is about 290 MiB/hour.
+  - Meaning: global database growth rate is above 400 MiB/hour for the 6h derivative window. Sustained growth is about 290 MiB/hour. The rate ignores zero samples of `nostrmash_storage_database_bytes`, which an API process can export before its first collection.
   - Check next: heavy-table growth (`nostrmash_storage_table_bytes{table}`), retention throughput, and expected ingest/rebuild workload.
 - `NostrMashInvalidEventsGrowthHigh`
   - Meaning: `invalid_events` is growing faster than expected.

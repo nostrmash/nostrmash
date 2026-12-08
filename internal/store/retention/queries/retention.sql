@@ -427,21 +427,39 @@ USING victims v
 WHERE a.author_pubkey = v.author_pubkey
   AND a.event_id = v.event_id;
 
--- name: GroomSearchDocumentsTrim :execrows
-WITH candidates AS (
-    SELECT cand.entity_type, cand.entity_id
-    FROM search_documents cand
-    WHERE cand.entity_type = 'note'
-      AND cand.freshness < @freshness_before
-      AND length(cand.body) > @max_body_chars
+-- name: TrimSearchDocumentsPage :one
+-- One keyset page of idx_search_documents_note_trim (migration 000162),
+-- which holds only notes whose body is longer than 280 characters. The
+-- literal 280 must stay: a bind parameter cannot be matched against the
+-- index predicate, and without the index this walks every note. A row
+-- trimmed to 280 leaves the index; a larger trim length leaves rows in it
+-- that the cursor steps over.
+WITH page AS MATERIALIZED (
+    SELECT sd.entity_id, sd.freshness
+    FROM search_documents sd
+    WHERE sd.entity_type = 'note'
+      AND length(sd.body) > 280
+      AND sd.freshness < @freshness_before
+      AND (sd.freshness, sd.entity_id) > (
+          coalesce(nullif(@last_freshness::text, '')::timestamptz, '-infinity'::timestamptz),
+          @last_id::text)
+    ORDER BY sd.freshness, sd.entity_id
     LIMIT @row_limit
+), trimmed AS (
+    UPDATE search_documents d
+    SET body = left(d.body, @max_body_chars),
+        updated_at = now()
+    FROM page p
+    WHERE d.entity_type = 'note' AND d.entity_id = p.entity_id
+      AND length(d.body) > @max_body_chars
+    RETURNING 1
+), last AS (
+    SELECT entity_id, freshness FROM page ORDER BY freshness DESC, entity_id DESC LIMIT 1
 )
-UPDATE search_documents sd
-SET body = left(sd.body, @max_body_chars),
-    updated_at = now()
-FROM candidates c
-WHERE sd.entity_type = c.entity_type
-  AND sd.entity_id = c.entity_id;
+SELECT coalesce((SELECT entity_id FROM last), '')::text AS last_id,
+       coalesce((SELECT freshness::text FROM last), '')::text AS last_freshness,
+       (SELECT count(*) FROM page)::bigint AS scanned,
+       (SELECT count(*) FROM trimmed)::bigint AS trimmed;
 
 -- name: ScanOrphanedSearchDocuments :one
 WITH page AS MATERIALIZED (

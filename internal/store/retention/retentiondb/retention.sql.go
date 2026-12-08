@@ -29,37 +29,6 @@ func (q *Queries) DeleteEventsByID(ctx context.Context, ids []string) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const groomSearchDocumentsTrim = `-- name: GroomSearchDocumentsTrim :execrows
-WITH candidates AS (
-    SELECT cand.entity_type, cand.entity_id
-    FROM search_documents cand
-    WHERE cand.entity_type = 'note'
-      AND cand.freshness < $2
-      AND length(cand.body) > $1
-    LIMIT $3
-)
-UPDATE search_documents sd
-SET body = left(sd.body, $1),
-    updated_at = now()
-FROM candidates c
-WHERE sd.entity_type = c.entity_type
-  AND sd.entity_id = c.entity_id
-`
-
-type GroomSearchDocumentsTrimParams struct {
-	MaxBodyChars    int32
-	FreshnessBefore pgtype.Timestamptz
-	RowLimit        int32
-}
-
-func (q *Queries) GroomSearchDocumentsTrim(ctx context.Context, arg GroomSearchDocumentsTrimParams) (int64, error) {
-	result, err := q.db.Exec(ctx, groomSearchDocumentsTrim, arg.MaxBodyChars, arg.FreshnessBefore, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const pruneAuthorRecentEventsByAge = `-- name: PruneAuthorRecentEventsByAge :execrows
 WITH candidates AS (
     SELECT author_pubkey, event_id
@@ -1024,4 +993,72 @@ func (q *Queries) SelectUntrustedAuthorEventCandidates(ctx context.Context, arg 
 		return nil, err
 	}
 	return items, nil
+}
+
+const trimSearchDocumentsPage = `-- name: TrimSearchDocumentsPage :one
+WITH page AS MATERIALIZED (
+    SELECT sd.entity_id, sd.freshness
+    FROM search_documents sd
+    WHERE sd.entity_type = 'note'
+      AND length(sd.body) > 280
+      AND sd.freshness < $1
+      AND (sd.freshness, sd.entity_id) > (
+          coalesce(nullif($2::text, '')::timestamptz, '-infinity'::timestamptz),
+          $3::text)
+    ORDER BY sd.freshness, sd.entity_id
+    LIMIT $4
+), trimmed AS (
+    UPDATE search_documents d
+    SET body = left(d.body, $5),
+        updated_at = now()
+    FROM page p
+    WHERE d.entity_type = 'note' AND d.entity_id = p.entity_id
+      AND length(d.body) > $5
+    RETURNING 1
+), last AS (
+    SELECT entity_id, freshness FROM page ORDER BY freshness DESC, entity_id DESC LIMIT 1
+)
+SELECT coalesce((SELECT entity_id FROM last), '')::text AS last_id,
+       coalesce((SELECT freshness::text FROM last), '')::text AS last_freshness,
+       (SELECT count(*) FROM page)::bigint AS scanned,
+       (SELECT count(*) FROM trimmed)::bigint AS trimmed
+`
+
+type TrimSearchDocumentsPageParams struct {
+	FreshnessBefore pgtype.Timestamptz
+	LastFreshness   string
+	LastID          string
+	RowLimit        int32
+	MaxBodyChars    int32
+}
+
+type TrimSearchDocumentsPageRow struct {
+	LastID        string
+	LastFreshness string
+	Scanned       int64
+	Trimmed       int64
+}
+
+// One keyset page of idx_search_documents_note_trim (migration 000162),
+// which holds only notes whose body is longer than 280 characters. The
+// literal 280 must stay: a bind parameter cannot be matched against the
+// index predicate, and without the index this walks every note. A row
+// trimmed to 280 leaves the index; a larger trim length leaves rows in it
+// that the cursor steps over.
+func (q *Queries) TrimSearchDocumentsPage(ctx context.Context, arg TrimSearchDocumentsPageParams) (TrimSearchDocumentsPageRow, error) {
+	row := q.db.QueryRow(ctx, trimSearchDocumentsPage,
+		arg.FreshnessBefore,
+		arg.LastFreshness,
+		arg.LastID,
+		arg.RowLimit,
+		arg.MaxBodyChars,
+	)
+	var i TrimSearchDocumentsPageRow
+	err := row.Scan(
+		&i.LastID,
+		&i.LastFreshness,
+		&i.Scanned,
+		&i.Trimmed,
+	)
+	return i, err
 }

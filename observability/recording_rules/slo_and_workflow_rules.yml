@@ -107,8 +107,14 @@ groups:
       - record: nostrmash:lookup:local_miss_ratio5m_by_surface
         expr: sum by (surface) (rate(nostrmash_lookup_local_total{result="miss"}[5m])) / clamp_min(nostrmash:lookup:local_total_rate5m_by_surface, 0.001)
 
+      # The size gauge is registered at 0 and reads 0 until an API process
+      # finishes its first collection. A 0 sample between two real sizes
+      # reads as hundreds of GB of growth and held the 6h rate above the
+      # alert line for hours after each restart, so zero samples are left
+      # out of the fit. The table gauges below have no series until their
+      # first collection.
       - record: nostrmash:storage:database_growth_bytes_per_hour:6h
-        expr: deriv(nostrmash_storage_database_bytes[6h]) * 3600
+        expr: deriv((nostrmash_storage_database_bytes > 0)[6h:1m]) * 3600
 
       # All tracked tables, not a hand-picked subset: the original
       # five-table filter missed the actual top growers during the 2026-09

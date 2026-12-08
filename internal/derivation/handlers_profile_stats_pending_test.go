@@ -2,9 +2,12 @@ package derivation_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -269,6 +272,63 @@ func TestMarkProfileStatsDirty_SkipsKind3(t *testing.T) {
 	}
 	if pendingAfterContactLists != 3 {
 		t.Fatalf("expected contact-list projection to mark alice+bob+carol, got %d pending rows", pendingAfterContactLists)
+	}
+}
+
+// A republished contact list keeps most of its follows. Only the author and
+// the follows that were added or removed can have different stats.
+func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	handlers := derivation.NewHandlers(pool)
+	pgStore := store.NewPostgresStore(pool)
+	baseTime := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+
+	project := func(id string, createdAt int64, follows ...string) {
+		t.Helper()
+		tags := make([][]string, 0, len(follows))
+		for _, followed := range follows {
+			tags = append(tags, []string{"p", followed})
+		}
+		event := newEventForTest(id, "alice", createdAt, 3, tags, "", baseTime)
+		if err := pgStore.InsertCanonicalEvent(ctx, event, extractTagsFromRaw(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
+			t.Fatalf("insert contact list %s: %v", id, err)
+		}
+		if err := handlers.ProjectContactListsLatest(ctx, event.ID); err != nil {
+			t.Fatalf("project contact list %s: %v", id, err)
+		}
+	}
+	pending := func() []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `SELECT pubkey FROM pending_profile_stats_recomputes ORDER BY pubkey`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubkeys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pubkeys
+	}
+
+	project("contacts_v1", 1000, "bob", "carol", "erin")
+	if got := pending(); !slices.Equal(got, []string{"alice", "bob", "carol", "erin"}) {
+		t.Fatalf("first list marked %v, want the author and every follow", got)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Drops bob, keeps carol and erin, adds dave.
+	project("contacts_v2", 2000, "carol", "erin", "dave")
+	if got := pending(); !slices.Equal(got, []string{"alice", "bob", "dave"}) {
+		t.Fatalf("rewrite marked %v, want [alice bob dave]", got)
+	}
+	var edges int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM follower_edges WHERE follower_pubkey = 'alice'`).Scan(&edges); err != nil || edges != 3 {
+		t.Fatalf("alice has %d follower edges after the rewrite, want 3 (error %v)", edges, err)
 	}
 }
 

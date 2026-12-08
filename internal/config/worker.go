@@ -308,6 +308,12 @@ type WorkerAuthorRecentRetentionConfig struct {
 	DeleteBatchLimit int
 }
 
+// SearchDocsBodyMinChars is the smallest accepted
+// WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS. The trim reads a partial index
+// that holds only note bodies longer than this (migration 000162), so a
+// shorter trim length would leave some bodies untrimmed.
+const SearchDocsBodyMinChars = 280
+
 // WorkerSearchDocsRetentionConfig configures the search_documents groomer:
 // note bodies older than BodyMaxAge are trimmed to BodyMaxChars (the
 // generated search_tsv shrinks with the body), and rows whose source event no
@@ -700,8 +706,8 @@ func validateWorkerConfig(cfg WorkerConfig) error {
 		if cfg.SearchDocsRetention.BodyMaxAge <= 0 {
 			return fmt.Errorf("WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_AGE must be > 0")
 		}
-		if cfg.SearchDocsRetention.BodyMaxChars <= 0 {
-			return fmt.Errorf("WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS must be > 0")
+		if cfg.SearchDocsRetention.BodyMaxChars < SearchDocsBodyMinChars {
+			return fmt.Errorf("WORKER_RETENTION_SEARCH_DOCS_BODY_MAX_CHARS must be >= %d", SearchDocsBodyMinChars)
 		}
 		if cfg.SearchDocsRetention.RunInterval <= 0 {
 			return fmt.Errorf("WORKER_RETENTION_SEARCH_DOCS_RUN_INTERVAL must be > 0")

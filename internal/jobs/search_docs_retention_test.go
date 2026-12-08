@@ -20,7 +20,8 @@ type fakeSearchDocsGroomer struct {
 	lastBatchLimit      int
 }
 
-func (f *fakeSearchDocsGroomer) TrimSearchDocumentBodies(_ context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, error) {
+// Like the store, a trim page reports more work until the last result.
+func (f *fakeSearchDocsGroomer) TrimSearchDocumentBodies(_ context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -28,14 +29,14 @@ func (f *fakeSearchDocsGroomer) TrimSearchDocumentBodies(_ context.Context, fres
 	f.lastMaxBodyChars = maxBodyChars
 	f.lastBatchLimit = batchLimit
 	if f.err != nil {
-		return 0, f.err
+		return 0, false, f.err
 	}
 	if len(f.trimResults) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	r := f.trimResults[0]
 	f.trimResults = f.trimResults[1:]
-	return r, nil
+	return r, len(f.trimResults) > 0, nil
 }
 
 func (f *fakeSearchDocsGroomer) PruneOrphanedSearchDocuments(_ context.Context, _ int) (int64, bool, error) {
@@ -96,21 +97,27 @@ func TestRunSearchDocsRetentionLoop_InvalidConfig(t *testing.T) {
 	}
 }
 
-func TestRunSearchDocsRetentionDrain_PacingOnEitherSaturatedPass(t *testing.T) {
+func TestSearchDocsPasses_PageUntilTheStoreReportsTheEnd(t *testing.T) {
 	withShortCatchupPause(t, time.Millisecond)
-	// A full trim page and a sparse orphan page each need a follow-up.
-	groomer := &fakeSearchDocsGroomer{trimResults: []int64{100, 10}, pruneResults: []int64{0, 100, 10}}
+	// A page can change nothing and still have more to scan.
+	groomer := &fakeSearchDocsGroomer{trimResults: []int64{100, 0, 10}, pruneResults: []int64{0, 100, 10}}
 	log := &recorderLogger{}
 	cfg := searchDocsCfg()
 
 	before := time.Now().UTC()
-	if err := runSearchDocsRetentionDrain(context.Background(), log, groomer, cfg); err != nil {
+	if err := runSearchDocsTrim(context.Background(), log, groomer, cfg); err != nil {
 		t.Fatal(err)
 	}
 	after := time.Now().UTC()
+	if err := runSearchDocsPrune(context.Background(), log, groomer, cfg); err != nil {
+		t.Fatal(err)
+	}
 
-	if groomer.callCount() != 2 || groomer.pruneCalls != 3 {
-		t.Fatalf("expected 2 trim and 3 prune calls, got %d and %d", groomer.callCount(), groomer.pruneCalls)
+	if groomer.callCount() != 3 || groomer.pruneCalls != 3 {
+		t.Fatalf("expected 3 trim and 3 prune calls, got %d and %d", groomer.callCount(), groomer.pruneCalls)
+	}
+	if got := log.countInfo("search_docs_retention_trimmed"); got != 2 {
+		t.Fatalf("expected a trimmed log for each page that trimmed rows, got %d", got)
 	}
 	if groomer.lastMaxBodyChars != cfg.BodyMaxChars || groomer.lastBatchLimit != cfg.BatchLimit {
 		t.Fatalf("unexpected args: maxBodyChars=%d batchLimit=%d", groomer.lastMaxBodyChars, groomer.lastBatchLimit)
@@ -121,18 +128,38 @@ func TestRunSearchDocsRetentionDrain_PacingOnEitherSaturatedPass(t *testing.T) {
 	}
 }
 
-func TestRunSearchDocsRetentionDrain_StopsOnError(t *testing.T) {
+func TestRunSearchDocsTrim_StopsOnError(t *testing.T) {
 	groomer := &fakeSearchDocsGroomer{err: errors.New("db down")}
 	log := &recorderLogger{}
 
-	if err := runSearchDocsRetentionDrain(context.Background(), log, groomer, searchDocsCfg()); !errors.Is(err, groomer.err) {
+	if err := runSearchDocsTrim(context.Background(), log, groomer, searchDocsCfg()); !errors.Is(err, groomer.err) {
 		t.Fatalf("expected store failure, got %v", err)
 	}
 
 	if groomer.callCount() != 1 {
-		t.Fatalf("expected drain to stop after first error, got %d calls", groomer.callCount())
+		t.Fatalf("expected trim to stop after first error, got %d calls", groomer.callCount())
 	}
 	if log.countInfo("search_docs_retention_trimmed") != 0 {
-		t.Fatal("must not log a groom on error")
+		t.Fatal("must not log a trim on error")
+	}
+	if len(log.errMsgs) != 1 || log.errMsgs[0] != "search_docs_retention_trim_failed" {
+		t.Fatalf("expected one trim failure log, got %v", log.errMsgs)
+	}
+}
+
+// The trim used to run first and return on error, so a failing trim also
+// stopped the pruning.
+func TestRunSearchDocsPrune_RunsWhileTheTrimFails(t *testing.T) {
+	groomer := &fakeSearchDocsGroomer{err: errors.New("trim timed out"), pruneResults: []int64{7}}
+	log := &recorderLogger{}
+
+	if err := runSearchDocsPrune(context.Background(), log, groomer, searchDocsCfg()); err != nil {
+		t.Fatal(err)
+	}
+	if groomer.pruneCalls != 1 || groomer.callCount() != 0 {
+		t.Fatalf("expected 1 prune and no trim calls, got %d and %d", groomer.pruneCalls, groomer.callCount())
+	}
+	if log.countInfo("orphan_retention_pruned") != 1 {
+		t.Fatal("expected the pruned rows to be logged")
 	}
 }

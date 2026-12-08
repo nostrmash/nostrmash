@@ -21,15 +21,24 @@ type BridgedPurgeResult struct {
 	// Their per-pubkey projections were removed with the event that emptied
 	// them; the caller uses the list to drop their search documents.
 	OrphanedAuthors []string
+	// Skipped is the number of events left in place because another
+	// transaction held one of their rows through every attempt. They are
+	// still queued and come back in the next batch.
+	Skipped int64
 }
 
 // bridgedPurgeLockTimeout is how long one event delete waits for a row
 // before it gives up and retries. Derivation statements use the pool's
 // ~15s statement_timeout, which includes lock waits, so a purge that holds
 // profile or event locks for longer than that dead-letters derive jobs.
-const bridgedPurgeLockTimeout = 2 * time.Second
+var bridgedPurgeLockTimeout = 2 * time.Second
 
 const bridgedPurgeAttempts = 3
+
+// bridgedPurgeMaxSkips ends a batch early once this many events were
+// skipped as locked. Each skip has already waited out every attempt, so a
+// batch behind a wide lock stops after about a minute.
+const bridgedPurgeMaxSkips = 10
 
 // LockConflict reports a deadlock (40P01) or lock_timeout (55P03).
 func LockConflict(err error) bool {
@@ -53,6 +62,12 @@ func LockConflict(err error) bool {
 // pubkey empty, so a bridged account does not linger in profile rankings,
 // identity fields, or NIP-05 checks. profiles_latest cascades from the kind-0
 // delete.
+//
+// An event that stays locked through every attempt is skipped and the batch
+// continues, so one long-held row does not stop the events behind it. The
+// candidates are read in event_id order, and stopping at the first locked
+// event made every batch stop at that same event. A batch that deletes
+// nothing and skips something returns the lock error.
 func (s *Retention) PurgeBridgedEvents(ctx context.Context, limit int) (BridgedPurgeResult, error) {
 	if s == nil || s.pool == nil {
 		return BridgedPurgeResult{}, fmt.Errorf("store is not initialized")
@@ -72,8 +87,17 @@ func (s *Retention) PurgeBridgedEvents(ctx context.Context, limit int) (BridgedP
 		return BridgedPurgeResult{}, fmt.Errorf("purge bridged events: %w", err)
 	}
 	var result BridgedPurgeResult
+	var conflict error
 	for _, id := range ids {
 		outcome, purgeErr := s.purgeOneBridgedEvent(ctx, id)
+		if LockConflict(purgeErr) {
+			conflict = purgeErr
+			result.Skipped++
+			if result.Skipped >= bridgedPurgeMaxSkips {
+				break
+			}
+			continue
+		}
 		if purgeErr != nil {
 			metrics.ObserveDBOperation("purge_bridged_events", dbResultFromErr(purgeErr), time.Since(started))
 			return BridgedPurgeResult{}, fmt.Errorf("purge bridged events: %w", purgeErr)
@@ -82,6 +106,10 @@ func (s *Retention) PurgeBridgedEvents(ctx context.Context, limit int) (BridgedP
 		if outcome.orphan != "" {
 			result.OrphanedAuthors = append(result.OrphanedAuthors, outcome.orphan)
 		}
+	}
+	if conflict != nil && result.Deleted == 0 {
+		metrics.ObserveDBOperation("purge_bridged_events", dbResultFromErr(conflict), time.Since(started))
+		return BridgedPurgeResult{}, fmt.Errorf("purge bridged events: nothing deleted, %d events locked: %w", result.Skipped, conflict)
 	}
 	metrics.ObserveDBOperation("purge_bridged_events", "ok", time.Since(started))
 	return result, nil

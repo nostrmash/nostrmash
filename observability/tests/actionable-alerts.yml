@@ -81,3 +81,45 @@ tests:
       - expr: 'count(ALERTS{alertname="NostrMashRetentionPurgeRepeatedFailures",target="upgrading",alertstate="firing"})'
         eval_time: 8m
         exp_samples: []
+  # An API restart exports a database size of 0 until its first collection.
+  # The api instance grows 100 MiB/h with two such samples; the growing
+  # instance really grows 500 MiB/h.
+  - interval: 1m
+    input_series:
+      - series: 'nostrmash_storage_database_bytes{job="nostrmash-api",instance="api"}'
+        values: '400000000000+1747627x59 0x1 400108352874+1747627x400'
+      - series: 'nostrmash_storage_database_bytes{job="nostrmash-api",instance="growing"}'
+        values: '100000000000+8738133x462'
+    promql_expr_test:
+      - expr: 'count(nostrmash:storage:database_growth_bytes_per_hour:6h < 209715200) by (instance)'
+        eval_time: 62m
+        exp_samples: [{labels: '{instance="api"}', value: 1}]
+      - expr: 'count(nostrmash:storage:database_growth_bytes_per_hour:6h < 209715200) by (instance)'
+        eval_time: 420m
+        exp_samples: [{labels: '{instance="api"}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashDatabaseGrowthSustained"}) by (instance, alertstate)'
+        eval_time: 420m
+        exp_samples: [{labels: '{instance="growing", alertstate="firing"}', value: 1}]
+  # A deep queue whose oldest row is minutes old is draining. Only the stalled
+  # worker, deep and old, is behind.
+  - interval: 1m
+    input_series:
+      - series: 'nostrmash_pending_profile_stats_recomputes{job="nostrmash-worker",instance="draining"}'
+        values: '8000x120'
+      - series: 'nostrmash_pending_profile_stats_oldest_age_seconds{job="nostrmash-worker",instance="draining"}'
+        values: '660x120'
+      - series: 'nostrmash_pending_profile_stats_recomputes{job="nostrmash-worker",instance="stalled"}'
+        values: '6000x120'
+      - series: 'nostrmash_pending_profile_stats_oldest_age_seconds{job="nostrmash-worker",instance="stalled"}'
+        values: '0+60x120'
+      - series: 'nostrmash_pending_profile_stats_recomputes{job="nostrmash-worker",instance="shallow"}'
+        values: '40x120'
+      - series: 'nostrmash_pending_profile_stats_oldest_age_seconds{job="nostrmash-worker",instance="shallow"}'
+        values: '7200x120'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="NostrMashProfileStatsBacklog"}) by (instance, alertstate)'
+        eval_time: 60m
+        exp_samples: [{labels: '{instance="stalled", alertstate="pending"}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashProfileStatsBacklog"}) by (instance, alertstate)'
+        eval_time: 100m
+        exp_samples: [{labels: '{instance="stalled", alertstate="firing"}', value: 1}]

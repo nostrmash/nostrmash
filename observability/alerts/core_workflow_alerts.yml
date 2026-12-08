@@ -452,14 +452,22 @@ groups:
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashProfileStatsBacklog
-        expr: nostrmash_pending_profile_stats_recomputes > 5000
+        # Depth alone fired on a healthy queue: December 2026 depth sat
+        # between 4k and 8k for a week while the oldest row was about 11
+        # minutes old, because the sweeper clears roughly 9 profiles/s.
+        # A queue that is not draining is one whose oldest row keeps
+        # ageing, so both conditions must hold.
+        expr: |
+          nostrmash_pending_profile_stats_recomputes > 5000
+          and
+          nostrmash_pending_profile_stats_oldest_age_seconds > 1800
         for: 1h
         labels:
           severity: warning
           slo: capacity-planning
         annotations:
           summary: "Profile stats recompute queue is not draining"
-          description: "pending_profile_stats_recomputes has stayed above 5k for 1h. Check profile-stats sweeper errors and database saturation."
+          description: "pending_profile_stats_recomputes has held more than 5k rows with the oldest waiting over 30m, for 1h. Profile stats are that far behind. Check profile-stats sweeper errors and database saturation."
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashInvalidEventsGrowthHigh
