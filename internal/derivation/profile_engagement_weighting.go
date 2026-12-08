@@ -52,6 +52,8 @@ type profileWeightedScoreInputs struct {
 // their text so a copied phrase can collapse. Replies, reactions, reposts,
 // and zaps are read a page at a time and then folded to one vote per
 // engager, so one busy profile cannot hold a statement open until the timeout.
+// A reply page is an index range on idx_reply_contributions_target_page
+// (migration 000161); the note and trust lookups run on that page alone.
 func loadProfileWeightedScoreInputsTx(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -149,10 +151,10 @@ func loadProfileWeightedScoreInputsTx(
 	return out, nil
 }
 
-// profileReplyVotePageSize is how many reply rows one statement may join to
-// the target note. Event text is loaded afterwards, in smaller batches:
-// a page of 1000 bodies still streamed past the 15s statement timeout.
-// profileReplyContentBatch is that second statement's size.
+// profileReplyVotePageSize is how many reply rows one keyset statement reads.
+// The note join and the reply text run as later statements on that page:
+// joining either into the keyset made one page exceed the 15s statement timeout.
+// profileReplyContentBatch is the text statement's size.
 const (
 	profileReplyVotePageSize  = 200
 	profileReplyContentBatch  = 40
@@ -162,6 +164,14 @@ const (
 	// instead of holding the sweeper until the statement timeout.
 	profileVoteMaxPages = 40
 )
+
+// replyVoteKey is one row of the reply keyset, before the note lookup.
+type replyVoteKey struct {
+	sourceID string
+	targetID string
+	pubkey   string
+	created  int64
+}
 
 func loadProfileReplyVotesTx(ctx context.Context, tx pgx.Tx, noteArgs []any) ([]profileVote, int64, int64, int64, error) {
 	return loadProfileReplyVotesPageTx(ctx, tx, noteArgs, profileReplyVotePageSize)
@@ -184,70 +194,34 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 		motion24, motion7, motion30 int64
 	)
 	for pages := 1; ; pages++ {
-		rows, err := tx.Query(ctx, `
-			WITH page AS MATERIALIZED (
-				SELECT c.source_event_id, c.target_event_id, c.source_pubkey, c.source_created_at
-				FROM reply_count_contributions c
-				WHERE c.target_pubkey = $1
-				  AND c.source_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
-				  AND c.source_pubkey <> $1
-				  AND c.source_created_at >= $2
-				  AND c.source_created_at <= $8
-				  AND (c.source_created_at, c.source_event_id, c.target_event_id) < ($9, $10, $11)
-				ORDER BY c.source_created_at DESC, c.source_event_id DESC, c.target_event_id DESC
-				LIMIT $12
-			)
-			SELECT
-				p.source_pubkey,
-				`+engagerWeightCaseSQL+`,
-				p.source_created_at,
-				COALESCE(n.created_at >= $3, false),
-				COALESCE(n.created_at >= $7, false),
-				(n.id IS NOT NULL),
-				COALESCE(p.source_created_at >= $3, false),
-				COALESCE(p.source_created_at >= $7, false),
-				p.source_event_id,
-				p.target_event_id
-			FROM page p
-			LEFT JOIN trust_pubkeys_latest t ON t.pubkey = p.source_pubkey
-			LEFT JOIN events n ON n.id = p.target_event_id
-				AND n.kind = 1
-				AND n.pubkey = $1
-				AND n.created_at >= $2
-				AND n.created_at <= $8
-				AND NOT EXISTS (
-					SELECT 1 FROM thread_edges te WHERE te.child_event_id = n.id
-				)
-			ORDER BY p.source_created_at DESC, p.source_event_id DESC, p.target_event_id DESC
-		`, append(append([]any{}, noteArgs...), cursorAt, cursorSrc, cursorTgt, pageSize)...)
+		page, err := readReplyVoteKeyset(ctx, tx, noteArgs, cursorAt, cursorSrc, cursorTgt, pageSize)
 		if err != nil {
-			return nil, 0, 0, 0, fmt.Errorf("load profile reply votes: %w", err)
+			return nil, 0, 0, 0, err
 		}
-
-		n := 0
-		var pageAt int64
-		var pageSrc, pageTgt string
-		for rows.Next() {
-			var vote profileVote
-			if err := rows.Scan(
-				&vote.Pubkey,
-				&vote.Weight,
-				&vote.EventAt,
-				&vote.Trending24h,
-				&vote.Trending7d,
-				&vote.Trending30d,
-				&vote.Rising24h,
-				&vote.Rising7d,
-				&pageSrc,
-				&pageTgt,
-			); err != nil {
-				rows.Close()
-				return nil, 0, 0, 0, fmt.Errorf("scan profile reply vote: %w", err)
+		if len(page) == 0 {
+			break
+		}
+		notes, err := annotateReplyVotePage(ctx, tx, noteArgs, page)
+		if err != nil {
+			return nil, 0, 0, 0, err
+		}
+		for _, row := range page {
+			note, ok := notes[row.sourceID+"\x00"+row.targetID]
+			if !ok {
+				return nil, 0, 0, 0, fmt.Errorf("annotate profile reply votes: missing %s", row.sourceID)
 			}
-			pageAt = vote.EventAt
-			n++
+			vote := profileVote{
+				Pubkey:      row.pubkey,
+				Weight:      note.weight,
+				EventAt:     row.created,
+				Trending24h: note.trending24,
+				Trending7d:  note.trending7,
+				Trending30d: note.trending30,
+				Rising24h:   note.rising24,
+				Rising7d:    note.rising7,
+			}
 			votes = append(votes, vote)
-			sourceIDs = append(sourceIDs, pageSrc)
+			sourceIDs = append(sourceIDs, row.sourceID)
 			if vote.Trending24h && vote.EventAt > motion24 {
 				motion24 = vote.EventAt
 			}
@@ -258,19 +232,12 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 				motion30 = vote.EventAt
 			}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, 0, 0, 0, fmt.Errorf("read profile reply votes: %w", err)
-		}
-		if n == 0 {
-			break
-		}
-		if pageAt == cursorAt && pageSrc == cursorSrc && pageTgt == cursorTgt {
+		last := page[len(page)-1]
+		if last.created == cursorAt && last.sourceID == cursorSrc && last.targetID == cursorTgt {
 			return nil, 0, 0, 0, fmt.Errorf("read profile reply votes: page cursor did not advance")
 		}
-		cursorAt, cursorSrc, cursorTgt = pageAt, pageSrc, pageTgt
-		if n < pageSize || pages >= profileVoteMaxPages {
+		cursorAt, cursorSrc, cursorTgt = last.created, last.sourceID, last.targetID
+		if len(page) < pageSize || pages >= profileVoteMaxPages {
 			break
 		}
 	}
@@ -278,6 +245,118 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 		return nil, 0, 0, 0, err
 	}
 	return votes, motion24, motion7, motion30, nil
+}
+
+// replyVoteNote is the trust weight and window flags for one keyset row.
+type replyVoteNote struct {
+	weight     float64
+	trending24 bool
+	trending7  bool
+	trending30 bool
+	rising24   bool
+	rising7    bool
+}
+
+// readReplyVoteKeyset reads one newest-first page. Spam is a per-row primary
+// key probe, not a hash of every reply, so LIMIT can stop on the keyset index.
+func readReplyVoteKeyset(ctx context.Context, tx pgx.Tx, noteArgs []any, cursorAt int64, cursorSrc, cursorTgt string, pageSize int) ([]replyVoteKey, error) {
+	// Only the binds this statement uses. Skipping $3..$7 from noteArgs leaves
+	// PostgreSQL unable to type those parameters.
+	rows, err := tx.Query(ctx, `
+		SELECT c.source_event_id, c.target_event_id, c.source_pubkey, c.source_created_at
+		FROM reply_count_contributions c
+		WHERE c.target_pubkey = $1
+		  AND c.source_created_at >= $2
+		  AND c.source_created_at <= $3
+		  AND (c.source_created_at, c.source_event_id, c.target_event_id) < ($4, $5, $6)
+		  AND c.source_pubkey <> $1
+		  AND NOT EXISTS (
+			SELECT 1 FROM spam_accounts s WHERE s.pubkey = c.source_pubkey
+		  )
+		ORDER BY c.source_created_at DESC, c.source_event_id DESC, c.target_event_id DESC
+		LIMIT $7
+	`, noteArgs[0], noteArgs[1], noteArgs[7], cursorAt, cursorSrc, cursorTgt, pageSize)
+	if err != nil {
+		return nil, fmt.Errorf("load profile reply votes: %w", err)
+	}
+	defer rows.Close()
+
+	page := make([]replyVoteKey, 0, pageSize)
+	for rows.Next() {
+		var row replyVoteKey
+		if err := rows.Scan(&row.sourceID, &row.targetID, &row.pubkey, &row.created); err != nil {
+			return nil, fmt.Errorf("scan profile reply vote: %w", err)
+		}
+		page = append(page, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read profile reply votes: %w", err)
+	}
+	return page, nil
+}
+
+// annotateReplyVotePage looks up trust and root-note flags for one keyset
+// page. The page is already bounded, so this is a primary-key probe per row.
+func annotateReplyVotePage(ctx context.Context, tx pgx.Tx, noteArgs []any, page []replyVoteKey) (map[string]replyVoteNote, error) {
+	sourceIDs := make([]string, len(page))
+	targetIDs := make([]string, len(page))
+	pubkeys := make([]string, len(page))
+	created := make([]int64, len(page))
+	for i, row := range page {
+		sourceIDs[i] = row.sourceID
+		targetIDs[i] = row.targetID
+		pubkeys[i] = row.pubkey
+		created[i] = row.created
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT
+			p.source_event_id,
+			p.target_event_id,
+			`+engagerWeightCaseSQL+`,
+			COALESCE(n.created_at >= $3, false),
+			COALESCE(n.created_at >= $7, false),
+			(n.id IS NOT NULL),
+			COALESCE(p.source_created_at >= $3, false),
+			COALESCE(p.source_created_at >= $7, false)
+		FROM unnest($9::text[], $10::text[], $11::text[], $12::bigint[])
+			AS p(source_event_id, target_event_id, source_pubkey, source_created_at)
+		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = p.source_pubkey
+		LEFT JOIN events n ON n.id = p.target_event_id
+			AND n.kind = 1
+			AND n.pubkey = $1
+			AND n.created_at >= $2
+			AND n.created_at <= $8
+			AND NOT EXISTS (
+				SELECT 1 FROM thread_edges te WHERE te.child_event_id = n.id
+			)
+	`, append(append([]any{}, noteArgs...), sourceIDs, targetIDs, pubkeys, created)...)
+	if err != nil {
+		return nil, fmt.Errorf("annotate profile reply votes: %w", err)
+	}
+	defer rows.Close()
+
+	notes := make(map[string]replyVoteNote, len(page))
+	for rows.Next() {
+		var sourceID, targetID string
+		var note replyVoteNote
+		if err := rows.Scan(
+			&sourceID,
+			&targetID,
+			&note.weight,
+			&note.trending24,
+			&note.trending7,
+			&note.trending30,
+			&note.rising24,
+			&note.rising7,
+		); err != nil {
+			return nil, fmt.Errorf("scan annotated profile reply vote: %w", err)
+		}
+		notes[sourceID+"\x00"+targetID] = note
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read annotated profile reply votes: %w", err)
+	}
+	return notes, nil
 }
 
 // attachReplyContent fills reply text after the page query. Pulling content

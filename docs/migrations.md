@@ -110,3 +110,11 @@ That index locks `relay_config_heads` while it is built. The migration disables
 `statement_timeout` and `lock_timeout` for its own transaction. Rolling back
 the worker binary is safe: the previous worker calls the same
 `repair_replaceable_tie` signature, and it does not read the new notice table.
+
+Migration 000161 builds `idx_reply_contributions_target_page` so a profile
+reply-score page is a short index range, and drops the narrower
+`idx_reply_contributions_target_pubkey_created` index that it covers. The
+build locks `reply_count_contributions`. The migration disables
+`statement_timeout` and `lock_timeout` for its own transaction. Rolling back
+the worker binary is safe: the previous worker still filters the same rows,
+and it can use the new index.

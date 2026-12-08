@@ -2,12 +2,16 @@ package derivation
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
+
+// spam_accounts requires a 64-character hex pubkey.
+const spamReplyPubkey = "abababababababababababababababababababababababababababababababab"
 
 // Pages of two must still return every in-window reply, including two replies
 // that share a timestamp, and must keep a reply to a non-root note out of the
@@ -38,6 +42,7 @@ func TestLoadProfileReplyVotesPageTx_WalksEveryPage(t *testing.T) {
 		{"page_r5", "replier_e", "epsilon", replyAt + 3},
 		{"page_self", author, "self", replyAt},
 		{"page_old", "replier_old", "stale", now.Add(-40 * 24 * time.Hour).Unix()},
+		{"page_spam", spamReplyPubkey, "spam", replyAt + 4},
 	}
 	for _, event := range events {
 		if _, err := pool.Exec(ctx, `
@@ -66,6 +71,10 @@ func TestLoadProfileReplyVotesPageTx_WalksEveryPage(t *testing.T) {
 		{"page_r5", "page_root", "replier_e", replyAt + 3},
 		{"page_self", "page_root", author, replyAt},
 		{"page_old", "page_root", "replier_old", now.Add(-40 * 24 * time.Hour).Unix()},
+		{"page_spam", "page_root", spamReplyPubkey, replyAt + 4},
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO spam_accounts (pubkey) VALUES ($1)`, spamReplyPubkey); err != nil {
+		t.Fatalf("insert spam account: %v", err)
 	}
 	for _, row := range contributions {
 		if _, err := pool.Exec(ctx, `
@@ -109,6 +118,9 @@ func TestLoadProfileReplyVotesPageTx_WalksEveryPage(t *testing.T) {
 			t.Fatalf("content %q weight = %v, want 1", vote.Content, vote.Weight)
 		}
 	}
+	if _, ok := got["spam"]; ok {
+		t.Fatal("spam reply was scored")
+	}
 	for _, content := range []string{"alpha", "beta", "gamma", "epsilon"} {
 		vote, ok := got[content]
 		if !ok {
@@ -127,6 +139,48 @@ func TestLoadProfileReplyVotesPageTx_WalksEveryPage(t *testing.T) {
 	}
 	if !child.Rising24h {
 		t.Fatal("reply to a non-root note was dropped from rising")
+	}
+
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatalf("disable seq scan: %v", err)
+	}
+	planRows, err := tx.Query(ctx, `
+		EXPLAIN
+		SELECT c.source_event_id
+		FROM reply_count_contributions c
+		WHERE c.target_pubkey = $1
+		  AND c.source_created_at >= $2
+		  AND c.source_created_at <= $3
+		  AND (c.source_created_at, c.source_event_id, c.target_event_id) < ($4, $5, $6)
+		  AND c.source_pubkey <> $1
+		  AND NOT EXISTS (
+			SELECT 1 FROM spam_accounts s WHERE s.pubkey = c.source_pubkey
+		  )
+		ORDER BY c.source_created_at DESC, c.source_event_id DESC, c.target_event_id DESC
+		LIMIT 2
+	`, noteArgs[0], noteArgs[1], noteArgs[7], maxSaneUnixCreatedAt+1, "", "")
+	if err != nil {
+		t.Fatalf("explain reply page: %v", err)
+	}
+	var plan strings.Builder
+	for planRows.Next() {
+		var line string
+		if err := planRows.Scan(&line); err != nil {
+			planRows.Close()
+			t.Fatalf("scan explain: %v", err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	planRows.Close()
+	if err := planRows.Err(); err != nil {
+		t.Fatalf("read explain: %v", err)
+	}
+	if !strings.Contains(plan.String(), "idx_reply_contributions_target_page") {
+		t.Fatalf("reply page plan does not use the keyset index:\n%s", plan.String())
+	}
+	if strings.Contains(plan.String(), "Sort") {
+		t.Fatalf("reply page plan sorts before the limit:\n%s", plan.String())
 	}
 }
 
