@@ -126,9 +126,10 @@ also adds the `search_documents_trim` row to `retention_scan_cursor` and a
 `search_documents_orphans` row to `worker_maintenance_schedule`, because orphan
 pruning now has its own schedule. The build locks `search_documents` against
 writes, so on a large database build the index with `CREATE INDEX CONCURRENTLY`
-before deploying; the migration then finds it and skips the build. Check
-`pg_index.indisvalid` first, because a failed concurrent build leaves an invalid
-index under the same name that `IF NOT EXISTS` would keep. The migration
-disables `statement_timeout` and `lock_timeout` for its own transaction.
+before deploying. The migration then finds the valid index and takes no lock
+on the table. It fails if the index exists but is not valid, which means a
+concurrent build is still running or has failed: wait for the build, or drop
+the index and build it again, then redeploy. The migration disables
+`statement_timeout` and `lock_timeout` for its own transaction.
 Rolling back the worker binary is safe: the previous worker ignores the index
 and both new rows.

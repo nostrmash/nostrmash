@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
 
@@ -235,6 +236,82 @@ func TestTrimSearchDocumentBodiesFloorMatchesTheIndex(t *testing.T) {
 	if want := fmt.Sprintf("length(body) > %d", retention.SearchDocsTrimMinBodyChars); !strings.Contains(predicate, want) {
 		t.Fatalf("index predicate %q does not contain %q", predicate, want)
 	}
+}
+
+const searchDocsTrimIndexMigration = "000162_search_documents_note_trim_index.sql"
+
+// Production builds the trim index concurrently before the migration runs.
+// The migration must accept that index, and must refuse a build that failed
+// and left an invalid index under the same name.
+func TestSearchDocsTrimIndexMigrationWithAPrebuiltIndex(t *testing.T) {
+	ctx := context.Background()
+	before := func(name string) bool { return name < searchDocsTrimIndexMigration }
+	indexUsable := func(t *testing.T, pool *pgxpool.Pool) bool {
+		t.Helper()
+		var usable bool
+		if err := pool.QueryRow(ctx, `
+			SELECT indisvalid AND indisready FROM pg_index
+			WHERE indexrelid = 'idx_search_documents_note_trim'::regclass
+		`).Scan(&usable); err != nil {
+			t.Fatal(err)
+		}
+		return usable
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+		if err := dbmigrate.MigrateMatching(ctx, pool, "test", before); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			CREATE INDEX CONCURRENTLY idx_search_documents_note_trim
+			ON search_documents (freshness, entity_id)
+			WHERE entity_type = 'note' AND length(body) > 280
+		`); err != nil {
+			t.Fatal(err)
+		}
+		// An open writer holds its table lock until it commits. The
+		// migration must not queue behind it, because every later write to
+		// search_documents would queue behind the migration.
+		writer, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = writer.Rollback(ctx) }()
+		if _, err := writer.Exec(ctx, `INSERT INTO search_documents (entity_type, entity_id, body) VALUES ('note', 'open_writer', 'x')`); err != nil {
+			t.Fatal(err)
+		}
+		migrateCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		if err := dbmigrate.Migrate(migrateCtx, pool, "test"); err != nil {
+			t.Fatalf("migration with a valid prebuilt index and an open writer: %v", err)
+		}
+		if !indexUsable(t, pool) {
+			t.Fatal("prebuilt index is not usable after the migration")
+		}
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+		if err := dbmigrate.MigrateMatching(ctx, pool, "test", before); err != nil {
+			t.Fatal(err)
+		}
+		// A unique concurrent build over duplicate keys fails and leaves
+		// its index behind, marked invalid.
+		same := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		insertSearchDoc(t, ctx, pool, "profile", "dup_a", "a", same)
+		insertSearchDoc(t, ctx, pool, "profile", "dup_b", "b", same)
+		if _, err := pool.Exec(ctx, `CREATE UNIQUE INDEX CONCURRENTLY idx_search_documents_note_trim ON search_documents (freshness)`); err == nil {
+			t.Fatal("expected the unique concurrent build to fail")
+		}
+		if indexUsable(t, pool) {
+			t.Fatal("expected the failed build to leave an invalid index")
+		}
+		err := dbmigrate.Migrate(ctx, pool, "test")
+		if err == nil || !strings.Contains(err.Error(), "exists but is not valid") {
+			t.Fatalf("migration must stop on an invalid index, got %v", err)
+		}
+	})
 }
 
 func TestDeleteProfileSearchDocumentKeepsLatestNormalizedIdentity(t *testing.T) {
