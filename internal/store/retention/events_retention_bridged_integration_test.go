@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -136,22 +137,31 @@ func TestPurgeBridgedEvents(t *testing.T) {
 	}
 }
 
-// holdSearchDocument locks one note's search document until the test ends.
+// holdSearchDocuments locks the notes' search documents until the test ends.
 // Deleting an event deletes its search document, so this blocks the purge of
-// that event the way a long search-document trim did in production.
-func holdSearchDocument(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eventID string) {
+// those events the way a long search-document trim did in production. One
+// transaction holds every lock, so the test needs one pooled connection
+// however many events it locks.
+func holdSearchDocuments(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eventIDs ...string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	var locked string
-	if err := tx.QueryRow(ctx, `
+	rows, err := tx.Query(ctx, `
 		SELECT entity_id FROM search_documents
-		WHERE entity_type = 'note' AND entity_id = $1 FOR UPDATE
-	`, eventID).Scan(&locked); err != nil {
-		t.Fatalf("lock search document for %s: %v", eventID, err)
+		WHERE entity_type = 'note' AND entity_id = ANY($1) FOR UPDATE
+	`, eventIDs)
+	if err != nil {
+		t.Fatalf("lock search documents: %v", err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("lock search documents: %v", err)
+	}
+	if len(locked) != len(eventIDs) {
+		t.Fatalf("locked %d search documents, want %d", len(locked), len(eventIDs))
 	}
 }
 
@@ -164,7 +174,7 @@ func TestPurgeBridgedEventsSkipsALockedEvent(t *testing.T) {
 		insertEvent(t, ctx, pool, id, "A", 1, int64(100+i), seen)
 		insertEventAttributes(t, ctx, pool, id, "activitypub", "https://mastodon.example/"+id)
 	}
-	holdSearchDocument(t, ctx, pool, "a_locked")
+	holdSearchDocuments(t, ctx, pool, "a_locked")
 
 	result, err := s.PurgeBridgedEvents(ctx, 10)
 	if err != nil {
@@ -189,13 +199,14 @@ func TestPurgeBridgedEventsStopsAtTheSkipLimit(t *testing.T) {
 	seen := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
 	insertEvent(t, ctx, pool, "a_free", "A", 1, 99, seen)
 	insertEventAttributes(t, ctx, pool, "a_free", "rss", "https://feed.example/a_free")
-	locked := retention.BridgedPurgeMaxSkips + 2
+	locked := make([]string, retention.BridgedPurgeMaxSkips+2)
 	for i := range locked {
 		id := fmt.Sprintf("b_locked_%02d", i)
 		insertEvent(t, ctx, pool, id, "A", 1, int64(100+i), seen)
 		insertEventAttributes(t, ctx, pool, id, "rss", "https://feed.example/"+id)
-		holdSearchDocument(t, ctx, pool, id)
+		locked[i] = id
 	}
+	holdSearchDocuments(t, ctx, pool, locked...)
 	insertEvent(t, ctx, pool, "c_free", "A", 1, 500, seen)
 	insertEventAttributes(t, ctx, pool, "c_free", "rss", "https://feed.example/c_free")
 
@@ -207,7 +218,7 @@ func TestPurgeBridgedEventsStopsAtTheSkipLimit(t *testing.T) {
 		t.Fatalf("deleted %d and skipped %d, want 1 and %d", result.Deleted, result.Skipped, retention.BridgedPurgeMaxSkips)
 	}
 	// The batch stopped before c_free, which a later batch will take.
-	if got := remainingEventIDs(t, ctx, pool); len(got) != locked+1 || got[len(got)-1] != "c_free" {
+	if got := remainingEventIDs(t, ctx, pool); len(got) != len(locked)+1 || got[len(got)-1] != "c_free" {
 		t.Fatalf("remaining events = %v", got)
 	}
 }

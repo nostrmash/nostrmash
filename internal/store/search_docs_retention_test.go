@@ -263,8 +263,10 @@ func TestSearchDocsTrimIndexMigrationWithAPrebuiltIndex(t *testing.T) {
 		if err := dbmigrate.MigrateMatching(ctx, pool, "test", before); err != nil {
 			t.Fatal(err)
 		}
+		// A plain build gives the same valid index. A concurrent build
+		// would wait for transactions in other test schemas.
 		if _, err := pool.Exec(ctx, `
-			CREATE INDEX CONCURRENTLY idx_search_documents_note_trim
+			CREATE INDEX idx_search_documents_note_trim
 			ON search_documents (freshness, entity_id)
 			WHERE entity_type = 'note' AND length(body) > 280
 		`); err != nil {
@@ -297,7 +299,8 @@ func TestSearchDocsTrimIndexMigrationWithAPrebuiltIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A unique concurrent build over duplicate keys fails and leaves
-		// its index behind, marked invalid.
+		// its index behind, marked invalid. It fails during the build,
+		// before the step that waits for other transactions.
 		same := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		insertSearchDoc(t, ctx, pool, "profile", "dup_a", "a", same)
 		insertSearchDoc(t, ctx, pool, "profile", "dup_b", "b", same)
