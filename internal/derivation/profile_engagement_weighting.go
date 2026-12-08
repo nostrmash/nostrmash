@@ -174,7 +174,7 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 	// Newest first. source_event_id and target_event_id break ties so two
 	// replies in the same second are both returned. A page cap then keeps
 	// the recent window instead of the oldest rows.
-	cursorAt := int64(maxSaneUnixCreatedAt) + 1
+	cursorAt := maxSaneUnixCreatedAt + 1
 	cursorSrc := ""
 	cursorTgt := ""
 
@@ -427,7 +427,7 @@ type profileSignalState struct {
 }
 
 func pageProfileSignal(ctx context.Context, tx pgx.Tx, noteArgs []any, pageSize int, query string) ([]profileVote, int64, int64, int64, error) {
-	cursorAt := int64(maxSaneUnixCreatedAt) + 1
+	cursorAt := maxSaneUnixCreatedAt + 1
 	cursorID := ""
 	byPubkey := map[string]*profileSignalState{}
 	var order []string
