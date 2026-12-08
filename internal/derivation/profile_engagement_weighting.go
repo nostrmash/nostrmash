@@ -157,6 +157,10 @@ const (
 	profileReplyVotePageSize  = 200
 	profileReplyContentBatch  = 40
 	profileSignalVotePageSize = 200
+	// profileVoteMaxPages caps one rebuild at the newest 8,000 engagements of
+	// each kind. A profile past that still scores from the recent window
+	// instead of holding the sweeper until the statement timeout.
+	profileVoteMaxPages = 40
 )
 
 func loadProfileReplyVotesTx(ctx context.Context, tx pgx.Tx, noteArgs []any) ([]profileVote, int64, int64, int64, error) {
@@ -167,10 +171,10 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 	if pageSize <= 0 {
 		pageSize = profileReplyVotePageSize
 	}
-	// Keyset starts before any real created_at. The contribution index is
-	// (target_pubkey, source_created_at); source_event_id and target_event_id
-	// break ties so two replies in the same second are both returned.
-	cursorAt := int64(-1)
+	// Newest first. source_event_id and target_event_id break ties so two
+	// replies in the same second are both returned. A page cap then keeps
+	// the recent window instead of the oldest rows.
+	cursorAt := maxSaneUnixCreatedAt + 1
 	cursorSrc := ""
 	cursorTgt := ""
 
@@ -179,7 +183,7 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 		sourceIDs                   []string
 		motion24, motion7, motion30 int64
 	)
-	for {
+	for pages := 1; ; pages++ {
 		rows, err := tx.Query(ctx, `
 			WITH page AS MATERIALIZED (
 				SELECT c.source_event_id, c.target_event_id, c.source_pubkey, c.source_created_at
@@ -189,8 +193,8 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 				  AND c.source_pubkey <> $1
 				  AND c.source_created_at >= $2
 				  AND c.source_created_at <= $8
-				  AND (c.source_created_at, c.source_event_id, c.target_event_id) > ($9, $10, $11)
-				ORDER BY c.source_created_at ASC, c.source_event_id ASC, c.target_event_id ASC
+				  AND (c.source_created_at, c.source_event_id, c.target_event_id) < ($9, $10, $11)
+				ORDER BY c.source_created_at DESC, c.source_event_id DESC, c.target_event_id DESC
 				LIMIT $12
 			)
 			SELECT
@@ -214,7 +218,7 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 				AND NOT EXISTS (
 					SELECT 1 FROM thread_edges te WHERE te.child_event_id = n.id
 				)
-			ORDER BY p.source_created_at ASC, p.source_event_id ASC, p.target_event_id ASC
+			ORDER BY p.source_created_at DESC, p.source_event_id DESC, p.target_event_id DESC
 		`, append(append([]any{}, noteArgs...), cursorAt, cursorSrc, cursorTgt, pageSize)...)
 		if err != nil {
 			return nil, 0, 0, 0, fmt.Errorf("load profile reply votes: %w", err)
@@ -266,7 +270,7 @@ func loadProfileReplyVotesPageTx(ctx context.Context, tx pgx.Tx, noteArgs []any,
 			return nil, 0, 0, 0, fmt.Errorf("read profile reply votes: page cursor did not advance")
 		}
 		cursorAt, cursorSrc, cursorTgt = pageAt, pageSrc, pageTgt
-		if n < pageSize {
+		if n < pageSize || pages >= profileVoteMaxPages {
 			break
 		}
 	}
@@ -369,7 +373,7 @@ const profileSignalPageSelectSQL = `
 				AND NOT EXISTS (
 					SELECT 1 FROM thread_edges te WHERE te.child_event_id = n.id
 				)
-			ORDER BY p.created_at ASC, p.event_id ASC`
+			ORDER BY p.created_at DESC, p.event_id DESC`
 
 const profileReactionSignalPageSQL = `
 			WITH page AS MATERIALIZED (
@@ -380,8 +384,8 @@ const profileReactionSignalPageSQL = `
 				  AND reactor_pubkey <> $1
 				  AND created_at >= $2
 				  AND created_at <= $8
-				  AND (created_at, event_id) > ($9, $10)
-				ORDER BY created_at ASC, event_id ASC
+				  AND (created_at, event_id) < ($9, $10)
+				ORDER BY created_at DESC, event_id DESC
 				LIMIT $11
 			)` + profileSignalPageSelectSQL
 
@@ -394,8 +398,8 @@ const profileRepostSignalPageSQL = `
 				  AND reposter_pubkey <> $1
 				  AND created_at >= $2
 				  AND created_at <= $8
-				  AND (created_at, event_id) > ($9, $10)
-				ORDER BY created_at ASC, event_id ASC
+				  AND (created_at, event_id) < ($9, $10)
+				ORDER BY created_at DESC, event_id DESC
 				LIMIT $11
 			)` + profileSignalPageSelectSQL
 
@@ -408,8 +412,8 @@ const profileZapSignalPageSQL = `
 				  AND sender_pubkey <> $1
 				  AND created_at >= $2
 				  AND created_at <= $8
-				  AND (created_at, zap_receipt_id) > ($9, $10)
-				ORDER BY created_at ASC, zap_receipt_id ASC
+				  AND (created_at, zap_receipt_id) < ($9, $10)
+				ORDER BY created_at DESC, zap_receipt_id DESC
 				LIMIT $11
 			)` + profileSignalPageSelectSQL
 
@@ -423,12 +427,12 @@ type profileSignalState struct {
 }
 
 func pageProfileSignal(ctx context.Context, tx pgx.Tx, noteArgs []any, pageSize int, query string) ([]profileVote, int64, int64, int64, error) {
-	cursorAt := int64(-1)
+	cursorAt := maxSaneUnixCreatedAt + 1
 	cursorID := ""
 	byPubkey := map[string]*profileSignalState{}
 	var order []string
 	var motion24, motion7, motion30 int64
-	for {
+	for pages := 1; ; pages++ {
 		rows, err := tx.Query(ctx, query, append(append([]any{}, noteArgs...), cursorAt, cursorID, pageSize)...)
 		if err != nil {
 			return nil, 0, 0, 0, fmt.Errorf("load profile signal votes: %w", err)
@@ -492,7 +496,7 @@ func pageProfileSignal(ctx context.Context, tx pgx.Tx, noteArgs []any, pageSize 
 			return nil, 0, 0, 0, fmt.Errorf("read profile signal votes: page cursor did not advance")
 		}
 		cursorAt, cursorID = pageAt, pageID
-		if n < pageSize {
+		if n < pageSize || pages >= profileVoteMaxPages {
 			break
 		}
 	}

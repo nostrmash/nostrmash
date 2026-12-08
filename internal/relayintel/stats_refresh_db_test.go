@@ -3,6 +3,7 @@ package relayintel_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,126 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
+
+func TestStatsRefreshMatchesEffectiveMemberships(t *testing.T) {
+	ctx := context.Background()
+	pool := repairPool(t, ctx)
+	const (
+		live     = "1111111111111111111111111111111111111111111111111111111111111111"
+		hidden   = "2222222222222222222222222222222222222222222222222222222222222222"
+		deleted  = "3333333333333333333333333333333333333333333333333333333333333333"
+		legacy   = "4444444444444444444444444444444444444444444444444444444444444444"
+		plain    = "5555555555555555555555555555555555555555555555555555555555555555"
+		probe    = "6666666666666666666666666666666666666666666666666666666666666666"
+		excluded = "7777777777777777777777777777777777777777777777777777777777777777"
+		keypkg   = "8888888888888888888888888888888888888888888888888888888888888888"
+	)
+	ids := []string{live, hidden, deleted, legacy, plain, probe, excluded, keypkg}
+	for i, pubkey := range ids {
+		id := strings.Repeat(string(rune('a'+i)), 64)
+		insertStoredEvent(t, ctx, pool, storedEvent{id: id, pubkey: pubkey, kind: 10002, created: 10})
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO relay_config_heads (
+				pubkey, source_kind, d_tag, event_id, created_at, declaration_source, client_side_only
+			) VALUES ($1, 10002, '', $2, 10, 'modern', $3)
+		`, pubkey, id, pubkey == hidden); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO relay_role_memberships (
+				pubkey, role, url_key, source_kind, d_tag, endpoint_url, endpoint_type,
+				source_event_id, created_at, declaration_source, public_safe
+			) VALUES ($1, 'public_outbox', $2, 10002, '', $3, 'nostr_relay', $4, 10, 'modern', true)
+		`, pubkey, "k-"+pubkey[:8], "wss://"+pubkey[:8]+".example", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kind3 := strings.Repeat("m", 64)
+	insertStoredEvent(t, ctx, pool, storedEvent{id: kind3, pubkey: legacy, kind: 3, created: 9})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_config_heads (
+			pubkey, source_kind, d_tag, event_id, created_at, declaration_source
+		) VALUES ($1, 3, '', $2, 9, 'legacy')
+	`, legacy, kind3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_role_memberships (
+			pubkey, role, url_key, source_kind, d_tag, endpoint_url, endpoint_type,
+			source_event_id, created_at, declaration_source, public_safe
+		) VALUES ($1, 'public_inbox', 'legacy-inbox', 3, '', 'wss://legacy.example', 'nostr_relay', $2, 9, 'legacy', true)
+	`, legacy, kind3); err != nil {
+		t.Fatal(err)
+	}
+	plainKind3 := strings.Repeat("n", 64)
+	insertStoredEvent(t, ctx, pool, storedEvent{id: plainKind3, pubkey: plain, kind: 3, created: 9})
+	if _, err := pool.Exec(ctx, `
+		DELETE FROM relay_config_heads WHERE pubkey = $1 AND source_kind = 10002
+	`, plain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_config_heads (
+			pubkey, source_kind, d_tag, event_id, created_at, declaration_source
+		) VALUES ($1, 3, '', $2, 9, 'legacy')
+	`, plain, plainKind3); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_role_memberships (
+			pubkey, role, url_key, source_kind, d_tag, endpoint_url, endpoint_type,
+			source_event_id, created_at, declaration_source, public_safe
+		) VALUES ($1, 'public_inbox', 'plain-inbox', 3, '', 'wss://plain.example', 'nostr_relay', $2, 9, 'legacy', true)
+	`, plain, plainKind3); err != nil {
+		t.Fatal(err)
+	}
+	deletionID := strings.Repeat("z", 64)
+	insertStoredEvent(t, ctx, pool, storedEvent{id: deletionID, pubkey: deleted, kind: 5, created: 20})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deletion_events (event_id, deleter_pubkey, target_event_id, created_at, derivation_version)
+		VALUES ($1, $2, $3, 20, 1)
+	`, deletionID, deleted, strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO relay_probe_identities (pubkey) VALUES ($1)`, probe); err != nil {
+		t.Fatal(err)
+	}
+	if err := relayintel.RefreshStats(ctx, pool, excluded, 0); err != nil {
+		t.Fatal(err)
+	}
+	var statsRows int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM relay_role_stats`).Scan(&statsRows); err != nil {
+		t.Fatal(err)
+	}
+	if statsRows == 0 {
+		t.Fatal("refresh wrote no role stats")
+	}
+	var mismatch int
+	if err := pool.QueryRow(ctx, `
+		WITH expected AS (
+			SELECT url_key, role, count(DISTINCT pubkey) AS distinct_users
+			FROM relay_effective_memberships
+			WHERE public_safe AND endpoint_url <> ''
+			  AND pubkey <> $1
+			  AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)
+			GROUP BY url_key, role
+		)
+		SELECT count(*) FROM (
+			SELECT url_key, role, distinct_users FROM expected
+			EXCEPT
+			SELECT url_key, role, distinct_users FROM relay_role_stats
+			UNION ALL
+			SELECT url_key, role, distinct_users FROM relay_role_stats
+			EXCEPT
+			SELECT url_key, role, distinct_users FROM expected
+		) diff
+	`, excluded).Scan(&mismatch); err != nil {
+		t.Fatal(err)
+	}
+	if mismatch != 0 {
+		t.Fatalf("staged rankings differ from relay_effective_memberships in %d rows", mismatch)
+	}
+}
 
 func TestStatsRefreshSkipsARecentSharedSnapshot(t *testing.T) {
 	ctx := context.Background()

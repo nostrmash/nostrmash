@@ -71,6 +71,22 @@ func (h *Handlers) RefreshNextSpamRank(ctx context.Context) (bool, error) {
 		switch kind {
 		case "profile":
 			weighting := h.engagementWeighting.normalized()
+			// A derive bundle can hold these locks until its statement timeout.
+			// Waiting here used to fail the refresh and retry the same pubkey.
+			for _, namespace := range []string{pubkeyLockNamespaceProfilePublicStats, pubkeyLockNamespaceProfileDiscoveryStats} {
+				locked, err := tryLockPubkeyForWriteTx(ctx, tx, id, namespace)
+				if err != nil {
+					return err
+				}
+				if !locked {
+					_, err = tx.Exec(ctx, `UPDATE spam_rank_refresh SET retry_at=now()+interval '1 minute' WHERE target_type=$1 AND target_id=$2`, kind, id)
+					if err != nil {
+						return err
+					}
+					kind, id = "", ""
+					return nil
+				}
+			}
 			if err := lockPubkeyForWriteTx(ctx, tx, id, pubkeyLockNamespaceProfilePublicStats); err != nil {
 				return err
 			}

@@ -67,10 +67,11 @@ func RefreshStats(ctx context.Context, pool *pgxpool.Pool, excludePubkey string,
 	started := time.Now()
 
 	phase = "memberships"
-	// Evaluate the canonical membership view once for all three rollups.
-	// The temporary table is private to this refresh and dropped on commit.
-	if _, err := tx.Exec(ctx, refreshMembershipsSQL, excludePubkey); err != nil {
-		return fmt.Errorf("stage effective relay memberships: %w", err)
+	// Stage the same rows as relay_effective_memberships, but scan
+	// relay_role_memberships once. Reading the view lets the planner walk
+	// that index in an order that does not finish inside the statement timeout.
+	if err := stageRelayStatsInput(ctx, tx, excludePubkey); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `ANALYZE pg_temp.relay_stats_input`); err != nil {
 		return fmt.Errorf("analyze staged relay memberships: %w", err)
@@ -195,11 +196,107 @@ const refreshMembershipFilter = `public_safe AND endpoint_url <> ''
 	AND ($1 = '' OR pubkey <> $1)
 	AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)`
 
+// Live heads are the view's join input: not client-side, and not covered by
+// a deletion. Kind-3 and kind-10051 suppression still looks at every kind-10002
+// head, including a deleted or client-side one, which is what the view does.
+const stageLiveHeadsSQL = `
+CREATE TEMP TABLE relay_stats_live_heads ON COMMIT DROP AS
+SELECT h.pubkey, h.source_kind, h.d_tag, h.event_id
+FROM relay_config_heads h
+WHERE NOT h.client_side_only
+  AND NOT EXISTS (
+      SELECT 1 FROM deletion_addresses d
+      WHERE d.pubkey = h.pubkey
+        AND d.kind = h.source_kind
+        AND d.d_tag = h.d_tag
+        AND d.created_at >= h.created_at
+  )
+  AND NOT EXISTS (
+      SELECT 1 FROM deletion_events de
+      WHERE de.target_event_id = h.event_id
+        AND de.deleter_pubkey = h.pubkey
+  )`
+
+const stageModernPubkeysSQL = `
+CREATE TEMP TABLE relay_stats_modern_pubkeys ON COMMIT DROP AS
+SELECT DISTINCT pubkey
+FROM relay_config_heads
+WHERE source_kind = 10002 AND d_tag = ''`
+
 const refreshMembershipsSQL = `
 CREATE TEMP TABLE relay_stats_input ON COMMIT DROP AS
-SELECT url_key, role, endpoint_url, endpoint_type, pubkey, declaration_source
-FROM relay_effective_memberships
-WHERE ` + refreshMembershipFilter
+SELECT m.url_key, m.role, m.endpoint_url, m.endpoint_type, m.pubkey, m.declaration_source
+FROM relay_role_memberships m
+JOIN pg_temp.relay_stats_live_heads h
+  ON h.pubkey = m.pubkey
+ AND h.source_kind = m.source_kind
+ AND h.d_tag = m.d_tag
+ AND h.event_id = m.source_event_id
+WHERE m.public_safe
+  AND m.endpoint_url <> ''
+  AND ($1 = '' OR m.pubkey <> $1)
+  AND m.pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)
+  AND NOT (
+      m.source_kind = 3
+      AND m.role IN ('public_inbox', 'public_outbox')
+      AND EXISTS (
+          SELECT 1 FROM pg_temp.relay_stats_modern_pubkeys modern
+          WHERE modern.pubkey = m.pubkey
+      )
+  )
+  AND NOT (
+      m.source_kind = 10051
+      AND EXISTS (
+          SELECT 1 FROM pg_temp.relay_stats_modern_pubkeys modern
+          WHERE modern.pubkey = m.pubkey
+      )
+  )
+UNION ALL
+SELECT m.url_key, 'keypackage', m.endpoint_url, m.endpoint_type, m.pubkey, 'modern'
+FROM relay_role_memberships m
+JOIN pg_temp.relay_stats_live_heads h
+  ON h.pubkey = m.pubkey
+ AND h.source_kind = 10002
+ AND h.d_tag = ''
+ AND h.event_id = m.source_event_id
+WHERE m.role = 'public_outbox'
+  AND m.source_kind = 10002
+  AND m.public_safe
+  AND m.endpoint_url <> ''
+  AND ($1 = '' OR m.pubkey <> $1)
+  AND m.pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)`
+
+func stageRelayStatsInput(ctx context.Context, tx pgx.Tx, excludePubkey string) error {
+	if _, err := tx.Exec(ctx, stageLiveHeadsSQL); err != nil {
+		return fmt.Errorf("stage live relay heads: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `ANALYZE pg_temp.relay_stats_live_heads`); err != nil {
+		return fmt.Errorf("analyze live relay heads: %w", err)
+	}
+	if _, err := tx.Exec(ctx, stageModernPubkeysSQL); err != nil {
+		return fmt.Errorf("stage modern relay pubkeys: %w", err)
+	}
+	// A hash join of one sequential membership scan finishes; an index walk of
+	// the same rows does not. Restore index scans before the smaller rollups.
+	if _, err := tx.Exec(ctx, `
+		SET LOCAL enable_indexscan = off;
+		SET LOCAL enable_bitmapscan = off;
+		SET LOCAL enable_mergejoin = off;
+	`); err != nil {
+		return fmt.Errorf("set relay membership scan options: %w", err)
+	}
+	if _, err := tx.Exec(ctx, refreshMembershipsSQL, excludePubkey); err != nil {
+		return fmt.Errorf("stage effective relay memberships: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		SET LOCAL enable_indexscan = on;
+		SET LOCAL enable_bitmapscan = on;
+		SET LOCAL enable_mergejoin = on;
+	`); err != nil {
+		return fmt.Errorf("restore relay membership scan options: %w", err)
+	}
+	return nil
+}
 
 const refreshRankingsSQL = `
 INSERT INTO relay_role_stats (

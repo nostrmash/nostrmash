@@ -103,3 +103,10 @@ against the application database. The script commits in 5,000-row batches and
 can be rerun after interruption. It preserves unread counts, seen timestamps,
 and notification history. Monitor disk headroom, WAL, and write latency while it
 runs. Normal vacuum makes the freed table space available to PostgreSQL.
+
+Migration 000160 parks a completed tie-repair pass, switches deletion
+discovery to per-insert notices, and builds `idx_relay_config_heads_needs_reconcile`.
+That index locks `relay_config_heads` while it is built. The migration disables
+`statement_timeout` and `lock_timeout` for its own transaction. Rolling back
+the worker binary is safe: the previous worker calls the same
+`repair_replaceable_tie` signature, and it does not read the new notice table.

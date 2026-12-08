@@ -1460,6 +1460,17 @@ type RelayIntelBackfillCursor struct {
 	UpdatedAt     pgtype.Timestamptz
 }
 
+type RelayIntelDeletionNotice struct {
+	ID               int64
+	Source           string
+	TargetEventID    string
+	DeleterPubkey    string
+	Pubkey           string
+	Kind             int32
+	DTag             string
+	AddressCreatedAt int64
+}
+
 type RelayIntelRepair struct {
 	WinnerEventID string
 	LoserEventID  string

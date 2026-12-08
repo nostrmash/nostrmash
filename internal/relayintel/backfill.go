@@ -120,6 +120,7 @@ func RunCanonicalRepair(ctx context.Context, log Logger, pool *pgxpool.Pool, bat
 	defer ticker.Stop()
 	for {
 		if err := RepairCanonicalBatch(ctx, pool, batch); err != nil {
+			metrics.IncWorkerBackgroundLoopError("relay_intel_canonical_repair")
 			log.Error("relay_intel_canonical_repair", "error", err.Error())
 		}
 		select {
@@ -326,9 +327,15 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 		return wrapDB(err)
 	}
 	kinds := backfillKindArgs()
-	if idle && nextRun.After(time.Now()) && cursorTag == membershipIntegrityCursorTag {
-		metrics.SetRelayIntelMembershipIntegrityPending(0)
-		return nil
+	// membership_v1 means the historical walk finished. Later passes read only
+	// heads flagged needs_replay or membership_count = -1. A finished cursor
+	// must not walk replaceable_state again.
+	if cursorTag == membershipIntegrityCursorTag {
+		if idle && nextRun.After(time.Now()) {
+			metrics.SetRelayIntelMembershipIntegrityPending(0)
+			return nil
+		}
+		return reconcileFlaggedHeads(ctx, conn, kinds, batch)
 	}
 	if idle && nextRun.After(time.Now()) {
 		// A finished historical backfill cursor must not hide heads whose
@@ -376,16 +383,11 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 		return wrapDB(err)
 	}
 	defer rows.Close()
-	type item struct {
-		pubkey, dTag, id, content, raw string
-		kind                           int
-		created                        int64
-	}
-	page := make([]item, 0, batch)
-	var tail item
+	page := make([]reconcileItem, 0, batch)
+	var tail reconcileItem
 	var scanned int64
 	for rows.Next() {
-		var row item
+		var row reconcileItem
 		var actionable bool
 		var windowSize int64
 		if err := rows.Scan(&row.pubkey, &row.kind, &row.dTag, &row.id, &row.created, &actionable, &windowSize); err != nil {
@@ -400,6 +402,132 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if err := projectReconcilePage(ctx, conn, page); err != nil {
+		return err
+	}
+	// A full actionable page may leave eligible rows before the scan tail.
+	// An otherwise full scan window can advance past every rejected candidate.
+	if len(page) < batch && scanned < int64(scanLimit) {
+		pending, pendingErr := countEligibleHeads(ctx, conn, kinds)
+		if pendingErr != nil {
+			return pendingErr
+		}
+		metrics.SetRelayIntelMembershipIntegrityPending(float64(pending))
+		tag := ""
+		if pending == 0 {
+			tag = membershipIntegrityCursorTag
+		}
+		_, err = conn.Exec(ctx, `
+			UPDATE relay_intel_work_cursor
+			SET cursor_kind = 0,
+			    cursor_pubkey = '',
+			    cursor_d_tag = '',
+			    cursor_tag = $2,
+			    idle = true,
+			    next_run_at = now() + interval '15 minutes',
+			    last_completed_at = now(),
+			    last_rows = $1,
+			    updated_at = now()
+			WHERE work_name = 'projection_reconcile'
+		`, len(page), tag)
+	} else {
+		last := tail
+		if len(page) == batch {
+			last = page[len(page)-1]
+		}
+		_, err = conn.Exec(ctx, `
+			UPDATE relay_intel_work_cursor
+			SET cursor_kind = $1,
+			    cursor_pubkey = $2,
+			    cursor_d_tag = $3,
+			    idle = false,
+			    last_rows = $4,
+			    updated_at = now()
+			WHERE work_name = 'projection_reconcile'
+		`, last.kind, last.pubkey, last.dTag, len(page))
+	}
+	if err != nil {
+		return wrapDB(err)
+	}
+	return nil
+}
+
+// reconcileFlaggedHeads projects heads the partial index can name.
+// It does not walk replaceable_state. Missing heads are created by live
+// projection; this pass repairs needs_replay and unknown membership counts.
+func reconcileFlaggedHeads(ctx context.Context, conn *pgxpool.Conn, kinds []int32, batch int) error {
+	rows, err := conn.Query(ctx, `
+		SELECT rs.pubkey, rs.kind, rs.d_tag, rs.event_id, rs.created_at
+		FROM relay_config_heads h
+		JOIN replaceable_state rs
+		  ON rs.pubkey = h.pubkey AND rs.kind = h.source_kind AND rs.d_tag = h.d_tag
+		WHERE (h.needs_replay OR h.membership_count = -1)
+		  AND h.source_kind = ANY($1::int[])
+		  AND `+reconcileCoordinatePredicate+`
+		  AND `+reconcileLiveEventPredicate+`
+		ORDER BY h.updated_at, h.pubkey, h.source_kind, h.d_tag
+		LIMIT $2
+	`, kinds, batch)
+	if err != nil {
+		if SchemaMissing(err) {
+			return nil
+		}
+		return wrapDB(err)
+	}
+	defer rows.Close()
+	page := make([]reconcileItem, 0, batch)
+	for rows.Next() {
+		var row reconcileItem
+		if err := rows.Scan(&row.pubkey, &row.kind, &row.dTag, &row.id, &row.created); err != nil {
+			return err
+		}
+		page = append(page, row)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := projectReconcilePage(ctx, conn, page); err != nil {
+		return err
+	}
+	var pending int
+	if len(page) == batch {
+		if err := conn.QueryRow(ctx, `
+			SELECT count(*)
+			FROM relay_config_heads h
+			WHERE (h.needs_replay OR h.membership_count = -1)
+			  AND h.source_kind = ANY($1::int[])
+		`, kinds).Scan(&pending); err != nil {
+			return wrapDB(err)
+		}
+	}
+	metrics.SetRelayIntelMembershipIntegrityPending(float64(pending))
+	next := "now() + interval '15 minutes'"
+	if pending > 0 {
+		next = "now()"
+	}
+	_, err = conn.Exec(ctx, `
+		UPDATE relay_intel_work_cursor
+		SET idle = true,
+		    next_run_at = `+next+`,
+		    cursor_tag = $2,
+		    last_completed_at = CASE WHEN $3 THEN now() ELSE last_completed_at END,
+		    last_rows = $1,
+		    updated_at = now()
+		WHERE work_name = 'projection_reconcile'
+	`, len(page), membershipIntegrityCursorTag, pending == 0)
+	if err != nil {
+		return wrapDB(err)
+	}
+	return nil
+}
+
+type reconcileItem struct {
+	pubkey, dTag, id, content, raw string
+	kind                           int
+	created                        int64
+}
+
+func projectReconcilePage(ctx context.Context, conn *pgxpool.Conn, page []reconcileItem) error {
 	for i := range page {
 		if err := conn.QueryRow(ctx, `
 			SELECT content, raw_json::text FROM events WHERE id = $1
@@ -447,50 +575,6 @@ func reconcileAuthoritative(ctx context.Context, pool *pgxpool.Pool, batch int) 
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-	}
-	// A full actionable page may leave eligible rows before the scan tail.
-	// An otherwise full scan window can advance past every rejected candidate.
-	if len(page) < batch && scanned < int64(scanLimit) {
-		pending, pendingErr := countEligibleHeads(ctx, conn, kinds)
-		if pendingErr != nil {
-			return pendingErr
-		}
-		metrics.SetRelayIntelMembershipIntegrityPending(float64(pending))
-		tag := ""
-		if pending == 0 {
-			tag = membershipIntegrityCursorTag
-		}
-		_, err = conn.Exec(ctx, `
-			UPDATE relay_intel_work_cursor
-			SET cursor_kind = 0,
-			    cursor_pubkey = '',
-			    cursor_d_tag = '',
-			    cursor_tag = $2,
-			    idle = true,
-			    next_run_at = now() + interval '15 minutes',
-			    last_completed_at = now(),
-			    last_rows = $1,
-			    updated_at = now()
-			WHERE work_name = 'projection_reconcile'
-		`, len(page), tag)
-	} else {
-		last := tail
-		if len(page) == batch {
-			last = page[len(page)-1]
-		}
-		_, err = conn.Exec(ctx, `
-			UPDATE relay_intel_work_cursor
-			SET cursor_kind = $1,
-			    cursor_pubkey = $2,
-			    cursor_d_tag = $3,
-			    idle = false,
-			    last_rows = $4,
-			    updated_at = now()
-			WHERE work_name = 'projection_reconcile'
-		`, last.kind, last.pubkey, last.dTag, len(page))
-	}
-	if err != nil {
-		return wrapDB(err)
 	}
 	return nil
 }

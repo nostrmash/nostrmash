@@ -12,6 +12,45 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
+func TestRefreshNextSpamRankSkipsABusyProfileLock(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	handlers := derivation.NewHandlers(pool)
+	pubkey := strings.Repeat("b", 64)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO spam_rank_refresh (target_type, target_id) VALUES ('profile', $1)
+	`, pubkey); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(hashtextextended($1, 0) # hashtextextended($2, 1))
+	`, pubkey, "profile_public_stats"); err != nil {
+		t.Fatal(err)
+	}
+	more, err := handlers.RefreshNextSpamRank(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more {
+		t.Fatal("busy profile lock was treated as work")
+	}
+	var waiting bool
+	if err := pool.QueryRow(ctx, `
+		SELECT retry_at > now() FROM spam_rank_refresh WHERE target_type = 'profile' AND target_id = $1
+	`, pubkey).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	if !waiting {
+		t.Fatal("busy profile was left ready to retry immediately")
+	}
+}
+
 func TestSpamAccountRankingReversal(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))

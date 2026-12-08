@@ -151,6 +151,17 @@ groups:
           description: "Retry ratio >30% in 15m. Look for derivation regressions, dependency errors, or queue contention."
           runbook: "docs/operations.md#alert-response-playbook"
 
+      - alert: NostrMashWorkerBackgroundLoopErrors
+        expr: sum by (loop) (increase(nostrmash_worker_background_loop_errors_total[30m])) > 20
+        for: 10m
+        labels:
+          severity: warning
+          slo: worker-throughput
+        annotations:
+          summary: "Worker background loop {{ $labels.loop }} is erroring"
+          description: "More than 20 errors in 30m from a worker loop that does not pass through the job queue. Check that loop's error log. relay_intel_stats_refresh, relay_intel_canonical_repair, and spam_rank_refresh are the loops this count was added for."
+          runbook: "docs/operations.md#alert-response-playbook"
+
       - alert: NostrMashQueueClaimErrorsHigh
         expr: nostrmash:queue:claim_errors_rate5m > 0.05
         for: 15m
