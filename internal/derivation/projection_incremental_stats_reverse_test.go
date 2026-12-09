@@ -173,6 +173,54 @@ func TestRefreshProfileTimeJoinedTx_AfterBatchDelete(t *testing.T) {
 	}
 }
 
+func TestReverseHourlyEngagementWithoutABucketStaysNonNegative(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	handlers := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		IncrementalProfilePublicStats:  boolPtr(true),
+		IncrementalAuthorActivityDaily: boolPtr(true),
+		IncrementalWindowedRollups:     boolPtr(true),
+	})
+	pgStore := store.NewPostgresStore(pool)
+	now := time.Now().UTC()
+	note := newEventForTest("rev_missing_note", "rev_missing_alice", now.Add(-2*time.Hour).Unix(), 1, nil, "note", now)
+	reaction := newEventForTest(
+		"rev_missing_react",
+		"rev_missing_bob",
+		now.Add(-time.Hour).Unix(),
+		7,
+		[][]string{{"e", "rev_missing_note"}},
+		"+",
+		now,
+	)
+	for _, event := range []model.Event{note, reaction} {
+		if err := pgStore.InsertCanonicalEvent(ctx, event, extractTagsFromRaw(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
+			t.Fatalf("insert %s: %v", event.ID, err)
+		}
+		if err := handlers.DeriveEventBundle(ctx, event.ID); err != nil {
+			t.Fatalf("derive %s: %v", event.ID, err)
+		}
+	}
+	assertScalar(t, ctx, pool, `SELECT COALESCE(SUM(engagement_received),0) FROM author_hourly_activity WHERE pubkey='rev_missing_alice'`, 1)
+
+	// Drop the bucket the credit landed in, then reverse. The undo must
+	// not insert a negative engagement row.
+	if _, err := pool.Exec(ctx, `DELETE FROM author_hourly_activity WHERE pubkey = 'rev_missing_alice'`); err != nil {
+		t.Fatalf("delete hourly bucket: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM author_activity_daily WHERE pubkey = 'rev_missing_alice'`); err != nil {
+		t.Fatalf("delete daily bucket: %v", err)
+	}
+	reverseEventTx(t, ctx, handlers, pool, reaction.ID)
+
+	assertScalar(t, ctx, pool, `SELECT COALESCE(SUM(engagement_received),0) FROM author_hourly_activity WHERE pubkey='rev_missing_alice'`, 0)
+	assertScalar(t, ctx, pool, `SELECT COALESCE(SUM(engagement_received),0) FROM author_activity_daily WHERE pubkey='rev_missing_alice'`, 0)
+	assertScalar(t, ctx, pool, `SELECT COUNT(*) FROM author_hourly_activity WHERE pubkey='rev_missing_alice' AND engagement_received < 0`, 0)
+	assertScalar(t, ctx, pool, `SELECT COUNT(*) FROM author_activity_daily WHERE pubkey='rev_missing_alice' AND engagement_received < 0`, 0)
+}
+
 func reverseEventTx(t *testing.T, ctx context.Context, handlers *derivation.Handlers, pool *pgxpool.Pool, eventID string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)

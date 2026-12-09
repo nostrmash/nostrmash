@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // MarkProfileStatsDirty replaces the in-bundle ProjectProfilePublicStats
@@ -208,6 +209,13 @@ func (h *Handlers) processNextPendingProfileStatsPubkey(ctx context.Context) (bo
 			// iteration of this batch to block on the same lock.
 			return false, errProfileStatsLockBusy
 		}
+		if profileStatsCheckViolation(rebuildErr) {
+			// A check violation is deterministic until the stored inputs
+			// change. Releasing the claim puts this pubkey back at the
+			// head of the oldest-first queue, so every later iteration
+			// claims it again and the rest of the backlog never runs.
+			return false, fmt.Errorf("rebuild profile stats for %s: %w", pubkey, rebuildErr)
+		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = h.releasePendingProfileStatsClaim(releaseCtx, pubkey, claimToken)
 		releaseCancel()
@@ -286,6 +294,14 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 // statement timeout, release the claim, and retry the same head-of-line
 // key for the rest of the batch.
 var errProfileStatsLockBusy = errors.New("profile stats pubkey lock is busy")
+
+// profileStatsCheckViolation reports a Postgres check-constraint failure
+// anywhere in the rebuild error chain. Those failures repeat until the
+// stored counters change, so the sweeper keeps the claim leased.
+func profileStatsCheckViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23514"
+}
 
 // rebuildClaimedProfileStatsPubkey runs the phase-2 rebuild
 // transaction, performing both projections under a single tx. The
