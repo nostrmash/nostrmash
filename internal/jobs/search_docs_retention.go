@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -10,15 +11,24 @@ import (
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
+// Metric labels for the two passes.
 const (
 	searchDocsTrimTarget  = "search_documents_body_trim"
 	searchDocsPruneTarget = "search_documents_orphans"
 )
 
+// Rows in worker_maintenance_schedule. The trim keeps the name the combined
+// pass used, so its existing deadline carries over. Migration 000162 seeds
+// the pruning row.
+const (
+	searchDocsTrimSchedule  = "search_documents"
+	searchDocsPruneSchedule = "search_documents_orphans"
+)
+
 // SearchDocsGroomer trims stale note bodies and prunes orphaned note
 // documents in search_documents. Satisfied by *store.PostgresStore.
 type SearchDocsGroomer interface {
-	TrimSearchDocumentBodies(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, error)
+	TrimSearchDocumentBodies(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, bool, error)
 	PruneOrphanedSearchDocuments(ctx context.Context, limit int) (int64, bool, error)
 }
 
@@ -34,7 +44,8 @@ type SearchDocsRetentionConfig struct {
 
 // RunSearchDocsRetentionLoop periodically grooms search_documents: stale note
 // bodies are trimmed (shrinking the generated tsvector and its GIN index) and
-// orphaned note documents are pruned. Uses the shared auto-pacing drain.
+// orphaned note documents are pruned. The two passes keep separate
+// schedules, so a failing trim does not hold back the pruning.
 // Blocks until ctx is done.
 func RunSearchDocsRetentionLoop(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, pool *pgxpool.Pool, cfg SearchDocsRetentionConfig) {
 	if !cfg.Enabled {
@@ -61,49 +72,66 @@ func RunSearchDocsRetentionLoop(ctx context.Context, log RetentionLogger, groome
 
 	metrics.SetRetentionInterval(searchDocsTrimTarget, cfg.RunInterval)
 	metrics.SetRetentionInterval(searchDocsPruneTarget, cfg.RunInterval)
-	maintenance.RunScheduled(ctx, pool, log, "search_documents", cfg.RunInterval, func(ctx context.Context) error {
-		return runSearchDocsRetentionDrain(ctx, log, groomer, cfg)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		maintenance.RunScheduled(ctx, pool, log, searchDocsPruneSchedule, cfg.RunInterval, func(ctx context.Context) error {
+			return runSearchDocsPrune(ctx, log, groomer, cfg)
+		})
 	})
+	maintenance.RunScheduled(ctx, pool, log, searchDocsTrimSchedule, cfg.RunInterval, func(ctx context.Context) error {
+		return runSearchDocsTrim(ctx, log, groomer, cfg)
+	})
+	wg.Wait()
 }
 
-func runSearchDocsRetentionDrain(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, cfg SearchDocsRetentionConfig) error {
+func runSearchDocsTrim(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, cfg SearchDocsRetentionConfig) error {
 	freshnessBefore := time.Now().UTC().Add(-cfg.BodyMaxAge)
-	trim := retentionDrain{
+	return retentionPages{
 		log:          log,
-		metricTarget: searchDocsTrimTarget,
-		batchLimit:   cfg.BatchLimit,
-		purgedEvent:  "search_docs_retention_trimmed",
+		target:       searchDocsTrimTarget,
+		changedEvent: "search_docs_retention_trimmed",
 		failedEvent:  "search_docs_retention_trim_failed",
-		catchupEvent: "search_docs_retention_trim_catchup",
-		purge: func(ctx context.Context) (int64, []any, error) {
-			trimmed, err := groomer.TrimSearchDocumentBodies(ctx, freshnessBefore, cfg.BodyMaxChars, cfg.BatchLimit)
-			return trimmed, nil, err
+		countField:   "trimmed",
+		page: func(ctx context.Context) (int64, bool, error) {
+			return groomer.TrimSearchDocumentBodies(ctx, freshnessBefore, cfg.BodyMaxChars, cfg.BatchLimit)
 		},
-	}
-	if err := trim.runCycle(ctx); err != nil {
-		return err
-	}
+	}.run(ctx)
+}
+
+func runSearchDocsPrune(ctx context.Context, log RetentionLogger, groomer SearchDocsGroomer, cfg SearchDocsRetentionConfig) error {
 	return runOrphanPages(ctx, log, searchDocsPruneTarget, func(ctx context.Context) (int64, bool, error) {
 		return groomer.PruneOrphanedSearchDocuments(ctx, cfg.BatchLimit)
 	})
 }
 
-// A sparse page may contain no orphans. Advance until the store reports
-// the end of the keyspace, pacing each committed page to share I/O.
-func runOrphanPages(ctx context.Context, log RetentionLogger, target string, page func(context.Context) (int64, bool, error)) error {
+// retentionPages drains a cursor-paged retention pass. A page reports
+// whether the store has more to scan, because a full page of scanned rows
+// may change few of them.
+type retentionPages struct {
+	log          RetentionLogger
+	target       string // metric label
+	changedEvent string
+	failedEvent  string
+	countField   string
+	page         func(context.Context) (changed int64, more bool, err error)
+}
+
+// Advance until the store reports the end of the keyspace, pacing each
+// committed page to share I/O.
+func (p retentionPages) run(ctx context.Context) error {
 	for ctx.Err() == nil {
-		deleted, more, err := page(ctx)
+		changed, more, err := p.page(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
-				metrics.IncRetentionPurgeRun(target, "error")
-				log.Error("orphan_retention_failed", "target", target, "error", err)
+				metrics.IncRetentionPurgeRun(p.target, "error")
+				p.log.Error(p.failedEvent, "target", p.target, "error", err)
 			}
 			return err
 		}
-		metrics.IncRetentionPurgeRun(target, "ok")
-		metrics.AddRetentionPurgedRows(target, deleted)
-		if deleted > 0 {
-			log.Info("orphan_retention_pruned", "target", target, "deleted", deleted)
+		metrics.IncRetentionPurgeRun(p.target, "ok")
+		metrics.AddRetentionPurgedRows(p.target, changed)
+		if changed > 0 {
+			p.log.Info(p.changedEvent, "target", p.target, p.countField, changed)
 		}
 		if !more {
 			return nil
@@ -115,4 +143,17 @@ func runOrphanPages(ctx context.Context, log RetentionLogger, target string, pag
 		}
 	}
 	return ctx.Err()
+}
+
+// A sparse page may contain no orphans, so the store decides when the pass
+// is done.
+func runOrphanPages(ctx context.Context, log RetentionLogger, target string, page func(context.Context) (int64, bool, error)) error {
+	return retentionPages{
+		log:          log,
+		target:       target,
+		changedEvent: "orphan_retention_pruned",
+		failedEvent:  "orphan_retention_failed",
+		countField:   "deleted",
+		page:         page,
+	}.run(ctx)
 }

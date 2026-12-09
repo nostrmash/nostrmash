@@ -105,3 +105,32 @@ func TestBridgedRetentionLoopDrainsBacklogThenIdles(t *testing.T) {
 		t.Fatalf("profile document deletes = %v", index.deleted)
 	}
 }
+
+// A batch that skipped locked events is short, but the skipped events are
+// still queued. The loop must take the next batch after the short pause.
+func TestBridgedRetentionLoopRetriesSoonAfterSkippedEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fake := &fakeBridgedPurge{
+		results: []retention.BridgedPurgeResult{{Deleted: 3, Skipped: 1}},
+		cancel:  cancel,
+	}
+	done := make(chan struct{})
+	go func() {
+		RunBridgedEventRetentionLoop(ctx, &recordingLogger{}, fake, nil, config.WorkerBridgedEventRetentionConfig{
+			Enabled:          true,
+			RunInterval:      time.Hour,
+			BatchPause:       time.Millisecond,
+			DeleteBatchLimit: 10,
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loop waited the run interval after a batch that skipped events")
+	}
+	if fake.calls != 2 {
+		t.Fatalf("calls = %d, want 2", fake.calls)
+	}
+}

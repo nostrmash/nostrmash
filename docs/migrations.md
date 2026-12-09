@@ -118,3 +118,18 @@ build locks `reply_count_contributions`. The migration disables
 `statement_timeout` and `lock_timeout` for its own transaction. Rolling back
 the worker binary is safe: the previous worker still filters the same rows,
 and it can use the new index.
+
+Migration 000162 builds `idx_search_documents_note_trim`, a partial index of
+the note documents whose body is still longer than 280 characters, in
+freshness order. The search-document trim reads its pages from this index. It
+also adds the `search_documents_trim` row to `retention_scan_cursor` and a
+`search_documents_orphans` row to `worker_maintenance_schedule`, because orphan
+pruning now has its own schedule. The build locks `search_documents` against
+writes, so on a large database build the index with `CREATE INDEX CONCURRENTLY`
+before deploying. The migration then finds the valid index and takes no lock
+on the table. It fails if the index exists but is not valid, which means a
+concurrent build is still running or has failed: wait for the build, or drop
+the index and build it again, then redeploy. The migration disables
+`statement_timeout` and `lock_timeout` for its own transaction.
+Rolling back the worker binary is safe: the previous worker ignores the index
+and both new rows.

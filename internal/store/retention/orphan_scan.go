@@ -10,19 +10,22 @@ import (
 	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
 
-type orphanPage struct {
+// cursorPage is one keyset page of a retention scan: where it stopped, how
+// many rows it read, and how many of those it deleted or rewrote.
+type cursorPage struct {
 	lastID, subkey   string
-	scanned, deleted int64
+	scanned, changed int64
 }
 
-// Commit the cursor with the delete. A failed batch retries the same range,
-// and workers sharing a database serialize only on this target's cursor row.
-func (s *Retention) scanOrphanPage(ctx context.Context, target, operation string, limit int, scan func(*retentiondb.Queries, string, string) (orphanPage, error)) (int64, bool, error) {
+// Commit the cursor with the page's writes. A failed batch retries the same
+// range, and workers sharing a database serialize only on this target's
+// cursor row. A short page ends the pass and resets the cursor.
+func (s *Retention) scanCursorPage(ctx context.Context, target, operation string, limit int, scan func(*retentiondb.Queries, string, string) (cursorPage, error)) (int64, bool, error) {
 	if s == nil || s.pool == nil || limit <= 0 {
-		return 0, false, fmt.Errorf("orphan scan requires a database and positive limit")
+		return 0, false, fmt.Errorf("retention scan requires a database and positive limit")
 	}
 	start := time.Now()
-	var page orphanPage
+	var page cursorPage
 	var more bool
 	err := s.guardedWithTx(ctx, func(tx pgx.Tx, q *retentiondb.Queries) error {
 		var id, subkey string
@@ -45,13 +48,13 @@ func (s *Retention) scanOrphanPage(ctx context.Context, target, operation string
 	if err != nil {
 		return 0, false, fmt.Errorf("scan %s: %w", target, err)
 	}
-	return page.deleted, more, nil
+	return page.changed, more, nil
 }
 
 func (s *Retention) PruneOrphanedSearchDocuments(ctx context.Context, limit int) (int64, bool, error) {
-	return s.scanOrphanPage(ctx, "search_documents_orphan", "groom_search_documents_prune", limit, func(q *retentiondb.Queries, id, _ string) (orphanPage, error) {
+	return s.scanCursorPage(ctx, "search_documents_orphan", "groom_search_documents_prune", limit, func(q *retentiondb.Queries, id, _ string) (cursorPage, error) {
 		r, err := q.ScanOrphanedSearchDocuments(ctx, retentiondb.ScanOrphanedSearchDocumentsParams{LastID: id, RowLimit: int32(limit)})
-		return orphanPage{lastID: r.LastID, scanned: r.Scanned, deleted: r.Deleted}, err
+		return cursorPage{lastID: r.LastID, scanned: r.Scanned, changed: r.Deleted}, err
 	})
 }
 
@@ -59,8 +62,8 @@ func (s *Retention) PruneOrphanedAppliedStatDeltas(ctx context.Context, before t
 	if before.IsZero() {
 		return 0, false, fmt.Errorf("appliedBefore is required")
 	}
-	return s.scanOrphanPage(ctx, "applied_stat_deltas", "prune_orphaned_applied_stat_deltas", limit, func(q *retentiondb.Queries, id, subkey string) (orphanPage, error) {
+	return s.scanCursorPage(ctx, "applied_stat_deltas", "prune_orphaned_applied_stat_deltas", limit, func(q *retentiondb.Queries, id, subkey string) (cursorPage, error) {
 		r, err := q.ScanOrphanedAppliedStatDeltas(ctx, retentiondb.ScanOrphanedAppliedStatDeltasParams{LastID: id, LastSubkey: subkey, AppliedBefore: tsz(before.UTC()), RowLimit: int32(limit)})
-		return orphanPage{lastID: r.LastID, subkey: r.LastSubkey, scanned: r.Scanned, deleted: r.Deleted}, err
+		return cursorPage{lastID: r.LastID, subkey: r.LastSubkey, scanned: r.Scanned, changed: r.Deleted}, err
 	})
 }

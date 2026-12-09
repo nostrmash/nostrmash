@@ -50,3 +50,25 @@ func TestDueTimeSurvivesRestartAndRetries(t *testing.T) {
 		t.Fatalf("completed cycle delay %s, error %v", delay, err)
 	}
 }
+
+func TestFailureDelayBacksOffToTheCap(t *testing.T) {
+	for _, tc := range []struct {
+		interval time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{6 * time.Hour, 1, time.Minute},
+		{6 * time.Hour, 2, 2 * time.Minute},
+		{6 * time.Hour, 5, 16 * time.Minute},
+		{6 * time.Hour, 7, time.Hour},
+		{6 * time.Hour, 500, time.Hour},
+		{10 * time.Minute, 4, 8 * time.Minute},
+		{10 * time.Minute, 5, 10 * time.Minute},
+		{30 * time.Second, 1, 30 * time.Second},
+		{30 * time.Second, 9, 30 * time.Second},
+	} {
+		if got := failureDelay(tc.interval, tc.failures); got != tc.want {
+			t.Errorf("failureDelay(%s, %d) = %s, want %s", tc.interval, tc.failures, got, tc.want)
+		}
+	}
+}

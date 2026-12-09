@@ -658,14 +658,14 @@ func configEnvDocsWorker() []EnvVarDoc {
 			Runtimes:     []string{"worker"},
 			Required:     false,
 			DefaultValue: "280",
-			Description:  "Number of body characters retained when trimming stale note search documents.",
+			Description:  "Number of body characters retained when trimming stale note search documents. Must be at least 280: the trim reads an index that holds only note bodies longer than 280 characters.",
 		},
 		{
 			Name:         "WORKER_RETENTION_SEARCH_DOCS_RUN_INTERVAL",
 			Runtimes:     []string{"worker"},
 			Required:     false,
 			DefaultValue: "6h0m0s",
-			Description:  "How often the search_documents grooming loop runs.",
+			Description:  "How often the search_documents grooming passes run. Trimming and orphan pruning keep separate schedules.",
 		},
 		{
 			Name:         "WORKER_RETENTION_SEARCH_DOCS_BATCH_LIMIT",

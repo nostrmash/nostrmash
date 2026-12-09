@@ -34,8 +34,9 @@ func profileSearchIndex(client *meili.Client) ProfileSearchIndex {
 
 // RunBridgedEventRetentionLoop deletes stored events that carry a NIP-48
 // proxy tag. The ingestor no longer admits them, so this is a backlog drain:
-// while batches come back full it keeps going after a short pause, and once a
-// batch is short it waits RunInterval before probing again.
+// while batches come back full or leave locked events behind it keeps going
+// after a short pause, and once a batch is short it waits RunInterval before
+// probing again.
 func RunBridgedEventRetentionLoop(ctx context.Context, log Logger, st BridgedEventRetentionStore, search ProfileSearchIndex, cfg config.WorkerBridgedEventRetentionConfig) {
 	if st == nil || !cfg.Enabled {
 		log.Info("bridged_event_retention_disabled")
@@ -72,7 +73,7 @@ func RunBridgedEventRetentionLoop(ctx context.Context, log Logger, st BridgedEve
 			metrics.IncRetentionPurgeRun("bridged_events", "ok")
 			metrics.AddRetentionPurgedRows("bridged_events", result.Deleted)
 			if result.Deleted > 0 {
-				log.Info("bridged_event_retention_purged", "deleted", result.Deleted, "orphaned_authors", len(result.OrphanedAuthors))
+				log.Info("bridged_event_retention_purged", "deleted", result.Deleted, "orphaned_authors", len(result.OrphanedAuthors), "skipped_locked", result.Skipped)
 			}
 			if len(result.OrphanedAuthors) > 0 && search != nil && search.Enabled() {
 				if err := search.DeleteProfileDocuments(ctx, result.OrphanedAuthors); err != nil {
@@ -84,7 +85,9 @@ func RunBridgedEventRetentionLoop(ctx context.Context, log Logger, st BridgedEve
 					log.Error("bridged_event_retention_search_delete_failed", "error", err, "pubkeys", len(result.OrphanedAuthors))
 				}
 			}
-			if result.Deleted >= int64(cfg.DeleteBatchLimit) {
+			// Skipped events are still queued, and a batch that stopped at
+			// the skip limit left the rest of its candidates untouched.
+			if result.Deleted >= int64(cfg.DeleteBatchLimit) || result.Skipped > 0 {
 				wait = cfg.BatchPause
 			}
 		}

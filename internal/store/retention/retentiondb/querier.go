@@ -15,7 +15,6 @@ type Querier interface {
 	// exact set deleted (no re-evaluating the candidate predicate a second time
 	// against a possibly-changed table state).
 	DeleteEventsByID(ctx context.Context, ids []string) (int64, error)
-	GroomSearchDocumentsTrim(ctx context.Context, arg GroomSearchDocumentsTrimParams) (int64, error)
 	PruneAuthorRecentEventsByAge(ctx context.Context, arg PruneAuthorRecentEventsByAgeParams) (int64, error)
 	// Only authors touched recently can newly exceed the per-author cap; the age
 	// pass already drains cold rows. Bounding the offender scan to projected_at
@@ -122,6 +121,13 @@ type Querier interface {
 	// internal/store/retention/events_retention_untrusted.go). Reads the
 	// candidate index, not events.
 	SelectUntrustedAuthorEventCandidates(ctx context.Context, arg SelectUntrustedAuthorEventCandidatesParams) ([]string, error)
+	// One keyset page of idx_search_documents_note_trim (migration 000162),
+	// which holds only notes whose body is longer than 280 characters. The
+	// literal 280 must stay: a bind parameter cannot be matched against the
+	// index predicate, and without the index this walks every note. A row
+	// trimmed to 280 leaves the index; a larger trim length leaves rows in it
+	// that the cursor steps over.
+	TrimSearchDocumentsPage(ctx context.Context, arg TrimSearchDocumentsPageParams) (TrimSearchDocumentsPageRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

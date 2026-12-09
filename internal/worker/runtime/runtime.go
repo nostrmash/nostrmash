@@ -69,7 +69,7 @@ type AuthorRecentRetentionStore interface {
 // SearchDocsRetentionStore grooms the search_documents projection.
 // Satisfied by *store.PostgresStore.
 type SearchDocsRetentionStore interface {
-	TrimSearchDocumentBodies(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, error)
+	TrimSearchDocumentBodies(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) (int64, bool, error)
 	PruneOrphanedSearchDocuments(ctx context.Context, limit int) (int64, bool, error)
 }
 
