@@ -97,6 +97,53 @@ func (s *Read) ListFollowersByAudience(ctx context.Context, targetPubkey string,
 	return out, nil
 }
 
+// ListProfileFollowedBy returns people the viewer follows who also follow the
+// viewed account, largest audience first. The profile header asks for a
+// handful and renders "Followed by" from that response.
+func (s *Read) ListProfileFollowedBy(ctx context.Context, viewedPubkey string, viewerPubkey string, limit int) ([]readmodel.ProfileFollowerCount, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+	viewedPubkey = strings.ToLower(strings.TrimSpace(viewedPubkey))
+	viewerPubkey = strings.ToLower(strings.TrimSpace(viewerPubkey))
+	if viewedPubkey == "" || viewerPubkey == "" {
+		return nil, fmt.Errorf("viewed and viewer pubkeys are required")
+	}
+	if limit <= 0 {
+		limit = 6
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT mine.followed_pubkey, COALESCE(stats.follower_count, 0)
+		FROM follower_edges mine
+		INNER JOIN follower_edges follows_viewed
+		        ON follows_viewed.followed_pubkey = $1
+		       AND follows_viewed.follower_pubkey = mine.followed_pubkey
+		LEFT JOIN profile_public_stats stats ON stats.pubkey = mine.followed_pubkey
+		WHERE mine.follower_pubkey = $2
+		ORDER BY COALESCE(stats.follower_count, 0) DESC, mine.followed_pubkey ASC
+		LIMIT $3
+	`, viewedPubkey, viewerPubkey, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list profile followed by: %w", err)
+	}
+	defer rows.Close()
+	out := make([]readmodel.ProfileFollowerCount, 0, limit)
+	for rows.Next() {
+		var row readmodel.ProfileFollowerCount
+		if err := rows.Scan(&row.Pubkey, &row.FollowerCount); err != nil {
+			return nil, fmt.Errorf("scan profile followed by: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read profile followed by: %w", err)
+	}
+	return out, nil
+}
+
 func (s *Read) GetHighlightsByEventID(ctx context.Context, eventID string, limit int) ([]json.RawMessage, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("store is not initialized")

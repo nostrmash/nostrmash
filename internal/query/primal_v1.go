@@ -122,6 +122,23 @@ func (s Service) ListFollowersByAudience(ctx context.Context, pubkey string, lim
 	return reader.ListFollowersByAudience(ctx, pubkey, limit)
 }
 
+type profileFollowedByReader interface {
+	ListProfileFollowedBy(context.Context, string, string, int) ([]readmodel.ProfileFollowerCount, error)
+}
+
+// ListProfileFollowedBy returns the viewer's follows who follow the viewed account.
+func (s Service) ListProfileFollowedBy(ctx context.Context, viewedPubkey string, viewerPubkey string, limit int) ([]readmodel.ProfileFollowerCount, error) {
+	adapter, ok := s.reader.(readModelReaderAdapter)
+	if !ok {
+		return nil, unsupportedCapabilityError("profile followed by")
+	}
+	reader, ok := adapter.readModel.(profileFollowedByReader)
+	if !ok {
+		return nil, unsupportedCapabilityError("profile followed by")
+	}
+	return reader.ListProfileFollowedBy(ctx, viewedPubkey, viewerPubkey, limit)
+}
+
 // GetFollowerCounts returns follower totals keyed by pubkey.
 func (s Service) GetFollowerCounts(ctx context.Context, pubkeys []string) (map[string]int64, error) {
 	reader, err := s.primalV1()

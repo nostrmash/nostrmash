@@ -53,6 +53,38 @@ func TestPrimalV1FollowersReturnsKind0Profiles(t *testing.T) {
 	}
 }
 
+func TestPrimalV1ProfileFollowedByRanksTheViewersFollows(t *testing.T) {
+	viewed := strings.Repeat("ab", 32)
+	viewer := strings.Repeat("cd", 32)
+	smaller := strings.Repeat("11", 32)
+	larger := strings.Repeat("22", 32)
+	gateway := mustNewWSGateway(t, fakeEventReader{
+		listProfileFollowedByFn: func(context.Context, string, string, int) ([]readmodel.ProfileFollowerCount, error) {
+			return []readmodel.ProfileFollowerCount{
+				{Pubkey: smaller, FollowerCount: 12},
+				{Pubkey: larger, FollowerCount: 9000},
+			}, nil
+		},
+	}, WSGatewayOptions{Dialect: WSDialectPrimalV1})
+
+	events, err := gateway.primalV1ProfileFollowedBy(context.Background(), map[string]any{
+		"pubkey":      viewed,
+		"user_pubkey": viewer,
+		"limit":       6,
+	})
+	if err != nil {
+		t.Fatalf("primalV1ProfileFollowedBy: %v", err)
+	}
+	kind, pubkey := eventKindAndPubkey(t, events[0])
+	if kind != 0 || pubkey != larger {
+		t.Fatalf("first event = kind %d pubkey %s, want kind 0 for %s", kind, pubkey, larger)
+	}
+	content, _ := events[len(events)-1].(map[string]any)["content"].(string)
+	if !strings.Contains(content, "9000") {
+		t.Fatalf("follower count map = %s, want the larger audience", content)
+	}
+}
+
 func TestPrimalV1FollowersRejectsABadPubkey(t *testing.T) {
 	gateway := mustNewWSGateway(t, fakeEventReader{}, WSGatewayOptions{Dialect: WSDialectPrimalV1})
 	if _, err := gateway.primalV1Followers(context.Background(), map[string]any{"pubkey": "alice"}); err == nil {
