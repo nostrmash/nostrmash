@@ -551,3 +551,78 @@ func TestProfileStatsDrain_SkipsLockedPubkeyUntilLeaseExpires(t *testing.T) {
 		t.Fatalf("queue left = %d", left)
 	}
 }
+
+func TestProfileStatsDrain_CheckViolationDoesNotBlockTheQueue(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	handlers := derivation.NewHandlers(pool)
+	pgStore := store.NewPostgresStore(pool)
+	now := time.Now().UTC()
+	for _, pubkey := range []string{"poison_profile", "healthy_profile"} {
+		event := newEventForTest("note_"+pubkey, pubkey, now.Add(-time.Hour).Unix(), 1, nil, "hello", now)
+		if err := pgStore.InsertCanonicalEvent(ctx, event, extractTagsFromRaw(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
+			t.Fatalf("insert %s: %v", pubkey, err)
+		}
+		if err := handlers.DeriveEventBundle(ctx, event.ID); err != nil {
+			t.Fatalf("derive %s: %v", pubkey, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes`); err != nil {
+		t.Fatalf("clear queue: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at)
+		VALUES
+			('poison_profile', now() - interval '2 hours'),
+			('healthy_profile', now() - interval '1 hour')
+	`); err != nil {
+		t.Fatalf("seed queue: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE profile_discovery_stats
+		ADD CONSTRAINT profile_discovery_stats_test_poison
+		CHECK (pubkey <> 'poison_profile')
+	`); err != nil {
+		t.Fatalf("add poison check: %v", err)
+	}
+
+	processed, err := handlers.DrainPendingProfileStatsBatch(ctx, 2)
+	if err == nil {
+		t.Fatal("expected the poison rebuild to fail")
+	}
+	if processed != 1 {
+		t.Fatalf("processed %d, want the healthy profile to be rebuilt in the same batch", processed)
+	}
+
+	var poisonClaimed bool
+	if err := pool.QueryRow(ctx, `
+		SELECT claimed_at IS NOT NULL
+		FROM pending_profile_stats_recomputes
+		WHERE pubkey = 'poison_profile'
+	`).Scan(&poisonClaimed); err != nil {
+		t.Fatalf("read poison claim: %v", err)
+	}
+	if !poisonClaimed {
+		t.Fatal("expected the poison claim to stay leased")
+	}
+	var healthyLeft int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FROM pending_profile_stats_recomputes WHERE pubkey = 'healthy_profile'
+	`).Scan(&healthyLeft); err != nil {
+		t.Fatalf("count healthy queue: %v", err)
+	}
+	if healthyLeft != 0 {
+		t.Fatalf("healthy profile still queued")
+	}
+	var healthyPosts int64
+	if err := pool.QueryRow(ctx, `
+		SELECT recent_post_count FROM profile_discovery_stats WHERE pubkey = 'healthy_profile'
+	`).Scan(&healthyPosts); err != nil {
+		t.Fatalf("read healthy discovery row: %v", err)
+	}
+	if healthyPosts != 1 {
+		t.Fatalf("healthy recent_post_count=%d, want 1", healthyPosts)
+	}
+}

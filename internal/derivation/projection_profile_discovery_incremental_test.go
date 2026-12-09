@@ -217,3 +217,48 @@ func TestIncrementalProfileDiscoveryStats_FlagOffUsesFullScan(t *testing.T) {
 		t.Fatalf("expected flag-off full scan to populate discovery stats, got score=%f engagement=%d", score24h, engagement)
 	}
 }
+
+func TestIncrementalProfileDiscoveryStats_NegativeHourlyEngagementStoresZero(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	handlers := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		IncrementalProfilePublicStats:    boolPtr(true),
+		IncrementalAuthorActivityDaily:   boolPtr(true),
+		IncrementalWindowedRollups:       boolPtr(true),
+		IncrementalProfileDiscoveryStats: boolPtr(true),
+	})
+	pgStore := store.NewPostgresStore(pool)
+	now := time.Now().UTC()
+	note := newEventForTest("neg_eng_note", "neg_eng_author", now.Add(-time.Hour).Unix(), 1, nil, "note", now.Add(-time.Hour))
+	if err := pgStore.InsertCanonicalEvent(ctx, note, extractTagsFromRaw(t, note.RawJSON), "wss://relay.one", note.FirstSeenAt); err != nil {
+		t.Fatalf("insert note: %v", err)
+	}
+	if err := handlers.DeriveEventBundle(ctx, note.ID); err != nil {
+		t.Fatalf("derive note: %v", err)
+	}
+	// A reversal that landed before its credit leaves a negative bucket.
+	// The display counter has a >= 0 check, so the rollup must floor it.
+	if _, err := pool.Exec(ctx, `
+		UPDATE author_hourly_activity
+		SET engagement_received = -4
+		WHERE pubkey = 'neg_eng_author'
+	`); err != nil {
+		t.Fatalf("plant negative engagement: %v", err)
+	}
+
+	drainPendingProfileStatsForTest(t, ctx, handlers)
+
+	var posts, engagement int64
+	if err := pool.QueryRow(ctx, `
+		SELECT recent_post_count, recent_engagement_received
+		FROM profile_discovery_stats
+		WHERE pubkey = 'neg_eng_author'
+	`).Scan(&posts, &engagement); err != nil {
+		t.Fatalf("query profile_discovery_stats: %v", err)
+	}
+	if posts != 1 || engagement != 0 {
+		t.Fatalf("posts=%d engagement=%d, want posts=1 engagement=0", posts, engagement)
+	}
+}

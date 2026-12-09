@@ -978,6 +978,11 @@ func upsertAuthorActivityDailyDeltaTx(ctx context.Context, tx pgx.Tx, d activity
 	if d.postCount == 0 && d.noteCount == 0 && d.replyCount == 0 && d.engagementReceived == 0 && d.engagementGiven == 0 && d.zapMsatsReceived == 0 {
 		return nil
 	}
+	// A new bucket floors each counter at zero: a reversal that arrives
+	// before its credit would otherwise insert a negative row. The conflict
+	// update still applies the raw (possibly negative) delta, so it must
+	// read the bound parameters rather than EXCLUDED, which holds the
+	// already-floored insert values.
 	_, err := tx.Exec(ctx, `
 		INSERT INTO author_activity_daily (
 			pubkey,
@@ -990,14 +995,14 @@ func upsertAuthorActivityDailyDeltaTx(ctx context.Context, tx pgx.Tx, d activity
 			zap_msats_received,
 			derivation_version
 		)
-		VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2::date, GREATEST($3, 0), GREATEST($4, 0), GREATEST($5, 0), GREATEST($6, 0), GREATEST($7, 0), GREATEST($8, 0), $9)
 		ON CONFLICT (pubkey, activity_date) DO UPDATE
-		SET post_count = GREATEST(author_activity_daily.post_count + EXCLUDED.post_count, 0),
-		    note_count = GREATEST(author_activity_daily.note_count + EXCLUDED.note_count, 0),
-		    reply_count = GREATEST(author_activity_daily.reply_count + EXCLUDED.reply_count, 0),
-		    engagement_received = GREATEST(author_activity_daily.engagement_received + EXCLUDED.engagement_received, 0),
-		    engagement_given = GREATEST(author_activity_daily.engagement_given + EXCLUDED.engagement_given, 0),
-		    zap_msats_received = GREATEST(author_activity_daily.zap_msats_received + EXCLUDED.zap_msats_received, 0),
+		SET post_count = GREATEST(author_activity_daily.post_count + $3, 0),
+		    note_count = GREATEST(author_activity_daily.note_count + $4, 0),
+		    reply_count = GREATEST(author_activity_daily.reply_count + $5, 0),
+		    engagement_received = GREATEST(author_activity_daily.engagement_received + $6, 0),
+		    engagement_given = GREATEST(author_activity_daily.engagement_given + $7, 0),
+		    zap_msats_received = GREATEST(author_activity_daily.zap_msats_received + $8, 0),
 		    derivation_version = EXCLUDED.derivation_version,
 		    updated_at = now()
 	`, d.pubkey, d.activityDate, d.postCount, d.noteCount, d.replyCount, d.engagementReceived, d.engagementGiven, d.zapMsatsReceived, writeVersion)
@@ -1422,6 +1427,8 @@ func upsertAuthorHourlyActivityDeltaTx(
 	if d.pubkey == "" {
 		return nil
 	}
+	// Same floor as the daily upsert: a missing bucket cannot go negative,
+	// and the conflict update applies the raw delta from the parameters.
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO author_hourly_activity (
 			pubkey,
@@ -1440,18 +1447,23 @@ func upsertAuthorHourlyActivityDeltaTx(
 			authored_event_count,
 			derivation_version
 		)
-		VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		VALUES (
+			$1, $2::date, $3, $4,
+			GREATEST($5, 0), GREATEST($6, 0), GREATEST($7, 0), GREATEST($8, 0),
+			GREATEST($9, 0), GREATEST($10, 0), GREATEST($11, 0), GREATEST($12, 0),
+			GREATEST($13, 0), GREATEST($14, 0), $15
+		)
 		ON CONFLICT (pubkey, activity_date, day_of_week, hour_of_day) DO UPDATE
-		SET post_count = GREATEST(author_hourly_activity.post_count + EXCLUDED.post_count, 0),
-		    note_count = GREATEST(author_hourly_activity.note_count + EXCLUDED.note_count, 0),
-		    reply_count = GREATEST(author_hourly_activity.reply_count + EXCLUDED.reply_count, 0),
-		    engagement_received = GREATEST(author_hourly_activity.engagement_received + EXCLUDED.engagement_received, 0),
-		    reply_received = GREATEST(author_hourly_activity.reply_received + EXCLUDED.reply_received, 0),
-		    reaction_received = GREATEST(author_hourly_activity.reaction_received + EXCLUDED.reaction_received, 0),
-		    repost_received = GREATEST(author_hourly_activity.repost_received + EXCLUDED.repost_received, 0),
-		    zap_received = GREATEST(author_hourly_activity.zap_received + EXCLUDED.zap_received, 0),
-		    zap_msats_received = GREATEST(author_hourly_activity.zap_msats_received + EXCLUDED.zap_msats_received, 0),
-		    authored_event_count = GREATEST(author_hourly_activity.authored_event_count + EXCLUDED.authored_event_count, 0),
+		SET post_count = GREATEST(author_hourly_activity.post_count + $5, 0),
+		    note_count = GREATEST(author_hourly_activity.note_count + $6, 0),
+		    reply_count = GREATEST(author_hourly_activity.reply_count + $7, 0),
+		    engagement_received = GREATEST(author_hourly_activity.engagement_received + $8, 0),
+		    reply_received = GREATEST(author_hourly_activity.reply_received + $9, 0),
+		    reaction_received = GREATEST(author_hourly_activity.reaction_received + $10, 0),
+		    repost_received = GREATEST(author_hourly_activity.repost_received + $11, 0),
+		    zap_received = GREATEST(author_hourly_activity.zap_received + $12, 0),
+		    zap_msats_received = GREATEST(author_hourly_activity.zap_msats_received + $13, 0),
+		    authored_event_count = GREATEST(author_hourly_activity.authored_event_count + $14, 0),
 		    derivation_version = EXCLUDED.derivation_version,
 		    updated_at = now()
 	`, d.pubkey, activityDate, dow, hour,

@@ -255,26 +255,32 @@ func loadProfileDualWindowMetricsIncrementalTx(
 	// hour start falls inside each rolling window. The LEFT JOIN from a dummy
 	// row keeps the query returning exactly one row when the pubkey has no
 	// hourly activity yet (plain FROM author_hourly_activity would yield ErrNoRows).
+	//
+	// Counters are floored at zero. author_hourly_activity has no non-negative
+	// check, and a reversal can be inserted before the credit it undoes, so a
+	// bucket can already be negative. profile_discovery_stats rejects a
+	// negative recent_* value, and that failure used to pin the sweeper on
+	// the same pubkey.
 	if err := tx.QueryRow(ctx, `
 		SELECT
-			COALESCE(SUM(h.note_count) FILTER (WHERE h.bucket_start >= $2), 0),
-			COALESCE(SUM(h.reply_count) FILTER (WHERE h.bucket_start >= $2), 0),
-			COALESCE(SUM(h.engagement_received) FILTER (WHERE h.bucket_start >= $2), 0),
-			COALESCE(SUM(h.zap_msats_received) FILTER (WHERE h.bucket_start >= $2), 0),
+			GREATEST(COALESCE(SUM(h.note_count) FILTER (WHERE h.bucket_start >= $2), 0), 0),
+			GREATEST(COALESCE(SUM(h.reply_count) FILTER (WHERE h.bucket_start >= $2), 0), 0),
+			GREATEST(COALESCE(SUM(h.engagement_received) FILTER (WHERE h.bucket_start >= $2), 0), 0),
+			GREATEST(COALESCE(SUM(h.zap_msats_received) FILTER (WHERE h.bucket_start >= $2), 0), 0),
 			COALESCE(COUNT(DISTINCT h.activity_date) FILTER (
 				WHERE h.bucket_start >= $2 AND h.authored_event_count > 0
 			), 0),
-			COALESCE(SUM(h.note_count) FILTER (WHERE h.bucket_start >= $3), 0),
-			COALESCE(SUM(h.reply_count) FILTER (WHERE h.bucket_start >= $3), 0),
-			COALESCE(SUM(h.engagement_received) FILTER (WHERE h.bucket_start >= $3), 0),
-			COALESCE(SUM(h.zap_msats_received) FILTER (WHERE h.bucket_start >= $3), 0),
+			GREATEST(COALESCE(SUM(h.note_count) FILTER (WHERE h.bucket_start >= $3), 0), 0),
+			GREATEST(COALESCE(SUM(h.reply_count) FILTER (WHERE h.bucket_start >= $3), 0), 0),
+			GREATEST(COALESCE(SUM(h.engagement_received) FILTER (WHERE h.bucket_start >= $3), 0), 0),
+			GREATEST(COALESCE(SUM(h.zap_msats_received) FILTER (WHERE h.bucket_start >= $3), 0), 0),
 			COALESCE(COUNT(DISTINCT h.activity_date) FILTER (
 				WHERE h.bucket_start >= $3 AND h.authored_event_count > 0
 			), 0),
-			COALESCE(SUM(h.note_count) FILTER (WHERE h.bucket_start >= $4), 0),
-			COALESCE(SUM(h.reply_count) FILTER (WHERE h.bucket_start >= $4), 0),
-			COALESCE(SUM(h.engagement_received) FILTER (WHERE h.bucket_start >= $4), 0),
-			COALESCE(SUM(h.zap_msats_received) FILTER (WHERE h.bucket_start >= $4), 0),
+			GREATEST(COALESCE(SUM(h.note_count) FILTER (WHERE h.bucket_start >= $4), 0), 0),
+			GREATEST(COALESCE(SUM(h.reply_count) FILTER (WHERE h.bucket_start >= $4), 0), 0),
+			GREATEST(COALESCE(SUM(h.engagement_received) FILTER (WHERE h.bucket_start >= $4), 0), 0),
+			GREATEST(COALESCE(SUM(h.zap_msats_received) FILTER (WHERE h.bucket_start >= $4), 0), 0),
 			COALESCE(COUNT(DISTINCT h.activity_date) FILTER (
 				WHERE h.bucket_start >= $4 AND h.authored_event_count > 0
 			), 0)
