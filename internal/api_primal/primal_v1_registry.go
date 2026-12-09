@@ -50,6 +50,7 @@ var cacheCallRoutesPrimalV1 = map[string]cacheCallRoute{
 	"search":                                   v1(WSGateway.primalV1Search, true),
 	"advanced_search":                          v1(WSGateway.primalV1Search, true),
 	"user_followers":                           v1(WSGateway.primalV1Followers, true),
+	"user_profile_followed_by":                 v1(WSGateway.primalV1ProfileFollowedBy, true),
 	"user_mentions":                            v1(WSGateway.primalV1Mentions, true),
 	"user_zaps":                                v1(WSGateway.primalV1Zaps, true),
 	"user_zaps_by_satszapped":                  v1(WSGateway.primalV1ZapsBySats, true),

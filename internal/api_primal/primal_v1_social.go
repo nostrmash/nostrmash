@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func (g WSGateway) primalV1UserSearch(ctx context.Context, kwargs map[string]any) ([]any, error) {
@@ -78,8 +79,28 @@ func (g WSGateway) primalV1Followers(ctx context.Context, kwargs map[string]any)
 	if err != nil {
 		return nil, errors.New("error")
 	}
+	return g.rankedFollowerEvents(ctx, kwargs, ranked), nil
+}
+
+func (g WSGateway) primalV1ProfileFollowedBy(ctx context.Context, kwargs map[string]any) ([]any, error) {
+	pubkey := strings.TrimSpace(stringValue(kwargs["pubkey"]))
+	viewer := strings.TrimSpace(stringValue(kwargs["user_pubkey"]))
+	if err := validatePubkeyHex(pubkey); err != nil || validatePubkeyHex(viewer) != nil {
+		return nil, errors.New("error")
+	}
+	// The profile header shows people the viewer follows who follow this
+	// account. The app asks for six and sorts that response by audience.
+	limit := toBoundedPositiveInt(kwargs["limit"], 6, 20)
+	ranked, err := g.query.ListProfileFollowedBy(ctx, pubkey, viewer, limit)
+	if err != nil {
+		return nil, errors.New("error")
+	}
+	return g.rankedFollowerEvents(ctx, kwargs, ranked), nil
+}
+
+func (g WSGateway) rankedFollowerEvents(ctx context.Context, kwargs map[string]any, ranked []readmodel.ProfileFollowerCount) []any {
 	if len(ranked) == 0 {
-		return []any{}, nil
+		return []any{}
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].FollowerCount == ranked[j].FollowerCount {
@@ -101,12 +122,12 @@ func (g WSGateway) primalV1Followers(ctx context.Context, kwargs map[string]any)
 		counts[follower] = row.FollowerCount
 	}
 	if len(followers) == 0 {
-		return []any{}, nil
+		return []any{}
 	}
 	events := g.followerProfileEvents(ctx, followers)
 	events = append(events, followerMapEvent(primalKindUserScore, counts, followers))
 	events = append(events, followerMapEvent(primalKindUserFollowers, counts, followers))
-	return g.moderatePrimalEvents(ctx, kwargs, events), nil
+	return g.moderatePrimalEvents(ctx, kwargs, events)
 }
 
 func (g WSGateway) followerProfileEvents(ctx context.Context, followers []string) []any {
