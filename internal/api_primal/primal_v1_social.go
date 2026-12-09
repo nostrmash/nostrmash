@@ -67,12 +67,76 @@ func (g WSGateway) primalV1Search(ctx context.Context, kwargs map[string]any) ([
 
 func (g WSGateway) primalV1Followers(ctx context.Context, kwargs map[string]any) ([]any, error) {
 	pubkey := strings.TrimSpace(stringValue(kwargs["pubkey"]))
+	if err := validatePubkeyHex(pubkey); err != nil {
+		return nil, errors.New("error")
+	}
 	limit := toBoundedPositiveInt(kwargs["limit"], 20, 100)
 	rows, err := g.query.GetFollowers(ctx, pubkey, limit)
 	if err != nil {
 		return nil, errors.New("error")
 	}
-	return g.enrichFeedEvents(ctx, g.feedViewer(kwargs, kwargs), rows, "created_at", nil, nil), nil
+	// Primal builds the follower list from kind 0 events and reads the follower
+	// from each event's pubkey. Edge rows only carry follower_pubkey, so the
+	// note enricher emits nothing and the screen stays empty.
+	followers := followerPubkeysFromEdges(rows)
+	if len(followers) == 0 {
+		return []any{}, nil
+	}
+	counts := map[string]int64{}
+	if loaded, err := g.query.GetFollowerCounts(ctx, followers); err == nil {
+		counts = loaded
+	}
+	sort.SliceStable(followers, func(i, j int) bool {
+		if counts[followers[i]] == counts[followers[j]] {
+			return followers[i] < followers[j]
+		}
+		return counts[followers[i]] > counts[followers[j]]
+	})
+	events := g.followerProfileEvents(ctx, followers)
+	events = append(events, followerMapEvent(primalKindUserScore, counts, followers))
+	events = append(events, followerMapEvent(primalKindUserFollowers, counts, followers))
+	return g.moderatePrimalEvents(ctx, kwargs, events), nil
+}
+
+func followerPubkeysFromEdges(rows []json.RawMessage) []string {
+	seen := make(map[string]struct{}, len(rows))
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		var edge struct {
+			FollowerPubkey string `json:"follower_pubkey"`
+		}
+		if err := json.Unmarshal(row, &edge); err != nil {
+			continue
+		}
+		pubkey := strings.ToLower(strings.TrimSpace(edge.FollowerPubkey))
+		if err := validatePubkeyHex(pubkey); err != nil {
+			continue
+		}
+		if _, ok := seen[pubkey]; ok {
+			continue
+		}
+		seen[pubkey] = struct{}{}
+		out = append(out, pubkey)
+	}
+	return out
+}
+
+func (g WSGateway) followerProfileEvents(ctx context.Context, followers []string) []any {
+	byPubkey := make(map[string]query.Profile, len(followers))
+	if infos, err := g.query.GetUserInfos(ctx, followers); err == nil {
+		for _, profile := range infos.Profiles {
+			byPubkey[strings.ToLower(profile.Pubkey)] = profile
+		}
+	}
+	out := make([]any, 0, len(followers))
+	for _, follower := range followers {
+		if profile, ok := byPubkey[follower]; ok {
+			out = append(out, g.kind0Event(ctx, profile))
+			continue
+		}
+		out = append(out, kind0Payload(query.Profile{Pubkey: follower}))
+	}
+	return out
 }
 
 func (g WSGateway) primalV1Mentions(ctx context.Context, kwargs map[string]any) ([]any, error) {
