@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func TestPrimalV1FollowersReturnsKind0Profiles(t *testing.T) {
@@ -12,11 +14,10 @@ func TestPrimalV1FollowersReturnsKind0Profiles(t *testing.T) {
 	smaller := strings.Repeat("11", 32)
 	larger := strings.Repeat("22", 32)
 	gateway := mustNewWSGateway(t, fakeEventReader{
-		getFollowersFn: func(context.Context, string, int) ([]json.RawMessage, error) {
-			return []json.RawMessage{
-				json.RawMessage(`{"follower_pubkey":"` + larger + `","source_event_id":"edge-large","contact_list_created_at":10}`),
-				json.RawMessage(`{"follower_pubkey":"` + smaller + `","source_event_id":"edge-small","contact_list_created_at":90}`),
-				json.RawMessage(`{"id":"note1","pubkey":"` + followed + `","kind":1,"content":"not a follower"}`),
+		listFollowersByAudienceFn: func(context.Context, string, int) ([]readmodel.ProfileFollowerCount, error) {
+			return []readmodel.ProfileFollowerCount{
+				{Pubkey: smaller, FollowerCount: 45},
+				{Pubkey: larger, FollowerCount: 13467},
 			}, nil
 		},
 	}, WSGatewayOptions{Dialect: WSDialectPrimalV1})
@@ -32,12 +33,12 @@ func TestPrimalV1FollowersReturnsKind0Profiles(t *testing.T) {
 		t.Fatalf("events = %d, want kind 0 for each follower plus the two count maps", len(events))
 	}
 	kind, pubkey := eventKindAndPubkey(t, events[0])
-	if kind != 0 || pubkey != smaller {
-		t.Fatalf("first event = kind %d pubkey %s, want kind 0 for %s", kind, pubkey, smaller)
+	if kind != 0 || pubkey != larger {
+		t.Fatalf("first event = kind %d pubkey %s, want kind 0 for %s", kind, pubkey, larger)
 	}
 	kind, pubkey = eventKindAndPubkey(t, events[1])
-	if kind != 0 || pubkey != larger {
-		t.Fatalf("second event = kind %d pubkey %s, want kind 0 for %s", kind, pubkey, larger)
+	if kind != 0 || pubkey != smaller {
+		t.Fatalf("second event = kind %d pubkey %s, want kind 0 for %s", kind, pubkey, smaller)
 	}
 	if kind, _ := eventKindAndPubkey(t, events[2]); kind != primalKindUserScore {
 		t.Fatalf("third event kind = %d, want %d", kind, primalKindUserScore)
@@ -47,8 +48,8 @@ func TestPrimalV1FollowersReturnsKind0Profiles(t *testing.T) {
 		t.Fatalf("fourth event kind = %d, want %d", kind, primalKindUserFollowers)
 	}
 	content, _ := events[3].(map[string]any)["content"].(string)
-	if !strings.Contains(content, smaller) || !strings.Contains(content, larger) {
-		t.Fatalf("follower count map = %s, want both follower pubkeys", content)
+	if !strings.Contains(content, smaller) || !strings.Contains(content, "13467") {
+		t.Fatalf("follower count map = %s, want the larger audience", content)
 	}
 }
 
