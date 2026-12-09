@@ -55,8 +55,11 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := relayregistry.NewStore(pool)
+			// The handler runs the competing scheduler before it answers the
+			// baseline. The read has to outlast that work or the client treats
+			// a slow rival as a lost connection and dials again.
 			cfg := config.RelayRegistryProbingConfig{Enabled: true, Interval: 5 * time.Minute,
-				MaxParallel: 1, TimeoutConnect: time.Second, TimeoutEOSE: 200 * time.Millisecond}
+				MaxParallel: 1, TimeoutConnect: time.Second, TimeoutEOSE: 5 * time.Second}
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			scheduler := relayprobe.NewScheduler(logger, store, cfg)
 			rival := relayprobe.NewScheduler(logger, store, cfg)
@@ -65,6 +68,13 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 			var eventMu sync.Mutex
 			var event map[string]any
 			var baselineNanos atomic.Int64
+			var rivalWait sync.WaitGroup
+			var rivalMu sync.Mutex
+			var rivalErr error
+			compete := tt.combined && !tt.registryFirst && tt.mode != "dial_rejected"
+			if compete {
+				rivalWait.Add(1)
+			}
 			upgrader := websocket.Upgrader{}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/registry-only" && dials.Add(1) == 1 && tt.mode == "dial_rejected" {
@@ -94,11 +104,18 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 								_ = conn.WriteJSON([]any{"EOSE", sub})
 								continue
 							}
-							if tt.combined && !tt.registryFirst && tt.mode != "dial_rejected" {
+							if compete {
 								// Registry competes while Manager owns the baseline.
+								// Record the result here and report it on the test
+								// goroutine. t.Errorf from this request races the
+								// subtest ending and the next subtest's TRUNCATE.
 								once.Do(func() {
+									defer rivalWait.Done()
 									if err := rival.RunOnce(ctx); err != nil {
-										t.Errorf("competing scheduler: %v", err)
+										rivalMu.Lock()
+										rivalErr = fmt.Errorf("competing scheduler: %v", err)
+										rivalMu.Unlock()
+										return
 									}
 									var competingToken string
 									err := pool.QueryRow(ctx, `
@@ -106,7 +123,9 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 										FROM relay_probe_leases WHERE capability = 'write_accept'
 									`).Scan(&competingToken)
 									if err != nil || competingToken != "" {
-										t.Errorf("competing Manager lease=%q error=%v", competingToken, err)
+										rivalMu.Lock()
+										rivalErr = fmt.Errorf("competing Manager lease=%q error=%v", competingToken, err)
+										rivalMu.Unlock()
 									}
 								})
 							}
@@ -153,7 +172,27 @@ func TestCombinedRegistryOutboxPilot(t *testing.T) {
 					}
 				}
 			}))
-			defer server.Close()
+			defer func() {
+				if compete {
+					finished := make(chan struct{})
+					go func() {
+						rivalWait.Wait()
+						close(finished)
+					}()
+					select {
+					case <-finished:
+					case <-time.After(30 * time.Second):
+						t.Errorf("competing scheduler did not finish")
+					}
+					rivalMu.Lock()
+					err := rivalErr
+					rivalMu.Unlock()
+					if err != nil {
+						t.Error(err)
+					}
+				}
+				server.Close()
+			}()
 			endpoint := "ws" + strings.TrimPrefix(server.URL, "http")
 			key := relayurl.CanonicalKey(endpoint)
 			otherURL := endpoint + "/registry-only"
