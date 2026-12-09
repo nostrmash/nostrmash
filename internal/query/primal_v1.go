@@ -105,6 +105,23 @@ func (s Service) GetFeedEvents(ctx context.Context, req FeedEventsRequest) ([]js
 	return reader.GetFeedEvents(ctx, req.Authors, req.Kinds, req.Since, req.Until, req.Limit, req.Offset, req.IncludeReplies, req.OnlyReplies, req.HasImage)
 }
 
+type followersByAudienceReader interface {
+	ListFollowersByAudience(context.Context, string, int) ([]readmodel.ProfileFollowerCount, error)
+}
+
+// ListFollowersByAudience returns followers ordered by audience size.
+func (s Service) ListFollowersByAudience(ctx context.Context, pubkey string, limit int) ([]readmodel.ProfileFollowerCount, error) {
+	adapter, ok := s.reader.(readModelReaderAdapter)
+	if !ok {
+		return nil, unsupportedCapabilityError("followers by audience")
+	}
+	reader, ok := adapter.readModel.(followersByAudienceReader)
+	if !ok {
+		return nil, unsupportedCapabilityError("followers by audience")
+	}
+	return reader.ListFollowersByAudience(ctx, pubkey, limit)
+}
+
 // GetFollowerCounts returns follower totals keyed by pubkey.
 func (s Service) GetFollowerCounts(ctx context.Context, pubkeys []string) (map[string]int64, error) {
 	reader, err := s.primalV1()

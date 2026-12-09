@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // GetFollowersByPubkey returns follower edges derived from latest kind:3 contact lists.
@@ -47,6 +49,50 @@ func (s *Read) GetFollowersByPubkey(ctx context.Context, targetPubkey string, li
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read followers rows: %w", err)
+	}
+	return out, nil
+}
+
+// ListFollowersByAudience returns the followers with the largest audiences.
+// The Primal iOS followers screen sends no limit and sorts the whole response
+// by follower count, so the page has to be the global top rather than the
+// newest contact lists.
+func (s *Read) ListFollowersByAudience(ctx context.Context, targetPubkey string, limit int) ([]readmodel.ProfileFollowerCount, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+	targetPubkey = strings.ToLower(strings.TrimSpace(targetPubkey))
+	if targetPubkey == "" {
+		return nil, fmt.Errorf("target pubkey is required")
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT fe.follower_pubkey, COALESCE(s.follower_count, 0)
+		FROM follower_edges fe
+		LEFT JOIN profile_public_stats s ON s.pubkey = fe.follower_pubkey
+		WHERE fe.followed_pubkey = $1
+		ORDER BY COALESCE(s.follower_count, 0) DESC, fe.follower_pubkey ASC
+		LIMIT $2
+	`, targetPubkey, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list followers by audience: %w", err)
+	}
+	defer rows.Close()
+	out := make([]readmodel.ProfileFollowerCount, 0, limit)
+	for rows.Next() {
+		var row readmodel.ProfileFollowerCount
+		if err := rows.Scan(&row.Pubkey, &row.FollowerCount); err != nil {
+			return nil, fmt.Errorf("scan follower audience: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read follower audience: %w", err)
 	}
 	return out, nil
 }

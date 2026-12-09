@@ -70,55 +70,43 @@ func (g WSGateway) primalV1Followers(ctx context.Context, kwargs map[string]any)
 	if err := validatePubkeyHex(pubkey); err != nil {
 		return nil, errors.New("error")
 	}
-	limit := toBoundedPositiveInt(kwargs["limit"], 20, 100)
-	rows, err := g.query.GetFollowers(ctx, pubkey, limit)
+	// The iOS app omits limit and sorts this whole response by follower count.
+	// A short page of recently rewritten contact lists therefore puts a small
+	// account at the top. Ask for the largest audiences instead.
+	limit := toBoundedPositiveInt(kwargs["limit"], 100, 500)
+	ranked, err := g.query.ListFollowersByAudience(ctx, pubkey, limit)
 	if err != nil {
 		return nil, errors.New("error")
 	}
-	// Primal builds the follower list from kind 0 events and reads the follower
-	// from each event's pubkey. Edge rows only carry follower_pubkey, so the
-	// note enricher emits nothing and the screen stays empty.
-	followers := followerPubkeysFromEdges(rows)
+	if len(ranked) == 0 {
+		return []any{}, nil
+	}
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].FollowerCount == ranked[j].FollowerCount {
+			return ranked[i].Pubkey < ranked[j].Pubkey
+		}
+		return ranked[i].FollowerCount > ranked[j].FollowerCount
+	})
+	followers := make([]string, 0, len(ranked))
+	counts := make(map[string]int64, len(ranked))
+	for _, row := range ranked {
+		follower := strings.ToLower(strings.TrimSpace(row.Pubkey))
+		if err := validatePubkeyHex(follower); err != nil {
+			continue
+		}
+		if _, ok := counts[follower]; ok {
+			continue
+		}
+		followers = append(followers, follower)
+		counts[follower] = row.FollowerCount
+	}
 	if len(followers) == 0 {
 		return []any{}, nil
 	}
-	counts := map[string]int64{}
-	if loaded, err := g.query.GetFollowerCounts(ctx, followers); err == nil {
-		counts = loaded
-	}
-	sort.SliceStable(followers, func(i, j int) bool {
-		if counts[followers[i]] == counts[followers[j]] {
-			return followers[i] < followers[j]
-		}
-		return counts[followers[i]] > counts[followers[j]]
-	})
 	events := g.followerProfileEvents(ctx, followers)
 	events = append(events, followerMapEvent(primalKindUserScore, counts, followers))
 	events = append(events, followerMapEvent(primalKindUserFollowers, counts, followers))
 	return g.moderatePrimalEvents(ctx, kwargs, events), nil
-}
-
-func followerPubkeysFromEdges(rows []json.RawMessage) []string {
-	seen := make(map[string]struct{}, len(rows))
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		var edge struct {
-			FollowerPubkey string `json:"follower_pubkey"`
-		}
-		if err := json.Unmarshal(row, &edge); err != nil {
-			continue
-		}
-		pubkey := strings.ToLower(strings.TrimSpace(edge.FollowerPubkey))
-		if err := validatePubkeyHex(pubkey); err != nil {
-			continue
-		}
-		if _, ok := seen[pubkey]; ok {
-			continue
-		}
-		seen[pubkey] = struct{}{}
-		out = append(out, pubkey)
-	}
-	return out
 }
 
 func (g WSGateway) followerProfileEvents(ctx context.Context, followers []string) []any {
@@ -128,13 +116,30 @@ func (g WSGateway) followerProfileEvents(ctx context.Context, followers []string
 			byPubkey[strings.ToLower(profile.Pubkey)] = profile
 		}
 	}
+	metadataIDs := make([]string, 0, len(byPubkey))
+	for _, profile := range byPubkey {
+		if id := strings.TrimSpace(profile.MetadataEventID); id != "" {
+			metadataIDs = append(metadataIDs, id)
+		}
+	}
+	rawByID := map[string]json.RawMessage{}
+	if len(metadataIDs) > 0 {
+		if found, err := g.query.GetEventBatch(ctx, metadataIDs); err == nil {
+			rawByID = found
+		}
+	}
 	out := make([]any, 0, len(followers))
 	for _, follower := range followers {
-		if profile, ok := byPubkey[follower]; ok {
-			out = append(out, g.kind0Event(ctx, profile))
+		profile, ok := byPubkey[follower]
+		if !ok {
+			out = append(out, kind0Payload(query.Profile{Pubkey: follower}))
 			continue
 		}
-		out = append(out, kind0Payload(query.Profile{Pubkey: follower}))
+		if event := metadataEventForProfile(profile, rawByID); event != nil {
+			out = append(out, event)
+			continue
+		}
+		out = append(out, kind0Payload(profile))
 	}
 	return out
 }

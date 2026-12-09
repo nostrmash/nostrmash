@@ -37,6 +37,7 @@ type fakeEventReader struct {
 	getByKindPubkeyFn             func(context.Context, int, string, int) ([]json.RawMessage, error)
 	getRefsPubkeyFn               func(context.Context, string, int) ([]json.RawMessage, error)
 	getFollowersFn                func(context.Context, string, int) ([]json.RawMessage, error)
+	listFollowersByAudienceFn     func(context.Context, string, int) ([]readmodel.ProfileFollowerCount, error)
 	getUserZapsFn                 func(context.Context, string, int, bool) ([]json.RawMessage, error)
 	getEventZapsFn                func(context.Context, string, int) ([]json.RawMessage, error)
 	getTopZapsByEventsFn          func(context.Context, []string, int) ([]readmodel.EventZap, error)
@@ -206,6 +207,13 @@ func (f fakeEventReader) GetFollowersByPubkey(ctx context.Context, targetPubkey 
 		return nil, errors.New("not implemented")
 	}
 	return f.getFollowersFn(ctx, targetPubkey, limit)
+}
+
+func (f fakeEventReader) ListFollowersByAudience(ctx context.Context, targetPubkey string, limit int) ([]readmodel.ProfileFollowerCount, error) {
+	if f.listFollowersByAudienceFn == nil {
+		return nil, errors.New("not implemented")
+	}
+	return f.listFollowersByAudienceFn(ctx, targetPubkey, limit)
 }
 
 func (f fakeEventReader) GetUserZaps(ctx context.Context, pubkey string, limit int, sortBySats bool) ([]json.RawMessage, error) {
