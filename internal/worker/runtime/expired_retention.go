@@ -24,27 +24,32 @@ func RunExpiredEventRetentionLoop(ctx context.Context, log Logger, st *store.Pos
 	}
 	log.Info("expired_event_retention_enabled", "grace", cfg.Grace.String(), "interval", cfg.RunInterval.String())
 	metrics.SetRetentionInterval("expired_events", cfg.RunInterval)
+	// Run once before waiting. A fresh ticker does not fire until RunInterval
+	// has elapsed, so each worker restart postponed the purge by an hour.
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		case <-ticker.C:
-			deleted, err := st.PurgeExpiredNIP40Events(ctx, time.Now().UTC().Add(-cfg.Grace), cfg.DeleteBatchLimit)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				metrics.IncRetentionPurgeRun("expired_events", "error")
-				log.Error("expired_event_retention_failed", "error", err)
-				continue
+		}
+		deleted, err := st.PurgeExpiredNIP40Events(ctx, time.Now().UTC().Add(-cfg.Grace), cfg.DeleteBatchLimit)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
 			}
+			metrics.IncRetentionPurgeRun("expired_events", "error")
+			log.Error("expired_event_retention_failed", "error", err)
+		} else {
 			metrics.IncRetentionPurgeRun("expired_events", "ok")
 			metrics.AddRetentionPurgedRows("expired_events", deleted)
 			if deleted > 0 {
 				log.Info("expired_event_retention_purged", "deleted", deleted)
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

@@ -58,15 +58,20 @@ func RunDeletionLedgerRetentionLoop(ctx context.Context, log RetentionLogger, pu
 	)
 
 	metrics.SetRetentionInterval(deletionLedgerRetentionTarget, cfg.RunInterval)
+	// Run once before waiting. A fresh ticker does not fire until RunInterval
+	// has elapsed, so each worker restart postponed the sweep by a full day.
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		runDeletionLedgerSweep(ctx, log, purger, cfg)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		runDeletionLedgerSweep(ctx, log, purger, cfg)
 	}
 }
 

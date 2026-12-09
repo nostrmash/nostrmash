@@ -84,6 +84,37 @@ func withShortCatchupPause(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { retentionCatchupPause = orig })
 }
 
+func TestRunRetentionLoop_RunsBeforeTheFirstTick(t *testing.T) {
+	purger := &fakePurger{results: []int64{1}}
+	log := &recorderLogger{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := RetentionConfig{
+		Enabled:          true,
+		SucceededMaxAge:  time.Hour,
+		DeadMaxAge:       24 * time.Hour,
+		RunInterval:      time.Hour,
+		DeleteBatchLimit: 100,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		RunRetentionLoop(ctx, log, purger, cfg)
+		close(done)
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && purger.callCount() < 1 {
+		time.Sleep(2 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if got := purger.callCount(); got < 1 {
+		t.Fatalf("expected a purge before the hour-long first tick, got %d", got)
+	}
+}
+
 // TestRunRetentionLoop_DrainsSaturatedBatchesWithoutWaitingForTicker is the
 // core auto-pacing assertion: when several consecutive ticks come back at
 // the batch limit, the loop must keep firing without waiting RunInterval
