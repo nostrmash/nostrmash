@@ -160,6 +160,11 @@ func (d retentionDrain) withStatic(extra ...any) []any {
 // runRetentionTicker schedules one or more drains on a shared interval ticker,
 // running every drain per tick until ctx is cancelled. Multiple drains model
 // loops that groom several scopes on the same cadence.
+//
+// The first pass runs immediately. time.NewTicker does not fire until a full
+// interval has elapsed, so a restart used to postpone every target by that
+// interval. Two restarts inside two intervals left the overdue alert firing
+// while the loops were only waiting for a tick that kept moving.
 func runRetentionTicker(ctx context.Context, runInterval time.Duration, drains ...retentionDrain) {
 	for _, drain := range drains {
 		metrics.SetRetentionInterval(drain.metricTarget, runInterval)
@@ -167,16 +172,19 @@ func runRetentionTicker(ctx context.Context, runInterval time.Duration, drains .
 	ticker := time.NewTicker(runInterval)
 	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		case <-ticker.C:
 		}
 		for _, drain := range drains {
 			if ctx.Err() != nil {
 				return
 			}
 			drain.run(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

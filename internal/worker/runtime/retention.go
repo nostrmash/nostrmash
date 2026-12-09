@@ -46,47 +46,50 @@ func RunInvalidEventsRetentionLoop(ctx context.Context, log Logger, store Invali
 	if cfg.PayloadTrim.Enabled {
 		metrics.SetRetentionInterval("invalid_events_payload", cfg.RunInterval)
 	}
+	// Run once before waiting. A fresh ticker does not fire until RunInterval
+	// has elapsed, so each worker restart postponed the purge by an hour.
 	ticker := time.NewTicker(cfg.RunInterval)
 	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
-		case <-ticker.C:
-			cutoff := time.Now().UTC().Add(-cfg.MaxAge)
-			deleted, err := store.PurgeInvalidEventsOlderThan(ctx, cutoff, cfg.DeleteBatchLimit)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				metrics.IncRetentionPurgeRun("invalid_events", "error")
-				log.Error("invalid_events_retention_purge_failed", "error", err)
-				continue
+		}
+		cutoff := time.Now().UTC().Add(-cfg.MaxAge)
+		deleted, err := store.PurgeInvalidEventsOlderThan(ctx, cutoff, cfg.DeleteBatchLimit)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
 			}
+			metrics.IncRetentionPurgeRun("invalid_events", "error")
+			log.Error("invalid_events_retention_purge_failed", "error", err)
+		} else {
 			metrics.IncRetentionPurgeRun("invalid_events", "ok")
 			metrics.AddRetentionPurgedRows("invalid_events", deleted)
 			if deleted > 0 {
 				log.Info("invalid_events_retention_purged", "deleted", deleted, "cutoff", cutoff.Format(time.RFC3339))
 			}
-			if !cfg.PayloadTrim.Enabled {
-				continue
-			}
-
-			trimCutoff := time.Now().UTC().Add(-cfg.PayloadTrim.MaxAge)
-			trimmed, trimErr := store.TrimInvalidEventPayloadsOlderThan(ctx, trimCutoff, cfg.PayloadTrim.BatchLimit)
-			if trimErr != nil {
-				if ctx.Err() != nil {
-					return
+			if cfg.PayloadTrim.Enabled {
+				trimCutoff := time.Now().UTC().Add(-cfg.PayloadTrim.MaxAge)
+				trimmed, trimErr := store.TrimInvalidEventPayloadsOlderThan(ctx, trimCutoff, cfg.PayloadTrim.BatchLimit)
+				if trimErr != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					metrics.IncRetentionPurgeRun("invalid_events_payload", "error")
+					log.Error("invalid_events_payload_trim_failed", "error", trimErr)
+				} else {
+					metrics.IncRetentionPurgeRun("invalid_events_payload", "ok")
+					metrics.AddRetentionPurgedRows("invalid_events_payload", trimmed)
+					if trimmed > 0 {
+						log.Info("invalid_events_payload_trimmed", "trimmed", trimmed, "cutoff", trimCutoff.Format(time.RFC3339))
+					}
 				}
-				metrics.IncRetentionPurgeRun("invalid_events_payload", "error")
-				log.Error("invalid_events_payload_trim_failed", "error", trimErr)
-				continue
 			}
-			metrics.IncRetentionPurgeRun("invalid_events_payload", "ok")
-			metrics.AddRetentionPurgedRows("invalid_events_payload", trimmed)
-			if trimmed > 0 {
-				log.Info("invalid_events_payload_trimmed", "trimmed", trimmed, "cutoff", trimCutoff.Format(time.RFC3339))
-			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }
