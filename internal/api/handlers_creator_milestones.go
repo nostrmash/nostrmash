@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"os"
 	"time"
@@ -40,21 +41,10 @@ func (h Handlers) GetCreatorMilestones(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	retention := 32 * 24 * time.Hour
-	if raw := os.Getenv("WORKER_RETENTION_ENGAGEMENT_MAX_AGE"); raw != "" {
-		configured, err := time.ParseDuration(raw)
-		if err != nil || configured <= 0 {
-			writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "engagement retention invalid")
-			return
-		}
-		retention = min(retention, configured)
-	}
-	// The guard keeps reads away from the raw purge frontier while the worker is
-	// processing concurrent deletions. Missing coverage remains observational.
-	retainedSince := now.Add(-retention).Add(time.Hour).Unix()
-	var coveredSince int64
-	if covered, err := time.Parse(time.RFC3339, os.Getenv("ANALYTICS_WEEKLY_COVERAGE_START")); err == nil {
-		coveredSince = covered.Unix()
+	retainedSince, coveredSince, err := creatorMeasurementWindow(now)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "engagement retention invalid")
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -65,6 +55,25 @@ func (h Handlers) GetCreatorMilestones(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"pubkey": pubkey, "selected": selected, "items": items})
+}
+
+func creatorMeasurementWindow(now time.Time) (int64, int64, error) {
+	retention := 32 * 24 * time.Hour
+	if raw := os.Getenv("WORKER_RETENTION_ENGAGEMENT_MAX_AGE"); raw != "" {
+		configured, err := time.ParseDuration(raw)
+		if err != nil || configured <= 0 {
+			return 0, 0, errors.New("engagement retention invalid")
+		}
+		retention = min(retention, configured)
+	}
+	// The guard keeps reads away from the raw purge frontier while the worker is
+	// processing concurrent deletions. Missing coverage remains observational.
+	retainedSince := now.Add(-retention).Add(time.Hour).Unix()
+	var coveredSince int64
+	if covered, err := time.Parse(time.RFC3339, os.Getenv("ANALYTICS_WEEKLY_COVERAGE_START")); err == nil {
+		coveredSince = covered.Unix()
+	}
+	return retainedSince, coveredSince, nil
 }
 
 func (h Handlers) creatorMilestones(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64) ([]creatorMilestone, error) {
@@ -156,9 +165,7 @@ const creatorMilestoneCapture = `
 
 const creatorMilestoneResults = `
 	SELECT c.id,c.created_at,
-	       CASE WHEN nd.has_video THEN 'video'
-	            WHEN nd.has_image THEN 'image'
-	            WHEN nd.has_link THEN 'link' ELSE 'text' END,
+	       ` + creatorPostFormat + `,
 	       m.hours,m.covered,m.captured_at,m.replies,m.reactions,m.reposts,m.zaps,m.sats
 	FROM candidates c JOIN creator_event_milestones m ON m.event_id=c.id
 	LEFT JOIN note_discovery_stats nd ON nd.event_id=c.id

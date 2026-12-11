@@ -352,6 +352,13 @@ type CreatorEventMilestone struct {
 	Sats       int64
 }
 
+type CreatorPostAgeSeries struct {
+	EventID    string
+	CapturedAt pgtype.Timestamptz
+	LastHour   int16
+	Points     []byte
+}
+
 type CuratedCreatorPaidTier struct {
 	Pubkey    string
 	TierID    string
