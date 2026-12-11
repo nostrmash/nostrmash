@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 const weeklyEvidenceLimit = 1000
@@ -26,11 +27,12 @@ type weeklyReply struct {
 }
 
 type weeklyZap struct {
-	ID       string `json:"id"`
-	At       int64  `json:"at"`
-	Sats     int64  `json:"sats"`
-	Target   string `json:"target"`
-	TargetID string `json:"target_id"`
+	ID           string `json:"id"`
+	At           int64  `json:"at"`
+	Sats         int64  `json:"sats"`
+	Target       string `json:"target"`
+	TargetID     string `json:"target_id"`
+	PublicSender string `json:"public_sender,omitempty"`
 }
 
 type weeklyEvidence[T any] struct {
@@ -40,13 +42,14 @@ type weeklyEvidence[T any] struct {
 }
 
 type weeklyAnalytics struct {
-	Pubkey        string                      `json:"pubkey"`
-	Start         int64                       `json:"start"`
-	End           int64                       `json:"end"`
-	Revision      string                      `json:"revision"`
-	CoverageStart int64                       `json:"coverage_start"`
-	Conversations weeklyEvidence[weeklyReply] `json:"conversations"`
-	Support       weeklyEvidence[weeklyZap]   `json:"support"`
+	Pubkey            string                      `json:"pubkey"`
+	Start             int64                       `json:"start"`
+	End               int64                       `json:"end"`
+	Revision          string                      `json:"revision"`
+	CoverageStart     int64                       `json:"coverage_start"`
+	Conversations     weeklyEvidence[weeklyReply] `json:"conversations"`
+	PublicAttribution bool                        `json:"support_public_attribution"`
+	Support           weeklyEvidence[weeklyZap]   `json:"support"`
 }
 
 func (h Handlers) GetWeeklyAnalytics(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +95,7 @@ func (h Handlers) GetWeeklyAnalytics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h Handlers) readWeeklyAnalytics(ctx context.Context, pubkey string, start, end, coverage int64, covered bool) (weeklyAnalytics, error) {
-	out := weeklyAnalytics{Pubkey: pubkey, Start: start, End: end, CoverageStart: coverage,
+	out := weeklyAnalytics{Pubkey: pubkey, Start: start, End: end, CoverageStart: coverage, PublicAttribution: true,
 		Conversations: weeklyEvidence[weeklyReply]{Status: "pending", Items: []weeklyReply{}},
 		Support:       weeklyEvidence[weeklyZap]{Status: "pending", Items: []weeklyZap{}},
 	}
@@ -135,7 +138,11 @@ func (h Handlers) readWeeklyAnalytics(ctx context.Context, pubkey string, start,
 			return out, err
 		}
 		zaps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (v weeklyZap, err error) {
-			err = row.Scan(&v.ID, &v.At, &v.Sats, &v.Target, &v.TargetID)
+			var request string
+			err = row.Scan(&v.ID, &v.At, &v.Sats, &v.Target, &v.TargetID, &request)
+			if err == nil && request != "" {
+				v.PublicSender = publicZapSender(request, pubkey)
+			}
 			return
 		})
 		if err != nil {
@@ -148,13 +155,40 @@ func (h Handlers) readWeeklyAnalytics(ctx context.Context, pubkey string, start,
 	}
 	// The rolling retention floor is operational metadata. It must not churn
 	// an otherwise identical evidence revision on every check.
-	revision, err := json.Marshal([]any{"weekly-v1", pubkey, start, end, out.Conversations, out.Support})
+	revision, err := json.Marshal([]any{"weekly-v2", pubkey, start, end, out.Conversations, out.Support})
 	if err != nil {
 		return out, err
 	}
 	digest := sha256.Sum256(revision)
 	out.Revision = hex.EncodeToString(digest[:])
 	return out, nil
+}
+
+// Settlement is distinct from a signed public zap request. Only use the
+// request signer for attribution, and preserve the sender's anonymity flag.
+func publicZapSender(request, recipient string) string {
+	valid := nostr.ParseAndValidate([]byte(request), nostr.Options{MaxRawJSONBytes: 16 * 1024})
+	if valid.Err != nil || valid.Event == nil || valid.Event.Kind != 9734 {
+		return ""
+	}
+	matches := false
+	for _, tag := range valid.Event.Tags {
+		if len(tag) == 0 {
+			continue
+		}
+		switch tag[0] {
+		case "anon":
+			return ""
+		case "p":
+			if len(tag) > 1 && tag[1] == recipient {
+				matches = true
+			}
+		}
+	}
+	if matches {
+		return valid.Event.Pubkey
+	}
+	return ""
 }
 
 func cappedWeeklyEvidence[T any](items []T, covered bool) weeklyEvidence[T] {
@@ -196,7 +230,9 @@ const weeklyZapsSQL = `
 	           NOT EXISTS (SELECT 1 FROM event_tags t WHERE t.event_id=receipt.id AND t.tag_name IN ('e','a')) THEN 'profile'
 	         ELSE 'unknown'
 	       END,
-	       CASE WHEN target.pubkey=$1 THEN target.id ELSE '' END
+	       CASE WHEN target.pubkey=$1 THEN target.id ELSE '' END,
+	       COALESCE((SELECT t.value FROM event_tags t WHERE t.event_id=receipt.id
+	         AND t.tag_name='description' AND t.value_index=0 LIMIT 1),'')
 	FROM zap_receipts z
 	JOIN events receipt ON receipt.id=z.zap_receipt_id AND receipt.kind=9735
 	LEFT JOIN events target ON target.id=z.event_id

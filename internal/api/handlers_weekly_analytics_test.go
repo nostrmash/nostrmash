@@ -24,7 +24,7 @@ func TestWeeklyAnalyticsIndexedEvidence(t *testing.T) {
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "weekly analytics"), "weekly")
 	_, err := pool.Exec(ctx, `
 		CREATE TABLE events (id text PRIMARY KEY, pubkey text, kind integer, content text, compact_reply boolean NOT NULL DEFAULT false);
-		CREATE TABLE event_tags(event_id text, tag_name text);
+		CREATE TABLE event_tags(event_id text, tag_name text, value_index integer, value text);
 		CREATE TABLE jobs (status text, created_at timestamptz, job_type text);
 		CREATE TABLE thread_edges(child_event_id text, parent_event_id text, root_event_id text);
 		CREATE TABLE reply_count_contributions(source_event_id text,target_event_id text,target_pubkey text,source_pubkey text,source_created_at bigint);
