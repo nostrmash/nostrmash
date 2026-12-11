@@ -730,6 +730,74 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/engagement-calendar:
+    get:
+      tags: [public]
+      summary: Get indexed content engagement by local calendar day
+      description: >-
+        Returns one metric for up to 30 completed days, defined by consecutive caller-supplied
+        local-midnight Unix-second boundaries. Buckets are half-open and use interaction time,
+        including engagement with notes and articles published before the window. Replies are direct
+        public replies from other accounts. Reactions and reposts are projected events. Zaps and sats
+        count positive receipts with an event target owned by this author. Profile receipts and
+        address-only receipts are available separately in account Support. Observed counts may be
+        incomplete. Pending or out-of-retention days have null counts. For the selected day,
+        returns up to eight content items ordered by the same metric.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - in: query
+          name: boundary
+          required: true
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 2
+            maxItems: 31
+            items: { type: integer, format: int64 }
+        - { in: query, name: day, required: true, schema: { type: integer, format: int64 }, description: Selected bucket start }
+        - { in: query, name: metric, required: true, schema: { type: string, enum: [replies, reactions, reposts, zaps, sats] } }
+      responses:
+        '200':
+          description: The selected metric, measured calendar days, and supporting content for the requested day
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pubkey, metric, captured_at, selected, days, works]
+                properties:
+                  pubkey: { type: string }
+                  metric: { type: string, enum: [replies, reactions, reposts, zaps, sats] }
+                  captured_at: { type: string, format: date-time }
+                  selected: { type: integer, format: int64 }
+                  days:
+                    type: array
+                    maxItems: 30
+                    items:
+                      type: object
+                      required: [start, end, status, count, targets]
+                      properties:
+                        start: { type: integer, format: int64 }
+                        end: { type: integer, format: int64 }
+                        status: { type: string, enum: [covered, observed, pending, unavailable] }
+                        count: { type: integer, format: int64, nullable: true, minimum: 0 }
+                        targets: { type: integer, minimum: 0 }
+                  works:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [id, kind, at, excerpt, count]
+                      properties:
+                        id: { type: string }
+                        kind: { type: integer, enum: [1, 30023] }
+                        at: { type: integer, format: int64 }
+                        excerpt: { type: string }
+                        count: { type: integer, format: int64, minimum: 1 }
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/weekly:
     get:
       tags: [public]
