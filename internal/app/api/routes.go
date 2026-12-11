@@ -98,6 +98,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/insights", true, http.HandlerFunc(handlers.GetAuthorAnalyticsInsights)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/posting-patterns", true, http.HandlerFunc(handlers.GetAuthorAnalyticsPostingPatterns)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/top-notes", true, http.HandlerFunc(handlers.GetAuthorAnalyticsTopNotes)),
+		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/milestones", true, http.HandlerFunc(handlers.GetCreatorMilestones)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/weekly", true, http.HandlerFunc(handlers.GetWeeklyAnalytics)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/performance-summary", true, http.HandlerFunc(handlers.GetAuthorAnalyticsPerformanceSummary)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/recycle-candidates", true, http.HandlerFunc(handlers.GetAuthorAnalyticsRecycleCandidates)),

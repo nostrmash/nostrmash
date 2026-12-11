@@ -676,6 +676,21 @@ paths:
           description: Ranked top notes with weighted engagement scores, media segment, and primary topic
         '400':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/milestones:
+    get:
+      tags: [public]
+      summary: Get fixed-age measurements for indexed original notes
+      description: Returns durable indexed measurements for 1, 24, and 168 hours after publication. An omitted milestone is unavailable. The optional focal event limits comparable notes to earlier publications. The sample is bounded to 100 recent original notes.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: event, schema: { type: string }, description: Optional focal event ID }
+      responses:
+        '200':
+          description: Author, focal event, and milestone observations
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/weekly:
     get:
       tags: [public]
