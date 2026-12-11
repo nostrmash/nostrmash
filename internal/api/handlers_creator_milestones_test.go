@@ -11,25 +11,7 @@ import (
 func TestCreatorMilestonesKeepFixedCutoffsAndDurableValues(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "creator milestones"), "milestones")
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE events (id text PRIMARY KEY, pubkey text, kind integer, created_at bigint, compact_reply boolean NOT NULL DEFAULT false);
-		CREATE TABLE thread_edges(child_event_id text);
-		CREATE TABLE note_discovery_stats(event_id text PRIMARY KEY, has_video boolean, has_image boolean, has_link boolean);
-		CREATE TABLE jobs (status text, created_at timestamptz, job_type text);
-		CREATE TABLE reply_count_contributions(source_event_id text,target_event_id text);
-		CREATE TABLE reaction_events(target_event_id text,created_at bigint);
-		CREATE TABLE repost_events(target_event_id text,created_at bigint);
-		CREATE TABLE zap_receipts(event_id text,created_at bigint,amount_sats bigint);
-		INSERT INTO events VALUES ('older','author',1,850,false),('post','author',1,1000,false),
-		  ('other','someone',1,900,false),('inside','reader',1,1100,false),
-		  ('boundary','reader',1,4600,false),('reply','author',1,800,false);
-		INSERT INTO thread_edges VALUES ('inside'),('boundary'),('reply');
-		INSERT INTO reply_count_contributions VALUES ('inside','post'),('boundary','post');
-		INSERT INTO reaction_events VALUES ('post',1001),('post',87400);
-		INSERT INTO repost_events VALUES ('post',1500);
-		INSERT INTO zap_receipts VALUES ('post',1005,20);
-		INSERT INTO note_discovery_stats VALUES ('post',false,true,false);
-	`)
+	_, err := pool.Exec(ctx, creatorAgeFixture)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,3 +53,23 @@ func TestCreatorMilestonesKeepFixedCutoffsAndDurableValues(t *testing.T) {
 		t.Fatalf("unowned event produced content: %+v %v", foreign, err)
 	}
 }
+
+const creatorAgeFixture = `
+		CREATE TABLE events (id text PRIMARY KEY, pubkey text, kind integer, created_at bigint, compact_reply boolean NOT NULL DEFAULT false);
+		CREATE TABLE thread_edges(child_event_id text);
+		CREATE TABLE note_discovery_stats(event_id text PRIMARY KEY, has_video boolean, has_image boolean, has_link boolean);
+		CREATE TABLE jobs (status text, created_at timestamptz, job_type text);
+		CREATE TABLE reply_count_contributions(source_event_id text,target_event_id text);
+		CREATE TABLE reaction_events(target_event_id text,created_at bigint);
+		CREATE TABLE repost_events(target_event_id text,created_at bigint);
+		CREATE TABLE zap_receipts(event_id text,created_at bigint,amount_sats bigint);
+		INSERT INTO events VALUES ('older','author',1,850,false),('post','author',1,1000,false),
+		  ('other','someone',1,900,false),('inside','reader',1,1100,false),
+		  ('boundary','reader',1,4600,false),('reply','author',1,800,false);
+		INSERT INTO thread_edges VALUES ('inside'),('boundary'),('reply');
+		INSERT INTO reply_count_contributions VALUES ('inside','post'),('boundary','post');
+		INSERT INTO reaction_events VALUES ('post',1001),('post',87400);
+		INSERT INTO repost_events VALUES ('post',1500);
+		INSERT INTO zap_receipts VALUES ('post',1005,20);
+		INSERT INTO note_discovery_stats VALUES ('post',false,true,false);
+	`
