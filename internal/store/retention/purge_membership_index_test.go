@@ -20,6 +20,13 @@ func TestPurgeDoesNotSeqScanRelayMemberships(t *testing.T) {
 	ctx, pool, svc := setupRetention(t)
 	old := time.Now().Add(-48 * time.Hour).UTC()
 	const memberships = 100000
+	// Keep background maintenance out of this fixture's statement counters.
+	if _, err := pool.Exec(ctx, `
+		ALTER TABLE relay_role_memberships SET (autovacuum_enabled = false);
+		ALTER TABLE relay_config_heads SET (autovacuum_enabled = false)
+	`); err != nil {
+		t.Fatal(err)
+	}
 	insertEvent(t, ctx, pool, "purge-winner", "purge-owner", 10002, 20, old)
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO replaceable_state (pubkey, kind, d_tag, event_id, created_at, derivation_version)
@@ -127,6 +134,11 @@ func timePurge(t *testing.T, ctx context.Context, pool *pgxpool.Pool, svc *reten
 	if _, err := pool.Exec(ctx, `ANALYZE relay_role_memberships, relay_config_heads`); err != nil {
 		t.Fatal(err)
 	}
+	// Index creation and the manual analyze can leave pending scan counts on
+	// this fixture's connection. Publish them before resetting the baseline.
+	if _, err := pool.Exec(ctx, `SELECT pg_stat_force_next_flush()`); err != nil {
+		t.Fatal(err)
+	}
 	schema := ""
 	if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
 		t.Fatal(err)
@@ -150,6 +162,9 @@ func timePurge(t *testing.T, ctx context.Context, pool *pgxpool.Pool, svc *reten
 	}
 	if deleted != 100 {
 		t.Fatalf("deleted = %d", deleted)
+	}
+	if _, err := pool.Exec(ctx, `SELECT pg_stat_force_next_flush()`); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
 		t.Fatal(err)
