@@ -340,6 +340,18 @@ type ContentShapeDaily struct {
 	Posts        int64
 }
 
+type CreatorEventMilestone struct {
+	EventID    string
+	Hours      int16
+	Covered    bool
+	CapturedAt pgtype.Timestamptz
+	Replies    int64
+	Reactions  int64
+	Reposts    int64
+	Zaps       int64
+	Sats       int64
+}
+
 type CuratedCreatorPaidTier struct {
 	Pubkey    string
 	TierID    string
