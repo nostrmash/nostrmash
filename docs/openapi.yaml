@@ -798,6 +798,68 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/resurfaced-conversations:
+    get:
+      tags: [public]
+      summary: Find public replies and quotes that arrived on earlier work
+      description: >-
+        Reads a half-open interaction window and the author's most recent 200 original notes
+        and articles published within the preceding 90 days. Returns at most six works, with
+        up to three recent direct replies and three quotes each. An event that replies and
+        quotes appears once in samples and distinct event totals and contributes to both
+        type counts. Address quotes attach to the current edition. Counts exclude self
+        interactions and are observations within the stated scope.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: The checked window, scanned and truncated catalog scope, and ranked work with supporting events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pubkey, start, end, captured_at, status, scanned, truncated, works]
+                properties:
+                  pubkey: { type: string }
+                  start: { type: integer, format: int64 }
+                  end: { type: integer, format: int64 }
+                  captured_at: { type: string, format: date-time }
+                  status: { type: string, enum: [observed, unavailable] }
+                  scanned: { type: integer, minimum: 0, maximum: 200 }
+                  truncated: { type: boolean }
+                  works:
+                    type: array
+                    maxItems: 6
+                    items:
+                      type: object
+                      required: [id, kind, at, excerpt, replies, quotes, events, accounts, samples]
+                      properties:
+                        id: { type: string }
+                        kind: { type: integer, enum: [1, 30023] }
+                        at: { type: integer, format: int64 }
+                        excerpt: { type: string }
+                        replies: { type: integer, minimum: 0 }
+                        quotes: { type: integer, minimum: 0 }
+                        events: { type: integer, minimum: 1 }
+                        accounts: { type: integer, minimum: 1 }
+                        samples:
+                          type: array
+                          maxItems: 6
+                          items:
+                            type: object
+                            required: [id, at, reply, quote, excerpt]
+                            properties:
+                              id: { type: string }
+                              at: { type: integer, format: int64 }
+                              reply: { type: boolean }
+                              quote: { type: boolean }
+                              excerpt: { type: string }
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/weekly:
     get:
       tags: [public]
