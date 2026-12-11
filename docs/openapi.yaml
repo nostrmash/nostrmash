@@ -676,6 +676,22 @@ paths:
           description: Ranked top notes with weighted engagement scores, media segment, and primary topic
         '400':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/weekly:
+    get:
+      tags: [public]
+      summary: Get bounded weekly analytics evidence for an indexed account
+      description: The API retention setting must match the worker. ANALYTICS_WEEKLY_COVERAGE_START can identify the verified coverage start. Without confirmed coverage, nonempty results are observed and an empty index remains pending. Per-family status is covered, observed, pending, or limited. Zap amounts describe indexed Nostr receipts.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: start, required: true, schema: { type: integer, format: int64 }, description: Inclusive Unix-second boundary }
+        - { in: query, name: end, required: true, schema: { type: integer, format: int64 }, description: Exclusive Unix-second boundary }
+      responses:
+        '200':
+          description: Coverage and evidence revision with conversation and support rows
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/performance-summary:
     get:
       tags: [public]
