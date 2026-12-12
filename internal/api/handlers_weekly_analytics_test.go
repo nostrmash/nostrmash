@@ -10,6 +10,15 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
+const weeklyEvidenceTestSchema = `
+		CREATE TABLE events (id text PRIMARY KEY, pubkey text, kind integer, content text, compact_reply boolean NOT NULL DEFAULT false);
+		CREATE TABLE event_tags(event_id text, tag_name text, value_index integer, value text);
+		CREATE TABLE jobs (status text, created_at timestamptz, job_type text);
+		CREATE TABLE thread_edges(child_event_id text, parent_event_id text, root_event_id text);
+		CREATE TABLE reply_count_contributions(source_event_id text,target_event_id text,target_pubkey text,source_pubkey text,source_created_at bigint);
+		CREATE TABLE zap_receipts(zap_receipt_id text,created_at bigint,amount_sats bigint,target_address text,event_id text,receiver_pubkey text);
+`
+
 func TestWeeklyAnalyticsRequiresDatabase(t *testing.T) {
 	t.Setenv("ANALYTICS_WEEKLY_COVERAGE_START", "")
 	w := httptest.NewRecorder()
@@ -22,13 +31,7 @@ func TestWeeklyAnalyticsRequiresDatabase(t *testing.T) {
 func TestWeeklyAnalyticsIndexedEvidence(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "weekly analytics"), "weekly")
-	_, err := pool.Exec(ctx, `
-		CREATE TABLE events (id text PRIMARY KEY, pubkey text, kind integer, content text, compact_reply boolean NOT NULL DEFAULT false);
-		CREATE TABLE event_tags(event_id text, tag_name text, value_index integer, value text);
-		CREATE TABLE jobs (status text, created_at timestamptz, job_type text);
-		CREATE TABLE thread_edges(child_event_id text, parent_event_id text, root_event_id text);
-		CREATE TABLE reply_count_contributions(source_event_id text,target_event_id text,target_pubkey text,source_pubkey text,source_created_at bigint);
-		CREATE TABLE zap_receipts(zap_receipt_id text,created_at bigint,amount_sats bigint,target_address text,event_id text,receiver_pubkey text);
+	_, err := pool.Exec(ctx, weeklyEvidenceTestSchema+`
 		INSERT INTO events VALUES ('post','author',1,'Photo note',false),('reply','reader',1,'Great photo',false),
 		  ('end','reader',1,'Too late',false),('zap','provider',9735,'',false),('note-zap','provider',9735,'',false);
 		INSERT INTO thread_edges VALUES ('reply','post','post'),('end','post','post');

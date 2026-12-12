@@ -1,0 +1,245 @@
+{
+  "timezone": "Europe/Riga",
+  "now": "2026-10-26T12:00:00Z",
+  "source": {
+    "article": "1111111111111111111111111111111111111111111111111111111111111111",
+    "label": "An article published in another client",
+    "replies": [
+      {
+        "id": "2222222222222222222222222222222222222222222222222222222222222222",
+        "actor": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "at": 1792357260,
+        "excerpt": "This still helps."
+      },
+      {
+        "id": "3333333333333333333333333333333333333333333333333333333333333333",
+        "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "at": 1792951200,
+        "excerpt": "I found this again."
+      },
+      {
+        "id": "4444444444444444444444444444444444444444444444444444444444444444",
+        "actor": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "at": 1792958400,
+        "excerpt": "Creator follow-up."
+      },
+      {
+        "id": "5555555555555555555555555555555555555555555555555555555555555555",
+        "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "parent": "2222222222222222222222222222222222222222222222222222222222222222",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "at": 1792962000,
+        "excerpt": "A nested reply."
+      },
+      {
+        "id": "6666666666666666666666666666666666666666666666666666666666666666",
+        "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "at": 1792965600,
+        "excerpt": "Arrived in the next week."
+      }
+    ],
+    "zaps": [
+      {
+        "id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "at": 1792954800,
+        "sats": 11,
+        "event": null,
+        "address": "",
+        "request": {
+          "kind": 9734,
+          "created_at": 1792954800,
+          "content": "",
+          "tags": [["p", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]],
+          "pubkey": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "id": "0fdfa3d6147bfb816b990c3ebc836a8207d5f59cbb055a7c5a8ef15bc4172a66",
+          "sig": "c6f66afb888a96bef540168e8a1b56e156c4f67a22f838438359547e065106000f4b7a1c185eacf7e4fd22134da659cd69bbc92e640d318291fa808bbd21bd8b"
+        }
+      },
+      {
+        "id": "9999999999999999999999999999999999999999999999999999999999999999",
+        "at": 1792958400,
+        "sats": 31,
+        "event": "1111111111111111111111111111111111111111111111111111111111111111",
+        "address": "",
+        "request": {
+          "kind": 9734,
+          "created_at": 1792958400,
+          "content": "",
+          "tags": [
+            ["p", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"],
+            ["anon"]
+          ],
+          "pubkey": "4d4b6cd1361032ca9bd2aeb9d900aa4d45d9ead80ac9423374c451a7254d0766",
+          "id": "23e20b2bd63dcdea60a50d4856fb944b30789f6d7d5ee08eeaea298ca0362b59",
+          "sig": "cfc394c629ebe607dc771d00393b46d3524adc04588d645bb47afd0fbcee2eada30182a79c0690fd9ff6b8c67b9a8b8fcee45c46b30914b844dfd550f5ef1ebc"
+        }
+      },
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "at": 1792962000,
+        "sats": 7,
+        "event": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "address": "",
+        "request": null
+      },
+      {
+        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "at": 1792962000,
+        "sats": 0,
+        "event": "1111111111111111111111111111111111111111111111111111111111111111",
+        "address": "",
+        "request": null
+      }
+    ]
+  },
+  "expected": {
+    "measurement": {
+      "source": "nostrmash",
+      "dictionary_version": "1",
+      "projection_version": "weekly-v3"
+    },
+    "measured_at": "2026-10-26T12:00:00Z",
+    "coverage": {
+      "retained_from": 1792357200,
+      "conversations_reason": "indexed_scope_confirmed",
+      "support_reason": "indexed_scope_confirmed"
+    },
+    "pubkey": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "start": 1792357200,
+    "end": 1792965600,
+    "revision": "4ca91893e5a431bf1385609edc38db6d71d9e55306ff7a555612d50ecfb15b6d",
+    "coverage_start": 1792357200,
+    "conversations": {
+      "status": "covered",
+      "count": 2,
+      "items": [
+        {
+          "id": "3333333333333333333333333333333333333333333333333333333333333333",
+          "at": 1792951200,
+          "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+          "root": "1111111111111111111111111111111111111111111111111111111111111111",
+          "excerpt": "I found this again.",
+          "parent_excerpt": "An article published in another client"
+        },
+        {
+          "id": "2222222222222222222222222222222222222222222222222222222222222222",
+          "at": 1792357260,
+          "actor": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+          "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+          "root": "1111111111111111111111111111111111111111111111111111111111111111",
+          "excerpt": "This still helps.",
+          "parent_excerpt": "An article published in another client"
+        }
+      ]
+    },
+    "support_public_attribution": true,
+    "support": {
+      "status": "covered",
+      "count": 3,
+      "items": [
+        {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "at": 1792962000,
+          "sats": 7,
+          "target": "unknown",
+          "target_id": ""
+        },
+        {
+          "id": "9999999999999999999999999999999999999999999999999999999999999999",
+          "at": 1792958400,
+          "sats": 31,
+          "target": "work",
+          "target_id": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "id": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": 1792954800,
+          "sats": 11,
+          "target": "profile",
+          "target_id": "",
+          "public_sender": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+        }
+      ]
+    }
+  },
+  "creatorView": {
+    "replies": 2,
+    "receipts": 3,
+    "sats": 49,
+    "replyDays": [1, 0, 0, 0, 0, 0, 1],
+    "satsDays": [0, 0, 0, 0, 0, 0, 49],
+    "lead": "1111111111111111111111111111111111111111111111111111111111111111",
+    "recency": "support"
+  },
+  "corrected": {
+    "measurement": {
+      "source": "nostrmash",
+      "dictionary_version": "1",
+      "projection_version": "weekly-v3"
+    },
+    "measured_at": "2026-10-26T12:00:00Z",
+    "coverage": {
+      "retained_from": 1792357200,
+      "conversations_reason": "indexed_scope_confirmed",
+      "support_reason": "indexed_scope_confirmed"
+    },
+    "pubkey": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "start": 1792357200,
+    "end": 1792965600,
+    "revision": "c6d6f520f408b6385b2b1f75ecbc25d7b407ee38c34fa5d39d36b9cc903edf5f",
+    "coverage_start": 1792357200,
+    "conversations": {
+      "status": "covered",
+      "count": 1,
+      "items": [
+        {
+          "id": "3333333333333333333333333333333333333333333333333333333333333333",
+          "at": 1792951200,
+          "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+          "root": "1111111111111111111111111111111111111111111111111111111111111111",
+          "excerpt": "I found this again.",
+          "parent_excerpt": "An article published in another client"
+        }
+      ]
+    },
+    "support_public_attribution": true,
+    "support": {
+      "status": "covered",
+      "count": 3,
+      "items": [
+        {
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "at": 1792962000,
+          "sats": 7,
+          "target": "unknown",
+          "target_id": ""
+        },
+        {
+          "id": "9999999999999999999999999999999999999999999999999999999999999999",
+          "at": 1792958400,
+          "sats": 31,
+          "target": "work",
+          "target_id": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        {
+          "id": "8888888888888888888888888888888888888888888888888888888888888888",
+          "at": 1792954800,
+          "sats": 11,
+          "target": "profile",
+          "target_id": "",
+          "public_sender": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+        }
+      ]
+    }
+  }
+}
