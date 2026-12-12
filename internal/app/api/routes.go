@@ -101,6 +101,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/top-notes", true, http.HandlerFunc(handlers.GetAuthorAnalyticsTopNotes)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/milestones", true, http.HandlerFunc(handlers.GetCreatorMilestones)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/post-age", true, http.HandlerFunc(handlers.GetCreatorPostAge)),
+		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/cohort", true, http.HandlerFunc(handlers.GetCreatorCohort)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/engagement-calendar", true, http.HandlerFunc(handlers.GetCreatorEngagement)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/resurfaced-conversations", true, http.HandlerFunc(handlers.GetCreatorResurfaced)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/series-participation", true, http.HandlerFunc(handlers.GetCreatorSeries)),

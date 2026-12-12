@@ -722,6 +722,31 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/cohort:
+    get:
+      tags: [public]
+      summary: Compare indexed original notes at the same age
+      description: >-
+        Read covered checkpoints for this author's earlier original notes in the 90 days before
+        the focal note. The response includes the eligible population, uncovered exclusions,
+        and metric-sorted evidence. Quartiles require at least ten eligible notes.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: event, required: true, schema: { type: string } }
+        - { in: query, name: hours, required: true, schema: { type: integer, enum: [1, 24, 168] } }
+        - { in: query, name: metric, required: true, schema: { type: string, enum: [replies, reactions, reposts, zaps, sats] } }
+        - { in: query, name: format, required: true, schema: { type: string, enum: [same, all] } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 12 } }
+        - { in: query, name: cursor, schema: { type: string } }
+      responses:
+        '200':
+          description: The focal checkpoint, cohort statistics, and paginated evidence
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/post-age:
     get:
       tags: [public]
