@@ -153,3 +153,10 @@ subscription after handing preceding frames to the ingestion handler. This
 is a transport observation for one subscription. Analytics coverage still
 depends on the indexed scope and completed projections. Rolling back the
 services leaves the optional column in place.
+
+Migration 000167 stores uninterrupted primary live subscription intervals.
+The API intersects those intervals across the enabled relays configured for
+live ingestion. Reconnect gaps, expired evidence, and unresolved event
+projections leave affected periods provisional. The ingestor starts recording
+new intervals after deployment. Earlier acknowledgements do not backfill them.
+Rolling the services back leaves the new table and read function available.

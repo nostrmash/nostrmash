@@ -44,6 +44,13 @@ type AddressRepostContribution struct {
 	ProjectedAt       pgtype.Timestamptz
 }
 
+type AnalyticsRelayCoverage struct {
+	RelayUrl        string
+	FilterGroup     string
+	StartedAt       pgtype.Timestamptz
+	ObservedThrough pgtype.Timestamptz
+}
+
 type AppliedStatDelta struct {
 	EventID    string
 	Projection string
