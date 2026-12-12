@@ -332,6 +332,10 @@ paths:
         - in: query
           name: include_activity
           schema: { type: boolean, default: true }
+        - in: query
+          name: include_index_timing
+          description: Request an optional first_indexed_at RFC 3339 timestamp from the retained canonical event row. Older recovered rows reflect the current index observation. Omission means timing is unavailable.
+          schema: { type: boolean, default: false }
       responses:
         '200':
           description: Note payload with author summary, counts, thread context, quote/repost context, and optional conversation activity. A confirmed zero-reaction summary includes an empty reaction_breakdown and a nullable trusted_engagement_share in counts. The measurement object identifies the shared metric dictionary and note-counts projection.

@@ -1,10 +1,12 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/query"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
@@ -22,6 +24,12 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeActivity, err := parseBoolQuery(r, "include_activity", true)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+
+	includeIndexTiming, err := parseBoolQuery(r, "include_index_timing", false)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
@@ -91,6 +99,11 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		},
 		"consistency": summary.Consistency,
 	}
+	if includeIndexTiming && !summary.Partial {
+		if indexedAt := h.eventFirstIndexedAt(r.Context(), summary.EventID); !indexedAt.IsZero() {
+			payload["first_indexed_at"] = indexedAt
+		}
+	}
 	if includeReportCount && !summary.Partial {
 		if status := h.summaryReportCount(r.Context(), "e", summary.EventID); status != nil {
 			payload["report_status"] = status
@@ -143,6 +156,18 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+func (h Handlers) eventFirstIndexedAt(ctx context.Context, eventID string) time.Time {
+	if h.pool == nil {
+		return time.Time{}
+	}
+	var firstSeen time.Time
+	err := h.pool.QueryRow(ctx, "SELECT first_seen_at FROM events WHERE id = $1", eventID).Scan(&firstSeen)
+	if err != nil {
+		return time.Time{}
+	}
+	return firstSeen.UTC()
 }
 
 func (h Handlers) GetNoteRelated(w http.ResponseWriter, r *http.Request) {
