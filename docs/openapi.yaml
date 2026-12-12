@@ -2958,7 +2958,7 @@ paths:
     get:
       tags: [public]
       summary: Indexed responses to one NIP-88 poll
-      description: Counts the latest signed response per public key by the poll's signed cutoff and declared relay scope. Oversize or unavailable results omit counts. No voter identities are returned.
+      description: Counts the latest signed response per public key by the poll's signed cutoff and declared relay scope. Oversize results or polls that began before retained response evidence omit counts. No voter identities are returned.
       parameters:
         - { in: path, name: id, required: true, schema: { type: string } }
       responses:

@@ -98,6 +98,13 @@ func (h Handlers) readCreatorPoll(ctx context.Context, id string, now time.Time)
 		Scan(&out.Author, &out.Question, &out.CreatedAt, &raw); err != nil {
 		return out, err
 	}
+	retainedSince, _, err := creatorMeasurementWindow(now)
+	if err != nil {
+		return out, err
+	}
+	if out.CreatedAt < retainedSince {
+		return out, nil
+	}
 	var event struct {
 		Tags [][]string `json:"tags"`
 	}
@@ -182,7 +189,7 @@ func (h Handlers) readCreatorPoll(ctx context.Context, id string, now time.Time)
 
 const creatorPollVotesSQL = `
 	WITH current_votes AS MATERIALIZED (
-		SELECT DISTINCT ON (v.pubkey) v.id
+		SELECT DISTINCT ON (v.pubkey) v.id,v.raw_json
 		FROM event_tags ref JOIN events v ON v.id=ref.event_id
 		WHERE ref.tag_name='e' AND ref.value=$1 AND ref.value_index=0 AND v.kind=1018
 		  AND v.created_at BETWEEN $2 AND $3
@@ -191,7 +198,15 @@ const creatorPollVotesSQL = `
 		  AND EXISTS (SELECT 1 FROM event_relays er WHERE er.event_id=v.id AND er.relay_url=ANY($4::text[]))
 		ORDER BY v.pubkey,v.created_at DESC,v.id ASC LIMIT $5
 	)
-	SELECT ARRAY(SELECT response.value FROM event_tags response WHERE response.event_id=v.id
-	  AND response.tag_name='response' AND response.value_index=0 ORDER BY response.tag_index LIMIT 100)
+	-- The normalized tag index locates the poll target. Response choices
+	-- are kept in the signed payload, including after index compaction.
+	SELECT ARRAY(
+	  SELECT response.tag->>1
+	  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v.raw_json->'tags')='array'
+	    THEN v.raw_json->'tags' ELSE '[]'::jsonb END) WITH ORDINALITY AS response(tag,ord)
+	  WHERE jsonb_typeof(response.tag)='array' AND response.tag->>0='response'
+	    AND jsonb_typeof(response.tag->1)='string'
+	  ORDER BY response.ord LIMIT 100
+	)
 	FROM current_votes v
 `
