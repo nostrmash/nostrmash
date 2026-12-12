@@ -147,6 +147,7 @@ func (c *wsRelayConnection) Close() error {
 
 func (c *wsRelayConnection) readLoop(subscriptionID string, since int64) {
 	defer close(c.msgs)
+	acknowledged := false
 
 	for {
 		_, frame, err := c.conn.ReadMessage()
@@ -158,9 +159,15 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64) {
 		if !ok {
 			continue
 		}
+		if message.PrimaryClosed {
+			c.closeWith(fmt.Errorf("primary relay subscription closed"))
+			return
+		}
 		if message.StoredEvents != nil {
-			// A repeated EOSE cannot change the measured boundary.
-			subscriptionID = ""
+			if acknowledged {
+				continue
+			}
+			acknowledged = true
 		}
 		select {
 		case c.msgs <- message:
@@ -220,7 +227,17 @@ func decodeMessage(frame []byte, subscriptionID string, since int64) (Message, b
 		if len(envelope) < 3 {
 			return Message{Payload: trimmed}, true
 		}
-		return Message{Payload: bytes.TrimSpace(envelope[2])}, true
+		message := Message{Payload: bytes.TrimSpace(envelope[2])}
+		var id string
+		if json.Unmarshal(envelope[1], &id) == nil && id == subscriptionID && subscriptionID != "" {
+			message.PrimaryAt = time.Now().UTC()
+		}
+		return message, true
+	case "CLOSED":
+		var id string
+		if len(envelope) >= 2 && json.Unmarshal(envelope[1], &id) == nil && id == subscriptionID && subscriptionID != "" {
+			return Message{PrimaryClosed: true}, true
+		}
 	case "EOSE":
 		var id string
 		if len(envelope) == 2 && subscriptionID != "" && json.Unmarshal(envelope[1], &id) == nil && id == subscriptionID {

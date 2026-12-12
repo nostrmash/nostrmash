@@ -88,7 +88,8 @@ func (h Handlers) GetCreatorEngagement(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	out, err := h.readCreatorEngagement(ctx, pubkey, metric, source, pendingTypes, bounds, selected, now, retainedSince, coveredSince)
+	windows, _ := h.analyticsVerifiedWindows(ctx, retainedSince)
+	out, err := h.readCreatorEngagement(ctx, pubkey, metric, source, pendingTypes, bounds, selected, now, retainedSince, coveredSince, windows)
 	if err != nil {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "calendar engagement could not be read")
 		return
@@ -97,12 +98,12 @@ func (h Handlers) GetCreatorEngagement(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (h Handlers) readCreatorEngagement(ctx context.Context, pubkey, metric, source string, pendingTypes []string, bounds []int64, selected int64, now time.Time, retainedSince, coveredSince int64) (creatorEngagement, error) {
+func (h Handlers) readCreatorEngagement(ctx context.Context, pubkey, metric, source string, pendingTypes []string, bounds []int64, selected int64, now time.Time, retainedSince, coveredSince int64, windows ...string) (creatorEngagement, error) {
 	out := creatorEngagement{Pubkey: pubkey, Metric: metric, Selected: selected, CapturedAt: now, Works: []creatorEngagementWork{}}
 	// Both parts read the same snapshot. The work list is bounded independently
 	// of the full counters, so a busy day still has an accurate headline.
 	rows, err := h.pool.Query(ctx, creatorEngagementCalendar+source+creatorEngagementGroup,
-		pubkey, bounds, retainedSince, coveredSince, selected, now.Add(-20*time.Minute).Unix(), pendingTypes, engagementContentLimit)
+		pubkey, bounds, retainedSince, coveredSince, selected, now.Add(-20*time.Minute).Unix(), pendingTypes, engagementContentLimit, verifiedRanges(windows))
 	if err != nil {
 		return out, err
 	}
@@ -188,7 +189,7 @@ const creatorEngagementGroup = `
 		SELECT w.start_at,w.end_at,coalesce(t.value,0) AS value,coalesce(t.targets,0) AS targets,
 		       CASE
 			 WHEN w.start_at < $3 THEN 'unavailable'
-			 WHEN $4::bigint > 0 AND w.start_at >= $4 AND w.end_at <= $6::bigint
+			 WHEN (($4::bigint > 0 AND w.start_at >= $4) OR $9::int8multirange @> int8range(w.start_at,w.end_at,'[)')) AND w.end_at <= $6::bigint
 			   AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('pending','running','dead')
 			     AND created_at >= to_timestamp(w.start_at) AND created_at < to_timestamp(w.end_at)
 			     AND job_type=ANY($7::text[])) THEN 'covered'
