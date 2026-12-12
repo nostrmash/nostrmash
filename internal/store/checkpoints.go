@@ -132,3 +132,17 @@ func (s *PostgresStore) UpsertIngestCheckpoint(ctx context.Context, checkpoint m
 	}
 	return nil
 }
+
+// SaveAnalyticsRelayCoverage records progress of one uninterrupted live subscription.
+func (s *PostgresStore) SaveAnalyticsRelayCoverage(ctx context.Context, url, group string, start, end time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO analytics_relay_coverage (relay_url, filter_group, started_at, observed_through)
+		VALUES ($1,$2,$3,$4)
+		ON CONFLICT (relay_url,filter_group,started_at) DO UPDATE
+		SET observed_through = greatest(analytics_relay_coverage.observed_through, excluded.observed_through)
+	`, url, group, start, end)
+	if err != nil {
+		return fmt.Errorf("save Analytics relay coverage: %w", err)
+	}
+	return nil
+}

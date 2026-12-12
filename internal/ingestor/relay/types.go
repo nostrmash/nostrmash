@@ -52,8 +52,10 @@ type RelayStatusSink interface {
 
 // Message is an event payload or an ordered end-of-stored-events marker.
 type Message struct {
-	Payload      []byte
-	StoredEvents *StoredEventsBoundary
+	Payload       []byte
+	StoredEvents  *StoredEventsBoundary
+	PrimaryAt     time.Time
+	PrimaryClosed bool
 }
 
 // StoredEventsBoundary records the bounds from one acknowledged live REQ.

@@ -207,6 +207,8 @@ func (r *Reconciler) runSingleRelay(ctx context.Context, relayURL string) {
 func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn Connection, backoff *boundedBackoff) {
 	defer conn.Close()
 
+	coverage := relayCoverage{sink: r.statusSink, log: r.log, url: relayURL}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -220,16 +222,19 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 			}
 			if message.StoredEvents != nil {
 				recordStoredEvents(ctx, r.statusSink, r.log, relayURL, *message.StoredEvents)
+				coverage.start(*message.StoredEvents)
 				continue
 			}
 			if r.handler != nil {
 				if err := r.handler(ctx, relayURL, message.Payload); err != nil {
+					coverage.fail()
 					r.log.Warn("relay_reconciler_handler_failed",
 						"relay_url", relayURL,
 						"error", err,
 					)
 				}
 			}
+			coverage.progress(ctx, message.PrimaryAt)
 		case err, ok := <-conn.Done():
 			if !ok || err != nil {
 				errStr := "connection_closed"

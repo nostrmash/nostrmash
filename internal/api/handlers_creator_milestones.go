@@ -61,7 +61,8 @@ func (h Handlers) GetCreatorMilestones(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	items, err := h.creatorMilestones(ctx, pubkey, selected, now, retainedSince, coveredSince, kind)
+	windows, _ := h.analyticsVerifiedWindows(ctx, retainedSince)
+	items, err := h.creatorMilestones(ctx, pubkey, selected, now, retainedSince, coveredSince, kind, windows)
 	if err != nil {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "creator milestones could not be read")
 		return
@@ -89,14 +90,14 @@ func creatorMeasurementWindow(now time.Time) (int64, int64, error) {
 	return retainedSince, coveredSince, nil
 }
 
-func (h Handlers) creatorMilestones(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64, kind int) ([]creatorMilestone, error) {
+func (h Handlers) creatorMilestones(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64, kind int, windows ...string) ([]creatorMilestone, error) {
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	args := []any{pubkey, selected, now.Add(-90 * 24 * time.Hour).Unix(), kind}
-	capture := append(append([]any{}, args...), retainedSince, now, coveredSince)
+	capture := append(append([]any{}, args...), retainedSince, now, coveredSince, verifiedRanges(windows))
 	if _, err := tx.Exec(ctx, creatorMilestoneCandidates+creatorMilestoneCapture, capture...); err != nil {
 		return nil, err
 	}
@@ -162,7 +163,8 @@ const creatorMilestoneCapture = `
 	INSERT INTO creator_event_milestones (event_id,hours,covered,captured_at,replies,reactions,reposts,zaps,sats)
 	SELECT d.id, d.hours,
 	       CASE WHEN d.created_at < $5 THEN coalesce(d.saved_coverage,false)
-	       ELSE $7::bigint > 0 AND d.created_at >= $7
+	       ELSE (($7::bigint > 0 AND d.created_at >= $7) OR
+               $8::int8multirange @> int8range(d.created_at,d.created_at + d.hours*3600,'[)'))
 	       AND NOT EXISTS (
 	         SELECT 1 FROM jobs WHERE status IN ('pending','running','dead')
 	           AND created_at >= to_timestamp(d.created_at)

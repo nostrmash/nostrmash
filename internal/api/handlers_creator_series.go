@@ -87,7 +87,8 @@ func (h Handlers) GetCreatorSeries(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	out, err := h.readCreatorSeries(ctx, pubkey, topic, period, now, retained, covered, seriesReplyLimit)
+	windows, _ := h.analyticsVerifiedWindows(ctx, retained)
+	out, err := h.readCreatorSeries(ctx, pubkey, topic, period, now, retained, covered, seriesReplyLimit, windows)
 	if err != nil {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "series participation could not be read")
 		return
@@ -96,13 +97,13 @@ func (h Handlers) GetCreatorSeries(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (h Handlers) readCreatorSeries(ctx context.Context, pubkey, topic string, period seriesWindow, now time.Time, retained, covered int64, limit int) (creatorSeries, error) {
+func (h Handlers) readCreatorSeries(ctx context.Context, pubkey, topic string, period seriesWindow, now time.Time, retained, covered int64, limit int, windows ...string) (creatorSeries, error) {
 	out := creatorSeries{seriesWindow: period, Pubkey: pubkey, Topic: topic,
 		Definition: "series-direct-replies-v1", CapturedAt: now, Installments: []seriesInstallment{}}
 	var accounts, multiple, returning, installments int64
 	var works []byte
 	err := h.pool.QueryRow(ctx, creatorSeriesSQL, pubkey, topic, period.LookbackStart, period.Start, period.End,
-		retained, covered, now.Add(-20*time.Minute).Unix(), seriesProjectionJobs, limit).Scan(
+		retained, covered, now.Add(-20*time.Minute).Unix(), seriesProjectionJobs, limit, verifiedRanges(windows)).Scan(
 		&out.Status, &out.LookbackStatus, &accounts, &multiple, &returning, &installments, &works)
 	if err != nil || (out.Status != "covered" && out.Status != "observed") {
 		return out, err
@@ -153,7 +154,7 @@ const creatorSeriesSQL = `
 		SELECT w.period, CASE
 			WHEN w.start_at < $6 THEN 'unavailable'
 			WHEN count(c.period) > $10 THEN 'limited'
-			WHEN $7::bigint > 0 AND w.start_at >= $7 AND w.end_at <= $8::bigint
+			WHEN (($7::bigint > 0 AND w.start_at >= $7) OR $11::int8multirange @> int8range(w.start_at,w.end_at,'[)')) AND w.end_at <= $8::bigint
 			  AND NOT EXISTS (SELECT 1 FROM jobs WHERE status IN ('pending','running','dead')
 			    AND created_at >= to_timestamp(w.start_at) AND created_at < to_timestamp(w.end_at)
 			    AND job_type=ANY($9::text[])) THEN 'covered'

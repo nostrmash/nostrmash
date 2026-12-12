@@ -56,7 +56,8 @@ func (h Handlers) GetCreatorPostAge(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	result, err := h.creatorPostAge(ctx, pubkey, selected, now, retainedSince, coveredSince, kind)
+	windows, _ := h.analyticsVerifiedWindows(ctx, retainedSince)
+	result, err := h.creatorPostAge(ctx, pubkey, selected, now, retainedSince, coveredSince, kind, windows)
 	if err != nil {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "post age measurements could not be read")
 		return
@@ -69,11 +70,11 @@ func (h Handlers) GetCreatorPostAge(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64, kind int) (postAgeResponse, error) {
+func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64, kind int, windows ...string) (postAgeResponse, error) {
 	out := postAgeResponse{
 		Pubkey: pubkey, RetainedSince: retainedSince, Peers: []postAgeSeries{},
 	}
-	result, err := h.pool.Exec(ctx, creatorPostAgeCapture, pubkey, selected, retainedSince, now, coveredSince, kind)
+	result, err := h.pool.Exec(ctx, creatorPostAgeCapture, pubkey, selected, retainedSince, now, coveredSince, kind, verifiedRanges(windows))
 	if err != nil {
 		return out, err
 	}
@@ -133,7 +134,7 @@ const creatorPostAgeCapture = `
 		UNION ALL SELECT hour FROM generate_series(72,720,24) hour
 	), pending_jobs AS MATERIALIZED (
 		SELECT created_at FROM jobs
-		WHERE $5::bigint > 0 AND status IN ('pending','running','dead')
+		WHERE ($5::bigint > 0 OR NOT isempty($7::int8multirange)) AND status IN ('pending','running','dead')
 		  AND created_at >= to_timestamp((SELECT min(created_at) FROM due))
 		  AND created_at < to_timestamp((SELECT max(cutoff) FROM due))
 		  AND job_type IN ('derive_event_bundle','derive_event_relationships','project_reply_counts','project_reaction_events','project_repost_events','project_zap_receipts','rebuild_projection_scope')
@@ -145,7 +146,8 @@ const creatorPostAgeCapture = `
 	), cumulative AS (
 		SELECT d.id, t.hour,
 		       CASE WHEN d.created_at < $3 THEN coalesce(s.covered,false)
-		         ELSE $5::bigint > 0 AND d.created_at >= $5
+		         ELSE (($5::bigint > 0 AND d.created_at >= $5) OR
+                     $7::int8multirange @> int8range(d.created_at,d.created_at+t.hour*3600,'[)'))
 		           AND (pending.first_at IS NULL OR pending.first_at >= to_timestamp(d.created_at + t.hour * 3600))
 		       END AS covered,
 		       t.replies, t.reactions, t.reposts, t.zaps, t.sats
