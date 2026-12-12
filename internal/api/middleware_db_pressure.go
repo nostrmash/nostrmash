@@ -49,7 +49,8 @@ func withDBAcquireBudget(acquirer dbConnAcquirer, timeout time.Duration, next ht
 		timeout = dbAcquireBudget
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isRateLimitExemptPath(r.URL.Path) {
+		if isRateLimitExemptPath(r.URL.Path) ||
+			(r.URL.Path == OpenRankingCapabilitiesPath && isOpenRankingRequest(r.Context())) {
 			next.ServeHTTP(w, r)
 			return
 		}

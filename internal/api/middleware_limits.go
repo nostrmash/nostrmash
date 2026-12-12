@@ -118,6 +118,7 @@ func (l *rateLimiter) sweepLocked(now time.Time) {
 func (l *rateLimiter) planForRequest(r *http.Request) rateLimitPlan {
 	rpm := l.opts.DefaultRPM
 	bucket := "default"
+	burst := l.opts.DefaultBurst
 	switch classifyPublicRequest(r) {
 	case publicEndpointClassSearch:
 		if l.opts.SearchRPM > 0 {
@@ -150,12 +151,18 @@ func (l *rateLimiter) planForRequest(r *http.Request) rateLimitPlan {
 			rpm = l.opts.BatchRPM
 		}
 		bucket = "batch"
+	case publicEndpointClassOpenRanking:
+		if l.opts.BatchRPM > 0 {
+			rpm = l.opts.BatchRPM
+		}
+		bucket = "open_ranking"
+		burst = min(burst, 4)
 	}
 	return rateLimitPlan{
 		enabled: rpm > 0,
 		bucket:  bucket,
 		rpm:     rpm,
-		burst:   l.opts.DefaultBurst,
+		burst:   burst,
 	}
 }
 
@@ -202,12 +209,17 @@ const (
 	publicEndpointClassPersonalized publicEndpointClass = "personalized"
 	publicEndpointClassPublicStats  publicEndpointClass = "public_stats"
 	publicEndpointClassBatch        publicEndpointClass = "batch"
+	publicEndpointClassOpenRanking  publicEndpointClass = "open_ranking"
 )
 
 // classifyPublicRequest puts a discovery read that names a viewer in its
 // own bucket. The follow-list aggregate is heavier than the shared ranking,
 // and a viewer's pages must not spend the anonymous discovery allowance.
 func classifyPublicRequest(r *http.Request) publicEndpointClass {
+	if r != nil && isOpenRankingRequest(r.Context()) &&
+		(r.URL.Path == OpenRankingRankPath || r.URL.Path == OpenRankingStatsPath) {
+		return publicEndpointClassOpenRanking
+	}
 	if r != nil && r.URL != nil && strings.TrimSpace(r.URL.Query().Get("viewer")) != "" && strings.HasPrefix(r.URL.Path, "/api/v1/discovery/") {
 		return publicEndpointClassPersonalized
 	}

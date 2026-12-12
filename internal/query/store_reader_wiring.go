@@ -57,6 +57,7 @@ func wireTrustGroup(g TrustReads, caps *serviceCapabilities) {
 	}
 	caps.trust.state = g
 	caps.trust.score = g
+	caps.trust.ranking = g
 	caps.trust.topPubkeys = g
 	caps.trust.run = g
 	caps.trust.runs = g

@@ -52,33 +52,35 @@ func Ready(pool *pgxpool.Pool) http.HandlerFunc {
 type EventReader = query.StoreReader
 
 type Handlers struct {
-	service               query.Service
-	pool                  *pgxpool.Pool
-	maxBatchSize          int
-	discoveryCache        *discoveryResponseCache
-	personalizedCache     *discoveryResponseCache
-	accountStatsCache     *discoveryResponseCache
-	publicStatsMemo       *publicStatsMemo
-	cacheConfig           discoveryCacheConfig
-	cacheLookupObserver   cacheLookupObserver
-	hydration             config.HydrationConfig
-	hydrationLimiter      *minuteRateLimiter
-	relayCatalogFreshness time.Duration
-	relayIntel            *relayintel.Service
-	optimizeGate          *optimizeGate
+	service                query.Service
+	pool                   *pgxpool.Pool
+	maxBatchSize           int
+	discoveryCache         *discoveryResponseCache
+	personalizedCache      *discoveryResponseCache
+	accountStatsCache      *discoveryResponseCache
+	publicStatsMemo        *publicStatsMemo
+	cacheConfig            discoveryCacheConfig
+	cacheLookupObserver    cacheLookupObserver
+	hydration              config.HydrationConfig
+	hydrationLimiter       *minuteRateLimiter
+	relayCatalogFreshness  time.Duration
+	openRankingMaxScoreAge time.Duration
+	relayIntel             *relayintel.Service
+	optimizeGate           *optimizeGate
 }
 
 var apiErrLog = logging.New("api")
 
 type HandlersOptions struct {
-	MaxBatchSize          int
-	Pool                  *pgxpool.Pool
-	QueryOptions          query.ServiceOptions
-	DiscoveryCache        *DiscoveryCacheOptions
-	CacheLookupObserver   cacheLookupObserver
-	Hydration             config.HydrationConfig
-	RelayCatalogFreshness time.Duration
-	RelayIntel            config.RelayIntelConfig
+	MaxBatchSize           int
+	Pool                   *pgxpool.Pool
+	QueryOptions           query.ServiceOptions
+	DiscoveryCache         *DiscoveryCacheOptions
+	CacheLookupObserver    cacheLookupObserver
+	Hydration              config.HydrationConfig
+	RelayCatalogFreshness  time.Duration
+	OpenRankingMaxScoreAge time.Duration
+	RelayIntel             config.RelayIntelConfig
 }
 
 func NewHandlers(reader EventReader, maxBatchSize int) (Handlers, error) {
@@ -132,20 +134,21 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		optimizeGate = newOptimizeGate(options.RelayIntel.OptimizeConcurrency)
 	}
 	return Handlers{
-		service:               service,
-		pool:                  options.Pool,
-		maxBatchSize:          maxBatchSize,
-		discoveryCache:        discoveryCache,
-		personalizedCache:     personalizedCache,
-		publicStatsMemo:       statsMemo,
-		accountStatsCache:     accountStatsCache,
-		cacheConfig:           cacheConfig,
-		cacheLookupObserver:   lookupObserver,
-		hydration:             options.Hydration,
-		hydrationLimiter:      hydrationLimiter,
-		relayCatalogFreshness: catalogFreshness,
-		relayIntel:            relayIntelService,
-		optimizeGate:          optimizeGate,
+		service:                service,
+		pool:                   options.Pool,
+		maxBatchSize:           maxBatchSize,
+		discoveryCache:         discoveryCache,
+		personalizedCache:      personalizedCache,
+		publicStatsMemo:        statsMemo,
+		accountStatsCache:      accountStatsCache,
+		cacheConfig:            cacheConfig,
+		cacheLookupObserver:    lookupObserver,
+		hydration:              options.Hydration,
+		hydrationLimiter:       hydrationLimiter,
+		relayCatalogFreshness:  catalogFreshness,
+		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
+		relayIntel:             relayIntelService,
+		optimizeGate:           optimizeGate,
 	}, nil
 }
 
@@ -165,6 +168,9 @@ func writeInternalError(ctx context.Context, w http.ResponseWriter, cause error)
 }
 
 func writeError(ctx context.Context, w http.ResponseWriter, status int, code, message string) {
+	if isOpenRankingRequest(ctx) {
+		w.Header().Set("X-Reason", message)
+	}
 	class := failure.ClassifyHTTP(status, code)
 	logging.WithRequestID(ctx, apiErrLog).Info("api_error_response",
 		"failure_class", class.Class,

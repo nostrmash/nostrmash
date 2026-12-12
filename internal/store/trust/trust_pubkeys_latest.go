@@ -165,6 +165,50 @@ func (s *Trust) GetTrustPubkeysLatest(ctx context.Context, pubkeys []string) (ma
 	return out, nil
 }
 
+// GetTrustRankingSnapshot reads the publication and the requested keys in the
+// same Postgres snapshot. A graph-only refresh cannot advance publication time.
+func (s *Trust) GetTrustRankingSnapshot(ctx context.Context, pubkeys []string) (readmodel.TrustRankingSnapshot, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH publication AS (
+			SELECT runs.finished_at
+			FROM (SELECT run_id FROM trust_scores_global ORDER BY rank LIMIT 1) AS scores
+			JOIN trust_runs AS runs ON runs.id = scores.run_id
+			WHERE runs.status = 'succeeded'
+		)
+		SELECT publication.finished_at,
+		       publication.finished_at IS NULL AND (
+		           EXISTS (SELECT 1 FROM trust_runs WHERE status = 'pending')
+		           OR EXISTS (SELECT 1 FROM trust_runs WHERE status = 'running')
+		       ),
+		       latest.pubkey,
+		       COALESCE(latest.score, 0)
+		FROM (VALUES (1)) AS one(dummy)
+		LEFT JOIN publication ON true
+		LEFT JOIN trust_pubkeys_latest AS latest
+		    ON publication.finished_at IS NOT NULL AND latest.pubkey = ANY($1)
+	`, normalizePubkeys(pubkeys))
+	if err != nil {
+		return readmodel.TrustRankingSnapshot{}, fmt.Errorf("get trust ranking snapshot: %w", err)
+	}
+	defer rows.Close()
+
+	snapshot := readmodel.TrustRankingSnapshot{Scores: make(map[string]float64)}
+	for rows.Next() {
+		var pubkey *string
+		var score float64
+		if err := rows.Scan(&snapshot.PublishedAt, &snapshot.Building, &pubkey, &score); err != nil {
+			return readmodel.TrustRankingSnapshot{}, fmt.Errorf("scan trust ranking snapshot: %w", err)
+		}
+		if pubkey != nil {
+			snapshot.Scores[*pubkey] = score
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return readmodel.TrustRankingSnapshot{}, fmt.Errorf("read trust ranking snapshot: %w", err)
+	}
+	return snapshot, nil
+}
+
 // CountRankedPubkeys returns how many pubkeys currently have a global trust
 // rank. Used as the percentile denominator for profile trust summaries.
 func (s *Trust) CountRankedPubkeys(ctx context.Context) (int64, error) {

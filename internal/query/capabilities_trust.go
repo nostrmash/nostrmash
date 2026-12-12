@@ -18,6 +18,10 @@ type trustScoreCapability interface {
 	GetTrustScore(ctx context.Context, pubkey string) (readmodel.TrustGlobalScore, error)
 }
 
+type trustRankingCapability interface {
+	GetTrustRankingSnapshot(ctx context.Context, pubkeys []string) (readmodel.TrustRankingSnapshot, error)
+}
+
 type topTrustedPubkeysCapability interface {
 	ListTopTrustedPubkeys(ctx context.Context, limit int) ([]readmodel.TrustGlobalScore, error)
 }
@@ -45,6 +49,9 @@ func adaptTrustCapabilities(reader any, caps *serviceCapabilities) {
 	}
 	if r, ok := reader.(trustScoreCapability); ok {
 		caps.trust.score = r
+	}
+	if r, ok := reader.(trustRankingCapability); ok {
+		caps.trust.ranking = r
 	}
 	if r, ok := reader.(topTrustedPubkeysCapability); ok {
 		caps.trust.topPubkeys = r

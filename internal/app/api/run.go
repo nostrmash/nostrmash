@@ -254,12 +254,13 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 	discoveryCacheEnabled := cfg.DiscoveryCache.Enabled
 	handlers, err := api.NewHandlersWithOptions(queryStore, api.HandlersOptions{
-		MaxBatchSize:          cfg.HTTP.MaxBatchSize,
-		Pool:                  pool,
-		QueryOptions:          queryOptions,
-		Hydration:             cfg.Hydration,
-		RelayCatalogFreshness: cfg.RelayCatalogFreshness,
-		RelayIntel:            cfg.RelayIntel,
+		MaxBatchSize:           cfg.HTTP.MaxBatchSize,
+		Pool:                   pool,
+		QueryOptions:           queryOptions,
+		Hydration:              cfg.Hydration,
+		RelayCatalogFreshness:  cfg.RelayCatalogFreshness,
+		OpenRankingMaxScoreAge: cfg.OpenRanking.MaxScoreAge,
+		RelayIntel:             cfg.RelayIntel,
 		DiscoveryCache: &api.DiscoveryCacheOptions{
 			Enabled:         &discoveryCacheEnabled,
 			MaxEntries:      cfg.DiscoveryCache.MaxEntries,
@@ -341,6 +342,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	mux := http.NewServeMux()
 	adminMux := http.NewServeMux()
 	registerDeclaredRoutes(mux, adminMux, buildRouteDefinitions(pool, handlers, primalHandlers, primalWS, primalWSV1, cfg.PrimalWS.V1Enabled, adminHandlers))
+	if cfg.OpenRanking.Enabled {
+		registerDeclaredRoutes(mux, adminMux, openRankingRoutes(handlers))
+	}
 	mux.Handle("/admin/", api.RequireBearerToken(strings.TrimSpace(cfg.HTTP.AdminBearerToken), adminMux))
 
 	var handler http.Handler = mux
@@ -368,6 +372,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		PublicStatsRPM:  cfg.HTTP.PublicStatsRateLimitRPM,
 		PersonalizedRPM: cfg.HTTP.PersonalizedRateLimitRPM,
 	}, handler)
+	if cfg.OpenRanking.Enabled {
+		handler = api.WithOpenRankingHTTP(handler)
+	}
 	handler = api.LogRequests(log, handler)
 	handler = api.WithRequestID(handler)
 	handler = api.WithPanicRecovery(log, handler)

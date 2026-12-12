@@ -29,6 +29,7 @@ What it does not try to be:
 - [Alert response playbook](#alert-response-playbook)
 - [Debug and build identity](#debug-and-build-identity)
 - [Trust-bounded ingest rollout](#trust-bounded-ingest-rollout)
+- [Open Ranking provider](#open-ranking-provider)
 - [Relay intelligence](#relay-intelligence)
 - [Contributor handoff checklist](#contributor-handoff-checklist)
 
@@ -205,6 +206,16 @@ Purges raw deletion events (kind `5`) after their derivation completes. The dist
 ### Deprecated
 
 - `TRUST_CANONICAL_INGEST_MODE` — deprecated, not wired. Use `INGESTOR_TRUST_GATE_MODE`.
+
+## Open Ranking provider
+
+The production Coolify Compose file enables the provider by default. Local Compose and standalone installations can opt in with `API_OPEN_RANKING_ENABLED=true`. Set `API_OPEN_RANKING_MAX_SCORE_AGE` based on the worker's publication cadence and recovery time after a failed run. The default is three hours for a worker scheduled hourly.
+
+After the deployment webhook runs, check `/ready` and match the API build commit in `/metrics` to the merged commit. Confirm capability discovery, stats, and batch results through the public origin. From a separate browser origin, verify preflight and that JavaScript can read `Retry-After` and `X-Reason`. Use staging to compare maximum-size requests with the existing API latency and database-pool baseline before raising production limits.
+
+Monitor latency and `429` and `503` responses for `/stats/pubkey` and `/rank/pubkeys` in the API metrics. The trust worker's `nostrmash_trust_active_snapshot_age_seconds` tracks time since its latest successful run. Open Ranking POST requests share a separate per-client bucket using `HTTP_BATCH_RATE_LIMIT_RPM`, with a burst capped at four requests.
+
+To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm the well-known URL and both POST endpoints return `404`. See the [provider URL and usage examples](api.md#open-ranking-provider) for client integration.
 
 ## Relay intelligence
 

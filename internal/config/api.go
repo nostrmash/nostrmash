@@ -29,9 +29,15 @@ type APIConfig struct {
 	DiscoveryEngagement WorkerDiscoveryEngagementConfig
 	// Personalized ranks discovery lists toward accounts the viewer follows.
 	Personalized PersonalizedDiscoveryConfig
+	OpenRanking  OpenRankingConfig
 	// RelayIntel serves role-aware relay recommendations. The API copy of this
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
+}
+
+type OpenRankingConfig struct {
+	Enabled     bool
+	MaxScoreAge time.Duration
 }
 
 // PersonalizedDiscoveryConfig controls viewer-scoped discovery rankings.
@@ -272,6 +278,10 @@ func LoadAPI() (APIConfig, error) {
 	if err != nil {
 		return APIConfig{}, err
 	}
+	openRankingMaxScoreAge, err := getEnvPositiveDurationStrict("API_OPEN_RANKING_MAX_SCORE_AGE", 3*time.Hour)
+	if err != nil {
+		return APIConfig{}, err
+	}
 
 	cfg := APIConfig{
 		Shared: shared,
@@ -346,6 +356,10 @@ func LoadAPI() (APIConfig, error) {
 		},
 		RelayCatalogFreshness: relayCatalogFreshness,
 		Personalized:          personalized,
+		OpenRanking: OpenRankingConfig{
+			Enabled:     getEnvBool("API_OPEN_RANKING_ENABLED", false),
+			MaxScoreAge: openRankingMaxScoreAge,
+		},
 	}
 	if cfg.Meilisearch.SearchAPIKey == "" {
 		cfg.Meilisearch.SearchAPIKey = cfg.Meilisearch.MasterKey

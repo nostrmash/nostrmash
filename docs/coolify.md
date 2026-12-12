@@ -238,6 +238,18 @@ Coolify injects `--build-arg SOURCE_COMMIT` on Compose builds when
 settings — some Coolify versions default that off to preserve the
 Docker layer cache.
 
+### Open Ranking provider
+
+The production Compose file enables the public Open Ranking provider. Set
+`API_OPEN_RANKING_ENABLED=false` in the application's environment to disable
+it on the next deployment. Set `API_OPEN_RANKING_MAX_SCORE_AGE` to match
+the trust worker's publication cadence. It defaults to `3h`.
+
+After the deploy webhook runs, match the commit in `/metrics` and check
+`GET /.well-known/open-ranking.json` through the public API origin. The
+[Open Ranking runbook](operations.md#open-ranking-provider) covers score
+checks and rollback.
+
 ### Enable relay checks
 
 In the Coolify application's production Environment Variables, set these as

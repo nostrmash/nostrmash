@@ -17,6 +17,18 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Maximum IDs accepted by batch event/profile API requests.",
 		},
 		{
+			Name:         "API_OPEN_RANKING_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable the public, anonymous Open Ranking provider endpoints.",
+		},
+		{
+			Name:         "API_OPEN_RANKING_MAX_SCORE_AGE",
+			Runtimes:     []string{"api"},
+			DefaultValue: "3h",
+			Description:  "Maximum age since successful trust score publication before Open Ranking serves 503.",
+		},
+		{
 			Name:         "API_DISCOVERY_CACHE_ENABLED",
 			Runtimes:     []string{"api"},
 			Required:     false,

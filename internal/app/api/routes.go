@@ -296,6 +296,18 @@ func registerDeclaredRoutes(publicMux, adminMux *http.ServeMux, defs []routeDefi
 	}
 }
 
+func openRankingRoutes(handlers api.Handlers) []routeDefinition {
+	return []routeDefinition{
+		newPublicRoute("GET "+api.OpenRankingCapabilitiesPath, true, http.HandlerFunc(handlers.GetOpenRankingCapabilities)),
+		newPublicRoute("POST "+api.OpenRankingStatsPath, true, http.HandlerFunc(handlers.PostOpenRankingStats)),
+		newPublicRoute("POST "+api.OpenRankingRankPath, true, http.HandlerFunc(handlers.PostOpenRankingRank)),
+	}
+}
+
 func ContractOwnedRoutes() []routeDefinition {
-	return buildRouteDefinitions(nil, api.Handlers{}, api_primal.Handlers{}, api_primal.WSGateway{}, api_primal.WSGateway{}, true, api.AdminHandlers{})
+	handlers := api.Handlers{}
+	return append(
+		buildRouteDefinitions(nil, handlers, api_primal.Handlers{}, api_primal.WSGateway{}, api_primal.WSGateway{}, true, api.AdminHandlers{}),
+		openRankingRoutes(handlers)...,
+	)
 }
