@@ -815,6 +815,10 @@ paths:
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: event, schema: { type: string }, description: Optional focal event ID }
+        - in: query
+          name: kind
+          description: Select original kind-1 notes or exact kind-30023 article revisions. Article counts use references to that edition's event ID.
+          schema: { type: integer, enum: [1, 30023], default: 1 }
       responses:
         '200':
           description: Author, focal event, and milestone observations
@@ -863,6 +867,10 @@ paths:
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: event, schema: { type: string }, description: Optional original note ID }
+        - in: query
+          name: kind
+          description: Select original kind-1 notes or exact kind-30023 article revisions. Article counts use references to that edition's event ID.
+          schema: { type: integer, enum: [1, 30023], default: 1 }
       responses:
         '200':
           description: The selected curve, earlier same-format curves, and the raw-retention frontier at query time
