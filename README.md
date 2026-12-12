@@ -39,6 +39,16 @@ NostrMash maintains several standalone Nostr developer utilities. They can be us
 | Bootstrap options | optional `backfill` |
 | License | [Unlicense](LICENSE) (public domain) |
 
+## Open Ranking provider
+
+NostrMash publishes global Nostr trust scores through the Open Ranking protocol. Use `https://api.nostrmash.com` as the provider URL. Read the capability document to discover `nostrmash-trust-v1`, then use `POST /stats/pubkey` for one public key or `POST /rank/pubkeys` for up to 1,000. The public provider requires no API key.
+
+```sh
+curl -fsS https://api.nostrmash.com/.well-known/open-ranking.json
+```
+
+For self-hosting, set `API_OPEN_RANKING_ENABLED=true` with local Compose or a standalone API. The Coolify Compose file enables the provider by default. See the [API contract](docs/api.md#open-ranking-provider) and [operator runbook](docs/operations.md#open-ranking-provider).
+
 ## Why this exists
 
 Most ingest systems get into trouble when they collapse durable truth and read-time convenience into the same layer. NostrMash keeps those concerns separate:

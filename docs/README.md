@@ -11,6 +11,7 @@ This is the docs hub for NostrMash. Use the top-level [`README.md`](../README.md
 | Deploying to production | [coolify.md](coolify.md) | [operations.md](operations.md) |
 | Operating the stack | [operations.md](operations.md) | [observability.md](observability.md) |
 | Integrating with the API | [api.md](api.md) | [openapi.yaml](openapi.yaml) |
+| Using or hosting Open Ranking | [Provider API](api.md#open-ranking-provider) | [Operator runbook](operations.md#open-ranking-provider) |
 | Changing compatibility behavior | [primal_compatibility_matrix.md](primal_compatibility_matrix.md) | [compatibility_rollout.md](compatibility_rollout.md) |
 | Planning trust and ranking work | [architecture/trust-subsystem.md](architecture/trust-subsystem.md) | [architecture/trust-bounded-ingest.md](architecture/trust-bounded-ingest.md) |
 | Relay roles and recommendations | [architecture/relay-intelligence.md](architecture/relay-intelligence.md) | [openapi.yaml](openapi.yaml) |
