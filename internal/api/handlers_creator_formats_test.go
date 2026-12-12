@@ -28,10 +28,11 @@ func TestCreatorPollUsesSignedCutoffAndDeclaredSources(t *testing.T) {
 		 FROM events WHERE kind=1018;
 		INSERT INTO event_tags (event_id,tag_name,tag_index,value_index,value)
 		 SELECT id,'e',0,0,'poll' FROM events WHERE kind=1018;
-		INSERT INTO event_tags (event_id,tag_name,tag_index,value_index,value)
-		 SELECT id,'response',1,0,CASE WHEN id='a-current' THEN 'daily' ELSE 'weekly' END FROM events WHERE kind=1018;
-		INSERT INTO event_tags (event_id,tag_name,tag_index,value_index,value)
-		 VALUES ('a-current','response',2,0,'weekly');
+		UPDATE events SET raw_json=jsonb_build_object('tags',jsonb_build_array(
+		  jsonb_build_array('e','poll'),
+		  jsonb_build_array('response',CASE WHEN id='a-current' THEN 'daily' ELSE 'weekly' END),
+		  jsonb_build_array('response','weekly')
+		)) WHERE kind=1018;
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -42,5 +43,9 @@ func TestCreatorPollUsesSignedCutoffAndDeclaredSources(t *testing.T) {
 	}
 	if result.Multiple || len(result.Options) != 2 || result.Options[0].Votes != 1 || result.Options[1].Votes != 1 {
 		t.Fatalf("cutoff, latest response, relay scope or single-choice policy failed: %+v", result)
+	}
+	old, err := h.readCreatorPoll(ctx, "poll", time.Unix(1600, 0).UTC().Add(33*24*time.Hour))
+	if err != nil || old.Status != "unavailable" || old.Voters != nil {
+		t.Fatalf("an expired poll must not produce an indexed zero: %+v %v", old, err)
 	}
 }
