@@ -358,6 +358,31 @@ paths:
           description: Zap receipt events, newest first, with next_cursor when another page exists.
         '404':
           $ref: '#/components/responses/Error'
+  /api/v1/events/batch/counts:
+    post:
+      tags: [public]
+      summary: Read canonical note-page counts for up to 50 indexed events
+      description: Counts follow the note-summary projection. Available results carry each metric including known zero, and missing results omit counts. Measured time is the start of the source read, distinct from each event's first index time.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200':
+          description: A measurement envelope and one available or missing result per distinct requested event ID
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/threads/{eventId}:
     get:
       tags: [public]

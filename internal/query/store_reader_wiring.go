@@ -142,6 +142,7 @@ func wireNotePageGroup(g NotePageReads, caps *serviceCapabilities) {
 		return
 	}
 	caps.notePage.noteStats = g
+	caps.notePage.noteStatsBatch = g
 	caps.notePage.conversationVelocity = g
 	caps.notePage.relatedNotes = g
 	caps.notePage.quoteRepostLinkage = g

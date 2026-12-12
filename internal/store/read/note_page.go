@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
@@ -18,56 +20,55 @@ type RelatedNote = readmodel.RelatedNote
 
 // GetNoteStats returns projection-backed interaction counters for a note page.
 func (s *Read) GetNoteStats(ctx context.Context, eventID string) (NoteStats, error) {
-	out := NoteStats{}
-	if s == nil || s.pool == nil {
-		return out, fmt.Errorf("store is not initialized")
-	}
 	eventID = strings.TrimSpace(eventID)
 	if eventID == "" {
-		return out, fmt.Errorf("event id is required")
+		return NoteStats{}, fmt.Errorf("event id is required")
 	}
-	exists, err := s.eventExists(ctx, eventID)
+	rows, err := s.GetIndexedNoteStats(ctx, []string{eventID})
 	if err != nil {
-		return out, err
+		return NoteStats{}, err
 	}
-	if !exists {
-		return out, ErrNotFound
+	if len(rows) == 0 {
+		return NoteStats{}, ErrNotFound
 	}
-	out.EventID = eventID
-	if err := s.pool.QueryRow(ctx, `
-		SELECT
+	return rows[0].NoteStats, nil
+}
+
+// GetIndexedNoteStats reads the canonical note-page counts for existing events
+// in one statement. The counts and first-index observation share a DB snapshot.
+func (s *Read) GetIndexedNoteStats(ctx context.Context, ids []string) ([]readmodel.IndexedNoteStats, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.id, e.first_seen_at,
 			COALESCE(
-				(SELECT reply_count FROM thread_summaries WHERE root_event_id = $1),
-				(SELECT count FROM reply_counts WHERE event_id = $1),
+				(SELECT reply_count FROM thread_summaries WHERE root_event_id = e.id),
+				(SELECT count FROM reply_counts WHERE event_id = e.id),
 				0
-			) + `+nostr.CommentCountSQL("$1")+`,
-			COALESCE((SELECT count FROM reaction_counts WHERE event_id = $1), 0),
-			COALESCE((SELECT count FROM repost_counts WHERE event_id = $1), 0) + `+nostr.AddressRepostCountSQL("$1")+`,
-			`+nostr.ZapCountSQL("$1")+`,
-			`+nostr.ZapMSatsSQL("$1")+`,
-			`+nostr.Kind1QuoteCountSQL("$1")+`,
+			) + `+nostr.CommentCountSQL("e.id")+`,
+			COALESCE((SELECT count FROM reaction_counts WHERE event_id = e.id), 0),
+			COALESCE((SELECT count FROM repost_counts WHERE event_id = e.id), 0) + `+nostr.AddressRepostCountSQL("e.id")+`,
+			`+nostr.ZapCountSQL("e.id")+`,
+			`+nostr.ZapMSatsSQL("e.id")+`,
+			`+nostr.Kind1QuoteCountSQL("e.id")+`,
 			COALESCE(d.has_image, FALSE), COALESCE(d.has_video, FALSE), COALESCE(d.has_link, FALSE),
 			COALESCE(d.has_article, FALSE), COALESCE(d.attachment_count, 0),
 			d.trusted_engagement_count::float8 / NULLIF(d.reaction_count + d.repost_count + d.zap_count, 0),
-			NOT EXISTS (SELECT 1 FROM reaction_content_counts WHERE target_event_id = $1 AND count > 0)
-		FROM (VALUES (1)) anchor(n) LEFT JOIN note_discovery_stats d ON d.event_id = $1
-	`, eventID).Scan(
-		&out.ReplyCount,
-		&out.ReactionCount,
-		&out.RepostCount,
-		&out.ZapCount,
-		&out.ZapMSats,
-		&out.QuoteCount,
-		&out.HasImage,
-		&out.HasVideo,
-		&out.HasLink,
-		&out.HasArticle,
-		&out.AttachmentCount,
-		&out.TrustedEngagementShare, &out.NoReactionBreakdown,
-	); err != nil {
-		return out, fmt.Errorf("get note stats: %w", err)
+			NOT EXISTS (SELECT 1 FROM reaction_content_counts WHERE target_event_id = e.id AND count > 0)
+		FROM events e LEFT JOIN note_discovery_stats d ON d.event_id = e.id
+		WHERE e.id = ANY($1::text[])
+	`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("get indexed note stats: %w", err)
 	}
-	return out, nil
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (out readmodel.IndexedNoteStats, err error) {
+		err = row.Scan(&out.EventID, &out.FirstIndexedAt,
+			&out.ReplyCount, &out.ReactionCount, &out.RepostCount, &out.ZapCount, &out.ZapMSats, &out.QuoteCount,
+			&out.HasImage, &out.HasVideo, &out.HasLink, &out.HasArticle, &out.AttachmentCount,
+			&out.TrustedEngagementShare, &out.NoReactionBreakdown)
+		return
+	})
 }
 
 // GetNoteConversationVelocity returns bounded recent reply velocity for one note.

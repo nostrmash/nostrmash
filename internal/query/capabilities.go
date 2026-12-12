@@ -120,6 +120,7 @@ type threadCapabilities struct {
 
 type notePageCapabilities struct {
 	noteStats            noteStatsCapability
+	noteStatsBatch       noteStatsBatchCapability
 	conversationVelocity noteConversationVelocityCapability
 	relatedNotes         relatedNotesCapability
 	quoteRepostLinkage   noteQuoteRepostLinkageCapability
