@@ -2924,6 +2924,30 @@ paths:
       responses:
         '200':
           description: Definition and award counts
+  /api/v1/events/{id}/analytics/poll:
+    get:
+      tags: [public]
+      summary: Indexed responses to one NIP-88 poll
+      description: Counts the latest signed response per public key by the poll's signed cutoff and declared relay scope. Oversize or unavailable results omit counts. No voter identities are returned.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Poll scope, unique responders and per-option counts when available
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/v1/events/{id}/analytics/bookmarks:
+    get:
+      tags: [public]
+      summary: Indexed public bookmark count for one note or article
+      description: Snapshot of distinct public accounts currently saving the work in public bookmark lists or sets. The creator and encrypted bookmarks are excluded.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Current projected count, first source read time, and optional projection update time
+        '404':
+          $ref: '#/components/responses/Error'
   /api/v1/events/{id}/goal:
     get:
       tags: [public]

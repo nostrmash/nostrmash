@@ -180,6 +180,8 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/discovery/stats/groups", true, http.HandlerFunc(handlers.GetGroupStats)),
 		newPublicRoute("GET /api/v1/live/{address}/chat", true, http.HandlerFunc(handlers.GetLiveChat)),
 		newPublicRoute("GET /api/v1/events/{id}/poll", true, http.HandlerFunc(handlers.GetEventPoll)),
+		newPublicRoute("GET /api/v1/events/{id}/analytics/poll", true, http.HandlerFunc(handlers.GetCreatorPoll)),
+		newPublicRoute("GET /api/v1/events/{id}/analytics/bookmarks", true, http.HandlerFunc(handlers.GetCreatorPublicBookmarks)),
 		newPublicRoute("GET /api/v1/discovery/polls", true, http.HandlerFunc(handlers.GetPolls)),
 		newPublicRoute("GET /api/v1/discovery/stats/polls", true, http.HandlerFunc(handlers.GetPollStats)),
 		newPublicRoute("GET /api/v1/profiles/{pubkey}/badges", true, http.HandlerFunc(handlers.GetProfileBadges)),
