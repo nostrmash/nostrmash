@@ -29,6 +29,7 @@ func (h Handlers) GetEventCounts(w http.ResponseWriter, r *http.Request) {
 		"repost_count":   counts.RepostCount,
 		"zap_count":      counts.ZapCount,
 		"zap_msats":      counts.ZapMSats,
+		"measurement":    metricMeasurement(noteCountsProjectionVersion),
 		"consistency":    counts.Consistency,
 	}
 	if counts.QuoteCount > 0 {

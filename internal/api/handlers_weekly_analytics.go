@@ -41,7 +41,16 @@ type weeklyEvidence[T any] struct {
 	Items  []T    `json:"items"`
 }
 
+type weeklyCoverage struct {
+	RetainedFrom  int64  `json:"retained_from"`
+	Conversations string `json:"conversations_reason"`
+	Support       string `json:"support_reason"`
+}
+
 type weeklyAnalytics struct {
+	Measurement       analyticsMeasurement        `json:"measurement"`
+	MeasuredAt        time.Time                   `json:"measured_at"`
+	Coverage          weeklyCoverage              `json:"coverage"`
 	Pubkey            string                      `json:"pubkey"`
 	Start             int64                       `json:"start"`
 	End               int64                       `json:"end"`
@@ -80,6 +89,7 @@ func (h Handlers) GetWeeklyAnalytics(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	retainedSince := now.Add(-retention).Unix()
+	retentionFloor := retainedSince
 	coverage, err := time.Parse(time.RFC3339, os.Getenv("ANALYTICS_WEEKLY_COVERAGE_START"))
 	covered := err == nil && start >= coverage.Unix()
 	if covered && coverage.Unix() > retainedSince {
@@ -90,6 +100,8 @@ func (h Handlers) GetWeeklyAnalytics(w http.ResponseWriter, r *http.Request) {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "weekly analytics could not be read")
 		return
 	}
+	result.MeasuredAt = now.Truncate(time.Second)
+	result.Coverage.RetainedFrom = retentionFloor
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
 }
@@ -98,6 +110,10 @@ func (h Handlers) readWeeklyAnalytics(ctx context.Context, pubkey string, start,
 	out := weeklyAnalytics{Pubkey: pubkey, Start: start, End: end, CoverageStart: coverage, PublicAttribution: true,
 		Conversations: weeklyEvidence[weeklyReply]{Status: "pending", Items: []weeklyReply{}},
 		Support:       weeklyEvidence[weeklyZap]{Status: "pending", Items: []weeklyZap{}},
+	}
+	out.Measurement = metricMeasurement(weeklyEvidenceProjectionVersion)
+	out.Coverage = weeklyCoverage{
+		RetainedFrom: coverage, Conversations: "outside_retention", Support: "outside_retention",
 	}
 	if start >= coverage {
 		tx, err := h.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
@@ -149,13 +165,15 @@ func (h Handlers) readWeeklyAnalytics(ctx context.Context, pubkey string, start,
 			return out, err
 		}
 		out.Support = cappedWeeklyEvidence(zaps, covered && !zapsPending)
+		out.Coverage.Conversations = weeklyCoverageReason(out.Conversations.Status, covered, repliesPending)
+		out.Coverage.Support = weeklyCoverageReason(out.Support.Status, covered, zapsPending)
 		if err := tx.Commit(ctx); err != nil {
 			return out, err
 		}
 	}
 	// The rolling retention floor is operational metadata. It must not churn
 	// an otherwise identical evidence revision on every check.
-	revision, err := json.Marshal([]any{"weekly-v2", pubkey, start, end, out.Conversations, out.Support})
+	revision, err := json.Marshal([]any{weeklyEvidenceProjectionVersion, pubkey, start, end, out.Conversations, out.Support, out.Coverage.Conversations, out.Coverage.Support})
 	if err != nil {
 		return out, err
 	}
@@ -189,6 +207,21 @@ func publicZapSender(request, recipient string) string {
 		return valid.Event.Pubkey
 	}
 	return ""
+}
+
+func weeklyCoverageReason(status string, eligibleForCoverage, pending bool) string {
+	switch {
+	case status == "limited":
+		return "evidence_limit"
+	case status == "covered":
+		return "indexed_scope_confirmed"
+	case !eligibleForCoverage:
+		return "coverage_unconfirmed"
+	case pending:
+		return "projection_pending"
+	default:
+		return "coverage_unconfirmed"
+	}
 }
 
 func cappedWeeklyEvidence[T any](items []T, covered bool) weeklyEvidence[T] {

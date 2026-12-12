@@ -44,16 +44,17 @@ func TestWeeklyAnalyticsIndexedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got.Conversations.Items) != 1 || got.Conversations.Items[0].ID != "reply" || len(got.Support.Items) != 2 ||
-		got.Support.Items[0].Target != "work" || got.Support.Items[1].Target != "profile" || len(got.Revision) != 64 {
+		got.Support.Items[0].Target != "work" || got.Support.Items[1].Target != "profile" || len(got.Revision) != 64 || got.Measurement.ProjectionVersion != weeklyEvidenceProjectionVersion ||
+		got.Coverage.Support != "indexed_scope_confirmed" {
 		t.Fatalf("unexpected evidence: %+v", got)
 	}
 	observed, err := h.readWeeklyAnalytics(ctx, "author", 10, 20, 10, false)
-	if err != nil || observed.Support.Status != "observed" || observed.Conversations.Status != "observed" {
+	if err != nil || observed.Support.Status != "observed" || observed.Conversations.Status != "observed" || observed.Coverage.Support != "coverage_unconfirmed" {
 		t.Fatalf("observed %+v %v", observed, err)
 	}
 
 	gap, err := h.readWeeklyAnalytics(ctx, "author", 10, 20, 11, true)
-	if err != nil || gap.Support.Status != "pending" || gap.Support.Count != nil {
+	if err != nil || gap.Support.Status != "pending" || gap.Support.Count != nil || gap.Coverage.Support != "outside_retention" {
 		t.Fatalf("gap %+v %v", gap, err)
 	}
 	_, err = pool.Exec(ctx, `INSERT INTO jobs VALUES ('pending', to_timestamp(15), 'project_zap_receipts')`)
@@ -61,7 +62,8 @@ func TestWeeklyAnalyticsIndexedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	partial, err := h.readWeeklyAnalytics(ctx, "author", 10, 20, 10, true)
-	if err != nil || partial.Support.Status != "observed" || partial.Conversations.Status != "covered" {
+	if err != nil || partial.Support.Status != "observed" || partial.Conversations.Status != "covered" || partial.Coverage.Support != "projection_pending" ||
+		partial.Coverage.Conversations != "indexed_scope_confirmed" {
 		t.Fatalf("partial %+v %v", partial, err)
 	}
 	_, err = pool.Exec(ctx, `DELETE FROM jobs`)
