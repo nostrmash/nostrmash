@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 
 	"github.com/nostrmash/nostrmash/internal/store"
 	storeread "github.com/nostrmash/nostrmash/internal/store/read"
@@ -284,5 +287,27 @@ func TestGetNoteSummary_EnrichmentFailureReturnsPartial(t *testing.T) {
 	}
 	if payload["event_id"] != "evt_1" {
 		t.Fatalf("expected core event to survive, got %#v", payload["event_id"])
+	}
+}
+
+func TestFirstIndexedAtUsesExactPersistedEvent(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "index timing"), "index_timing")
+	if _, err := pool.Exec(ctx, "CREATE TABLE events (id text PRIMARY KEY, first_seen_at timestamptz NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, 12, 12, 8, 30, 2, 0, time.UTC)
+	if _, err := pool.Exec(ctx, "INSERT INTO events VALUES ('retained', $1)", first); err != nil {
+		t.Fatal(err)
+	}
+	h := Handlers{pool: pool}
+	if got := h.eventFirstIndexedAt(ctx, "retained"); !got.Equal(first) || got.Location() != time.UTC {
+		t.Fatalf("first indexed at = %s, want %s", got, first)
+	}
+	if got := h.eventFirstIndexedAt(ctx, "absent"); !got.IsZero() {
+		t.Fatalf("missing timestamp = %s, want zero time", got)
+	}
+	if got := (Handlers{}).eventFirstIndexedAt(ctx, "retained"); !got.IsZero() {
+		t.Fatalf("timestamp without database = %s, want zero time", got)
 	}
 }
