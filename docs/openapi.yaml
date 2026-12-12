@@ -811,7 +811,11 @@ paths:
     get:
       tags: [public]
       summary: Get fixed-age measurements for indexed original notes
-      description: Returns durable indexed measurements for 1, 24, and 168 hours after publication. An omitted milestone is unavailable. The optional focal event limits comparable notes to earlier publications. The sample is bounded to 100 recent original notes.
+      description: >-
+        Returns durable indexed measurements for 1, 24, and 168 hours after publication.
+        An omitted milestone is unavailable. Enrolled measurements can be corrected
+        after raw retention and report when a saved total last changed. The optional focal event limits comparable notes to
+        earlier publications. The sample is bounded to 100 recent original notes.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: event, schema: { type: string }, description: Optional focal event ID }
@@ -859,8 +863,9 @@ paths:
         Counts cover the half-open interval from publication to each checkpoint. The series uses
         hourly checkpoints through hour 48 and daily checkpoints through day 30. A missing
         checkpoint is unavailable. Each point identifies whether NostrMash confirms indexed
-        coverage. Captures are refreshed while the complete interval remains within raw
-        engagement retention and saved afterwards. Up to 24 previously captured, same-format
+        coverage. Measurements enrolled while raw evidence is still retained can replay
+        corrections through 120 days after publication. Older captures keep their last saved
+        values and coverage. Up to 24 previously captured, same-format
         original notes by this author from the preceding 90 days accompany the selected note.
         A request without an event refreshes at most 20 due series for the author and returns
         their number without returning their measurements.
@@ -4147,6 +4152,7 @@ components:
         created_at: { type: integer, format: int64 }
         format: { type: string, enum: [text, image, link, video] }
         captured_at: { type: string, format: date-time, nullable: true }
+        corrected_at: { type: string, format: date-time, description: Last change to a previously saved count }
         points:
           type: array
           maxItems: 76

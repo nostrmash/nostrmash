@@ -340,23 +340,41 @@ type ContentShapeDaily struct {
 	Posts        int64
 }
 
+type CreatorAgeArchivedContribution struct {
+	SourceID     string
+	TargetID     string
+	SourceAuthor string
+	SourceAt     int64
+	FirstSeenAt  pgtype.Timestamptz
+	Metric       int16
+	Sats         int64
+	Revoked      bool
+}
+
+type CreatorAgeReplayTarget struct {
+	EventID     string
+	ReplayUntil int64
+}
+
 type CreatorEventMilestone struct {
-	EventID    string
-	Hours      int16
-	Covered    bool
-	CapturedAt pgtype.Timestamptz
-	Replies    int64
-	Reactions  int64
-	Reposts    int64
-	Zaps       int64
-	Sats       int64
+	EventID     string
+	Hours       int16
+	Covered     bool
+	CapturedAt  pgtype.Timestamptz
+	Replies     int64
+	Reactions   int64
+	Reposts     int64
+	Zaps        int64
+	Sats        int64
+	CorrectedAt pgtype.Timestamptz
 }
 
 type CreatorPostAgeSeries struct {
-	EventID    string
-	CapturedAt pgtype.Timestamptz
-	LastHour   int16
-	Points     []byte
+	EventID     string
+	CapturedAt  pgtype.Timestamptz
+	LastHour    int16
+	Points      []byte
+	CorrectedAt pgtype.Timestamptz
 }
 
 type CuratedCreatorPaidTier struct {

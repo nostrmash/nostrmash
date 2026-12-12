@@ -20,11 +20,12 @@ type postAgePoint struct {
 }
 
 type postAgeSeries struct {
-	EventID    string         `json:"id"`
-	CreatedAt  int64          `json:"created_at"`
-	Format     string         `json:"format"`
-	CapturedAt *time.Time     `json:"captured_at"`
-	Points     []postAgePoint `json:"points"`
+	EventID     string         `json:"id"`
+	CreatedAt   int64          `json:"created_at"`
+	Format      string         `json:"format"`
+	CapturedAt  *time.Time     `json:"captured_at"`
+	CorrectedAt *time.Time     `json:"corrected_at,omitempty"`
+	Points      []postAgePoint `json:"points"`
 }
 
 type postAgeResponse struct {
@@ -87,7 +88,7 @@ func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, n
 	}
 	curves, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (series postAgeSeries, err error) {
 		var points []byte
-		if err = row.Scan(&series.EventID, &series.CreatedAt, &series.Format, &series.CapturedAt, &points); err == nil {
+		if err = row.Scan(&series.EventID, &series.CreatedAt, &series.Format, &series.CapturedAt, &series.CorrectedAt, &points); err == nil {
 			err = json.Unmarshal(points, &series.Points)
 		}
 		return series, err
@@ -101,15 +102,17 @@ func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, n
 	return out, nil
 }
 
-// Capture only while the whole interval remains reconstructable. Each indexed
-// contribution is read once and assigned to its first exclusive cutoff. The
-// window sums then give the cumulative curve without a scan for each hour.
+// Capture while the whole interval can be read from raw projections or an
+// enrolled replay window. The shared totals query buckets each source once.
 const creatorPostAgeCapture = `
 	WITH candidates AS MATERIALIZED (
 		SELECT e.id, e.created_at, LEAST(720, (EXTRACT(EPOCH FROM $4::timestamptz)::bigint - 1200 - e.created_at) / 3600) AS age_hours
 		FROM events e
 		WHERE e.pubkey=$1 AND e.kind=$6 AND ($2='' OR e.id=$2)
-		  AND e.created_at >= $3 AND NOT e.compact_reply
+		  AND NOT e.compact_reply
+		  AND (e.created_at >= $3 OR EXISTS (
+		      SELECT 1 FROM creator_age_replay_targets r WHERE r.event_id=e.id
+		  ))
 		  AND NOT EXISTS (SELECT 1 FROM thread_edges WHERE child_event_id=e.id)
 		ORDER BY e.created_at DESC, e.id DESC LIMIT 100
 	), eligible AS (
@@ -121,6 +124,10 @@ const creatorPostAgeCapture = `
 		WHERE s.event_id IS NULL OR s.last_hour < e.last_hour OR s.captured_at < $4 - interval '4 hours'
 		ORDER BY s.captured_at ASC NULLS FIRST, e.created_at DESC, e.id
 		LIMIT 20
+	), enroll AS (
+		INSERT INTO creator_age_replay_targets (event_id,replay_until)
+		SELECT id,created_at + 120*86400 FROM due WHERE created_at >= $3 + 2*86400
+		ON CONFLICT (event_id) DO NOTHING
 	), horizons AS (
 		SELECT hour FROM generate_series(1,48) hour
 		UNION ALL SELECT hour FROM generate_series(72,720,24) hour
@@ -130,49 +137,34 @@ const creatorPostAgeCapture = `
 		  AND created_at >= to_timestamp((SELECT min(created_at) FROM due))
 		  AND created_at < to_timestamp((SELECT max(cutoff) FROM due))
 		  AND job_type IN ('derive_event_bundle','derive_event_relationships','project_reply_counts','project_reaction_events','project_repost_events','project_zap_receipts','rebuild_projection_scope')
-	), contributions AS (
-		SELECT d.id, e.created_at - d.created_at AS age, 1 AS reply, 0 AS reaction, 0 AS repost, 0 AS zap, 0::bigint AS sats
-		FROM due d JOIN reply_count_contributions c ON c.target_event_id=d.id JOIN events e ON e.id=c.source_event_id
-		WHERE e.created_at >= d.created_at AND e.created_at < d.cutoff AND NOT e.compact_reply
-		UNION ALL
-		SELECT d.id, r.created_at - d.created_at, 0, 1, 0, 0, 0
-		FROM due d JOIN reaction_events r ON r.target_event_id=d.id
-		WHERE r.created_at >= d.created_at AND r.created_at < d.cutoff
-		UNION ALL
-		SELECT d.id, r.created_at - d.created_at, 0, 0, 1, 0, 0
-		FROM due d JOIN repost_events r ON r.target_event_id=d.id
-		WHERE r.created_at >= d.created_at AND r.created_at < d.cutoff
-		UNION ALL
-		SELECT d.id, z.created_at - d.created_at, 0, 0, 0, 1, z.amount_sats
-		FROM due d JOIN zap_receipts z ON z.event_id=d.id
-		WHERE z.created_at >= d.created_at AND z.created_at < d.cutoff
-	), by_hour AS (
-		SELECT id, CASE WHEN age < 172800 THEN age / 3600 + 1 ELSE (age / 86400 + 1) * 24 END AS hour,
-		       sum(reply) AS replies, sum(reaction) AS reactions, sum(repost) AS reposts, sum(zap) AS zaps, sum(sats) AS sats
-		FROM contributions
-		GROUP BY 1,2
+	), saved_coverage AS (
+		SELECT d.id, (p->>'hour')::integer AS hour, (p->>'covered')::boolean AS covered
+		FROM due d JOIN creator_post_age_series s ON s.event_id=d.id
+		CROSS JOIN LATERAL jsonb_array_elements(s.points) p
+		WHERE d.created_at < $3
 	), cumulative AS (
-		SELECT d.id, h.hour,
-		       $5::bigint > 0 AND d.created_at >= $5
-		         AND (pending.first_at IS NULL OR pending.first_at >= to_timestamp(d.created_at + h.hour * 3600)) AS covered,
-		       coalesce(sum(b.replies) OVER curve,0) AS replies,
-		       coalesce(sum(b.reactions) OVER curve,0) AS reactions,
-		       coalesce(sum(b.reposts) OVER curve,0) AS reposts,
-		       coalesce(sum(b.zaps) OVER curve,0) AS zaps,
-		       coalesce(sum(b.sats) OVER curve,0) AS sats
+		SELECT d.id, t.hour,
+		       CASE WHEN d.created_at < $3 THEN coalesce(s.covered,false)
+		         ELSE $5::bigint > 0 AND d.created_at >= $5
+		           AND (pending.first_at IS NULL OR pending.first_at >= to_timestamp(d.created_at + t.hour * 3600))
+		       END AS covered,
+		       t.replies, t.reactions, t.reposts, t.zaps, t.sats
 		FROM due d
-		JOIN horizons h ON h.hour <= d.last_hour
-		LEFT JOIN by_hour b ON b.id=d.id AND b.hour=h.hour
+		CROSS JOIN LATERAL creator_age_totals(d.id,d.created_at,ARRAY(
+		    SELECT hour FROM horizons WHERE hour<=d.last_hour ORDER BY hour
+		)) t
+		LEFT JOIN saved_coverage s ON s.id=d.id AND s.hour=t.hour
 		LEFT JOIN LATERAL (
 			SELECT min(created_at) AS first_at FROM pending_jobs WHERE created_at >= to_timestamp(d.created_at)
 		) pending ON true
-		WINDOW curve AS (PARTITION BY d.id ORDER BY h.hour ROWS UNBOUNDED PRECEDING)
 	)
 	INSERT INTO creator_post_age_series (event_id,captured_at,last_hour,points)
 	SELECT id, $4, max(hour), jsonb_agg(to_jsonb(cumulative) - 'id' ORDER BY hour)
 	FROM cumulative GROUP BY id
 	ON CONFLICT (event_id) DO UPDATE SET
-	  captured_at=excluded.captured_at, last_hour=excluded.last_hour, points=excluded.points
+	  captured_at=excluded.captured_at, last_hour=excluded.last_hour, points=excluded.points,
+	  corrected_at=CASE WHEN creator_age_points_corrected(creator_post_age_series.points,excluded.points)
+	    THEN excluded.captured_at ELSE creator_post_age_series.corrected_at END
 	WHERE creator_post_age_series.captured_at < excluded.captured_at
 `
 
@@ -195,7 +187,7 @@ const creatorPostAgeRead = `
 		  AND NOT EXISTS (SELECT 1 FROM thread_edges WHERE child_event_id=e.id)
 		ORDER BY e.created_at DESC,e.id ASC LIMIT 24
 	)
-	SELECT e.id,e.created_at,e.format,s.captured_at,coalesce(s.points,'[]'::jsonb)
+	SELECT e.id,e.created_at,e.format,s.captured_at,s.corrected_at,coalesce(s.points,'[]'::jsonb)
 	FROM (SELECT * FROM focal UNION ALL SELECT * FROM peers) e
 	LEFT JOIN creator_post_age_series s ON s.event_id=e.id
 	ORDER BY (e.id=$2) DESC,e.created_at DESC,e.id ASC
