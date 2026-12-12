@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // GetTrustSummary returns the product-facing trust signal for a pubkey.
@@ -134,6 +136,14 @@ func (s Service) GetPersonalizedTrustRanking(ctx context.Context, viewerPubkey s
 		return nil, unsupportedCapabilityError("personalized trust ranking")
 	}
 	return s.personalizedTrust.GetRanking(ctx, viewerPubkey, limit)
+}
+
+func (s Service) GetTrustRankingSnapshot(ctx context.Context, pubkeys []string) (readmodel.TrustRankingSnapshot, error) {
+	reader := s.capabilities.trust.ranking
+	if reader == nil {
+		return readmodel.TrustRankingSnapshot{}, unsupportedCapabilityError("trust ranking snapshot")
+	}
+	return reader.GetTrustRankingSnapshot(ctx, pubkeys)
 }
 
 func (s Service) GetTrustScore(ctx context.Context, pubkey string) (TrustScore, error) {

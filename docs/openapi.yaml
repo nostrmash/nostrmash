@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: NostrMash API
   version: 0.15.0
-  description: Native, admin, and Primal compatibility APIs.
+  description: Native, admin, Primal compatibility, and Open Ranking APIs.
 servers:
   - url: /
 tags:
@@ -10,6 +10,102 @@ tags:
   - name: admin
   - name: primal
 paths:
+  /.well-known/open-ranking.json:
+    get:
+      tags: [public]
+      summary: Discover Open Ranking algorithms and endpoints
+      description: Available when the Open Ranking provider is enabled.
+      responses:
+        '200':
+          description: Endpoints mapped to supported algorithms in default-first order
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: array
+                  minItems: 1
+                  items: { $ref: '#/components/schemas/OpenRankingAlgorithm' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
+  /stats/pubkey:
+    post:
+      tags: [public]
+      summary: Read a global trust score using Open Ranking
+      description: Available when the Open Ranking provider is enabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pubkey]
+              properties:
+                pubkey: { $ref: '#/components/schemas/OpenRankingPubkey' }
+                algorithm: { type: string, default: nostrmash-trust-v1, enum: [nostrmash-trust-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+      responses:
+        '200':
+          description: Score for a key in the NostrMash trust projection
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OpenRankingScore' }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '404': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
+  /rank/pubkeys:
+    post:
+      tags: [public]
+      summary: Rank a batch of pubkeys using Open Ranking
+      description: Available when the Open Ranking provider is enabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pubkeys]
+              properties:
+                pubkeys:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  items: { $ref: '#/components/schemas/OpenRankingPubkey' }
+                algorithm: { type: string, default: nostrmash-trust-v1, enum: [nostrmash-trust-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                limit: { type: integer, minimum: 1, description: Defaults to the input length and is clamped to it. }
+      responses:
+        '200':
+          description: Requested keys by descending score and then by ascending pubkey. Missing scores use zero.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
   /api/v1/analytics/metrics:
     get:
       tags: [public]
@@ -4053,6 +4149,22 @@ components:
               reposts: { type: integer, format: int64, minimum: 0 }
               zaps: { type: integer, format: int64, minimum: 0 }
               sats: { type: integer, format: int64, minimum: 0 }
+    OpenRankingAlgorithm:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, enum: [nostrmash-trust-v1] }
+        name: { type: string }
+        description: { type: string }
+    OpenRankingPubkey:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    OpenRankingScore:
+      type: object
+      required: [pubkey, rank]
+      properties:
+        pubkey: { $ref: '#/components/schemas/OpenRankingPubkey' }
+        rank: { type: number, format: double, description: Higher scores indicate stronger standing in the indexed graph. }
     ErrorEnvelope:
       type: object
       required: [error]
@@ -4820,6 +4932,28 @@ components:
                   items: { $ref: '#/components/schemas/DiscoveryRankedItem' }
         personalization: { $ref: '#/components/schemas/Personalization' }
   responses:
+    OpenRankingBuilding:
+      description: Initial scores are being built. Retry the identical request.
+      headers:
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status]
+            properties:
+              status: { type: string, enum: [building] }
+    OpenRankingError:
+      description: Open Ranking request error
+      headers:
+        X-Reason:
+          schema: { type: string }
+        Retry-After:
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     Error:
       description: Structured API error
       content:

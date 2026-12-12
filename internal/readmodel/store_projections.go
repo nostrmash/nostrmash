@@ -578,6 +578,14 @@ type TrustGlobalScore struct {
 	ComputedAt     time.Time
 }
 
+// TrustRankingSnapshot pairs public scores with their publication timestamp.
+// The score map includes known but unscored keys with a value of zero.
+type TrustRankingSnapshot struct {
+	PublishedAt *time.Time
+	Building    bool
+	Scores      map[string]float64
+}
+
 // TrustPubkeyLatest is the denormalized hop+score row for one pubkey.
 type TrustPubkeyLatest struct {
 	Pubkey      string

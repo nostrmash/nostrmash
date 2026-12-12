@@ -6,13 +6,14 @@ Use this page to decide which NostrMash surface you should integrate with. It is
 
 - [Surface selection](#surface-selection)
 - [Native API](#native-api)
+- [Open Ranking provider](#open-ranking-provider)
 - [Compatibility API](#compatibility-api)
 - [Admin API](#admin-api)
 - [Consistency model](#consistency-model)
 - [OpenAPI](#openapi)
 - [Pagination, cursors, and errors](#pagination-cursors-and-errors)
 
-NostrMash currently exposes three API surfaces with different purposes.
+NostrMash serves native, compatibility, and admin APIs and can operate as an Open Ranking provider.
 
 ## Surface selection
 
@@ -20,6 +21,7 @@ NostrMash currently exposes three API surfaces with different purposes.
 | --- | --- | --- |
 | Durable product-facing reads owned by this repo | `/api/v1` | This is the native contract and the preferred home for new first-class capabilities |
 | Existing Primal-oriented clients | `/primal/v1` and `/primal/ws` | Compatibility behavior stays at the boundary without reshaping core storage and derivation layers |
+| Clients reading Open Ranking scores | `/.well-known/open-ranking.json` | Discover the provider's scoring endpoints and algorithms |
 | Operator inspection and control | `/admin/v1` | Admin routes expose system state, operational controls, and runtime visibility |
 
 ```mermaid
@@ -220,6 +222,29 @@ Example response shape:
   ]
 }
 ```
+
+## Open Ranking provider
+
+Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. The public API serves the mandatory endpoints from [Open Ranking draft revision `337721ce`](https://github.com/Open-Ranking/protocol/tree/337721ce802dc2d4129610dcf2470cbf8cabba6f). All reads are anonymous.
+
+| Method and path | Request or result |
+| --- | --- |
+| `GET /.well-known/open-ranking.json` | Advertises `nostrmash-trust-v1` for stats and batch ranking |
+| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
+| `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
+
+Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for this global algorithm. Unknown keys in batch results and known keys without a score receive `0`.
+
+The score comes from NostrMash's PageRank-style trust computation over the indexed follow graph. Operators may anchor it to active seed accounts with `TRUST_ENABLE_SEED_TELEPORT` or include weighted interactions with `TRUST_ENABLE_INTERACTION_GRAPH`. Scores reflect the relays and events present in the deployment's index and are relative to its published graph. See the [trust subsystem](architecture/trust-subsystem.md#4-trust-runner) and [coverage methodology](https://nostrmash.com/methodology#what-the-index-covers).
+
+```sh
+origin=https://api.nostrmash.com
+curl -fsS "$origin/.well-known/open-ranking.json"
+curl -fsS "$origin/rank/pubkeys" -H 'Content-Type: application/json' --data \
+  '{"pubkeys":["e5272de914bd301755c439b88e6959a43c9d2664831f093c51e9c799a16a102f"],"limit":1}'
+```
+
+An initial build in progress returns `202` with `Retry-After`. Subsequent refreshes serve the last successful publication while it is within the configured maximum age. Retry the identical request after the delay given on `202`, `429`, or `503`. See [the Open Ranking runbook](operations.md#open-ranking-provider) for self-hosting and monitoring.
 
 ## Compatibility API
 

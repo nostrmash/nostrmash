@@ -50,6 +50,8 @@ services:
     environment:
       DATABASE_URL: postgres://nostrmash:nostrmash@postgres:5432/nostrmash?sslmode=disable
       HTTP_ADDR: ":8080"
+      API_OPEN_RANKING_ENABLED: ${API_OPEN_RANKING_ENABLED:-false}
+      API_OPEN_RANKING_MAX_SCORE_AGE: ${API_OPEN_RANKING_MAX_SCORE_AGE:-3h}
       LOG_LEVEL: info
       ENVIRONMENT: development
       APP_VERSION: dev

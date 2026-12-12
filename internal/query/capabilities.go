@@ -75,6 +75,7 @@ type curatedCapabilities struct {
 type trustCapabilities struct {
 	state         trustStateCapability
 	score         trustScoreCapability
+	ranking       trustRankingCapability
 	topPubkeys    topTrustedPubkeysCapability
 	run           trustRunCapability
 	runs          trustRunsCapability

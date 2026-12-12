@@ -71,6 +71,7 @@ type CuratedReads interface {
 type TrustReads interface {
 	trustStateCapability
 	trustScoreCapability
+	trustRankingCapability
 	topTrustedPubkeysCapability
 	trustRunCapability
 	trustRunsCapability
