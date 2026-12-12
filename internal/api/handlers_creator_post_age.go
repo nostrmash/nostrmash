@@ -37,8 +37,9 @@ type postAgeResponse struct {
 
 func (h Handlers) GetCreatorPostAge(w http.ResponseWriter, r *http.Request) {
 	pubkey, selected := r.PathValue("pubkey"), r.URL.Query().Get("event")
-	if !creatorKey(pubkey) || (selected != "" && !creatorKey(selected)) {
-		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected hex public key and optional event ID")
+	kind, validKind := creatorContentKind(r)
+	if !validKind || !creatorKey(pubkey) || (selected != "" && !creatorKey(selected)) {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected hex public key, optional event ID and a supported content kind")
 		return
 	}
 	if h.pool == nil {
@@ -54,24 +55,24 @@ func (h Handlers) GetCreatorPostAge(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	result, err := h.creatorPostAge(ctx, pubkey, selected, now, retainedSince, coveredSince)
+	result, err := h.creatorPostAge(ctx, pubkey, selected, now, retainedSince, coveredSince, kind)
 	if err != nil {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "post age measurements could not be read")
 		return
 	}
 	if selected != "" && result.Series == nil {
-		writeError(ctx, w, http.StatusNotFound, "not_found", "original note was not found for this author")
+		writeError(ctx, w, http.StatusNotFound, "not_found", "content was not found for this author")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64) (postAgeResponse, error) {
+func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, now time.Time, retainedSince, coveredSince int64, kind int) (postAgeResponse, error) {
 	out := postAgeResponse{
 		Pubkey: pubkey, RetainedSince: retainedSince, Peers: []postAgeSeries{},
 	}
-	result, err := h.pool.Exec(ctx, creatorPostAgeCapture, pubkey, selected, retainedSince, now, coveredSince)
+	result, err := h.pool.Exec(ctx, creatorPostAgeCapture, pubkey, selected, retainedSince, now, coveredSince, kind)
 	if err != nil {
 		return out, err
 	}
@@ -80,7 +81,7 @@ func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, n
 		return out, nil
 	}
 
-	rows, err := h.pool.Query(ctx, creatorPostAgeRead, pubkey, selected)
+	rows, err := h.pool.Query(ctx, creatorPostAgeRead, pubkey, selected, kind)
 	if err != nil {
 		return out, err
 	}
@@ -107,7 +108,7 @@ const creatorPostAgeCapture = `
 	WITH candidates AS MATERIALIZED (
 		SELECT e.id, e.created_at, LEAST(720, (EXTRACT(EPOCH FROM $4::timestamptz)::bigint - 1200 - e.created_at) / 3600) AS age_hours
 		FROM events e
-		WHERE e.pubkey=$1 AND e.kind=1 AND ($2='' OR e.id=$2)
+		WHERE e.pubkey=$1 AND e.kind=$6 AND ($2='' OR e.id=$2)
 		  AND e.created_at >= $3 AND NOT e.compact_reply
 		  AND NOT EXISTS (SELECT 1 FROM thread_edges WHERE child_event_id=e.id)
 		ORDER BY e.created_at DESC, e.id DESC LIMIT 100
@@ -180,13 +181,13 @@ const creatorPostFormat = `CASE WHEN nd.has_video THEN 'video'
 
 const creatorPostAgeRead = `
 	WITH focal AS (
-		SELECT e.id, e.created_at, ` + creatorPostFormat + ` AS format
+		SELECT e.id, e.created_at, CASE WHEN e.kind=30023 THEN 'article' ELSE ` + creatorPostFormat + ` END AS format
 		FROM events e LEFT JOIN note_discovery_stats nd ON nd.event_id=e.id
-		WHERE e.id=$2 AND e.pubkey=$1 AND e.kind=1 AND NOT e.compact_reply
+		WHERE e.id=$2 AND e.pubkey=$1 AND e.kind=$3 AND NOT e.compact_reply
 		  AND NOT EXISTS (SELECT 1 FROM thread_edges WHERE child_event_id=e.id)
 	), peers AS (
 		SELECT e.id,e.created_at,` + creatorPostFormat + ` AS format
-		FROM focal f JOIN events e ON e.pubkey=$1 AND e.kind=1
+		FROM focal f JOIN events e ON e.pubkey=$1 AND e.kind=1 AND $3=1
 		  AND e.created_at < f.created_at AND e.created_at >= f.created_at-90*86400
 		JOIN creator_post_age_series s ON s.event_id=e.id
 		LEFT JOIN note_discovery_stats nd ON nd.event_id=e.id

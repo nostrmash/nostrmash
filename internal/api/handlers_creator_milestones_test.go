@@ -24,7 +24,7 @@ func TestCreatorMilestonesKeepFixedCutoffsAndDurableValues(t *testing.T) {
 	}
 	h := Handlers{pool: pool}
 	now := time.Unix(700000, 0).UTC()
-	items, err := h.creatorMilestones(ctx, "author", "post", now, 700, 700)
+	items, err := h.creatorMilestones(ctx, "author", "post", now, 700, 700, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,18 +37,18 @@ func TestCreatorMilestonesKeepFixedCutoffsAndDurableValues(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM reply_count_contributions WHERE source_event_id='inside'`); err != nil {
 		t.Fatal(err)
 	}
-	corrected, err := h.creatorMilestones(ctx, "author", "post", now.Add(3*time.Hour), 700, 700)
+	corrected, err := h.creatorMilestones(ctx, "author", "post", now.Add(3*time.Hour), 700, 700, 1)
 	if err != nil || len(corrected) != 6 || corrected[0].Replies != 0 || corrected[1].Replies != 1 {
 		t.Fatalf("failed correction: %+v %v", corrected, err)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM reply_count_contributions; DELETE FROM zap_receipts;`); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := h.creatorMilestones(ctx, "author", "post", now.Add(36*24*time.Hour), 2000, 700)
+	archive, err := h.creatorMilestones(ctx, "author", "post", now.Add(36*24*time.Hour), 2000, 700, 1)
 	if err != nil || len(archive) != 6 || archive[1].Replies != 1 || archive[0].Sats != 20 {
 		t.Fatalf("archive no longer matches captured evidence: %+v %v", archive, err)
 	}
-	foreign, err := h.creatorMilestones(ctx, "other-user", "post", now, 700, 700)
+	foreign, err := h.creatorMilestones(ctx, "other-user", "post", now, 700, 700, 1)
 	if err != nil || len(foreign) != 0 {
 		t.Fatalf("unowned event produced content: %+v %v", foreign, err)
 	}
