@@ -860,6 +860,65 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/series-participation:
+    get:
+      tags: [public]
+      summary: Measure distinct replying accounts across a creator's hashtag series
+      description: >-
+        Counts direct kind-1 replies from other accounts to this creator's original kind-1 notes
+        tagged with the selected hashtag. Time windows use signed reply time and half-open bounds.
+        The current interval is seven local days and the immediately preceding lookback is 14 local
+        days. Note publication may precede either interval. One pubkey counts once across notes.
+        Returning means an account replied in both windows. First observed means it replied in the
+        current window and had no reply in the covered lookback. Both classifications require
+        coverage in both intervals. Counts from incomplete current coverage are observations.
+        Positive groups smaller than five and their complementary splits are withheld. The read
+        caps at 10,000 eligible replies per interval and returns no account identifiers.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: topic, required: true, schema: { type: string, maxLength: 64 } }
+        - { in: query, name: lookback_start, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: The measured intervals, coverage, aggregate cohorts, and up to eight contributing public notes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pubkey, topic, lookback_start, start, end, definition, captured_at, status, lookback_status, suppressed, accounts, multiple_notes, returning, first_observed, installment_count, installments]
+                properties:
+                  pubkey: { type: string }
+                  topic: { type: string }
+                  lookback_start: { type: integer, format: int64 }
+                  start: { type: integer, format: int64 }
+                  end: { type: integer, format: int64 }
+                  definition: { type: string, enum: [series-direct-replies-v1] }
+                  captured_at: { type: string, format: date-time }
+                  status: { type: string, enum: [covered, observed, pending, unavailable, limited] }
+                  lookback_status: { type: string, enum: [covered, observed, pending, unavailable, limited] }
+                  suppressed: { type: boolean }
+                  accounts: { type: integer, nullable: true, minimum: 0 }
+                  multiple_notes: { type: integer, nullable: true, minimum: 0 }
+                  returning: { type: integer, nullable: true, minimum: 0 }
+                  first_observed: { type: integer, nullable: true, minimum: 0 }
+                  installment_count: { type: integer, nullable: true, minimum: 0 }
+                  installments:
+                    type: array
+                    maxItems: 8
+                    items:
+                      type: object
+                      required: [id, at, excerpt, replies]
+                      properties:
+                        id: { type: string }
+                        at: { type: integer, format: int64 }
+                        excerpt: { type: string }
+                        replies: { type: integer, minimum: 1 }
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/weekly:
     get:
       tags: [public]
