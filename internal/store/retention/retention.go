@@ -120,6 +120,9 @@ func (s *Retention) reverseAndDeleteTx(ctx context.Context, tx pgx.Tx, q *retent
 	if len(ids) == 0 {
 		return 0, nil
 	}
+	if _, err := tx.Exec(ctx, `SELECT preserve_creator_age_contributions($1)`, ids); err != nil {
+		return 0, fmt.Errorf("preserve creator age contributions: %w", err)
+	}
 	var pubkeys []string
 	if s.reverser != nil {
 		rows, err := tx.Query(ctx, `SELECT DISTINCT pubkey FROM events WHERE id = ANY($1)`, ids)

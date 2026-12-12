@@ -91,6 +91,13 @@ func (s *Retention) PurgeExpiredEngagementEvents(
 	if err != nil {
 		return 0, fmt.Errorf("purge expired engagement events: %w", err)
 	}
+	// A slower historical post must not stop raw retention. Close one
+	// bounded replay batch on its own statement and track it independently.
+	closingStarted := time.Now()
+	closingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, err = s.pool.Exec(closingCtx, `SELECT close_creator_age_replay($1, 16)`, closingStarted.UTC())
+	metrics.ObserveDBOperation("close_creator_age_replay", dbResultFromErr(err), time.Since(closingStarted))
 	return rows, nil
 }
 

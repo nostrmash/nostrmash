@@ -1,7 +1,6 @@
 package api
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -11,22 +10,14 @@ import (
 func TestCreatorPostAgeAndMilestonesKeepArticleRevisionsDistinct(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "article age"), "article_age")
-	if _, err := pool.Exec(ctx, creatorAgeFixture); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"000163_creator_milestones.sql", "000164_creator_post_age_series.sql"} {
-		migration, err := os.ReadFile("../../migrations/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, string(migration)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	setupCreatorAgeFixture(t, pool)
 	_, err := pool.Exec(ctx, `
 		INSERT INTO events VALUES ('older-edition','author',30023,980,false),('edition','author',30023,1100,false);
-		INSERT INTO reaction_events VALUES ('older-edition',1120),('older-edition',1200),('edition',1110);
-		INSERT INTO zap_receipts VALUES ('older-edition',1130,7),('edition',1150,30),(NULL,1170,500);
+		INSERT INTO events VALUES ('older-zap','service',9735,1130,false),('edit-zap','service',9735,1150,false),
+		    ('profile-zap','service',9735,1170,false);
+		INSERT INTO reaction_events (target_event_id,created_at) VALUES ('older-edition',1120),('older-edition',1200),('edition',1110);
+		INSERT INTO zap_receipts VALUES ('older-edition',1130,7,'older-zap'),('edition',1150,30,'edit-zap'),
+		    (NULL,1170,500,'profile-zap');
 	`)
 	if err != nil {
 		t.Fatal(err)

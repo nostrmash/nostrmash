@@ -133,3 +133,16 @@ the index and build it again, then redeploy. The migration disables
 `statement_timeout` and `lock_timeout` for its own transaction.
 Rolling back the worker binary is safe: the previous worker ignores the index
 and both new rows.
+
+Migration 000165 adds compact correction evidence for measured notes and article
+revisions. Enrollment requires a post to be at least two days inside the raw
+retention boundary when captured. The retention worker preserves one source ID,
+signer, signed and observed timestamps, target, metric, and value per contribution
+in the first 30 days. It finalizes saved measurements after 120 days and removes
+the compact evidence. Archived measurements keep their recorded coverage.
+
+Deploy the API and worker from the same revision. Rolling back the API is
+compatible with the additive schema. Keep a worker that preserves this evidence
+running if the API rolls back. An older worker can delete raw events without
+preserving them, leaving gaps in enrolled windows. Inspect the two replay tables
+in admin storage and the `close_creator_age_replay` database operation metric.

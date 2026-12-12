@@ -1,7 +1,6 @@
 package api
 
 import (
-	"os"
 	"testing"
 	"time"
 
@@ -11,22 +10,14 @@ import (
 func TestCreatorPostAgeSeriesBoundariesCoverageAndRetention(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "creator age"), "creator_age")
-	migration, err := os.ReadFile("../../migrations/000164_creator_post_age_series.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sql := range []string{
-		creatorAgeFixture,
-		string(migration),
-		`
+	setupCreatorAgeFixture(t, pool)
+	if _, err := pool.Exec(ctx, `
 		INSERT INTO note_discovery_stats VALUES ('older',false,true,false);
-		INSERT INTO reaction_events VALUES ('post',999),('post',173799),('post',173800),('post',2592999),('post',2593000);
+		INSERT INTO reaction_events (target_event_id,created_at) VALUES
+		    ('post',999),('post',173799),('post',173800),('post',2592999),('post',2593000);
 		INSERT INTO jobs VALUES ('pending', to_timestamp(7300), 'derive_event_bundle');
-		`,
-	} {
-		if _, err := pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
+	`); err != nil {
+		t.Fatal(err)
 	}
 	h := Handlers{pool: pool}
 	now := time.Unix(1000+31*86400, 0).UTC()
@@ -87,15 +78,7 @@ func TestCreatorPostAgeSeriesBoundariesCoverageAndRetention(t *testing.T) {
 func TestCreatorPostAgeSeriesWaitsForCompletedCheckpoints(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "creator age"), "creator_age_new")
-	migration, err := os.ReadFile("../../migrations/000164_creator_post_age_series.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sql := range []string{creatorAgeFixture, string(migration)} {
-		if _, err := pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
+	setupCreatorAgeFixture(t, pool)
 	h := Handlers{pool: pool}
 	start := time.Unix(1000, 0).UTC()
 	waiting, err := h.creatorPostAge(ctx, "author", "post", start.Add(79*time.Minute), 700, 0, 1)
@@ -107,7 +90,48 @@ func TestCreatorPostAgeSeriesWaitsForCompletedCheckpoints(t *testing.T) {
 		t.Fatalf("unconfirmed measurements should remain provisional: %+v %v", mature, err)
 	}
 	next, err := h.creatorPostAge(ctx, "author", "post", start.Add(140*time.Minute), 700, 0, 1)
-	if err != nil || next.Series == nil || next.Captured != 1 || len(next.Series.Points) != 2 {
+	if err != nil || next.Series == nil || next.Captured != 1 || len(next.Series.Points) != 2 || next.Series.CorrectedAt != nil {
 		t.Fatalf("next complete hour was delayed by the refresh interval: %+v %v", next, err)
+	}
+}
+
+func TestCreatorPostAgeReplaysAfterRawExpiryWithoutAttestingCoverage(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "creator replay"), "creator_replay")
+	setupCreatorAgeFixture(t, pool)
+	h := Handlers{pool: pool}
+	first := time.Unix(1000+8*86400, 0).UTC()
+	firstFloor := first.Add(-32 * 24 * time.Hour).Unix()
+	if _, err := h.creatorPostAge(ctx, "author", "post", first, firstFloor, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.creatorMilestones(ctx, "author", "post", first, firstFloor, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		SELECT preserve_creator_age_contributions(ARRAY['receipt']);
+		DELETE FROM zap_receipts;
+		DELETE FROM events WHERE id='receipt';
+		INSERT INTO events VALUES ('backfill','service',9735,1020,false);
+		INSERT INTO zap_receipts VALUES ('post',1020,9,'backfill');
+		INSERT INTO deletion_events VALUES ('receipt','service');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	later := first.Add(30 * 24 * time.Hour)
+	laterFloor := later.Add(-32 * 24 * time.Hour).Unix()
+	result, err := h.creatorPostAge(ctx, "author", "post", later, laterFloor, 700, 1)
+	if err != nil || result.Series == nil || result.Captured != 1 || result.Series.Points[0].Sats != 9 ||
+		result.Series.Points[0].Covered || result.Series.CorrectedAt == nil || !result.Series.CorrectedAt.Equal(later) {
+		t.Fatalf("replayed curve lost corrected values or gained unconfirmed coverage: %+v %v", result, err)
+	}
+	milestones, err := h.creatorMilestones(ctx, "author", "post", later, laterFloor, 700, 1)
+	if err != nil || len(milestones) < 3 || milestones[0].Sats != 9 || milestones[0].Covered ||
+		milestones[0].CorrectedAt == nil || !milestones[0].CorrectedAt.Equal(later) {
+		t.Fatalf("replayed milestone lost corrected values or gained unconfirmed coverage: %+v %v", milestones, err)
+	}
+	recheck, err := h.creatorPostAge(ctx, "author", "post", later.Add(5*time.Hour), laterFloor, 700, 1)
+	if err != nil || recheck.Series == nil || recheck.Series.CorrectedAt == nil || !recheck.Series.CorrectedAt.Equal(later) {
+		t.Fatalf("routine refresh replaced the correction time: %+v %v", recheck, err)
 	}
 }
