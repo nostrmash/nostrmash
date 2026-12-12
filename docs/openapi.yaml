@@ -10,6 +10,35 @@ tags:
   - name: admin
   - name: primal
 paths:
+  /api/v1/analytics/metrics:
+    get:
+      tags: [public]
+      summary: Shared NostrMash metric dictionary
+      responses:
+        '200':
+          description: Versioned indexed engagement definitions used by creator and note analytics.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, source, notes, metrics]
+                properties:
+                  version: { type: string, example: '1' }
+                  source: { type: string, enum: [nostrmash] }
+                  notes: { type: string }
+                  metrics:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, label, subject, unit, time_basis, definition, policy]
+                      properties:
+                        id: { type: string }
+                        label: { type: string }
+                        subject: { type: string }
+                        unit: { type: string }
+                        time_basis: { type: string, enum: [lifetime, activity window] }
+                        definition: { type: string }
+                        policy: { type: string }
   /health:
     get:
       tags: [public]
@@ -144,7 +173,9 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: Reply/reaction/repost counters
+          description: >-
+            Projected note engagement counters. The measurement object identifies the
+            shared metric dictionary and the note-counts projection version.
   /api/v1/events/{id}/replies:
     get:
       tags: [public]
@@ -303,7 +334,7 @@ paths:
           schema: { type: boolean, default: true }
       responses:
         '200':
-          description: Note payload with author summary, counts, thread context, quote/repost context, and optional conversation activity. A confirmed zero-reaction summary includes an empty reaction_breakdown and a nullable trusted_engagement_share in counts
+          description: Note payload with author summary, counts, thread context, quote/repost context, and optional conversation activity. A confirmed zero-reaction summary includes an empty reaction_breakdown and a nullable trusted_engagement_share in counts. The measurement object identifies the shared metric dictionary and note-counts projection.
         '400':
           $ref: '#/components/responses/Error'
         '404':
@@ -930,7 +961,26 @@ paths:
         - { in: query, name: end, required: true, schema: { type: integer, format: int64 }, description: Exclusive Unix-second boundary }
       responses:
         '200':
-          description: Coverage and evidence revision with conversation and support rows
+          description: Coverage and evidence revision with conversation and support rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [measurement, measured_at, coverage]
+                additionalProperties: true
+                properties:
+                  measurement: { $ref: '#/components/schemas/AnalyticsMeasurement' }
+                  measured_at:
+                    type: string
+                    format: date-time
+                    description: NostrMash request time for the measurement, independent of ingestion.
+                  coverage:
+                    type: object
+                    required: [retained_from, conversations_reason, support_reason]
+                    properties:
+                      retained_from: { type: integer, format: int64 }
+                      conversations_reason: { $ref: '#/components/schemas/AnalyticsCoverageReason' }
+                      support_reason: { $ref: '#/components/schemas/AnalyticsCoverageReason' }
         '400':
           $ref: '#/components/responses/Error'
         '503':
@@ -3946,6 +3996,16 @@ components:
       scheme: bearer
       bearerFormat: OpaqueToken
   schemas:
+    AnalyticsMeasurement:
+      type: object
+      required: [source, dictionary_version, projection_version]
+      properties:
+        source: { type: string, enum: [nostrmash] }
+        dictionary_version: { type: string }
+        projection_version: { type: string }
+    AnalyticsCoverageReason:
+      type: string
+      enum: [indexed_scope_confirmed, coverage_unconfirmed, projection_pending, evidence_limit, outside_retention]
     CreatorPostAgeSeries:
       type: object
       required: [id, created_at, format, captured_at, points]

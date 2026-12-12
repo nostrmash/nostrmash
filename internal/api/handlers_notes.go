@@ -71,7 +71,8 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 				"recent_activity_at": summary.Author.Stats.RecentActivityAt,
 			},
 		},
-		"counts": counts,
+		"counts":      counts,
+		"measurement": metricMeasurement(noteCountsProjectionVersion),
 		"media": map[string]any{
 			"has_image":        summary.Media.HasImage,
 			"has_video":        summary.Media.HasVideo,

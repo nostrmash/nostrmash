@@ -80,6 +80,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /ready", true, api.Ready(pool)),
 		newPublicRoute("GET /metrics", true, metrics.Handler()),
 
+		newPublicRoute("GET /api/v1/analytics/metrics", true, http.HandlerFunc(handlers.GetAnalyticsMetrics)),
 		newPublicRoute("GET /api/v1/events/{id}", true, http.HandlerFunc(handlers.GetEventByID)),
 		newPublicRoute("POST /api/v1/events/batch", true, http.HandlerFunc(handlers.BatchGetEvents)),
 		newPublicRoute("GET /api/v1/events/{id}/seen-on", true, cachedRead(handlers.GetEventSeenOn)),
