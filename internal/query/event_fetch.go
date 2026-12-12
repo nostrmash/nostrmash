@@ -33,6 +33,10 @@ func (s Service) GetRelaysHealth(ctx context.Context) ([]model.IngestCheckpoint,
 	for _, row := range rows {
 		checkpoint := row
 		checkpoint.UpdatedAt = checkpoint.UpdatedAt.UTC()
+		if checkpoint.EOSESince != nil {
+			eoseSince := *checkpoint.EOSESince
+			checkpoint.EOSESince = &eoseSince
+		}
 		if checkpoint.EOSESeenAt != nil {
 			eoseSeenAt := checkpoint.EOSESeenAt.UTC()
 			checkpoint.EOSESeenAt = &eoseSeenAt

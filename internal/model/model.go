@@ -65,6 +65,7 @@ type IngestCheckpoint struct {
 	LastConnectedAt    *time.Time
 	LastDisconnectedAt *time.Time
 	EOSESeenAt         *time.Time
+	EOSESince          *int64
 	Status             string
 	LastError          *string
 	LastErrorAt        *time.Time

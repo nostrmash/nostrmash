@@ -14,6 +14,7 @@ type relayHealthEntry struct {
 	LastError          *string    `json:"last_error,omitempty"`
 	LatestCheckpointAt time.Time  `json:"latest_checkpoint_at"`
 	EOSESeenAt         *time.Time `json:"eose_seen_at,omitempty"`
+	EOSESince          *int64     `json:"eose_since,omitempty"`
 }
 
 // relayHealthStaleAfter is how long a checkpoint may go without an update
@@ -46,6 +47,7 @@ func (h Handlers) GetRelaysHealth(w http.ResponseWriter, r *http.Request) {
 			LastError:          row.LastError,
 			LatestCheckpointAt: row.UpdatedAt.UTC(),
 			EOSESeenAt:         row.EOSESeenAt,
+			EOSESince:          row.EOSESince,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -801,6 +801,7 @@ type IngestCheckpoint struct {
 	LastDisconnectedAt pgtype.Timestamptz
 	LastErrorAt        pgtype.Timestamptz
 	ReconnectCount     int32
+	EoseSince          pgtype.Int8
 }
 
 type IngestPubkeyFrontier struct {

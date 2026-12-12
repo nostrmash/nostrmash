@@ -37,6 +37,7 @@ func TestIngestCheckpointUpsertAndLoad(t *testing.T) {
 		LastConnectedAt:    &connectedAt,
 		LastDisconnectedAt: &disconnectedAt,
 		EOSESeenAt:         &eoseAt,
+		EOSESince:          &since,
 		Status:             model.CheckpointRunning,
 		LastError:          &lastError,
 		LastErrorAt:        &lastErrorAt,
@@ -61,6 +62,9 @@ func TestIngestCheckpointUpsertAndLoad(t *testing.T) {
 	}
 	if loaded.EOSESeenAt == nil || !loaded.EOSESeenAt.Equal(eoseAt) {
 		t.Fatalf("eose_seen_at mismatch: got %v want %s", loaded.EOSESeenAt, eoseAt)
+	}
+	if loaded.EOSESince == nil || *loaded.EOSESince != since {
+		t.Fatalf("eose_since mismatch: got %v want %d", loaded.EOSESince, since)
 	}
 	if loaded.LastEventID == nil || *loaded.LastEventID != lastEventID {
 		t.Fatalf("last_event_id mismatch: got %v want %s", loaded.LastEventID, lastEventID)
@@ -108,6 +112,10 @@ func TestIngestCheckpointUpsertAndLoad(t *testing.T) {
 	}
 	if loaded.Cursor == nil || *loaded.Cursor != "190" {
 		t.Fatalf("cursor mismatch: got %v want 190", loaded.Cursor)
+	}
+	if loaded.EOSESince == nil || *loaded.EOSESince != since ||
+		loaded.EOSESeenAt == nil || !loaded.EOSESeenAt.Equal(eoseAt) {
+		t.Fatalf("updating relay state discarded the last acknowledgement: %+v", loaded)
 	}
 	if loaded.LastError != nil {
 		t.Fatalf("last_error should be cleared: got %v", *loaded.LastError)

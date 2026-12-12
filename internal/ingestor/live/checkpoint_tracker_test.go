@@ -83,6 +83,35 @@ func TestCheckpointTracker_ReconnectCountAndStateNormalization(t *testing.T) {
 	}
 }
 
+func TestCheckpointTrackerKeepsStoredEventsBoundarySeparateFromResumeCursor(t *testing.T) {
+	store := &trackerStoreStub{}
+	tracker, err := NewCheckpointTracker(slog.Default(), store, "default_v1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	const url = "wss://relay.one"
+	seen := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	since, eventTime := seen.Unix()-1000, seen.Unix()-30
+	if err := tracker.MarkEventProcessed(ctx, url, "event", eventTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.RecordStoredEvents(ctx, url, relay.StoredEventsBoundary{Since: since, SeenAt: seen}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.RecordStoredEvents(ctx, url, relay.StoredEventsBoundary{Since: since - 7200, SeenAt: seen.Add(-time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.SetRelayStatus(ctx, url, relay.StateConnecting, ""); err != nil {
+		t.Fatal(err)
+	}
+	got := store.latest(url)
+	if got == nil || got.Since == nil || *got.Since != eventTime ||
+		got.EOSESince == nil || *got.EOSESince != since || got.EOSESeenAt == nil || !got.EOSESeenAt.Equal(seen) {
+		t.Fatalf("reconnect or older acknowledgement changed the observation: %+v", got)
+	}
+}
+
 type trackerStoreStub struct {
 	checkpoints map[string]model.IngestCheckpoint
 }

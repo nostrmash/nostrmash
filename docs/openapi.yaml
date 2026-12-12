@@ -1205,6 +1205,7 @@ paths:
                         last_error: { type: string, nullable: true }
                         latest_checkpoint_at: { type: string, format: date-time }
                         eose_seen_at: { type: string, format: date-time, nullable: true }
+                        eose_since: { type: integer, format: int64, nullable: true, description: Requested lower bound for the latest acknowledged live subscription }
   /api/v1/relays/popular:
     get:
       tags: [public]
@@ -3894,6 +3895,7 @@ paths:
                               last_error: { type: string, nullable: true }
                               last_error_at: { type: string, format: date-time, nullable: true }
                               eose_seen_at: { type: string, format: date-time, nullable: true }
+                              eose_since: { type: integer, format: int64, nullable: true, description: Requested lower bound for the latest acknowledged live subscription }
                               updated_at: { type: string, format: date-time }
   /admin/v1/relays/suggestions:
     get:
