@@ -85,8 +85,8 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 		}
 	}
 
-	wsConn := newWSRelayConnection(conn, relayURL, c.Log)
-	go wsConn.readLoop()
+	wsConn := newWSRelayConnection(conn)
+	go wsConn.readLoop(subID, since)
 
 	if c.Log != nil {
 		c.Log.Info(
@@ -106,11 +106,9 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 }
 
 type wsRelayConnection struct {
-	log      *slog.Logger
-	relayURL string
-	conn     *websocket.Conn
+	conn *websocket.Conn
 
-	msgs chan []byte
+	msgs chan Message
 	done chan error
 
 	readCtx    context.Context
@@ -118,13 +116,11 @@ type wsRelayConnection struct {
 	closeOnce  sync.Once
 }
 
-func newWSRelayConnection(conn *websocket.Conn, relayURL string, log *slog.Logger) *wsRelayConnection {
+func newWSRelayConnection(conn *websocket.Conn) *wsRelayConnection {
 	readCtx, cancel := context.WithCancel(context.Background())
 	wsConn := &wsRelayConnection{
-		log:        log,
-		relayURL:   relayURL,
 		conn:       conn,
-		msgs:       make(chan []byte, 128),
+		msgs:       make(chan Message, 128),
 		done:       make(chan error, 1),
 		readCtx:    readCtx,
 		cancelRead: cancel,
@@ -140,7 +136,7 @@ func (c *wsRelayConnection) Done() <-chan error {
 	return c.done
 }
 
-func (c *wsRelayConnection) Messages() <-chan []byte {
+func (c *wsRelayConnection) Messages() <-chan Message {
 	return c.msgs
 }
 
@@ -149,7 +145,7 @@ func (c *wsRelayConnection) Close() error {
 	return nil
 }
 
-func (c *wsRelayConnection) readLoop() {
+func (c *wsRelayConnection) readLoop(subscriptionID string, since int64) {
 	defer close(c.msgs)
 
 	for {
@@ -158,12 +154,16 @@ func (c *wsRelayConnection) readLoop() {
 			c.closeWith(err)
 			return
 		}
-		payload, ok := extractEventPayload(frame)
+		message, ok := decodeMessage(frame, subscriptionID, since)
 		if !ok {
 			continue
 		}
+		if message.StoredEvents != nil {
+			// A repeated EOSE cannot change the measured boundary.
+			subscriptionID = ""
+		}
 		select {
-		case c.msgs <- payload:
+		case c.msgs <- message:
 		case <-c.readCtx.Done():
 			c.closeWith(nil)
 			return
@@ -197,29 +197,35 @@ func sanitizeCloseErr(err error) error {
 	return err
 }
 
-func extractEventPayload(frame []byte) ([]byte, bool) {
+func decodeMessage(frame []byte, subscriptionID string, since int64) (Message, bool) {
 	trimmed := bytes.TrimSpace(frame)
 	if len(trimmed) == 0 {
-		return nil, false
+		return Message{}, false
 	}
 
 	var envelope []json.RawMessage
 	if err := json.Unmarshal(trimmed, &envelope); err != nil {
-		return nil, false
+		return Message{}, false
 	}
 	if len(envelope) == 0 {
-		return nil, false
+		return Message{}, false
 	}
 
 	var envelopeType string
 	if err := json.Unmarshal(envelope[0], &envelopeType); err != nil {
-		return nil, false
+		return Message{}, false
 	}
-	if envelopeType != "EVENT" {
-		return nil, false
+	switch envelopeType {
+	case "EVENT":
+		if len(envelope) < 3 {
+			return Message{Payload: trimmed}, true
+		}
+		return Message{Payload: bytes.TrimSpace(envelope[2])}, true
+	case "EOSE":
+		var id string
+		if len(envelope) == 2 && subscriptionID != "" && json.Unmarshal(envelope[1], &id) == nil && id == subscriptionID {
+			return Message{StoredEvents: &StoredEventsBoundary{Since: since, SeenAt: time.Now().UTC()}}, true
+		}
 	}
-	if len(envelope) < 3 {
-		return trimmed, true
-	}
-	return bytes.TrimSpace(envelope[2]), true
+	return Message{}, false
 }

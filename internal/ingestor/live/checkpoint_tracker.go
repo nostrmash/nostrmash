@@ -148,6 +148,28 @@ func (t *CheckpointTracker) SetRelayStatus(
 	return t.FlushRelay(ctx, relayURL)
 }
 
+// RecordStoredEvents records a live relay's acknowledgement after the earlier
+// frames on that connection have reached the ingestion handler.
+func (t *CheckpointTracker) RecordStoredEvents(ctx context.Context, relayURL string, boundary relay.StoredEventsBoundary) error {
+	relayURL = strings.TrimSpace(relayURL)
+	if relayURL == "" {
+		return fmt.Errorf("relay url is required")
+	}
+	if boundary.Since < 0 || boundary.SeenAt.IsZero() || boundary.Since > boundary.SeenAt.Unix() {
+		return fmt.Errorf("invalid stored events boundary")
+	}
+	t.mu.Lock()
+	state := t.ensureRelayStateLocked(relayURL)
+	if state.checkpoint.EOSESeenAt == nil || state.checkpoint.EOSESeenAt.Before(boundary.SeenAt) {
+		state.checkpoint.EOSESeenAt = ptrTime(boundary.SeenAt.UTC())
+		state.checkpoint.EOSESince = ptrInt64(boundary.Since)
+		state.checkpoint.UpdatedAt = t.nowFn().UTC()
+		state.dirty = true
+	}
+	t.mu.Unlock()
+	return t.FlushRelay(ctx, relayURL)
+}
+
 func (t *CheckpointTracker) FlushRelay(ctx context.Context, relayURL string) error {
 	relayURL = strings.TrimSpace(relayURL)
 	if relayURL == "" {

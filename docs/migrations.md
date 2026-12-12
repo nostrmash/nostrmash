@@ -146,3 +146,10 @@ compatible with the additive schema. Keep a worker that preserves this evidence
 running if the API rolls back. An older worker can delete raw events without
 preserving them, leaving gaps in enrolled windows. Inspect the two replay tables
 in admin storage and the `close_creator_age_replay` database operation metric.
+
+Migration 000166 adds the requested lower bound for a live relay's latest
+end-of-stored-events acknowledgement. The ingestor records it for the primary
+subscription after handing preceding frames to the ingestion handler. This
+is a transport observation for one subscription. Analytics coverage still
+depends on the indexed scope and completed projections. Rolling back the
+services leaves the optional column in place.

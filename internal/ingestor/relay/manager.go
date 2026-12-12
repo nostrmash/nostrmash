@@ -193,14 +193,18 @@ func (m *Manager) monitorConnection(ctx context.Context, relayURL string, conn C
 		select {
 		case <-ctx.Done():
 			return false
-		case payload, ok := <-messagesCh:
+		case message, ok := <-messagesCh:
 			if !ok {
 				messagesCh = nil
 				continue
 			}
+			if message.StoredEvents != nil {
+				recordStoredEvents(ctx, m.statusSink, m.log, relayURL, *message.StoredEvents)
+				continue
+			}
 			m.MarkProgress(relayURL)
 			if m.handler != nil {
-				if err := m.safeHandleRelayMessage(ctx, relayURL, payload); err != nil {
+				if err := m.safeHandleRelayMessage(ctx, relayURL, message.Payload); err != nil {
 					m.log.Warn(
 						"relay_message_handler_failed",
 						"relay_url", relayURL,

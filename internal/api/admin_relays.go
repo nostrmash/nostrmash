@@ -34,6 +34,7 @@ type adminRelayCheckpoint struct {
 	LastError          *string    `json:"last_error,omitempty"`
 	LastErrorAt        *time.Time `json:"last_error_at,omitempty"`
 	EOSESeenAt         *time.Time `json:"eose_seen_at,omitempty"`
+	EOSESince          *int64     `json:"eose_since,omitempty"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
@@ -56,7 +57,7 @@ type adminRelaySuggestion struct {
 func (s *adminService) GetRelays(ctx context.Context) ([]adminRelayState, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT relay_url, mode, filter_group, "since", "until", cursor, last_connected_at, last_disconnected_at,
-		       last_progress_at, eose_seen_at, status, last_error, last_error_at, updated_at
+		       last_progress_at, eose_seen_at, eose_since, status, last_error, last_error_at, updated_at
 		FROM ingest_checkpoints
 		ORDER BY relay_url ASC, mode ASC, filter_group ASC
 	`)
@@ -64,7 +65,7 @@ func (s *adminService) GetRelays(ctx context.Context) ([]adminRelayState, error)
 		if strings.Contains(err.Error(), `column "since" does not exist`) {
 			rows, err = s.pool.Query(ctx, `
 				SELECT relay_url, mode, filter_group, since_ts, until_ts, cursor_val, NULL::timestamptz AS last_connected_at,
-				       NULL::timestamptz AS last_disconnected_at, NULL::timestamptz AS last_progress_at, eose_seen_at,
+				       NULL::timestamptz AS last_disconnected_at, NULL::timestamptz AS last_progress_at, eose_seen_at, NULL::bigint AS eose_since,
 				       status, NULL::text AS last_error, NULL::timestamptz AS last_error_at, updated_at
 				FROM ingest_checkpoints
 				ORDER BY relay_url ASC, mode ASC, filter_group ASC
@@ -103,6 +104,7 @@ func (s *adminService) GetRelays(ctx context.Context) ([]adminRelayState, error)
 			&checkpoint.LastDisconnectedAt,
 			&checkpoint.LastProgressAt,
 			&checkpoint.EOSESeenAt,
+			&checkpoint.EOSESince,
 			&checkpoint.Status,
 			&checkpoint.LastError,
 			&checkpoint.LastErrorAt,
@@ -133,6 +135,7 @@ func (s *adminService) GetRelays(ctx context.Context) ([]adminRelayState, error)
 			LastError:          checkpoint.LastError,
 			LastErrorAt:        checkpoint.LastErrorAt,
 			EOSESeenAt:         checkpoint.EOSESeenAt,
+			EOSESince:          checkpoint.EOSESince,
 			UpdatedAt:          checkpoint.UpdatedAt.UTC(),
 		})
 		if entry.LatestCheckpointAt == nil || checkpoint.UpdatedAt.After(*entry.LatestCheckpointAt) {

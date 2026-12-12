@@ -164,14 +164,14 @@ func (s *scriptedConnector) Connect(ctx context.Context, relayURL string) (Conne
 
 type fakeConnection struct {
 	done chan error
-	msgs chan []byte
+	msgs chan Message
 	once sync.Once
 }
 
 func newFakeConnection() *fakeConnection {
 	return &fakeConnection{
 		done: make(chan error, 1),
-		msgs: make(chan []byte),
+		msgs: make(chan Message),
 	}
 }
 
@@ -179,7 +179,7 @@ func (c *fakeConnection) Done() <-chan error {
 	return c.done
 }
 
-func (c *fakeConnection) Messages() <-chan []byte {
+func (c *fakeConnection) Messages() <-chan Message {
 	return c.msgs
 }
 

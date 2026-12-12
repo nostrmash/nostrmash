@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"log/slog"
 	"time"
 )
 
@@ -49,11 +50,35 @@ type RelayStatusSink interface {
 	SetRelayStatus(ctx context.Context, relayURL string, state State, lastError string) error
 }
 
+// Message is an event payload or an ordered end-of-stored-events marker.
+type Message struct {
+	Payload      []byte
+	StoredEvents *StoredEventsBoundary
+}
+
+// StoredEventsBoundary records the bounds from one acknowledged live REQ.
+type StoredEventsBoundary struct {
+	Since  int64
+	SeenAt time.Time
+}
+
+type storedEventsSink interface {
+	RecordStoredEvents(context.Context, string, StoredEventsBoundary) error
+}
+
+func recordStoredEvents(ctx context.Context, sink RelayStatusSink, log *slog.Logger, relayURL string, boundary StoredEventsBoundary) {
+	if recorder, ok := sink.(storedEventsSink); ok {
+		if err := recorder.RecordStoredEvents(ctx, relayURL, boundary); err != nil {
+			log.Warn("relay_eose_persist_failed", "relay_url", relayURL, "error", err)
+		}
+	}
+}
+
 // Connection represents an active relay connection.
 type Connection interface {
 	// Done closes when the connection drops. Err may be nil for clean close.
 	Done() <-chan error
-	Messages() <-chan []byte
+	Messages() <-chan Message
 	Close() error
 }
 

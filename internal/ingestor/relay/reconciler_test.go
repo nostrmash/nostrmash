@@ -37,7 +37,7 @@ func (f *reconcilerFakeConnector) Connect(ctx context.Context, relayURL string) 
 	f.mu.Lock()
 	f.connectURLs = append(f.connectURLs, relayURL)
 	f.mu.Unlock()
-	return &reconcilerFakeConn{done: make(chan error), msgs: make(chan []byte)}, nil
+	return &reconcilerFakeConn{done: make(chan error), msgs: make(chan Message)}, nil
 }
 
 func (f *reconcilerFakeConnector) ConnectedURLs() []string {
@@ -48,11 +48,11 @@ func (f *reconcilerFakeConnector) ConnectedURLs() []string {
 
 type reconcilerFakeConn struct {
 	done chan error
-	msgs chan []byte
+	msgs chan Message
 }
 
-func (c *reconcilerFakeConn) Done() <-chan error      { return c.done }
-func (c *reconcilerFakeConn) Messages() <-chan []byte { return c.msgs }
+func (c *reconcilerFakeConn) Done() <-chan error       { return c.done }
+func (c *reconcilerFakeConn) Messages() <-chan Message { return c.msgs }
 func (c *reconcilerFakeConn) Close() error {
 	select {
 	case c.done <- nil:
@@ -182,18 +182,18 @@ type trackingConnector struct {
 
 func (c *trackingConnector) Connect(ctx context.Context, relayURL string) (Connection, error) {
 	c.live.Add(1)
-	return &trackingConn{parent: c, done: make(chan error), msgs: make(chan []byte)}, nil
+	return &trackingConn{parent: c, done: make(chan error), msgs: make(chan Message)}, nil
 }
 
 type trackingConn struct {
 	parent *trackingConnector
 	done   chan error
-	msgs   chan []byte
+	msgs   chan Message
 	once   sync.Once
 }
 
-func (c *trackingConn) Done() <-chan error      { return c.done }
-func (c *trackingConn) Messages() <-chan []byte { return c.msgs }
+func (c *trackingConn) Done() <-chan error       { return c.done }
+func (c *trackingConn) Messages() <-chan Message { return c.msgs }
 func (c *trackingConn) Close() error {
 	c.once.Do(func() { c.parent.live.Add(-1) })
 	return nil

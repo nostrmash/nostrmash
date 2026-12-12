@@ -211,15 +211,19 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 		select {
 		case <-ctx.Done():
 			return
-		case payload, ok := <-conn.Messages():
+		case message, ok := <-conn.Messages():
 			if !ok {
 				r.reportStatus(ctx, relayURL, StateErrored, "connection_closed")
 				wait := backoff.Next()
 				sleepContext(ctx, wait)
 				return
 			}
+			if message.StoredEvents != nil {
+				recordStoredEvents(ctx, r.statusSink, r.log, relayURL, *message.StoredEvents)
+				continue
+			}
 			if r.handler != nil {
-				if err := r.handler(ctx, relayURL, payload); err != nil {
+				if err := r.handler(ctx, relayURL, message.Payload); err != nil {
 					r.log.Warn("relay_reconciler_handler_failed",
 						"relay_url", relayURL,
 						"error", err,
