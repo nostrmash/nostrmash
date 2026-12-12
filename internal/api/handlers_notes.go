@@ -158,6 +158,61 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, payload)
 }
 
+// BatchGetNoteCounts returns per-event canonical measurements. An absent row
+// is explicit, so clients can keep usable results and retry missing members.
+func (h Handlers) BatchGetNoteCounts(w http.ResponseWriter, r *http.Request) {
+	var req batchEventsRequest
+	if !decodeJSONBodyLimited(w, r, publicBatchBodyLimitBytes, &req, false) {
+		return
+	}
+	if len(req.IDs) < 1 || len(req.IDs) > min(50, h.maxBatchSize) {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected a bounded list of event IDs")
+		return
+	}
+	ids := make([]string, 0, len(req.IDs))
+	seen := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		if !creatorKey(id) {
+			writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected lowercase hexadecimal event IDs")
+			return
+		}
+		if !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	measuredAt := time.Now().UTC()
+	rows, err := h.service.GetIndexedNoteCounts(r.Context(), ids)
+	if err != nil {
+		writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "indexed counts could not be read")
+		return
+	}
+	byID := make(map[string]query.IndexedNoteCounts, len(rows))
+	for _, row := range rows {
+		byID[row.EventID] = row
+	}
+	items := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		row, ok := byID[id]
+		if !ok {
+			items = append(items, map[string]any{"event_id": id, "status": "missing"})
+			continue
+		}
+		items = append(items, map[string]any{
+			"event_id": id, "status": "available", "first_indexed_at": row.FirstIndexedAt.UTC(),
+			"counts": map[string]any{
+				"reply_count": row.Counts.ReplyCount, "reaction_count": row.Counts.ReactionCount,
+				"repost_count": row.Counts.RepostCount, "zap_count": row.Counts.ZapCount,
+				"zap_msats": row.Counts.ZapMSats, "quote_count": row.Counts.QuoteCount,
+			},
+		})
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"measurement": metricMeasurement(noteCountsProjectionVersion), "measured_at": measuredAt, "items": items,
+	})
+}
+
 func (h Handlers) eventFirstIndexedAt(ctx context.Context, eventID string) time.Time {
 	if h.pool == nil {
 		return time.Time{}

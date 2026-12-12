@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
@@ -17,6 +18,29 @@ type notePageEvent struct {
 	Content   string     `json:"content"`
 	Kind      int        `json:"kind"`
 	Tags      [][]string `json:"tags"`
+}
+
+type IndexedNoteCounts struct {
+	EventID        string
+	FirstIndexedAt time.Time
+	Counts         NoteEngagementCounts
+}
+
+func (s Service) GetIndexedNoteCounts(ctx context.Context, ids []string) ([]IndexedNoteCounts, error) {
+	capability := s.capabilities.notePage.noteStatsBatch
+	if capability == nil {
+		return nil, unsupportedCapabilityError("indexed note counts batch")
+	}
+	rows, err := capability.GetIndexedNoteStats(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]IndexedNoteCounts, 0, len(rows))
+	for _, row := range rows {
+		counts, _ := noteStatsFromStore(row.NoteStats)
+		out = append(out, IndexedNoteCounts{EventID: row.EventID, FirstIndexedAt: row.FirstIndexedAt, Counts: counts})
+	}
+	return out, nil
 }
 
 func (s Service) GetNotePageSummary(ctx context.Context, eventID string, includeConversation bool) (out NoteSummary, err error) {

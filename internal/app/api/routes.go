@@ -83,6 +83,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/analytics/metrics", true, http.HandlerFunc(handlers.GetAnalyticsMetrics)),
 		newPublicRoute("GET /api/v1/events/{id}", true, http.HandlerFunc(handlers.GetEventByID)),
 		newPublicRoute("POST /api/v1/events/batch", true, http.HandlerFunc(handlers.BatchGetEvents)),
+		newPublicRoute("POST /api/v1/events/batch/counts", true, http.HandlerFunc(handlers.BatchGetNoteCounts)),
 		newPublicRoute("GET /api/v1/events/{id}/seen-on", true, cachedRead(handlers.GetEventSeenOn)),
 		newPublicRoute("GET /api/v1/profiles/{pubkey}", true, http.HandlerFunc(handlers.GetProfileByPubkey)),
 		newPublicRoute("GET /api/v1/profiles/{pubkey}/topics", true, http.HandlerFunc(handlers.GetProfileTopics)),

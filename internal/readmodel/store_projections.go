@@ -187,6 +187,11 @@ type DomainSummaryProjection struct {
 	TopNotes      []TrendingNote
 }
 
+type IndexedNoteStats struct {
+	NoteStats
+	FirstIndexedAt time.Time
+}
+
 type EventCounts struct {
 	EventID       string
 	ReplyCount    int64

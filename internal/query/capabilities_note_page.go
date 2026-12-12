@@ -13,6 +13,10 @@ type noteStatsCapability interface {
 	GetNoteStats(ctx context.Context, eventID string) (readmodel.NoteStats, error)
 }
 
+type noteStatsBatchCapability interface {
+	GetIndexedNoteStats(ctx context.Context, ids []string) ([]readmodel.IndexedNoteStats, error)
+}
+
 type noteConversationVelocityCapability interface {
 	GetNoteConversationVelocity(ctx context.Context, eventID string) (readmodel.NoteConversationVelocity, error)
 }
@@ -32,6 +36,9 @@ type noteQuoteRepostLinkageCapability interface {
 func adaptNotePageCapabilities(reader any, caps *serviceCapabilities) {
 	if r, ok := reader.(noteStatsCapability); ok {
 		caps.notePage.noteStats = r
+	}
+	if r, ok := reader.(noteStatsBatchCapability); ok {
+		caps.notePage.noteStatsBatch = r
 	}
 	if r, ok := reader.(noteConversationVelocityCapability); ok {
 		caps.notePage.conversationVelocity = r

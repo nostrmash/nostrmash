@@ -142,6 +142,7 @@ type ThreadReads interface {
 // NotePageReads bundles the note-page enrichment capability surface.
 type NotePageReads interface {
 	noteStatsCapability
+	noteStatsBatchCapability
 	noteConversationVelocityCapability
 	relatedNotesCapability
 	noteQuoteRepostLinkageCapability
