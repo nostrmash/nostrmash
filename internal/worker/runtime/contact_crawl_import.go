@@ -1,0 +1,74 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/store"
+)
+
+func processContactCrawlImport(ctx context.Context, events *store.PostgresStore, handlers *derivation.Handlers, claim jobs.Job) error {
+	var input jobs.ContactCrawlImportPayload
+	if err := json.Unmarshal(claim.Payload, &input); err != nil {
+		return fmt.Errorf("decode first-import reservation: %w", err)
+	}
+	// The lifetime is fixed at dispatch, even if the worker restarts or the
+	// ingestor issues another lease. Expiration settles unused work.
+	if !input.ValidUntil.After(time.Now()) {
+		metrics.IncContactListCrawlPubkey("admission_expired")
+		return nil
+	}
+	ctx, cancel := context.WithDeadline(ctx, input.ValidUntil)
+	defer cancel()
+
+	if len(input.Event) > jobs.ContactCrawlImportMaxBytes {
+		metrics.IncContactListCrawlPubkey("admission_over_budget")
+		return nil
+	}
+	result := nostr.ParseAndValidate(input.Event, nostr.Options{})
+	if !result.Valid() || result.Event.Kind != 3 || input.Author != result.Event.Pubkey || input.ClaimToken == "" || input.Cooldown <= 0 {
+		return fmt.Errorf("first-import reservation contains an invalid contact event")
+	}
+	if nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags).Expired(time.Now().Unix()) {
+		metrics.IncContactListCrawlPubkey("admission_expired")
+		return nil
+	}
+	event := model.Event{
+		ID: result.Event.ID, Pubkey: result.Event.Pubkey, Kind: result.Event.Kind,
+		CreatedAt: result.Event.CreatedAt, Sig: result.Event.Sig, Content: result.Event.Content,
+		RawJSON: result.RawJSON, FirstSeenAt: input.ObservedAt,
+	}
+	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
+		func(ctx context.Context, tx pgx.Tx, _ string) error {
+			if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags); err != nil {
+				return err
+			}
+			return store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
+				Pubkey: input.Author, Token: input.ClaimToken,
+			}, event.ID, input.Cooldown)
+		})
+	if errors.Is(err, derivation.ErrContactCrawlImportDeferred) || errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrContactCrawlLeaseLost) {
+		metrics.IncContactListCrawlPubkey("admission_deferred")
+		return nil
+	}
+	if err != nil {
+		metrics.IncContactListCrawlPubkey("admission_failed")
+		return err
+	}
+	if persisted {
+		metrics.IncContactListCrawlPubkey("admission_projected")
+		metrics.RecordContactListCrawlCheck()
+	} else {
+		metrics.IncContactListCrawlPubkey("admission_deferred")
+	}
+	return nil
+}

@@ -1,0 +1,45 @@
+package runtime
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/ingestor/live"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/store"
+)
+
+func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue) *crawlRecoveryAdmission {
+	if processor == nil || queue == nil {
+		return nil
+	}
+	return &crawlRecoveryAdmission{
+		maxEdgeWritesPerAuthor: store.ContactCrawlFirstImportMaxTargets * jobs.ContactCrawlImportAttempts,
+		handle: func(ctx context.Context, entry store.ContactListCrawlEntry, candidate crawlCandidate, cooldown time.Duration) error {
+			deadline, ok := ctx.Deadline()
+			if !ok || ctx.Err() != nil {
+				return fmt.Errorf("crawl first import requires an active finite reservation")
+			}
+			if len(candidate.payload) > jobs.ContactCrawlImportMaxBytes {
+				return fmt.Errorf("signed contact list exceeds first-import byte budget")
+			}
+			observedAt := time.Now().UTC()
+			verified, err := processor.ValidateContactCrawlImport(candidate.payload, observedAt)
+			if err != nil {
+				return err
+			}
+			if verified.Event.Pubkey != entry.Pubkey || entry.Token == "" || cooldown <= 0 ||
+				!store.CrawlFirstImportFits(entry.Pubkey, verified.RawJSON, verified.Event.Tags) {
+				return fmt.Errorf("signed contact list exceeds first-import admission scope")
+			}
+			if drain := observedAt.Add(jobs.ContactCrawlImportDrain); deadline.After(drain) {
+				deadline = drain
+			}
+			return queue.EnqueueContactCrawlImport(ctx, jobs.ContactCrawlImportPayload{
+				Event: verified.RawJSON, Relay: candidate.relay, ObservedAt: observedAt,
+				ValidUntil: deadline, Author: entry.Pubkey, ClaimToken: entry.Token, Cooldown: cooldown,
+			})
+		},
+	}
+}

@@ -15,10 +15,14 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/ingestor/crawlbudget"
+	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
+const firstImportPermitMode = "first_import_v1"
+
 type crawlPilotFile struct {
+	Mode                string               `json:"mode"`
 	Lease               crawlbudget.Lease    `json:"lease"`
 	Pressure            crawlbudget.Pressure `json:"pressure"`
 	Relays              []string             `json:"relays"`
@@ -92,6 +96,9 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		return nil, nil, fmt.Errorf("crawl pilot requires a bound on accepted edge writes")
 	}
 	if p.guard == nil {
+		if state.Mode != firstImportPermitMode {
+			return nil, nil, fmt.Errorf("crawl pilot requires explicit first-import authorization")
+		}
 		approved := slices.Sorted(maps.Keys(normalizedRelaySet(cfg.RelayAllowlist, relayurl.NormalizeOptions{})))
 		if len(approved) == 0 || !slices.Equal(state.Relays, approved) {
 			return nil, nil, fmt.Errorf("crawl pilot permit differs from the effective relay allowlist")
@@ -107,7 +114,7 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 			return nil, nil, err
 		}
 		p.guard, p.lease, p.perRelayCap, p.approvedRelays = guard, state.Lease, state.MaxRequestsPerRelay, approved
-	} else if p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) {
+	} else if state.Mode != firstImportPermitMode || p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) {
 		p.guard.Observe(crawlbudget.Pressure{}, now)
 		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
 	}
@@ -115,7 +122,7 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 }
 
 func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
-	if state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
+	if state.Mode != firstImportPermitMode || state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
 		return crawlbudget.Pressure{}
 	}
 	return state.Pressure
@@ -146,10 +153,11 @@ func (p *crawlPilot) monitor(ctx context.Context) {
 // Socket limits include frames, control traffic, TLS and the HTTP upgrade.
 func worstCrawlCycle(cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor int64) crawlbudget.Resources {
 	authors := int64(min(crawlMaxBatch, cfg.BatchSize))
-	requests := authors*int64(min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes)) + min(authors, crawlFilterAuthors)
+	requests := authors * int64(min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes))
 	return crawlbudget.Resources{
 		Authors: authors, Requests: requests,
-		Bytes: requests * (crawlWireReadBytes + crawlWireWriteBytes),
-		Edges: authors * maxEdgeWritesPerAuthor,
+		Bytes:               requests * (crawlWireReadBytes + crawlWireWriteBytes),
+		Edges:               authors * maxEdgeWritesPerAuthor,
+		FirstImportAttempts: authors * jobs.ContactCrawlImportAttempts,
 	}
 }
