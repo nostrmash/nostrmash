@@ -16,7 +16,7 @@ WHERE datname = current_database();
 
 SELECT archived_count, failed_count, last_archived_time, last_failed_time, stats_reset
 FROM pg_stat_archiver;
-SELECT checkpoints_timed, checkpoints_req, write_time, sync_time, buffers_written,
+SELECT num_timed, num_requested, num_done, write_time, sync_time, buffers_written,
        stats_reset
 FROM pg_stat_checkpointer;
 ROLLBACK;
