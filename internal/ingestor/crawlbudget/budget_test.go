@@ -10,7 +10,7 @@ import (
 
 func TestLeaseIsFiniteAndBoundToOneProcess(t *testing.T) {
 	now := time.Now()
-	lease := Lease{"first", now.Add(time.Hour), Resources{2, 4, 800, 200}}
+	lease := Lease{"first", now.Add(time.Hour), Resources{2, 4, 800, 200, 0}}
 	if _, err := New(t.Context(), "after-restart", lease, now); !errors.Is(err, ErrStopped) {
 		t.Fatal("restart reused permit", err)
 	}
@@ -20,7 +20,7 @@ func TestLeaseIsFiniteAndBoundToOneProcess(t *testing.T) {
 	}
 	defer guard.Close()
 	pressure := Pressure{now.Add(time.Minute), true}
-	ctx, cancel, err := guard.Reserve(pressure, Resources{1, 3, 500, 140}, now)
+	ctx, cancel, err := guard.Reserve(pressure, Resources{1, 3, 500, 140, 0}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestLeaseIsFiniteAndBoundToOneProcess(t *testing.T) {
 	if !ok || !deadline.Equal(pressure.HealthyUntil) {
 		t.Fatalf("unexpected heartbeat deadline %v", deadline)
 	}
-	if _, _, err := guard.Reserve(pressure, Resources{1, 2, 100, 40}, now); !errors.Is(err, ErrStopped) {
+	if _, _, err := guard.Reserve(pressure, Resources{1, 2, 100, 40, 0}, now); !errors.Is(err, ErrStopped) {
 		t.Fatal("request cap did not stop dispatch", err)
 	}
 	if ctx.Err() == nil {
@@ -42,12 +42,12 @@ func TestPressureStopRequiresExplicitReauthorization(t *testing.T) {
 	for _, pressure := range []Pressure{
 		{now, true}, {now.Add(time.Minute), false}, {},
 	} {
-		guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 4, 800, 200}}, now)
+		guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 4, 800, 200, 0}}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		guard.Observe(pressure, now)
-		if _, _, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 400, 50}, now); !errors.Is(err, ErrStopped) {
+		if _, _, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 400, 50, 0}, now); !errors.Is(err, ErrStopped) {
 			t.Fatal("hard stop incorrectly resumed on healthy telemetry", err)
 		}
 		guard.Close()
@@ -56,7 +56,7 @@ func TestPressureStopRequiresExplicitReauthorization(t *testing.T) {
 
 func TestConcurrentReservationsCannotOverspend(t *testing.T) {
 	now := time.Now()
-	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 2, 800, 200}}, now)
+	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 2, 800, 200, 0}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestConcurrentReservationsCannotOverspend(t *testing.T) {
 	var admitted atomic.Int32
 	for range 20 {
 		done.Go(func() {
-			_, cancel, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 400, 100}, now)
+			_, cancel, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 400, 100, 0}, now)
 			if err == nil {
 				admitted.Add(1)
 				cancel()
@@ -80,29 +80,29 @@ func TestConcurrentReservationsCannotOverspend(t *testing.T) {
 
 func TestExpiredLeaseRejectsEvenFreshTelemetry(t *testing.T) {
 	now := time.Now()
-	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Minute), Resources{2, 2, 800, 200}}, now)
+	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Minute), Resources{2, 2, 800, 200, 0}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer guard.Close()
-	if _, _, err := guard.Reserve(Pressure{now.Add(time.Hour), true}, Resources{1, 1, 10, 20}, now.Add(time.Minute)); !errors.Is(err, ErrStopped) {
+	if _, _, err := guard.Reserve(Pressure{now.Add(time.Hour), true}, Resources{1, 1, 10, 20, 0}, now.Add(time.Minute)); !errors.Is(err, ErrStopped) {
 		t.Fatal("expired lease admitted a batch", err)
 	}
 }
 
 func TestLateHeartbeatCannotRenewAStaleLease(t *testing.T) {
 	now := time.Now()
-	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 4, 800, 200}}, now)
+	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 4, 800, 200, 0}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer guard.Close()
-	_, cancel, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 10, 20}, now)
+	_, cancel, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 10, 20, 0}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cancel()
-	if _, _, err := guard.Reserve(Pressure{now.Add(2 * time.Minute), true}, Resources{1, 1, 10, 20}, now.Add(time.Minute)); !errors.Is(err, ErrStopped) {
+	if _, _, err := guard.Reserve(Pressure{now.Add(2 * time.Minute), true}, Resources{1, 1, 10, 20, 0}, now.Add(time.Minute)); !errors.Is(err, ErrStopped) {
 		t.Fatal("renewing after the previous telemetry expired resumed work", err)
 	}
 }

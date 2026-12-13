@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/eventtags"
+	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
@@ -52,6 +53,30 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		return outcome, fmt.Errorf("relay url is required")
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return outcome, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
+	if err != nil {
+		return outcome, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return outcome, fmt.Errorf("commit tx: %w", err)
+	}
+	return outcome, nil
+}
+
+func insertCanonicalEventTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	event model.Event,
+	tags [][]string,
+	relayURL string,
+	relaySeenAt time.Time,
+	publisher jobs.CanonicalEventPublisher,
+) (outcome CanonicalInsertResult, err error) {
 	now := time.Now().UTC()
 	firstSeenAt := event.FirstSeenAt
 	if firstSeenAt.IsZero() {
@@ -65,12 +90,6 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		relaySeenAt = firstSeenAt
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return outcome, fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	targets := replyTargets(event.Kind, tags)
 	policy := "regular"
 	if targets.isReply {
@@ -83,7 +102,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 				return outcome, err
 			}
 			outcome.ReplyBlocked = true
-			return outcome, tx.Commit(ctx)
+			return outcome, nil
 		}
 	}
 
@@ -117,7 +136,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	).Scan(&outcome.EventInserted, &outcome.SkipRelaySightings)
 	if errors.Is(err, pgx.ErrNoRows) {
 		outcome.SkipRelaySightings = true
-		return outcome, tx.Commit(ctx)
+		return outcome, nil
 	}
 	if err != nil {
 		return outcome, fmt.Errorf("upsert event: %w", err)
@@ -130,7 +149,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 				return outcome, err
 			}
 		}
-		return outcome, tx.Commit(ctx)
+		return outcome, nil
 	}
 	expandedTags := ExpandEventTags(event.ID, event.Kind, tags)
 	if len(expandedTags) > 0 {
@@ -189,17 +208,14 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		if err := indexNewAuthorFeedEventTx(ctx, tx, event, tags); err != nil {
 			return outcome, err
 		}
-		if s.jobPublisher == nil {
+		if publisher == nil {
 			return outcome, fmt.Errorf("canonical event job publisher is not configured")
 		}
-		if err := s.jobPublisher.PublishCanonicalEventJobsTx(ctx, tx, event.ID); err != nil {
+		if err := publisher.PublishCanonicalEventJobsTx(ctx, tx, event.ID); err != nil {
 			return outcome, err
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return outcome, fmt.Errorf("commit tx: %w", err)
-	}
 	return outcome, nil
 }
 

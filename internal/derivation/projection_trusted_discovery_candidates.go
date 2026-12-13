@@ -87,7 +87,7 @@ func (h *Handlers) recountTrustedFollowers(ctx context.Context) error {
 		return fmt.Errorf("handlers are not initialized")
 	}
 	weighting := h.engagementWeighting.normalized()
-	if err := storetrust.RecountTrustedFollowerCounts(ctx, h.pool, storetrust.TrustedFollowerPolicy{
+	if err := storetrust.RecountTrustedFollowerCounts(ctx, h.primaryPool, storetrust.TrustedFollowerPolicy{
 		MaxHops:         weighting.MaxHops,
 		UntrustedWeight: weighting.UntrustedWeight,
 	}); err != nil {

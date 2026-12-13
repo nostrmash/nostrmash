@@ -170,11 +170,11 @@ func (h *Handlers) buildDiscoveryArchive(ctx context.Context, day string) (archi
 	for _, row := range domains {
 		domainKeys = append(domainKeys, row.Domain)
 	}
-	hashtagBaselines, err := loadArchiveBaselines(ctx, h.pool, "hashtag", hashtagKeys)
+	hashtagBaselines, err := loadArchiveBaselines(ctx, h.primaryPool, "hashtag", hashtagKeys)
 	if err != nil {
 		return doc, err
 	}
-	domainBaselines, err := loadArchiveBaselines(ctx, h.pool, "domain", domainKeys)
+	domainBaselines, err := loadArchiveBaselines(ctx, h.primaryPool, "domain", domainKeys)
 	if err != nil {
 		return doc, err
 	}

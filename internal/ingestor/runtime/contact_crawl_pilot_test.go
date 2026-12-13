@@ -14,6 +14,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/ingestor/crawlbudget"
+	"github.com/nostrmash/nostrmash/internal/store"
 )
 
 func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
@@ -21,6 +22,7 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
 	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "test"}
 	state := crawlPilotFile{
+		Mode:                firstImportPermitMode,
 		MaxRequestsPerRelay: 1,
 		Relays:              []string{"wss://approved.example"},
 		Lease:               crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg, 20)},
@@ -91,7 +93,7 @@ func TestCrawlLoopRequiresPermitAndExplicitRelayAllowlist(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
 				[]string{"wss://implicit.example"}, []string{"wss://implicit.example"}, nil, true, noRequestsCrawlFetcher{},
-				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, handle: func(context.Context, string, []byte) error {
+				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
 					t.Fatal("an unapproved pilot dispatched event ingestion")
 					return nil
 				}})
@@ -103,8 +105,7 @@ func TestCrawlLoopDoesNotUseUnbudgetedCanonicalIngestion(t *testing.T) {
 	cfg := config.IngestorContactCrawlConfig{
 		Enabled: true, PilotFile: filepath.Join(t.TempDir(), "permit"), RelayAllowlist: []string{"wss://approved.example"},
 	}
-	// The production assembly supplies no admission handler until the graph
-	// work this crawler can enqueue has an enforceable bound.
+	// A missing admission handler must never fall back to ordinary ingest.
 	runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
 		[]string{"wss://approved.example"}, nil, nil, true, noRequestsCrawlFetcher{}, nil)
 }

@@ -79,6 +79,21 @@ def load_configuration(path):
     now = datetime.datetime.now(datetime.timezone.utc)
     if not expires.tzinfo or not now < expires <= now + datetime.timedelta(hours=1):
         raise ValueError("the operator lease requires an expiry within one hour")
+    if data["mode"] != "first_import_v1":
+        raise ValueError("the operator lease requires explicit first-import authorization")
+    totals = lease["maximum"]
+    for field in ("authors", "requests", "bytes", "edges", "first_import_attempts"):
+        if type(totals[field]) is not int or totals[field] <= 0:
+            raise ValueError(f"the operator lease requires a positive integer {field} budget")
+    relays = data["relays"]
+    if not isinstance(relays, list) or not relays or not all(isinstance(url, str) for url in relays):
+        raise ValueError("supply the sorted, canonicalized crawler relay allowlist")
+    if relays != sorted(set(relays)):
+        raise ValueError("the crawler relay allowlist must be sorted and unique")
+    for url in relays:
+        relay = urllib.parse.urlsplit(url)
+        if relay.scheme not in {"ws", "wss"} or not relay.hostname or relay.username or relay.password or relay.fragment:
+            raise ValueError("supply the canonicalized, credential-free crawler relay allowlist")
     cap = data["max_requests_per_relay"]
     if type(cap) is not int or not 0 < cap <= lease["maximum"]["requests"]:
         raise ValueError("the operator lease requires a per-relay cap within the global grant")
@@ -87,7 +102,9 @@ def load_configuration(path):
 
 def publish(path, data, healthy_until, safe):
     state = {
+        "mode": data["mode"],
         "lease": data["lease"],
+        "relays": data["relays"],
         "max_requests_per_relay": data["max_requests_per_relay"],
         "pressure": {"safe": safe, "healthy_until": healthy_until.isoformat()},
     }

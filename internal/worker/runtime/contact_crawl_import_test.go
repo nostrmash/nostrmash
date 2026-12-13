@@ -1,0 +1,296 @@
+package runtime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+)
+
+func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "contact crawl admission"), "crawl_admission")
+	if err := store.Migrate(ctx, pool, "crawl-admission"); err != nil {
+		t.Fatal(err)
+	}
+	st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
+
+	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)
+			ON CONFLICT (pubkey) DO UPDATE SET next_eligible_at = now(), found_list = false, lease_token = NULL, lease_until = NULL`, event.Pubkey); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := st.ClaimContactListCrawl(ctx, 1, time.Minute)
+		if err != nil || len(claimed) != 1 || claimed[0].Pubkey != event.Pubkey {
+			t.Fatalf("claim entry = %+v, %v", claimed, err)
+		}
+		input := jobs.ContactCrawlImportPayload{
+			Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: time.Now().UTC(),
+			ValidUntil: time.Now().UTC().Add(10 * time.Second), Author: claimed[0].Pubkey,
+			ClaimToken: claimed[0].Token, Cooldown: time.Hour,
+		}
+		if err := queue.EnqueueContactCrawlImport(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+		if err := jobs.NewQueue(pool).EnqueueContactCrawlImport(ctx, input); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+			t.Fatalf("second queue connection exceeded single durable slot: %v", err)
+		}
+		work, err := queue.ClaimAvailableForPool(ctx, "crawl-worker", jobs.WorkerPoolBackfill, 1)
+		if err != nil || len(work) != 1 {
+			t.Fatalf("claim backfill job = %+v, %v", work, err)
+		}
+		t.Cleanup(func() {
+			if _, err := pool.Exec(ctx, `DELETE FROM contact_list_crawl WHERE pubkey = $1`, event.Pubkey); err != nil {
+				t.Error(err)
+			}
+		})
+		return input, work[0]
+	}
+	checkCanonical := func(t *testing.T, event model.Event, want bool, wantEdges int) {
+		t.Helper()
+		var accepted, current, marked bool
+		var edges, delayed, gains int
+		err := pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM events WHERE id = $1),
+			       EXISTS (SELECT 1 FROM contact_lists_latest WHERE event_id = $1),
+			       EXISTS (SELECT 1 FROM contact_list_crawl WHERE pubkey = $2 AND lease_token IS NULL AND found_list),
+			       (SELECT count(*) FROM follower_edges WHERE source_event_id = $1),
+			       (SELECT count(*) FROM jobs WHERE job_type = 'derive_event_bundle' AND payload->>'event_id' = $1),
+			       (SELECT count(*) FROM follower_gain_events WHERE source_event_id = $1)
+		`, event.ID, event.Pubkey).Scan(&accepted, &current, &marked, &edges, &delayed, &gains)
+		if err != nil || accepted != want || current != want || marked != want || edges != wantEdges || delayed != 0 || gains != 0 {
+			t.Fatalf("event=%v current=%v marked=%v edges=%d delayed=%d gains=%d err=%v",
+				accepted, current, marked, edges, delayed, gains, err)
+		}
+	}
+	finish := func(t *testing.T, work jobs.Job) {
+		t.Helper()
+		if err := queue.CompleteJob(ctx, work.ID, "crawl-worker"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("commits normalized targets and no asynchronous mutations", func(t *testing.T) {
+		author := signedCrawlKey(1)
+		target := strings.Repeat("b", 64)
+		tags := [][]string{{"p", target}, {"p", target}, {"p", author}, {"p", "invalid"}}
+		event := signedCrawlEvent(t, 1, 100, tags)
+		_, work := stage(t, event)
+		checkCanonical(t, event, false, 0)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, true, 1)
+		var count, pending, notices int
+		err := pool.QueryRow(ctx, `
+			SELECT (SELECT follower_count FROM profile_public_stats WHERE pubkey = $1),
+			       (SELECT count(*) FROM pending_profile_stats_recomputes WHERE pubkey IN ($1, $2)),
+			       (SELECT count(*) FROM primal_notifications WHERE pubkey = $1)
+		`, target, author).Scan(&count, &pending, &notices)
+		if err != nil || count != 1 || pending != 0 || notices != 0 {
+			t.Fatalf("stats counter=%d delayed=%d notices=%d err=%v", count, pending, notices, err)
+		}
+		// A repeated worker execution after canonical commit must not
+		// increment counters again or accept any additional work.
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, true, 1)
+		finish(t, work)
+	})
+	t.Run("accepts bounded large and empty first lists", func(t *testing.T) {
+		for _, size := range []int{store.ContactCrawlFirstImportMaxTargets, 0} {
+			tags := make([][]string, 0, size)
+			for i := range size {
+				tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+1000)})
+			}
+			event := signedCrawlEvent(t, byte(size+2), 110, tags)
+			_, work := stage(t, event)
+			if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+				t.Fatal(err)
+			}
+			checkCanonical(t, event, true, size)
+			finish(t, work)
+		}
+	})
+	t.Run("prior canonical event wins the admission race", func(t *testing.T) {
+		event := signedCrawlEvent(t, 3, 150, [][]string{{"p", strings.Repeat("c", 64)}})
+		_, work := stage(t, event)
+		tags := make([][]string, 0, 1000)
+		for i := range 1000 {
+			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+2000)})
+		}
+		live := signedCrawlEvent(t, 3, 149, tags)
+		if err := st.InsertCanonicalEvent(ctx, live, tags, "wss://live.example", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.DeriveEventBundle(ctx, live.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, false, 0)
+		var preserved int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM follower_edges WHERE source_event_id = $1`, live.ID).Scan(&preserved); err != nil || preserved != len(tags) {
+			t.Fatalf("live predecessor edges = %d, %v", preserved, err)
+		}
+		finish(t, work)
+	})
+	t.Run("deletion and prior unresolved references defer", func(t *testing.T) {
+		event := signedCrawlEvent(t, 4, 150, [][]string{{"p", strings.Repeat("d", 64)}})
+		_, work := stage(t, event)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+			SELECT 'reply-' || n, $1, 1, 155, 'sig', '', '{}'::jsonb
+			FROM generate_series(1, 1000) n
+		`, event.Pubkey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO unresolved_thread_references (source_event_id, missing_event_id, relation, derivation_version)
+			SELECT 'reply-' || n, $1, 'reply', 1 FROM generate_series(1, 1000) n
+		`, event.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, false, 0)
+		var repairs int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE job_type = $1`, jobs.JobTypeUpdateThreadProjection).Scan(&repairs); err != nil || repairs != 0 {
+			t.Fatalf("unexpected thread repairs = %d, %v", repairs, err)
+		}
+		finish(t, work)
+
+		deleted := signedCrawlEvent(t, 5, 151, nil)
+		_, work = stage(t, deleted)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+			VALUES ('tombstone', $1, 5, 152, 'sig', '', '{}'::jsonb)
+		`, deleted.Pubkey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO deletion_events (event_id, deleter_pubkey, target_event_id, created_at, derivation_version)
+			VALUES ('tombstone', $1, $2, 152, 1)
+		`, deleted.Pubkey, deleted.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, deleted, false, 0)
+		finish(t, work)
+	})
+	t.Run("rollback and replacement worker claim", func(t *testing.T) {
+		tags := [][]string{{"p", strings.Repeat("e", 64)}}
+		event := signedCrawlEvent(t, 8, 159, tags)
+		_, claim := stage(t, event)
+		simulated := errors.New("stop after projection")
+		persisted, err := st.InsertCrawledContactList(ctx, claim, event, tags, "wss://sample.example",
+			func(ctx context.Context, tx pgx.Tx, _ string) error {
+				if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags); err != nil {
+					return err
+				}
+				return simulated
+			})
+		if persisted || !errors.Is(err, simulated) {
+			t.Fatalf("rolled-back publication returned %v, %v", persisted, err)
+		}
+		checkCanonical(t, event, false, 0)
+		if _, err := queue.RecoverStaleRunningJobs(ctx, jobs.WorkerPoolBackfill, time.Now().Add(time.Second), 1); err != nil {
+			t.Fatal(err)
+		}
+		work, err := queue.ClaimAvailableForPool(ctx, "restarted-worker", jobs.WorkerPoolBackfill, 1)
+		if err != nil || len(work) != 1 {
+			t.Fatalf("claim restarted worker = %+v, %v", work, err)
+		}
+		if err := processContactCrawlImport(ctx, st, handlers, claim); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, false, 0)
+		if err := processContactCrawlImport(ctx, st, handlers, work[0]); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, true, 1)
+		if err := queue.CompleteJob(ctx, work[0].ID, "restarted-worker"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("over-budget and expired attempts leave no accepted work", func(t *testing.T) {
+		tags := make([][]string, 0, store.ContactCrawlFirstImportMaxTargets+1)
+		for i := range store.ContactCrawlFirstImportMaxTargets + 1 {
+			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+3000)})
+		}
+		for _, spec := range []struct {
+			key     byte
+			tags    [][]string
+			expired bool
+		}{{6, tags, false}, {7, nil, true}} {
+			event := signedCrawlEvent(t, spec.key, 160, spec.tags)
+			input, work := stage(t, event)
+			if spec.expired {
+				input.ValidUntil = time.Now().Add(-time.Second)
+				work.Payload, _ = json.Marshal(input)
+			}
+			if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+				t.Fatal(err)
+			}
+			checkCanonical(t, event, false, 0)
+			finish(t, work)
+		}
+	})
+}
+
+func signedCrawlKey(seed byte) string {
+	key, _ := btcec.PrivKeyFromBytes([]byte{seed})
+	return hex.EncodeToString(schnorr.SerializePubKey(key.PubKey()))
+}
+
+func signedCrawlEvent(t *testing.T, keySeed byte, timestamp int64, tags [][]string) model.Event {
+	t.Helper()
+	if tags == nil {
+		tags = [][]string{}
+	}
+	priv, _ := btcec.PrivKeyFromBytes([]byte{keySeed})
+	key := signedCrawlKey(keySeed)
+	content := "{}"
+	encoded, err := json.Marshal([]any{0, key, timestamp, 3, tags, content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(encoded)
+	signature, err := schnorr.Sign(priv, sum[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := model.Event{
+		ID: hex.EncodeToString(sum[:]), Pubkey: key, CreatedAt: timestamp, Kind: 3,
+		Sig: hex.EncodeToString(signature.Serialize()), Content: content,
+	}
+	event.RawJSON, err = json.Marshal(map[string]any{
+		"id": event.ID, "pubkey": key, "created_at": timestamp, "kind": 3,
+		"sig": event.Sig, "content": content, "tags": tags,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event
+}

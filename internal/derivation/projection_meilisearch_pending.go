@@ -216,7 +216,7 @@ func (h *Handlers) drainPendingMeilisearchSyncBatch(ctx context.Context, limit i
 		completed = claim.tokens
 		return 0, claim.picked, nil
 	}
-	batchErr := h.meili.SyncEventsBatch(ctx, h.pool, ids)
+	batchErr := h.meili.SyncEventsBatch(ctx, h.primaryPool, ids)
 	if batchErr == nil {
 		completed = claim.tokens
 		return len(ids), claim.picked, nil
@@ -237,7 +237,7 @@ func (h *Handlers) drainPendingMeilisearchSyncBatch(ctx context.Context, limit i
 			fallbackErr = errors.Join(fallbackErr, ctx.Err())
 			break
 		}
-		if e := h.meili.SyncEvent(ctx, h.pool, id); e != nil {
+		if e := h.meili.SyncEvent(ctx, h.primaryPool, id); e != nil {
 			if fallbackErr == nil {
 				fallbackErr = fmt.Errorf("meilisearch sync for %s: %w", id, e)
 			}

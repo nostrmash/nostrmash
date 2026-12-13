@@ -6,13 +6,26 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 )
 
+type derivationDB interface {
+	Begin(context.Context) (pgx.Tx, error)
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 type Handlers struct {
-	pool  *pgxpool.Pool
-	meili MeilisearchSyncer
+	pool        derivationDB
+	primaryPool *pgxpool.Pool
+	meili       MeilisearchSyncer
+
+	// firstImport is scoped to an existing admission transaction. Work
+	// that leaves that transaction is forbidden in this execution mode.
+	firstImport bool
 	// authorAnalyticsWindows is the per-instance window_days list the live
 	// author-analytics sweeper rebuilds. Empty means use the package default.
 	authorAnalyticsWindows []int
@@ -93,8 +106,8 @@ func boolOptionOrDefault(v *bool, def bool) bool {
 }
 
 func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handlers {
-	return &Handlers{
-		pool:                             pool,
+	handlers := &Handlers{
+		primaryPool:                      pool,
 		meili:                            options.MeiliClient,
 		authorAnalyticsWindows:           normalizeAuthorAnalyticsWindows(options.AuthorAnalyticsWindows),
 		incrementalProfilePublicStats:    boolOptionOrDefault(options.IncrementalProfilePublicStats, true),
@@ -105,6 +118,10 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 		reconcileCooldown:                newReconcileCooldown(),
 		sweeperRefreshGap:                options.SweeperRefreshGap,
 	}
+	if pool != nil {
+		handlers.pool = pool
+	}
+	return handlers
 }
 
 // DeriveEventBundle runs low-cost per-event derivations as a single queued job.

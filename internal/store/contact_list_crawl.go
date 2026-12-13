@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -398,6 +399,37 @@ func (s *PostgresStore) ClaimContactListCrawl(ctx context.Context, limit int, le
 	return out, nil
 }
 
+// ClaimContactListFirstImport takes a batch from the existing due queue.
+// This mode never seeds or expands the queue. Subsequent acceptance
+// repeats the predecessor proof under the common author-coordinate lock.
+func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || limit <= 0 || lease <= 0 {
+		return nil, fmt.Errorf("first-import claim is unavailable")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+		return nil, fmt.Errorf("set first-import claim timeouts: %w", err)
+	}
+	entries, err := claimCrawlLane(ctx, tx, `
+		NOT found_list AND NOT EXISTS (
+		    SELECT 1 FROM contact_lists_latest WHERE pubkey = contact_list_crawl.pubkey
+		) AND NOT EXISTS (
+		    SELECT 1 FROM events WHERE events.pubkey = contact_list_crawl.pubkey AND events.kind = 3
+		)
+	`, "first_import", limit, lease)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
 	// predicate is a fixed caller-owned expression, never request data.
 	rows, err := tx.Query(ctx, `
@@ -436,8 +468,20 @@ var ErrContactCrawlLeaseLost = errors.New("contact-list crawl claim expired or w
 // MarkContactListCrawlFetched records a completed scoped check and queues an
 // expansion slice for the observed candidate. It cannot acknowledge an old lease.
 func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error {
+	return markContactListCrawlFetched(ctx, s.pool, entry, winner, maxHops, cooldown)
+}
+
+func MarkContactListFirstImportFetchedTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry, winner string, cooldown time.Duration) error {
+	// No new neighbors are processed in this mode. A later separately
+	// authorized normal cycle can reopen expansion at its approved hop cap.
+	return markContactListCrawlFetched(ctx, tx, entry, winner, 0, cooldown)
+}
+
+func markContactListCrawlFetched(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, entry ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error {
 	found := winner != ""
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := q.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_fetched_at = now(), last_complete_at = now(), found_list = $2, last_error = NULL,
 		    consecutive_failures = 0,
