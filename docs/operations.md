@@ -714,6 +714,8 @@ Useful endpoints:
 - `GET /admin/v1/trust/scores` and `GET /api/v1/trust/scores` for score visibility
 - `GET /admin/v1/relays/suggestions` for operator-facing trust-weighted relay recommendations
 
+Run `GET /admin/v1/trust/interaction-rank-comparison` against a small isolated dataset. One comparison can run per PostgreSQL database at a time, with a three-second deadline. A read admits up to 10,000 combined follower and stored interaction rows. With `refresh=true`, the existing interaction projection must independently fit 10,000 rows, and follower plus raw interaction input rows must fit 10,000 combined. The API checks these limits before loading the graph or changing weights. A comparison above budget returns `503` and leaves the existing projection intact. Use offline ranking benchmarks for a large graph.
+
 Trust execution phases:
 
 - `trust_sync_graph_redis`: materialize run-scoped graph snapshot keys in Redis from `follower_edges` and active `trust_seeds`
