@@ -13,8 +13,11 @@ import (
 )
 
 func TestObservedFollowerCertificates(t *testing.T) {
-	ctx, cancelTest := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancelTest()
+	// The large fixture is built once. Measure certification independently
+	// of concurrent package tests that share the disposable server.
+	ctx, cancelSetup := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancelSetup()
+	fixtureStarted := time.Now()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "audience_certificate"), "audience_certificate")
 	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
 
@@ -44,7 +47,9 @@ func TestObservedFollowerCertificates(t *testing.T) {
 	certify := func(key string, limit int, want string) {
 		t.Helper()
 		var result string
-		if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1,$2)", key, limit).Scan(&result); err != nil {
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := pool.QueryRow(checkCtx, "SELECT certify_observed_follower_count($1,$2)", key, limit).Scan(&result); err != nil {
 			t.Fatal(err)
 		}
 		if result != want {
@@ -72,6 +77,11 @@ func TestObservedFollowerCertificates(t *testing.T) {
 		UNION ALL SELECT $1, $1, 'list-1', 100, 1
 		UNION ALL SELECT $1, 'malformed', 'list-1', 100, 1
 	`, hub)
+
+	cancelSetup()
+	t.Logf("%d-edge certificate fixture setup in %s", degree, time.Since(fixtureStarted))
+	ctx, cancelTest := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancelTest()
 
 	assertAudience(hub, readmodel.AudienceUnavailable, 0)
 	certify(hub, 50000, "not_enrolled")
