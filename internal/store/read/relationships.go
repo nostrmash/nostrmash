@@ -15,6 +15,15 @@ import (
 const contactEvidenceSourceColumns = `
 	winner.id AS event_id, winner.created_at, e.first_seen_at, e.raw_json -> 'tags' AS tags, c.contacts_json,
 	CASE
+` + contactEvidenceWinnerChecks + `
+		WHEN jsonb_typeof(e.raw_json -> 'tags') IS DISTINCT FROM 'array' THEN 'raw_contact_list_missing'
+		WHEN jsonb_array_length(e.raw_json -> 'tags') > 32768 THEN 'verification_over_budget'
+` + contactEvidenceProjectionChecks + `
+		ELSE 'ready'
+	END AS source_status
+`
+
+const contactEvidenceWinnerChecks = `
 		WHEN winner.verification_over_budget THEN 'verification_over_budget'
 		WHEN r.event_id IS NOT NULL AND relay_intel_deleted(source.pubkey, 3, '', r.event_id, r.created_at)
 		  THEN 'deleted_winner'
@@ -27,12 +36,11 @@ const contactEvidenceSourceColumns = `
 		WHEN r.event_id <> winner.id OR r.created_at <> winner.created_at THEN 'winner_conflict'
 		WHEN c.event_id IS NULL THEN 'projection_pending'
 		WHEN c.event_id <> winner.id OR c.created_at <> winner.created_at THEN 'winner_conflict'
-		WHEN jsonb_typeof(e.raw_json -> 'tags') IS DISTINCT FROM 'array' THEN 'raw_contact_list_missing'
-		WHEN jsonb_array_length(e.raw_json -> 'tags') > 32768 THEN 'verification_over_budget'
+`
+
+const contactEvidenceProjectionChecks = `
 		WHEN jsonb_typeof(c.contacts_json) IS DISTINCT FROM 'array' THEN 'projection_inconsistent'
 		WHEN jsonb_array_length(c.contacts_json) > 32768 THEN 'verification_over_budget'
-		ELSE 'ready'
-	END AS source_status
 `
 
 const contactEvidenceSourceJoins = nostr.NewestAcceptedContactListSQL + `

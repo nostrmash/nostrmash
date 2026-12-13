@@ -15,6 +15,10 @@ type followEvidenceCapability interface {
 	ReadFollowEvidence(ctx context.Context, pairs []readmodel.FollowPair) ([]readmodel.FollowEvidence, error)
 }
 
+type followWitnessCapability interface {
+	RevalidateFollowWitnesses(context.Context, []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error)
+}
+
 type mutualFollowsCapability interface {
 	GetMutualFollows(ctx context.Context, leftPubkey string, rightPubkey string, limit int) ([]string, error)
 }
@@ -22,6 +26,9 @@ type mutualFollowsCapability interface {
 func adaptSocialCapabilities(reader any, caps *serviceCapabilities) {
 	if r, ok := reader.(followEvidenceCapability); ok {
 		caps.social.followEvidence = r
+	}
+	if r, ok := reader.(followWitnessCapability); ok {
+		caps.social.followWitness = r
 	}
 	if r, ok := reader.(isUserFollowingCapability); ok {
 		caps.social.userFollowing = r

@@ -31,3 +31,25 @@ type MutualFollowSnapshot struct {
 	Pubkeys          []string
 	IncompleteReason string
 }
+
+// MaxFollowWitnesses bounds one authenticated decision snapshot.
+const MaxFollowWitnesses = 8000
+
+// FollowWitness records a previously verified verdict bound to a source event.
+// It is meaningful only when recorded by a trusted server.
+type FollowWitness struct {
+	FollowPair
+	SourceEventID string `json:"source_event_id"`
+	Status        string `json:"status"`
+}
+
+type FollowWitnessMismatch struct {
+	Index  int    `json:"index"`
+	Reason string `json:"reason"`
+}
+
+type FollowWitnessValidation struct {
+	Checked    int                     `json:"checked"`
+	AsOf       time.Time               `json:"as_of"`
+	Mismatches []FollowWitnessMismatch `json:"mismatches"`
+}

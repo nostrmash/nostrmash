@@ -71,6 +71,8 @@ type Handlers struct {
 	rankedFollowersEnabled bool
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
+
+	relationshipWitnessToken string
 }
 
 var apiErrLog = logging.New("api")
@@ -89,6 +91,8 @@ type HandlersOptions struct {
 	AudienceQualified      bool
 	RankedFollowersEnabled bool
 	RelayIntel             config.RelayIntelConfig
+
+	RelationshipWitnessToken string
 }
 
 func NewHandlers(reader EventReader, maxBatchSize int) (Handlers, error) {
@@ -161,6 +165,8 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		rankedFollowersEnabled: options.RankedFollowersEnabled,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
+
+		relationshipWitnessToken: options.RelationshipWitnessToken,
 	}, nil
 }
 

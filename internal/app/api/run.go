@@ -272,6 +272,8 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		AudienceQualified:      cfg.AudienceQualified,
 		RankedFollowersEnabled: cfg.HTTP.RankedFollowersEnabled,
 		RelayIntel:             cfg.RelayIntel,
+
+		RelationshipWitnessToken: cfg.HTTP.RelationshipWitnessToken,
 		DiscoveryCache: &api.DiscoveryCacheOptions{
 			Enabled:         &discoveryCacheEnabled,
 			MaxEntries:      cfg.DiscoveryCache.MaxEntries,
