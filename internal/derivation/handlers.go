@@ -25,7 +25,8 @@ type Handlers struct {
 
 	// firstImport is scoped to an existing admission transaction. Work
 	// that leaves that transaction is forbidden in this execution mode.
-	firstImport bool
+	firstImport        bool
+	firstImportRebuild []string
 	// authorAnalyticsWindows is the per-instance window_days list the live
 	// author-analytics sweeper rebuilds. Empty means use the package default.
 	authorAnalyticsWindows []int

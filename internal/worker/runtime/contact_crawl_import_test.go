@@ -154,6 +154,114 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			finish(t, work)
 		}
 	})
+	t.Run("large histories use existing follower counter baselines", func(t *testing.T) {
+		author := signedCrawlKey(12)
+		target := strings.Repeat("c", 64)
+		newTarget := strings.Repeat("e", 64)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+			SELECT 'crawl-history-note-' || n, $1, 1, n, '', '', '{}'::jsonb
+			FROM generate_series(1, 300) n
+		`, author); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
+			SELECT $1, 'crawl-history-gain-' || n, 10 FROM generate_series(1, 300) n
+		`, target); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			WITH accepted AS (
+				INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+				SELECT 'crawl-hub-list-' || n, lpad(to_hex(n + 50000), 64, '0'), 3, 10, '', '', '{}'::jsonb
+				FROM generate_series(1, 400) n
+				RETURNING id, pubkey
+			)
+			INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at, derivation_version)
+			SELECT $1, pubkey, id, 10, $2 FROM accepted
+		`, target, derivation.FollowerEdgesVersion); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO profile_public_stats (pubkey, note_count, follower_count, derivation_version)
+			VALUES ($1, 300, 0, $3), ($2, 0, 400, $3)
+		`, author, target, derivation.ProfilePublicStatsVersion); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trust_pubkeys_latest (pubkey, min_hops) VALUES ($1, 1)
+		`, author); err != nil {
+			t.Fatal(err)
+		}
+		markedAt := time.Now().UTC().Truncate(time.Microsecond)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at) VALUES ($1, $2)
+		`, target, markedAt); err != nil {
+			t.Fatal(err)
+		}
+		event := signedCrawlEvent(t, 12, 400, [][]string{{"p", target}, {"p", newTarget}})
+		_, work := stage(t, event)
+		var walStart string
+		if err := pool.QueryRow(ctx, `SELECT pg_current_wal_insert_lsn()::text`).Scan(&walStart); err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		elapsed := time.Since(started)
+		var walBytes int64
+		if err := pool.QueryRow(ctx, `
+			SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint
+		`, walStart).Scan(&walBytes); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("bounded established-profile admission: %s, %d cluster WAL bytes", elapsed, walBytes)
+		checkCanonical(t, event, true, 2)
+		var following, notes, existingFollowers, newFollowers, trustedFollowers, unexpectedRepairs, unexpectedNotices int
+		var markedUnchanged bool
+		err := pool.QueryRow(ctx, `
+			SELECT a.following_count, a.note_count, p.follower_count, n.follower_count, p.trusted_follower_count,
+			       (SELECT count(*) FROM pending_profile_stats_recomputes WHERE pubkey IN ($1, $3)),
+			       (SELECT count(*) FROM primal_notifications WHERE pubkey IN ($2, $3)),
+			       EXISTS (SELECT 1 FROM pending_profile_stats_recomputes
+			               WHERE pubkey = $2 AND marked_at = $4 AND NOT requires_public_stats)
+			FROM profile_public_stats a, profile_public_stats p, profile_public_stats n
+			WHERE a.pubkey = $1 AND p.pubkey = $2 AND n.pubkey = $3
+		`, author, target, newTarget, markedAt).Scan(&following, &notes, &existingFollowers, &newFollowers, &trustedFollowers, &unexpectedRepairs, &unexpectedNotices, &markedUnchanged)
+		if err != nil || following != 2 || notes != 300 || existingFollowers != 401 || newFollowers != 1 || trustedFollowers != 1 ||
+			unexpectedRepairs != 0 || unexpectedNotices != 0 || !markedUnchanged {
+			t.Fatalf("following=%d notes=%d existing=%d new=%d trusted=%d repairs=%d notices=%d preserved=%v: %v",
+				following, notes, existingFollowers, newFollowers, trustedFollowers, unexpectedRepairs, unexpectedNotices, markedUnchanged, err)
+		}
+		finish(t, work)
+	})
+	t.Run("repairs an inconsistent small baseline within the reservation", func(t *testing.T) {
+		target := strings.Repeat("3", 64)
+		_, err := pool.Exec(ctx, `
+			INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version)
+			VALUES ($1, 5, $2)
+		`, target, derivation.ProfilePublicStatsVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := signedCrawlEvent(t, 13, 410, [][]string{{"p", target}})
+		_, work := stage(t, event)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, true, 1)
+		var count, queued int
+		err = pool.QueryRow(ctx, `
+			SELECT follower_count, (SELECT count(*) FROM pending_profile_stats_recomputes WHERE pubkey = $1)
+			FROM profile_public_stats WHERE pubkey = $1
+		`, target).Scan(&count, &queued)
+		if err != nil || count != 1 || queued != 0 {
+			t.Fatalf("repaired follower count=%d pending=%d err=%v", count, queued, err)
+		}
+		finish(t, work)
+	})
 	t.Run("prior canonical event wins the admission race", func(t *testing.T) {
 		event := signedCrawlEvent(t, 3, 150, [][]string{{"p", strings.Repeat("c", 64)}})
 		_, work := stage(t, event)
@@ -233,15 +341,18 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			t.Fatal(err)
 		}
 		simulated := errors.New("stop after projection")
+		var plan derivation.ContactCrawlProfileStatsPlan
 		persisted, err := st.InsertCrawledContactList(ctx, claim, event, tags, "wss://sample.example",
 			store.ContactCrawlImportWork{
 				MaxWALBytes: fixtureWAL,
 				WALStartLSN: stageWAL.WALStartLSN,
 				Preflight: func(ctx context.Context, tx pgx.Tx) error {
-					return handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
+					var err error
+					plan, err = handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
+					return err
 				},
 				Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
-					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags); err != nil {
+					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags, plan); err != nil {
 						return err
 					}
 					return simulated
@@ -281,21 +392,44 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects a hub with retained gain history", func(t *testing.T) {
+	t.Run("defers a hub without a usable baseline", func(t *testing.T) {
 		target := strings.Repeat("f", 64)
-		event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
-		_, work := stage(t, event)
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
 			SELECT $1, format('seed-%s', n), 10 FROM generate_series(1, 257) n
 		`, target); err != nil {
 			t.Fatal(err)
 		}
-		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
-			t.Fatal(err)
+		for _, fixture := range []struct {
+			name  string
+			setup string
+		}{
+			{name: "missing"},
+			{name: "inconsistent", setup: `
+				INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version) VALUES ($1, 1, $2)
+			`},
+			{name: "pending repair", setup: `
+				WITH fixed AS (
+					UPDATE profile_public_stats SET follower_count = 0, derivation_version = $2 WHERE pubkey = $1
+				)
+				INSERT INTO pending_profile_stats_recomputes (pubkey, requires_public_stats) VALUES ($1, true)
+			`},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				if fixture.setup != "" {
+					if _, err := pool.Exec(ctx, fixture.setup, target, derivation.ProfilePublicStatsVersion); err != nil {
+						t.Fatal(err)
+					}
+				}
+				event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
+				_, work := stage(t, event)
+				if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+					t.Fatal(err)
+				}
+				checkCanonical(t, event, false, 0)
+				finish(t, work)
+			})
 		}
-		checkCanonical(t, event, false, 0)
-		finish(t, work)
 	})
 
 	t.Run("WAL brake rolls back and holds further work", func(t *testing.T) {

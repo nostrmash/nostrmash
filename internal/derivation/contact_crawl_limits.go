@@ -19,39 +19,84 @@ const (
 
 var ErrContactCrawlHistoryBudget = errors.New("profile history exceeds the contact crawl recovery budget")
 
-// CheckContactCrawlFirstImportTx acquires graph stripes and checks profile
-// inputs before canonical writes. The worker repeats the probes around its
-// profile rebuilds because ordinary history can grow at READ COMMITTED.
-func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string) error {
+// ContactCrawlProfileStatsPlan is used only within the locked admission
+// transaction. Rebuilds consume the strict shared history allowance.
+// Incremental profiles reuse an existing public counter baseline.
+type ContactCrawlProfileStatsPlan struct {
+	rebuild     []string
+	incremental []string
+}
+
+// CheckContactCrawlFirstImportTx acquires graph stripes and plans the
+// bounded profile work before canonical writes.
+func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string) (ContactCrawlProfileStatsPlan, error) {
+	var plan ContactCrawlProfileStatsPlan
 	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
-		return fmt.Errorf("contact crawl derivation is unavailable")
+		return plan, fmt.Errorf("contact crawl derivation is unavailable")
 	}
 	if !h.incrementalProfilePublicStats || !h.incrementalProfileDiscoveryStats || !h.incrementalAuthorActivityDaily {
-		return fmt.Errorf("contact crawl recovery requires incremental worker projections")
+		return plan, fmt.Errorf("contact crawl recovery requires incremental worker projections")
 	}
 	targets := contactlist.Targets(event.Pubkey, tags)
 	impacted := contactListImpactedPubkeys(event.Pubkey, nil, targets)
 	if err := lockFollowerStatsTargets(ctx, tx, impacted); err != nil {
-		return err
+		return plan, err
 	}
 	importer := *h
 	importer.pool, importer.firstImport = tx, true
 	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
-		return err
+		return plan, err
 	}
 	remaining := crawlImportMaxTotalInputRows - len(targets)*2 - 1
 	for _, pubkey := range impacted {
+		ready, err := contactCrawlIncrementalBaseline(ctx, tx, pubkey, event.Pubkey, 0)
+		if err != nil {
+			return plan, err
+		}
+		if ready {
+			plan.incremental = append(plan.incremental, pubkey)
+			continue
+		}
+
 		allowance := min(remaining, crawlImportMaxProfileInputRows-1)
 		if pubkey == event.Pubkey {
 			allowance -= len(targets)
 		}
 		total, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
 		if err != nil {
-			return err
+			return plan, err
 		}
 		remaining -= total
+		plan.rebuild = append(plan.rebuild, pubkey)
 	}
-	return nil
+	return plan, nil
+}
+
+// A large profile's existing counters are an incremental starting point,
+// not a new verification of its full follower set. Refuse known invalid or
+// pending baselines. Only the signing author's following count is affected.
+func contactCrawlIncrementalBaseline(ctx context.Context, tx pgx.Tx, pubkey, author string, authorFollowing int) (bool, error) {
+	var ready bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT FROM profile_public_stats s
+		    WHERE s.pubkey = $1 AND s.derivation_version = $4
+		      AND s.follower_count >= 0 AND s.following_count >= 0
+		      AND s.trusted_follower_count BETWEEN 0 AND s.follower_count
+		      AND (s.follower_count > 0) = EXISTS (
+		          SELECT FROM follower_edges WHERE followed_pubkey = $1
+		      )
+		      AND ($1 <> $2 OR s.following_count = $3)
+		      AND NOT EXISTS (
+		          SELECT FROM pending_profile_stats_recomputes WHERE pubkey = $1
+		            AND (requires_public_stats OR claim_token IS NOT NULL)
+		      )
+		)
+	`, pubkey, author, authorFollowing, ProfilePublicStatsVersion).Scan(&ready)
+	if err != nil {
+		return false, fmt.Errorf("check first-import incremental profile baseline: %w", err)
+	}
+	return ready, nil
 }
 
 func checkContactCrawlProfileInput(ctx context.Context, tx pgx.Tx, pubkey, stagedID string, allowance int) (int, error) {
