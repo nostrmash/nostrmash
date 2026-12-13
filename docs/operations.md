@@ -709,6 +709,16 @@ Additional notes:
 - Trust-aware discovery rebuilds depend on canonical discovery projections plus the latest trust snapshot tables (`trust_graph_snapshot`, `trust_scores_global`).
 - None of the projection rebuild paths require relay I/O at rebuild time; relay access is ingest-only.
 
+### Audience certificate and qualification rollout
+
+The approved schema bundle follows the separately reviewed migration 170. Migration 171 adds nullable genuine seed distance. Wait for a complete trust snapshot at a configured depth of at least three hops before testing qualification. Migration 172 installs sparse observed certificate triggers on `follower_edges`. Migration 173 installs the staged qualification projection and moderation revision tracking. All three use a two-second migration lock timeout. Rehearse lock conflicts, then drain old projection, deletion, retention, and repair writers before the coordinated migration and application upgrade. Keep `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW`, `API_VERSIONED_AUDIENCE_ENABLED`, and `API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED` false for the schema rollout.
+
+After separately approved valid-edge projection repair and after all edge writers use the new lock protocol, verify each approved hub with [the bounded certificate script](../scripts/ops/observed-audience-certify.sql). Enrollment uses a short NOWAIT transaction and is distinct from certification. Start with one target. Record `ready`, `edge_budget`, `projection_conflict`, or any timeout. Stop on contention or repeated conflicts and investigate the target's baseline. Rerunning the same target resumes enrollment idempotently and recomputes the baseline. A pending certificate remains unavailable. The observed read may still use the bounded direct check for smaller targets.
+
+For a separate qualification shadow approval, compare the pinned electorate and independently aggregated qualified counts. Monitor follower-edge writer latency, lock waits, generated WAL, dirty-target drain, observation availability, and qualification withholding time alongside trust snapshot freshness. Keep the public qualification flag false during shadow evaluation. Recheck that ready values withhold immediately when a target is dirty, the moderation revision changes, a stage is interrupted, or the generation expires.
+
+For rollback, disable both new API reads and the shadow worker, preserve the schema, and end enrollment. Verify compatibility before running an older graph writer while sparse certificates are enrolled or qualification capture can still be active. A flag change on a worker does not reset committed database state. Quiesce or invalidate staged and enrolled state with the approved rollback procedure before switching to a writer outside their concurrency protocol.
+
 ### Trust runs
 
 Trust computation is run by `trust_worker` and publishes durable global trust output into Postgres.
