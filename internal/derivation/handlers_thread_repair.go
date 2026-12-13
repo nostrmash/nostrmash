@@ -23,7 +23,7 @@ func (h *Handlers) RepairUnresolvedReferences(ctx context.Context, eventID strin
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if h.firstImport {
+	if h.crawlAdmission {
 		if err := lockMissingThreadReferencesTx(ctx, tx, []string{eventID}); err != nil {
 			return err
 		}

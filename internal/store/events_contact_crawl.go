@@ -26,8 +26,10 @@ var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 type ContactCrawlImportWork struct {
 	MaxWALBytes int64
 	WALStartLSN string
-	Preflight   func(context.Context, pgx.Tx) error
-	Project     func(context.Context, pgx.Tx, string) error
+	Refresh     bool
+	Preflight   func(context.Context, pgx.Tx, []string) error
+	Project     func(context.Context, pgx.Tx, string, []string) error
+	MarkCurrent func(context.Context, pgx.Tx) error
 }
 
 type crawlProjection func(context.Context, pgx.Tx, string) error
@@ -36,7 +38,7 @@ func (p crawlProjection) PublishCanonicalEventJobsTx(ctx context.Context, tx pgx
 	return p(ctx, tx, eventID)
 }
 
-// InsertCrawledContactList atomically accepts and derives a first local list.
+// InsertCrawledContactList atomically accepts and derives a bounded local list.
 // Existing writers for this coordinate share the same transaction lock.
 // The caller supplies the existing worker projections; no duplicate bundle
 // is queued. A failed projection rolls back the canonical event as well.
@@ -48,7 +50,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 	relayURL string,
 	work ContactCrawlImportWork,
 ) (persisted bool, err error) {
-	if s == nil || s.pool == nil || work.Project == nil || work.Preflight == nil || work.MaxWALBytes <= 0 || work.WALStartLSN == "" {
+	if s == nil || s.pool == nil || work.Project == nil || work.Preflight == nil || (work.Refresh && work.MarkCurrent == nil) || work.MaxWALBytes <= 0 || work.WALStartLSN == "" {
 		return false, fmt.Errorf("crawl first-import admission is unavailable")
 	}
 	if event.Kind != 3 || !contactlist.ValidPubkey(event.Pubkey) || !contactlist.ValidPubkey(event.ID) || strings.TrimSpace(relayURL) == "" {
@@ -67,6 +69,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if err != nil {
 		return false, fmt.Errorf("begin crawl admission: %w", err)
 	}
+	committed := false
 	defer func() {
 		// Record attempted work after rollback or commit, even if the
 		// permit canceled SQL. Aborted transactions also generated WAL.
@@ -78,7 +81,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 			err = errors.Join(err, fmt.Errorf("%w: cannot observe first-import settlement: %v", ErrContactCrawlWALBudget, readErr))
 			return
 		}
-		metrics.ObserveContactCrawlWAL(wal, persisted)
+		metrics.ObserveContactCrawlWAL(wal, committed)
 		if wal > work.MaxWALBytes && !errors.Is(err, ErrContactCrawlWALBudget) {
 			err = errors.Join(err, fmt.Errorf("%w after settlement: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes))
 		}
@@ -93,13 +96,23 @@ func (s *PostgresStore) InsertCrawledContactList(
 		return false, fmt.Errorf("lock crawl admission coordinate: %w", err)
 	}
 
-	first, err := firstCrawlPredecessorAbsent(ctx, tx, event)
-	if err != nil || !first {
-		return false, err
+	var previous []string
+	var unchanged bool
+	if work.Refresh {
+		previous, unchanged, err = crawlRefreshPredecessorTx(ctx, tx, event, tags)
+		if err != nil || previous == nil {
+			return false, err
+		}
+	} else {
+		first, err := firstCrawlPredecessorAbsent(ctx, tx, event)
+		if err != nil || !first {
+			return false, err
+		}
 	}
-
-	if err := work.Preflight(ctx, tx); err != nil {
-		return false, err
+	if !unchanged {
+		if err := work.Preflight(ctx, tx, previous); err != nil {
+			return false, err
+		}
 	}
 	wal, err := contactCrawlWALSince(ctx, tx, work.WALStartLSN)
 	if err != nil {
@@ -109,12 +122,19 @@ func (s *PostgresStore) InsertCrawledContactList(
 		return false, fmt.Errorf("%w before canonical write: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes)
 	}
 
-	outcome, err := insertCanonicalEventTx(ctx, tx, event, tags, relayURL, event.FirstSeenAt, crawlProjection(work.Project))
-	if err != nil {
-		return false, err
-	}
-	if !outcome.EventInserted {
-		return false, nil
+	if unchanged {
+		if err := work.MarkCurrent(ctx, tx); err != nil {
+			return false, err
+		}
+	} else {
+		outcome, err := insertCanonicalEventTx(ctx, tx, event, tags, relayURL, event.FirstSeenAt, crawlProjection(
+			func(ctx context.Context, tx pgx.Tx, eventID string) error {
+				return work.Project(ctx, tx, eventID, previous)
+			},
+		))
+		if err != nil || !outcome.EventInserted {
+			return false, err
+		}
 	}
 	wal, err = contactCrawlWALSince(ctx, tx, work.WALStartLSN)
 	if err != nil {
@@ -126,7 +146,8 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit crawl first import: %w", err)
 	}
-	return true, nil
+	committed = true
+	return !unchanged, nil
 }
 
 func firstCrawlPredecessorAbsent(ctx context.Context, db crawlWinnerReader, event model.Event) (bool, error) {

@@ -47,21 +47,29 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		CreatedAt: result.Event.CreatedAt, Sig: result.Event.Sig, Content: result.Event.Content,
 		RawJSON: result.RawJSON, FirstSeenAt: input.ObservedAt,
 	}
+	checked := false
+	mark := func(ctx context.Context, tx pgx.Tx) error {
+		err := store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
+			Pubkey: input.Author, Token: input.ClaimToken,
+		}, event.ID, input.Cooldown)
+		checked = err == nil
+		return err
+	}
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
 		store.ContactCrawlImportWork{
 			MaxWALBytes: input.MaxWALBytes,
 			WALStartLSN: input.WALStartLSN,
-			Preflight: func(ctx context.Context, tx pgx.Tx) error {
-				return handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags)
+			Refresh:     input.Refresh,
+			Preflight: func(ctx context.Context, tx pgx.Tx, previous []string) error {
+				return handlers.CheckContactCrawlImportTx(ctx, tx, event, result.Event.Tags, previous)
 			},
-			Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
-				if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags); err != nil {
+			Project: func(ctx context.Context, tx pgx.Tx, _ string, previous []string) error {
+				if err := handlers.DeriveContactCrawlImportTx(ctx, tx, event, result.Event.Tags, previous); err != nil {
 					return err
 				}
-				return store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
-					Pubkey: input.Author, Token: input.ClaimToken,
-				}, event.ID, input.Cooldown)
+				return mark(ctx, tx)
 			},
+			MarkCurrent: mark,
 		})
 	if persisted {
 		metrics.IncContactListCrawlPubkey("admission_projected")
@@ -85,7 +93,10 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.IncContactListCrawlPubkey("admission_failed")
 		return err
 	}
-	if !persisted {
+	if !persisted && checked {
+		metrics.IncContactListCrawlPubkey("admission_unchanged")
+		metrics.RecordContactListCrawlCheck()
+	} else if !persisted {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
 	}
 	return nil

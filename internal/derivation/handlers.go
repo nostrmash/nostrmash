@@ -23,9 +23,10 @@ type Handlers struct {
 	primaryPool *pgxpool.Pool
 	meili       MeilisearchSyncer
 
-	// firstImport is scoped to an existing admission transaction. Work
-	// that leaves that transaction is forbidden in this execution mode.
-	firstImport bool
+	// Crawl admission runs in one outer transaction. The first import
+	// also suppresses notifications because it establishes the baseline.
+	crawlAdmission bool
+	firstImport    bool
 	// authorAnalyticsWindows is the per-instance window_days list the live
 	// author-analytics sweeper rebuilds. Empty means use the package default.
 	authorAnalyticsWindows []int
