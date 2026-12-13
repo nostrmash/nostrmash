@@ -173,9 +173,11 @@ func TestVersionedAudienceContract(t *testing.T) {
 	exec(`
 		INSERT INTO replaceable_state (pubkey, kind, event_id, created_at, derivation_version)
 		SELECT pubkey, kind, id, created_at, 1 FROM events WHERE id LIKE 'hub-list-%';
-		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, derivation_version)
-		SELECT pubkey, id, created_at, 1 FROM events WHERE id LIKE 'hub-list-%';
 	`)
+	exec(`
+		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, contacts_json, derivation_version)
+		SELECT pubkey, id, created_at, jsonb_build_array($1::text), 1 FROM events WHERE id LIKE 'hub-list-%'
+	`, hub)
 	exec("UPDATE follower_edges SET source_event_id='hub-list-' || follower_pubkey WHERE followed_pubkey=$1", hub)
 	var certification string
 	if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1, 10000)", hub).
@@ -207,6 +209,8 @@ func TestVersionedAudienceContract(t *testing.T) {
 	if stats := oreStats(enabled, hub); stats.QualifiedFollowers != nil {
 		t.Fatalf("shadow generation exposed by default: %+v", stats)
 	}
+	smokeNpubWorldClient(t, qualifiedEnabled, hub, "audience-hub")
+	smokeNpubWorldClient(t, qualifiedEnabled, zero, "audience-zero")
 	exec("UPDATE qualified_audience_counts SET follower_count=6001 WHERE pubkey=$1", hub)
 	got = native(qualifiedEnabled, hub, http.StatusOK)
 	if got.Qualified.Status != readmodel.AudienceUnavailable || got.Qualified.Count != nil ||
