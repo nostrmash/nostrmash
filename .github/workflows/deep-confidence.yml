@@ -33,6 +33,14 @@ jobs:
         shell: bash
         run: |
           docker exec -i "$POSTGRES_CONTAINER" psql -X -U nostrmash -d social_graph_pagination_bench             < benchmarks/social-graph/edge-pagination.sql 2>&1 | tee "$RUNNER_TEMP/seek-results.log"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Verify the native reader preserves cursor and page semantics
+        env:
+          TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/social_graph_pagination_bench?sslmode=disable
+        run: go test ./internal/store/read -run '^TestFollowerPageKeepsEventAndFollowerTies$' -count=1 -v
       - uses: actions/upload-artifact@v7
         with:
           name: follower-seek-results
