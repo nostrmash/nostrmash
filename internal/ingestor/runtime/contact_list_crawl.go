@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"log/slog"
+	"math/rand/v2"
 	"strconv"
 	"time"
 
@@ -14,11 +15,11 @@ import (
 )
 
 type contactListCrawlStore interface {
-	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration) (int, error)
+	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error)
 	ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
-	MarkContactListCrawlFetched(ctx context.Context, pubkey string, foundList bool, cooldown time.Duration) error
-	MarkContactListCrawlFailed(ctx context.Context, pubkey string, retryAfter time.Duration, cause error) error
-	EnqueueContactListCrawl(ctx context.Context, pubkeys []string, hop int, maxPending int) (int, error)
+	MarkContactListCrawlFetched(ctx context.Context, entry store.ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error
+	MarkContactListCrawlFailed(ctx context.Context, entry store.ContactListCrawlEntry, retryAfter time.Duration, cause error) error
+	AdvanceContactListExpansion(ctx context.Context, maxHops, cap int) (int, error)
 	ContactListCrawlDueByHop(ctx context.Context) (map[int]int, error)
 	LatestKind10002Raw(ctx context.Context, pubkey string) ([]byte, error)
 	CheckContactListCrawl(ctx context.Context, author, eventID string) (string, error)
@@ -46,8 +47,24 @@ func runContactListCrawlLoop(
 	}
 	metrics.SetContactListCrawlRunning(true)
 	defer metrics.SetContactListCrawlRunning(false)
+	var pilot *crawlPilot
+	if cfg.PilotFile != "" {
+		pilot = newCrawlPilot(cfg.PilotFile, log)
+	}
 	run := func() {
-		runContactListCrawlCycle(ctx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, fetcher, onMessage)
+		cycleCtx := ctx
+		if pilot != nil {
+			approved, cancel, err := pilot.reserve(ctx, cfg)
+			if err != nil {
+				metrics.IncContactListCrawlCycle("pilot_hold")
+				log.Info("contact_list_crawl_pilot_held", "error", err)
+				return
+			}
+			defer cancel()
+			cycleCtx = approved
+			go pilot.monitor(cycleCtx)
+		}
+		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, fetcher, onMessage)
 		metrics.RecordContactListCrawlCycle()
 	}
 	run()
@@ -81,10 +98,17 @@ func runContactListCrawlCycle(
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return
 	}
-	seeded, err := st.SeedContactListCrawl(ctx, cfg.SeedBatch, cfg.SeedRescanInterval)
+	enqueued, err := st.AdvanceContactListExpansion(ctx, cfg.MaxHops, cfg.MaxPending)
+	if err != nil {
+		log.Warn("contact_list_crawl_expansion_failed", "error", err)
+	}
+	metrics.AddContactListCrawlTagsEnqueued(float64(enqueued))
+	seeded, err := st.SeedContactListCrawl(ctx, min(200, cfg.SeedBatch), cfg.SeedRescanInterval, cfg.MaxPending)
 	if err != nil {
 		log.Warn("contact_list_crawl_seed_failed", "error", err)
 	}
@@ -111,8 +135,6 @@ func runContactListCrawlCycle(
 	if len(cfg.RelayAllowlist) > 0 {
 		allow = cfg.RelayAllowlist
 	}
-	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
-	defer cancel()
 	routes := make(map[string][]string, len(claimed))
 	metadataRoutes := make(map[string][]string)
 	for _, entry := range claimed {
@@ -130,24 +152,24 @@ func runContactListCrawlCycle(
 		}
 	}
 	lists := fetchCrawlAuthors(ctx, fetcher, routes, 3)
-	found, missing, failures, enqueued := 0, 0, 0, 0
+	found, missing, failures := 0, 0, 0
 	for _, entry := range claimed {
 		if ctx.Err() != nil {
 			return
 		}
 		result := lists[entry.Pubkey]
 		outcome, err := reconcileCrawlAuthor(ctx, st, onMessage, entry.Pubkey, result)
-		if err == nil && outcome == "current" && entry.Hop < cfg.MaxHops {
-			contacts := contactlist.Targets(entry.Pubkey, result.best.event.Tags)
-			n, enqueueErr := st.EnqueueContactListCrawl(ctx, contacts, entry.Hop+1, cfg.MaxPending)
-			err = enqueueErr
-			enqueued += n
-		}
 		if err == nil {
-			err = st.MarkContactListCrawlFetched(ctx, entry.Pubkey, outcome == "current", cfg.RefetchInterval)
+			winner := ""
+			cooldown := min(cfg.RefetchInterval, 24*time.Hour)
+			if outcome == "current" {
+				winner = result.best.event.ID
+				cooldown = cfg.RefetchInterval
+			}
+			err = st.MarkContactListCrawlFetched(ctx, entry, winner, cfg.MaxHops, cooldown)
 		}
 		if err != nil {
-			if markErr := st.MarkContactListCrawlFailed(ctx, entry.Pubkey, cfg.RetryDelay, err); markErr != nil {
+			if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
 				log.Warn("contact_list_crawl_mark_failed", "error", markErr)
 			}
 			failures++
@@ -176,7 +198,6 @@ func runContactListCrawlCycle(
 			}
 		}
 	}
-	metrics.AddContactListCrawlTagsEnqueued(float64(enqueued))
 	switch {
 	case failures == 0:
 		metrics.IncContactListCrawlCycle("success")
@@ -211,4 +232,12 @@ func publishContactListCrawlDepth(ctx context.Context, log *slog.Logger, st cont
 	for hop := 0; hop <= maxHops; hop++ {
 		metrics.SetContactListCrawlQueueDepth(strconv.Itoa(hop), float64(depths[hop]))
 	}
+}
+
+// Jitter spreads retries without increasing the configured maximum delay.
+func crawlRetryDelay(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	return base/2 + time.Duration(rand.Int64N(int64(base-base/2)))
 }
