@@ -57,12 +57,13 @@ type Pressure struct {
 // Guard latches hard stops for all dispatches on the lease, including
 // concurrent callers. It owns the lifetime context that cancels in-flight work.
 type Guard struct {
-	mu        sync.Mutex
-	ctx       context.Context
-	stop      context.CancelFunc
-	lease     Lease
-	remaining Resources
-	reason    string
+	mu           sync.Mutex
+	ctx          context.Context
+	stop         context.CancelFunc
+	lease        Lease
+	remaining    Resources
+	healthyUntil time.Time
+	reason       string
 }
 
 func New(ctx context.Context, process string, lease Lease, now time.Time) (*Guard, error) {
@@ -90,10 +91,12 @@ func (g *Guard) checkPressure(pressure Pressure, now time.Time) {
 	switch {
 	case !g.lease.ExpiresAt.After(now):
 		g.stopLocked("lease expired")
-	case !pressure.HealthyUntil.After(now):
+	case (!g.healthyUntil.IsZero() && !g.healthyUntil.After(now)) || !pressure.HealthyUntil.After(now):
 		g.stopLocked("pressure telemetry expired")
 	case !pressure.Safe:
 		g.stopLocked("pressure limit breached")
+	default:
+		g.healthyUntil = pressure.HealthyUntil
 	}
 }
 
@@ -121,6 +124,10 @@ func (g *Guard) Reserve(pressure Pressure, maximum Resources, now time.Time) (co
 	g.remaining = g.remaining.subtract(maximum)
 	ctx, cancel := context.WithDeadline(g.ctx, pressure.HealthyUntil)
 	return ctx, cancel, nil
+}
+
+func (g *Guard) Done() <-chan struct{} {
+	return g.ctx.Done()
 }
 
 func (g *Guard) Close() {

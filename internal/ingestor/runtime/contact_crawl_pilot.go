@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -28,12 +27,17 @@ type crawlPilot struct {
 	guard         *crawlbudget.Guard
 }
 
-func newCrawlPilot(path string, log *slog.Logger) *crawlPilot {
-	id := make([]byte, 16)
-	rand.Read(id)
-	process := hex.EncodeToString(id)
+func newCrawlPilot(path string, log *slog.Logger, entropy io.Reader) (*crawlPilot, error) {
+	if path == "" {
+		return nil, fmt.Errorf("crawl pilot requires a permit file")
+	}
+	var id [16]byte
+	if _, err := io.ReadFull(entropy, id[:]); err != nil {
+		return nil, fmt.Errorf("generate crawl pilot process identity: %w", err)
+	}
+	process := hex.EncodeToString(id[:])
 	log.Info("contact_list_crawl_waiting_for_pilot_lease", "process", process)
-	return &crawlPilot{path: path, process: process}
+	return &crawlPilot{path: path, process: process}, nil
 }
 
 func readCrawlPilot(path string) (crawlPilotFile, error) {
@@ -70,8 +74,8 @@ func readCrawlPilot(path string) (crawlPilotFile, error) {
 }
 
 func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactCrawlConfig) (context.Context, context.CancelFunc, error) {
-	now := time.Now()
 	state, err := readCrawlPilot(p.path)
+	now := time.Now()
 	if err != nil {
 		if p.guard != nil {
 			p.guard.Observe(crawlbudget.Pressure{}, now)
@@ -111,8 +115,11 @@ func (p *crawlPilot) monitor(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
+		case <-p.guard.Done():
+			return
+		case <-ticker.C:
 			state, err := readCrawlPilot(p.path)
+			now := time.Now()
 			if err != nil {
 				p.guard.Observe(crawlbudget.Pressure{}, now)
 				return
@@ -122,16 +129,17 @@ func (p *crawlPilot) monitor(ctx context.Context) {
 	}
 }
 
-// Price worst-case fragmentation by routes, response overrun by one capped
-// frame and all edge writes which may be derived after cancellation. Include
-// seed and expansion room independently from network fetch work.
+// Reserve one request per author and route even if author filters are grouped.
+// Socket limits include frames, control traffic, TLS and the HTTP upgrade.
 func worstCrawlCycle(cfg config.IngestorContactCrawlConfig) crawlbudget.Resources {
 	authors := int64(min(crawlMaxBatch, cfg.BatchSize))
 	requests := authors*int64(min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes)) + min(authors, crawlFilterAuthors)
-	queueRows := int64(min(200, cfg.SeedBatch)) + 16
 	return crawlbudget.Resources{
 		Authors: authors, Requests: requests,
-		Bytes: requests*(3<<20) + queueRows*2048,
+		Bytes: requests * (crawlWireReadBytes + crawlWireWriteBytes),
+		// This estimate is for offline cycle tests. The production loop
+		// has no durable admission handler until the predecessor and
+		// async bundle work can be bounded.
 		Edges: authors * 4096,
 	}
 }

@@ -296,3 +296,45 @@ func TestFetchBoundedPageReturnsHTTPThrottleWithRetryAfter(t *testing.T) {
 		t.Fatalf("page=%+v err=%v", page, err)
 	}
 }
+
+func TestFetchBoundedPageCapsWebSocketControlTraffic(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		read  int64
+		write int64
+	}{
+		{name: "inbound pings", read: 1 << 10, write: 16 << 10},
+		{name: "outbound pongs", read: 16 << 10, write: 1 << 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := startTestRelay(t, func(_ context.Context, conn *websocket.Conn) {
+				if _, err := readReqSubID(conn); err != nil {
+					return
+				}
+				for range 32 {
+					if err := conn.WriteControl(websocket.PingMessage, []byte(strings.Repeat("x", 100)), time.Now().Add(time.Second)); err != nil {
+						return
+					}
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+				_, _, _ = conn.ReadMessage()
+			})
+			got, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url,
+				[]PageRequest{{Kinds: []int{3}, Authors: []string{"aa"}, Limit: 1}},
+				PageLimits{Timeout: time.Second, FrameBytes: 1024, TotalBytes: 2048, Frames: 2, WireReadBytes: tc.read, WireWriteBytes: tc.write})
+			if !errors.Is(err, ErrRelayPageCapped) || got.EOSESeen || got.BytesRead != 0 {
+				t.Fatalf("control flood result: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestFetchBoundedPageCapsUpgradeBytes(t *testing.T) {
+	url := startTestRelay(t, func(_ context.Context, _ *websocket.Conn) {})
+	got, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url,
+		[]PageRequest{{Kinds: []int{3}, Authors: []string{"aa"}, Limit: 1}},
+		PageLimits{Timeout: time.Second, FrameBytes: 1024, TotalBytes: 2048, Frames: 2, WireReadBytes: 64, WireWriteBytes: 1024})
+	if err == nil || got.EOSESeen {
+		t.Fatalf("upgrade result: %+v, %v", got, err)
+	}
+}

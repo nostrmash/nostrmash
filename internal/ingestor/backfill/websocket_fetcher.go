@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -34,6 +36,10 @@ type PageLimits struct {
 	FrameBytes int64
 	TotalBytes int64
 	Frames     int
+
+	// These optional limits cover bytes read and written on the socket,
+	// including the HTTP upgrade, TLS and WebSocket control frames.
+	WireReadBytes, WireWriteBytes int64
 }
 
 func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, request PageRequest) (PageResult, error) {
@@ -43,7 +49,8 @@ func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, reques
 // FetchBoundedPage sends independent filters on one subscription. A relay's
 // declared per-filter limits never replace the local transport limits.
 func (f WebsocketFetcher) FetchBoundedPage(ctx context.Context, relayURL string, requests []PageRequest, limits PageLimits) (PageResult, error) {
-	if limits.Timeout <= 0 || limits.FrameBytes <= 0 || limits.TotalBytes < limits.FrameBytes || limits.Frames <= 0 {
+	if limits.Timeout <= 0 || limits.FrameBytes <= 0 || limits.TotalBytes < limits.FrameBytes || limits.Frames <= 0 ||
+		limits.WireReadBytes < 0 || limits.WireWriteBytes < 0 || (limits.WireReadBytes == 0) != (limits.WireWriteBytes == 0) {
 		return PageResult{}, fmt.Errorf("invalid bounded relay page limits")
 	}
 	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
@@ -73,6 +80,18 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 	dialer := websocket.Dialer{
 		Proxy: http.ProxyFromEnvironment,
 	}
+	if limits.WireReadBytes > 0 {
+		// The approved destination is the relay itself. Keep both limits
+		// below TLS, and avoid transparent HTTP proxy retries or redirection.
+		dialer.Proxy = nil
+		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &boundedRelayConn{Conn: conn, readRemaining: limits.WireReadBytes, writeRemaining: limits.WireWriteBytes}, nil
+		}
+	}
 	conn, resp, err := dialer.DialContext(connectCtx, relayURL, nil)
 	if resp != nil {
 		_ = resp.Body.Close()
@@ -84,6 +103,13 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 		return PageResult{}, fmt.Errorf("dial websocket: %w", err)
 	}
 	defer conn.Close()
+	if limits.WireWriteBytes > 0 {
+		// The default Gorilla ping handler suppresses temporary failures.
+		// Any denied control write must make the page incomplete.
+		conn.SetPingHandler(func(data string) error {
+			return conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
+		})
+	}
 	if limits.FrameBytes > 0 {
 		conn.SetReadLimit(limits.FrameBytes)
 		_ = conn.SetWriteDeadline(time.Now().Add(limits.Timeout))
@@ -168,6 +194,34 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 			return result, nil
 		}
 	}
+}
+
+type boundedRelayConn struct {
+	net.Conn
+	readMu, writeMu               sync.Mutex
+	readRemaining, writeRemaining int64
+}
+
+func (c *boundedRelayConn) Read(p []byte) (int, error) {
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
+	if c.readRemaining == 0 {
+		return 0, ErrRelayPageCapped
+	}
+	n, err := c.Conn.Read(p[:min(int64(len(p)), c.readRemaining)])
+	c.readRemaining -= int64(n)
+	return n, err
+}
+
+func (c *boundedRelayConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if int64(len(p)) > c.writeRemaining {
+		return 0, ErrRelayPageCapped
+	}
+	n, err := c.Conn.Write(p)
+	c.writeRemaining -= int64(n)
+	return n, err
 }
 
 func parseRelayRetryAfter(value string, now time.Time) time.Duration {
