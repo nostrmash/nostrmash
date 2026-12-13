@@ -291,6 +291,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Per-IP requests per minute for the search endpoint.",
 		},
 		{
+			Name:         "SEARCH_VERIFIED_NIP05_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Resolve an exact current verified NIP-05 address before ordinary profile relevance ranking. Enable only after the verifier has refreshed pre-upgrade proofs.",
+		},
+		{
 			Name:         "HTTP_SUGGEST_RATE_LIMIT_RPM",
 			Runtimes:     []string{"api"},
 			Required:     false,

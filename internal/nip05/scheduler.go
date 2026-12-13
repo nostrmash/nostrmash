@@ -2,10 +2,12 @@ package nip05
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -60,6 +62,7 @@ type dueRow struct {
 	NIP05        string
 	Domain       string
 	FailureCount int
+	ClaimedAt    time.Time
 }
 
 func runOnce(ctx context.Context, pool *pgxpool.Pool, fetcher *Fetcher, cfg Config) {
@@ -93,7 +96,7 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, batch int) ([]dueRow, err
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING v.pubkey, v.nip05, v.domain, v.failure_count
+		RETURNING v.pubkey, v.nip05, v.domain, v.failure_count, v.updated_at
 	`, batch)
 	if err != nil {
 		return nil, err
@@ -102,7 +105,7 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, batch int) ([]dueRow, err
 	out := make([]dueRow, 0, batch)
 	for rows.Next() {
 		var row dueRow
-		if err := rows.Scan(&row.Pubkey, &row.NIP05, &row.Domain, &row.FailureCount); err != nil {
+		if err := rows.Scan(&row.Pubkey, &row.NIP05, &row.Domain, &row.FailureCount, &row.ClaimedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, row)
@@ -140,20 +143,27 @@ func storeResult(ctx context.Context, pool *pgxpool.Pool, row dueRow, result Res
 			status = StatusUnreachable
 		}
 	}
+	// Fence a response against its exact claim. A profile update or a later
+	// worker claim can replace the verification while the fetch is in flight.
 	var previous string
-	if err := pool.QueryRow(ctx, `SELECT status FROM nip05_verifications WHERE pubkey = $1`, row.Pubkey).Scan(&previous); err != nil {
-		return err
-	}
-	_, err := pool.Exec(ctx, `
-		UPDATE nip05_verifications
+	err := pool.QueryRow(ctx, `
+		WITH active AS MATERIALIZED (
+			SELECT pubkey, status FROM nip05_verifications
+			WHERE pubkey=$1 AND nip05=$6 AND updated_at=$7 FOR UPDATE
+		)
+		UPDATE nip05_verifications v
 		SET status = $2,
 		    checked_at = now(),
 		    next_check_at = $3,
 		    failure_count = $4,
 		    last_error_code = $5,
 		    updated_at = now()
-		WHERE pubkey = $1
-	`, row.Pubkey, status, next, failures, result.ErrorCode)
+		FROM active WHERE v.pubkey=active.pubkey
+		RETURNING active.status
+	`, row.Pubkey, status, next, failures, result.ErrorCode, row.NIP05, row.ClaimedAt).Scan(&previous)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -198,6 +208,7 @@ func SchedulePending(ctx context.Context, pool *pgxpool.Pool, pubkey, identifier
 		SET nip05 = EXCLUDED.nip05,
 		    domain = EXCLUDED.domain,
 		    status = 'pending',
+		    checked_at = NULL,
 		    next_check_at = now(),
 		    failure_count = 0,
 		    last_error_code = '',

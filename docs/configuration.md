@@ -182,6 +182,7 @@ Do not hand-edit this file.
 | `RELAY_REGISTRY_RETENTION_PURGE_INTERVAL` | `worker` | optional | `1h` | Interval between probe observation retention purge cycles. |
 | `RELAY_REGISTRY_RETENTION_RAW_PROBE_DAYS` | `worker` | optional | `14` | Days to retain raw probe observation rows. |
 | `RELAY_REGISTRY_SEED_RELAYS` | `worker` | optional | `-` | Comma-separated list of bootstrap seed relay URLs. Authoritative for source_seed membership: configured URLs are upserted as competitive active entries (not permanent pins), and former seeds removed from this list lose the seed flag on each registry refresh. Operator manual pins/blocks are preserved; use admin manual_policy=pinned for permanent overrides. |
+| `SEARCH_VERIFIED_NIP05_ENABLED` | `api` | optional | `false` | Resolve an exact current verified NIP-05 address before ordinary profile relevance ranking. Enable only after the verifier has refreshed pre-upgrade proofs. |
 | `STORAGE_PRESSURE_AGGRESSIVE_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `90` | Percent at which the governor immediately drains existing retention loops (level 2). |
 | `STORAGE_PRESSURE_CAPACITY_BYTES` | `api, ingestor, trust_worker, worker` | optional | `0` | Storage governor capacity budget for the Postgres database in bytes. 0 (default) keeps the governor in observe-only mode (reports ratio/level but takes no defensive action). |
 | `STORAGE_PRESSURE_DISABLE_HYDRATION_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `95` | Percent at which new on-demand hydration runs are refused (level 3). |
