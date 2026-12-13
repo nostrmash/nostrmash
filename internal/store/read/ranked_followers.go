@@ -113,15 +113,16 @@ ORDER BY COALESCE(s.score, 0) DESC, e.follower_pubkey ASC
 LIMIT $3
 `
 
-// The global score index supports the same ordering as the final result.
-// Force at most one pair-key probe per bounded candidate with LATERAL LIMIT,
-// including when the planner estimates a very high incoming degree.
+// Publication assigns rank in score-descending, pubkey-ascending order.
+// Take the ordinal prefix through the existing rank index before filtering
+// positive scores or probing edges. The former score-order index was dropped
+// in migration 000066, so sorting by score here would read the full table.
 const indexedRankedFollowersSQL = `
 WITH candidates AS MATERIALIZED (
-    SELECT pubkey, score, run_id
+    SELECT pubkey, score, run_id, rank
     FROM trust_scores_global
-    WHERE score > 0
-    ORDER BY score DESC, pubkey ASC
+    WHERE rank <= $4
+    ORDER BY rank
     LIMIT $4
 )
 SELECT c.pubkey, c.score, true
@@ -131,7 +132,7 @@ JOIN LATERAL (
     WHERE followed_pubkey = $1 AND follower_pubkey = c.pubkey
     LIMIT 1
 ) member ON true
-WHERE c.run_id = $2 AND c.pubkey <> $1
-ORDER BY c.score DESC, c.pubkey ASC
+WHERE c.run_id = $2 AND c.pubkey <> $1 AND c.score > 0
+ORDER BY c.rank
 LIMIT $3
 `
