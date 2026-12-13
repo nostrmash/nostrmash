@@ -313,7 +313,7 @@ jobs:
 
       - name: Run isolated assembly fixture
         env:
-        TEST_DATABASE_CONTAINER: ${{ job.services.postgres.id }}
+          TEST_DATABASE_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -o pipefail
           mkdir -p "${RUNNER_TEMP}/crawl-pilot-assembly"
