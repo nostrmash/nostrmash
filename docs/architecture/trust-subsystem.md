@@ -390,6 +390,13 @@ may vote. Synthetic audience-size admission, legacy trusted counters, global
 scores and engagement weights do not grant voting rights. The incumbent trust,
 ingest, retention and ranking policies retain their existing inputs.
 
+The shadow scratch aggregate is a reversible validation path. Public rollout
+requires a separate decision for the incumbent counter, which still drives
+legacy audience-size promotion and admission callers. Trace and review those
+consumers under the pinned candidate electorate before adopting a single
+long-lived qualified count. Until that decision and the observed baselines
+are approved, keep public qualified exposure disabled.
+
 The publisher withholds qualified counts before pinning a new generation.
 It builds the aggregate once against a single edge snapshot. Committed edge
 mutations upsert one durable changed-target revision per affected target,
