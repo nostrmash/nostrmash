@@ -1346,16 +1346,22 @@ type QualifiedAudienceDirtyTarget struct {
 	Revision int64
 }
 
+type QualifiedAudienceModeration struct {
+	Singleton bool
+	Revision  int64
+}
+
 type QualifiedAudiencePublication struct {
-	Singleton    bool
-	Generation   int64
-	Phase        string
-	Policy       pgtype.Text
-	SnapshotAt   pgtype.Timestamptz
-	ElectorateAt pgtype.Timestamptz
-	ExpiresAt    pgtype.Timestamptz
-	PublishedAt  pgtype.Timestamptz
-	Invalidated  bool
+	Singleton          bool
+	Generation         int64
+	Phase              string
+	Policy             pgtype.Text
+	SnapshotAt         pgtype.Timestamptz
+	ElectorateAt       pgtype.Timestamptz
+	ModerationRevision pgtype.Int8
+	ExpiresAt          pgtype.Timestamptz
+	PublishedAt        pgtype.Timestamptz
+	Invalidated        bool
 }
 
 type QualifiedAudienceVoter struct {

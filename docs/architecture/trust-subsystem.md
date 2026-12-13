@@ -384,9 +384,12 @@ That captures the useful parts of Vertex-style WoT without abandoning NostrMash'
 
 The optional trust worker publisher builds a separate candidate metric under
 `local-qualified-genuine-v1`. Its electorate pins assessment time, a complete
-genuine seed snapshot and the spam classifications visible at the start of
-the pinning transaction. Valid pubkeys at genuine distance zero through three
-may vote. Synthetic audience-size admission, legacy trusted counters, global
+genuine seed snapshot and the moderation revision visible at the start of
+the pinning transaction. A committed moderation change withholds the
+superseded qualified counts immediately. The next publication can pin
+the revised electorate against the same still-fresh genuine seed snapshot.
+A moderation revision describes classified accounts at assessment time.
+Valid pubkeys at genuine distance zero through three may vote. Synthetic audience-size admission, legacy trusted counters, global
 scores and engagement weights do not grant voting rights. The incumbent trust,
 ingest, retention and ranking policies retain their existing inputs.
 

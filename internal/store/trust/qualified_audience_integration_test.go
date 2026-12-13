@@ -2,11 +2,14 @@ package trust_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/store/trust"
@@ -271,5 +274,134 @@ func waitUntilQualificationRepairIsBlocked(t *testing.T, ctx context.Context, po
 		if blocked {
 			return
 		}
+	}
+}
+
+func TestQualifiedAudienceModerationSupersedesPinnedElectorate(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	seed := strings.Repeat("a", 64)
+	target := strings.Repeat("b", 64)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES ($1)`, seed)
+	exec(`INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops) VALUES ($1,0,true,0)`, seed)
+	exec(`INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES ('moderation-qualified',$1,10,3,'sig','','{}')`, seed)
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$2,'moderation-qualified',10,1)
+	`, target, seed)
+	check := func(wantStatus string, wantCount, wantGeneration, wantRevision int64) {
+		t.Helper()
+		var status string
+		var generation, revision int64
+		var count *int64
+		if err := pool.QueryRow(ctx, `
+			SELECT status, follower_count, generation, moderation_revision
+			FROM read_qualified_follower_count($1,true)
+		`, target).Scan(&status, &count, &generation, &revision); err != nil {
+			t.Fatal(err)
+		}
+		if status != wantStatus || generation != wantGeneration || revision != wantRevision ||
+			(status == "ready" && (count == nil || *count != wantCount)) ||
+			(status != "ready" && count != nil) {
+			t.Fatalf("read = %s/%v generation %d moderation %d, want %s/%d generation %d moderation %d",
+				status, count, generation, revision, wantStatus, wantCount, wantGeneration, wantRevision)
+		}
+	}
+	advance := func(wantGeneration int64) {
+		t.Helper()
+		progress, err := s.AdvanceQualifiedAudience(ctx)
+		if err != nil || progress.Phase != "ready" || progress.Generation != wantGeneration {
+			t.Fatalf("advance = %#v/%v, want ready generation %d", progress, err, wantGeneration)
+		}
+	}
+	advance(1)
+	check("ready", 1, 1, 0)
+	exec(`INSERT INTO spam_accounts(pubkey) VALUES ($1)`, seed)
+	check("pending", 0, 1, 0)
+	exec(`INSERT INTO spam_accounts(pubkey) VALUES ($1) ON CONFLICT DO NOTHING`, seed)
+	exec(`UPDATE spam_accounts SET pubkey=pubkey`)
+	exec(`DELETE FROM spam_accounts WHERE false`)
+	// The same genuine graph snapshot can pin a newer moderation revision.
+	advance(2)
+	check("ready", 0, 2, 1)
+	exec(`DELETE FROM spam_accounts WHERE pubkey=$1`, seed)
+	check("pending", 0, 2, 1)
+	advance(3)
+	check("ready", 1, 3, 2)
+}
+
+func TestQualifiedAudienceDisabledWritersFenceFirstActivation(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	seed := strings.Repeat("a", 64)
+	target := strings.Repeat("b", 64)
+	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey) VALUES ($1)`, seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops) VALUES ($1,0,true,0)
+	`, seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES ('initial-qualification',$1,10,3,'sig','','{}')
+	`, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	olderSnapshot, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = olderSnapshot.Rollback(ctx) }()
+	var phase string
+	if err := olderSnapshot.QueryRow(ctx, `SELECT phase FROM qualified_audience_publication`).Scan(&phase); err != nil || phase != "disabled" {
+		t.Fatalf("old snapshot = %s/%v", phase, err)
+	}
+
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	insertEdge := `
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$2,'initial-qualification',10,1)
+	`
+	if _, err := writer.Exec(ctx, insertEdge, target, seed); err != nil {
+		t.Fatal(err)
+	}
+	var advisory bool
+	if err := writer.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+			AND classid=15704 AND objid=2
+		)
+	`).Scan(&advisory); err != nil || advisory {
+		t.Fatalf("disabled writer took active graph fence: %v/%v", advisory, err)
+	}
+	progress, err := s.AdvanceQualifiedAudience(ctx)
+	if err != nil || progress.Generation != 0 || progress.Phase != "disabled" {
+		t.Fatalf("activation overlapped disabled writer: %#v/%v", progress, err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	progress, err = s.AdvanceQualifiedAudience(ctx)
+	if err != nil || progress.Generation != 1 || progress.Phase != "ready" {
+		t.Fatalf("activation after writer commit = %#v/%v", progress, err)
+	}
+	var count int64
+	if err := pool.QueryRow(ctx, `SELECT follower_count FROM read_qualified_follower_count($1,true)`, target).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("qualification lost prior writer: %d/%v", count, err)
+	}
+	_, err = olderSnapshot.Exec(ctx, insertEdge, strings.Repeat("c", 64), seed)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+		t.Fatalf("old repeatable read writer should retry: %v", err)
 	}
 }

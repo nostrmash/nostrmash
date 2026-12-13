@@ -11,11 +11,51 @@ CREATE TABLE qualified_audience_publication (
     policy text,
     snapshot_at timestamptz,
     electorate_at timestamptz,
+    moderation_revision bigint,
     expires_at timestamptz,
     published_at timestamptz,
     invalidated boolean NOT NULL DEFAULT false
 );
 INSERT INTO qualified_audience_publication DEFAULT VALUES;
+
+-- Existing moderation owns the account set. A singleton revision lets readers
+-- recognize a superseded electorate without scanning that set on each request.
+CREATE TABLE qualified_audience_moderation (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    revision bigint NOT NULL DEFAULT 0
+);
+INSERT INTO qualified_audience_moderation DEFAULT VALUES;
+
+CREATE FUNCTION advance_qualified_audience_moderation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NOT EXISTS (SELECT 1 FROM qualification_spam_new) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM qualification_spam_old) THEN RETURN NULL; END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+        IF NOT EXISTS (
+            (SELECT pubkey FROM qualification_spam_old EXCEPT SELECT pubkey FROM qualification_spam_new)
+            UNION ALL
+            (SELECT pubkey FROM qualification_spam_new EXCEPT SELECT pubkey FROM qualification_spam_old)
+        ) THEN RETURN NULL; END IF;
+    END IF;
+    UPDATE qualified_audience_moderation SET revision=revision+1 WHERE singleton;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER qualified_audience_spam_insert AFTER INSERT ON spam_accounts
+    REFERENCING NEW TABLE AS qualification_spam_new
+    FOR EACH STATEMENT EXECUTE FUNCTION advance_qualified_audience_moderation();
+CREATE TRIGGER qualified_audience_spam_delete AFTER DELETE ON spam_accounts
+    REFERENCING OLD TABLE AS qualification_spam_old
+    FOR EACH STATEMENT EXECUTE FUNCTION advance_qualified_audience_moderation();
+CREATE TRIGGER qualified_audience_spam_update AFTER UPDATE ON spam_accounts
+    REFERENCING OLD TABLE AS qualification_spam_old NEW TABLE AS qualification_spam_new
+    FOR EACH STATEMENT EXECUTE FUNCTION advance_qualified_audience_moderation();
+CREATE TRIGGER qualified_audience_spam_truncate AFTER TRUNCATE ON spam_accounts
+    FOR EACH STATEMENT EXECUTE FUNCTION advance_qualified_audience_moderation();
 
 CREATE TABLE qualified_audience_voters (
     pubkey text PRIMARY KEY
@@ -47,6 +87,13 @@ DECLARE
     active_phase text;
     capture_until timestamptz;
 BEGIN
+    IF current_setting('transaction_isolation') = 'read committed' AND EXISTS (
+        SELECT 1 FROM qualified_audience_publication WHERE singleton AND phase = 'disabled'
+    ) THEN
+        -- Initial activation excludes all edge writers before committing the
+        -- preparing phase, including transactions that take this fast path.
+        RETURN NULL;
+    END IF;
     PERFORM pg_advisory_xact_lock_shared(15704, 2);
     IF current_setting('transaction_isolation') = 'read committed' THEN
         SELECT phase, expires_at INTO active_phase, capture_until
@@ -68,7 +115,7 @@ BEGIN
         SELECT DISTINCT e.followed_pubkey
         FROM qualification_new e
         WHERE e.follower_pubkey <> e.followed_pubkey
-          AND e.followed_pubkey ~ '^[0-9a-f]{64}$'
+          AND e.followed_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
           AND (active_phase = 'preparing' OR EXISTS (
               SELECT 1 FROM qualified_audience_voters v WHERE v.pubkey = e.follower_pubkey
           ))
@@ -79,7 +126,7 @@ BEGIN
         SELECT DISTINCT e.followed_pubkey
         FROM qualification_old e
         WHERE e.follower_pubkey <> e.followed_pubkey
-          AND e.followed_pubkey ~ '^[0-9a-f]{64}$'
+          AND e.followed_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
           AND (active_phase = 'preparing' OR EXISTS (
               SELECT 1 FROM qualified_audience_voters v WHERE v.pubkey = e.follower_pubkey
           ))
@@ -96,7 +143,7 @@ BEGIN
              EXCEPT SELECT follower_pubkey, followed_pubkey FROM qualification_old)
         ) e
         WHERE e.follower_pubkey <> e.followed_pubkey
-          AND e.followed_pubkey ~ '^[0-9a-f]{64}$'
+          AND e.followed_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
           AND (active_phase = 'preparing' OR EXISTS (
               SELECT 1 FROM qualified_audience_voters v WHERE v.pubkey = e.follower_pubkey
           ))
@@ -122,11 +169,12 @@ CREATE TRIGGER qualified_audience_edges_truncate AFTER TRUNCATE ON follower_edge
 CREATE FUNCTION read_qualified_follower_count(p_pubkey text, p_observed_verified boolean)
 RETURNS TABLE(status text, follower_count bigint, generation bigint,
               electorate_as_of timestamptz, published_at timestamptz,
-              expires_at timestamptz, policy text)
+              expires_at timestamptz, policy text, moderation_revision bigint)
 LANGUAGE sql STABLE AS $$
     SELECT status, CASE WHEN status = 'ready' THEN COALESCE(c.follower_count, 0) END,
-           NULLIF(p.generation, 0), p.electorate_at, p.published_at, p.expires_at, p.policy
+           NULLIF(p.generation, 0), p.electorate_at, p.published_at, p.expires_at, p.policy, p.moderation_revision
     FROM qualified_audience_publication p
+    JOIN qualified_audience_moderation m USING (singleton)
     LEFT JOIN qualified_audience_count_seal s ON s.generation = p.generation
     LEFT JOIN qualified_audience_counts c ON c.pubkey = p_pubkey
     LEFT JOIN qualified_audience_dirty_targets d ON d.pubkey = p_pubkey
@@ -134,7 +182,7 @@ LANGUAGE sql STABLE AS $$
         SELECT CASE
             WHEN p.phase = 'disabled' THEN 'unknown'
             WHEN p.expires_at <= statement_timestamp() THEN 'stale'
-            WHEN p.phase <> 'ready' OR p.invalidated THEN 'pending'
+            WHEN p.phase <> 'ready' OR p.invalidated OR p.moderation_revision IS DISTINCT FROM m.revision THEN 'pending'
             WHEN s.generation IS NULL THEN 'unavailable'
             WHEN p_observed_verified IS NOT TRUE THEN 'unknown'
             WHEN d.pubkey IS NOT NULL THEN 'pending'
@@ -150,6 +198,7 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE, DELETE ON qualified_audience_publication,
             qualified_audience_voters, qualified_audience_dirty_targets,
             qualified_audience_counts, qualified_audience_count_seal TO nostrmash_runtime;
+        GRANT SELECT, UPDATE ON qualified_audience_moderation TO nostrmash_runtime;
         GRANT USAGE ON SEQUENCE qualified_audience_dirty_revision TO nostrmash_runtime;
     END IF;
 END;
