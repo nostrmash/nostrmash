@@ -7,6 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      audience_client_smoke:
+        description: "Run the pinned Open Ranking client against isolated PostgreSQL audience fixtures"
+        type: boolean
+        default: false
       bench_count:
         description: "go test benchmark count per suite"
         required: false
@@ -71,6 +75,48 @@ env:
   LOADTEST_DURATION: "30s"
 
 jobs:
+  audience-client-smoke:
+    name: Pinned Open Ranking audience client
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.audience_client_smoke }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: audiencetest
+          POSTGRES_PASSWORD: audiencetest
+          POSTGRES_DB: audiencetest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U audiencetest -d audiencetest"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Read certified and zero audiences with the actual client
+        env:
+          TEST_DATABASE_URL: postgres://audiencetest:audiencetest@localhost:5432/audiencetest?sslmode=disable
+        shell: bash
+        run: |
+          client="$RUNNER_TEMP/npub-world-client"
+          mkdir "$client"
+          npm --prefix "$client" install --no-audit --no-fund --save-exact open-ranking@0.1.1 lru-cache@11.5.1
+          curl --retry 2 --max-time 15 -fsSL             https://raw.githubusercontent.com/vertex-lab/npub.world/e9ea7ba5fbb2da07b5f5274f619fa7130024e10e/src/lib/open-ranking.js             -o "$client/open-ranking.mjs"
+          echo "e460c735c7a02402d59e08939187c3c540c65d94c42ae2f4c6c0973ed08d6807  $client/open-ranking.mjs" | sha256sum --check
+          NOSTRMASH_NPUB_WORLD_RANKER="$client/open-ranking.mjs" go test ./internal/app/api             -run '^(TestVersionedAudienceContract|TestOpenRanking.*)$' -count=1 -v
+
   baseline:
     name: Refresh protected baseline (main)
     if: github.event_name == 'push'
@@ -211,7 +257,7 @@ jobs:
 
   snapshot:
     name: Manual perf snapshot
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.audience_client_smoke }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
