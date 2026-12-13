@@ -19,20 +19,28 @@ import (
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
-const firstImportPermitMode = "first_import_v1"
+const firstImportPermitMode = "first_import_v2"
+
+type crawlPermitGrantKey struct{}
+type crawlPermitGrant struct {
+	process     string
+	maxWALBytes int64
+}
 
 type crawlPilotFile struct {
-	Mode                string               `json:"mode"`
-	Lease               crawlbudget.Lease    `json:"lease"`
-	Pressure            crawlbudget.Pressure `json:"pressure"`
-	Relays              []string             `json:"relays"`
-	MaxRequestsPerRelay int64                `json:"max_requests_per_relay"`
+	Mode                  string               `json:"mode"`
+	Lease                 crawlbudget.Lease    `json:"lease"`
+	Pressure              crawlbudget.Pressure `json:"pressure"`
+	Relays                []string             `json:"relays"`
+	MaxRequestsPerRelay   int64                `json:"max_requests_per_relay"`
+	MaxWALBytesPerAttempt int64                `json:"max_wal_bytes_per_attempt"`
 }
 
 type crawlPilot struct {
 	path, process  string
 	lease          crawlbudget.Lease
 	perRelayCap    int64
+	maxWALBytes    int64
 	approvedRelays []string
 	guard          *crawlbudget.Guard
 }
@@ -106,6 +114,10 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		if state.MaxRequestsPerRelay <= 0 || state.MaxRequestsPerRelay > state.Lease.Maximum.Requests {
 			return nil, nil, fmt.Errorf("crawl pilot requires a per-relay request cap within the global grant")
 		}
+		if state.MaxWALBytesPerAttempt <= 0 || state.MaxWALBytesPerAttempt > math.MaxInt64/crawlMaxBatch ||
+			state.MaxWALBytesPerAttempt > state.Lease.Maximum.WALBytes {
+			return nil, nil, fmt.Errorf("crawl pilot requires a per-attempt WAL charge within the global grant")
+		}
 		if state.Lease.ExpiresAt.After(now.Add(time.Hour)) {
 			return nil, nil, fmt.Errorf("crawl pilot cannot exceed one hour")
 		}
@@ -113,16 +125,20 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		if err != nil {
 			return nil, nil, err
 		}
-		p.guard, p.lease, p.perRelayCap, p.approvedRelays = guard, state.Lease, state.MaxRequestsPerRelay, approved
-	} else if state.Mode != firstImportPermitMode || p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) {
+		p.guard, p.lease, p.perRelayCap, p.approvedRelays, p.maxWALBytes = guard, state.Lease, state.MaxRequestsPerRelay, approved, state.MaxWALBytesPerAttempt
+	} else if state.Mode != firstImportPermitMode || p.maxWALBytes != state.MaxWALBytesPerAttempt || p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) {
 		p.guard.Observe(crawlbudget.Pressure{}, now)
 		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
 	}
-	return p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg, maxEdgeWritesPerAuthor), now)
+	ctx, cancel, err := p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.maxWALBytes), now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return context.WithValue(ctx, crawlPermitGrantKey{}, crawlPermitGrant{process: p.process, maxWALBytes: p.maxWALBytes}), cancel, nil
 }
 
 func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
-	if state.Mode != firstImportPermitMode || state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
+	if state.Mode != firstImportPermitMode || p.maxWALBytes != state.MaxWALBytesPerAttempt || state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
 		return crawlbudget.Pressure{}
 	}
 	return state.Pressure
@@ -151,7 +167,7 @@ func (p *crawlPilot) monitor(ctx context.Context) {
 
 // Reserve one request per author and route even if author filters are grouped.
 // Socket limits include frames, control traffic, TLS and the HTTP upgrade.
-func worstCrawlCycle(cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor int64) crawlbudget.Resources {
+func worstCrawlCycle(cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor, walBytesPerAttempt int64) crawlbudget.Resources {
 	authors := int64(min(crawlMaxBatch, cfg.BatchSize))
 	requests := authors * int64(min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes))
 	return crawlbudget.Resources{
@@ -159,5 +175,6 @@ func worstCrawlCycle(cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuth
 		Bytes:               requests * (crawlWireReadBytes + crawlWireWriteBytes),
 		Edges:               authors * maxEdgeWritesPerAuthor,
 		FirstImportAttempts: authors * jobs.ContactCrawlImportAttempts,
+		WALBytes:            authors * walBytesPerAttempt * jobs.ContactCrawlImportAttempts,
 	}
 }

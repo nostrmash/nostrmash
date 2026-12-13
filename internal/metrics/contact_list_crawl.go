@@ -17,6 +17,7 @@ var (
 	contactListCrawlCyclesTotal  *prometheus.CounterVec
 	contactListCrawlPubkeysTotal *prometheus.CounterVec
 	contactListCrawlTagsEnqueued prometheus.Counter
+	contactListCrawlObservedWAL  *prometheus.HistogramVec
 )
 
 func registerContactListCrawlMetrics() {
@@ -66,7 +67,13 @@ func registerContactListCrawlMetrics() {
 			Help: "Follow-list p-tags enqueued for a later contact-list crawl hop.",
 		},
 	)
+	contactListCrawlObservedWAL = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_contact_list_crawl_observed_wal_bytes",
+		Help:    "Cluster WAL insert position increase during a crawler write, including concurrent writers and aborted attempts.",
+		Buckets: prometheus.ExponentialBuckets(4096, 2, 13),
+	}, []string{"outcome"})
 	registry.MustRegister(
+		contactListCrawlObservedWAL,
 		contactListCrawlRelayPages,
 		contactListCrawlRelayBytes,
 		contactListCrawlConfig,
@@ -157,4 +164,13 @@ func ObserveContactListCrawlRelayPage(outcome string, bytesRead int64) {
 	if bytesRead > 0 {
 		contactListCrawlRelayBytes.Add(float64(bytesRead))
 	}
+}
+
+func ObserveContactCrawlWAL(bytes int64, committed bool) {
+	ensureRegistered()
+	outcome := "not_committed"
+	if committed {
+		outcome = "committed"
+	}
+	contactListCrawlObservedWAL.WithLabelValues(outcome).Observe(float64(bytes))
 }

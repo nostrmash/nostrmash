@@ -1,0 +1,104 @@
+package derivation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/model"
+)
+
+// These are ceilings for the offline recovery candidate. The existing worker
+// remains responsible for regular ingestion and high-degree rebuilds.
+const (
+	crawlImportMaxProfileInputRows = 256
+	crawlImportMaxTotalInputRows   = 2048
+)
+
+var ErrContactCrawlHistoryBudget = errors.New("profile history exceeds the contact crawl recovery budget")
+
+// CheckContactCrawlFirstImportTx acquires graph stripes and checks profile
+// inputs before canonical writes. The worker repeats the probes around its
+// profile rebuilds because ordinary history can grow at READ COMMITTED.
+func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string) error {
+	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
+		return fmt.Errorf("contact crawl derivation is unavailable")
+	}
+	if !h.incrementalProfilePublicStats || !h.incrementalProfileDiscoveryStats || !h.incrementalAuthorActivityDaily {
+		return fmt.Errorf("contact crawl recovery requires incremental worker projections")
+	}
+	targets := contactlist.Targets(event.Pubkey, tags)
+	impacted := contactListImpactedPubkeys(event.Pubkey, nil, targets)
+	if err := lockFollowerStatsTargets(ctx, tx, impacted); err != nil {
+		return err
+	}
+	importer := *h
+	importer.pool, importer.firstImport = tx, true
+	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
+		return err
+	}
+	remaining := crawlImportMaxTotalInputRows - len(targets)*2 - 1
+	for _, pubkey := range impacted {
+		allowance := min(remaining, crawlImportMaxProfileInputRows-1)
+		if pubkey == event.Pubkey {
+			allowance -= len(targets)
+		}
+		total, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
+		if err != nil {
+			return err
+		}
+		remaining -= total
+	}
+	return nil
+}
+
+func checkContactCrawlProfileInput(ctx context.Context, tx pgx.Tx, pubkey, stagedID string, allowance int) (int, error) {
+	if allowance < 0 {
+		return 0, ErrContactCrawlHistoryBudget
+	}
+	var total int
+	var legacyBaseline, claimed bool
+	err := tx.QueryRow(ctx, crawlProfileInputBudgetSQL, pubkey, allowance+1, stagedID).Scan(&total, &legacyBaseline, &claimed)
+	if err != nil {
+		return 0, fmt.Errorf("measure contact crawl profile inputs: %w", err)
+	}
+	if total > allowance || legacyBaseline {
+		return 0, ErrContactCrawlHistoryBudget
+	}
+	if claimed {
+		return 0, ErrContactCrawlImportDeferred
+	}
+	return total, nil
+}
+
+// These slices match the directions used by the profile baseline, weighted
+// discovery, indexed-activity windows and full graph stats recompute. The
+// outer LIMIT bounds the combined enumerated inputs for an author. Simple
+// equality predicates use existing author/target indexes and avoid filtering
+// bad/old rows away before the sentinel.
+const crawlProfileInputBudgetSQL = `
+	WITH bounded AS MATERIALIZED (
+	    SELECT 1 FROM (
+	        SELECT 1 FROM events WHERE pubkey = $1
+	        UNION ALL SELECT 1 FROM follower_edges WHERE followed_pubkey = $1
+	        UNION ALL SELECT 1 FROM follower_edges WHERE follower_pubkey = $1
+	        UNION ALL SELECT 1 FROM follower_gain_events WHERE followed_pubkey = $1
+	        UNION ALL SELECT 1 FROM reply_count_contributions WHERE target_pubkey = $1
+	        UNION ALL SELECT 1 FROM reply_count_contributions WHERE source_pubkey = $1
+	        UNION ALL SELECT 1 FROM reaction_events WHERE target_pubkey = $1
+	        UNION ALL SELECT 1 FROM reaction_events WHERE reactor_pubkey = $1
+	        UNION ALL SELECT 1 FROM repost_events WHERE target_pubkey = $1
+	        UNION ALL SELECT 1 FROM repost_events WHERE reposter_pubkey = $1
+	        UNION ALL SELECT 1 FROM zap_receipts WHERE receiver_pubkey = $1
+	        UNION ALL SELECT 1 FROM zap_receipts WHERE sender_pubkey = $1
+	        UNION ALL SELECT 1 FROM note_discovery_stats WHERE author_pubkey = $1
+	        UNION ALL SELECT 1 FROM author_hourly_activity WHERE pubkey = $1
+	    ) inputs LIMIT $2
+	)
+	SELECT (SELECT count(*)::int FROM bounded),
+	       EXISTS (SELECT 1 FROM events WHERE pubkey = $1 AND id <> $3)
+	           AND NOT EXISTS (SELECT 1 FROM profile_public_stats WHERE pubkey = $1),
+	       EXISTS (SELECT 1 FROM pending_profile_stats_recomputes WHERE pubkey = $1 AND claim_token IS NOT NULL)
+`

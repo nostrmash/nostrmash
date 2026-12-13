@@ -48,14 +48,35 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		RawJSON: result.RawJSON, FirstSeenAt: input.ObservedAt,
 	}
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
-		func(ctx context.Context, tx pgx.Tx, _ string) error {
-			if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags); err != nil {
-				return err
-			}
-			return store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
-				Pubkey: input.Author, Token: input.ClaimToken,
-			}, event.ID, input.Cooldown)
+		store.ContactCrawlImportWork{
+			MaxWALBytes: input.MaxWALBytes,
+			WALStartLSN: input.WALStartLSN,
+			Preflight: func(ctx context.Context, tx pgx.Tx) error {
+				return handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags)
+			},
+			Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
+				if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags); err != nil {
+					return err
+				}
+				return store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
+					Pubkey: input.Author, Token: input.ClaimToken,
+				}, event.ID, input.Cooldown)
+			},
 		})
+	if persisted {
+		metrics.IncContactListCrawlPubkey("admission_projected")
+		metrics.RecordContactListCrawlCheck()
+	}
+	// A physical WAL brake takes precedence over a logical deferral. It
+	// can fire on abort or after a successful commit due to other writers.
+	if errors.Is(err, store.ErrContactCrawlWALBudget) {
+		metrics.IncContactListCrawlPubkey("admission_wal_stop")
+		return err
+	}
+	if errors.Is(err, derivation.ErrContactCrawlHistoryBudget) {
+		metrics.IncContactListCrawlPubkey("admission_history_over_budget")
+		return nil
+	}
 	if errors.Is(err, derivation.ErrContactCrawlImportDeferred) || errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrContactCrawlLeaseLost) {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
 		return nil
@@ -64,10 +85,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.IncContactListCrawlPubkey("admission_failed")
 		return err
 	}
-	if persisted {
-		metrics.IncContactListCrawlPubkey("admission_projected")
-		metrics.RecordContactListCrawlCheck()
-	} else {
+	if !persisted {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
 	}
 	return nil

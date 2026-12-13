@@ -1,0 +1,15 @@
+# Opt-in overlay for a previously approved pilot. Keep the host directory
+# dedicated to permits and bind the directory so atomic replacement is visible.
+services:
+  ingestor:
+    environment:
+      INGESTOR_CONTACT_CRAWL_PILOT_FILE: /run/nostrmash/contact-crawl/permit.json
+    group_add:
+      - "${NOSTRMASH_CRAWL_PILOT_READER_GID:?set the dedicated permit reader group}"
+    volumes:
+      - type: bind
+        source: "${NOSTRMASH_CRAWL_PILOT_CONTROL_DIR:?set the pre-created operator-controlled directory}"
+        target: /run/nostrmash/contact-crawl
+        read_only: true
+        bind:
+          create_host_path: false
