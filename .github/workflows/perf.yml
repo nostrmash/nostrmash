@@ -262,12 +262,22 @@ jobs:
               -bench '^BenchmarkContactCrawlFirstImport$' -benchtime="${BENCH_ITERATIONS}x"
           } 2>&1 | tee "${RUNNER_TEMP}/crawl-admission-fixture/results.txt"
 
+      - name: Prove the Compose permit mount
+        if: always()
+        env:
+          CRAWL_PILOT_TEST_DOCKER: '1'
+        run: |
+          set -o pipefail
+          mkdir -p "${RUNNER_TEMP}/crawl-admission-fixture"
+          python3 -B -m unittest discover -v -s scripts/ops -p 'test_crawl_pilot_*.py' \
+            2>&1 | tee "${RUNNER_TEMP}/crawl-admission-fixture/mount.txt"
+
       - name: Upload fixture output
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: crawl-admission-fixture-${{ github.run_number }}
-          path: ${{ runner.temp }}/crawl-admission-fixture/results.txt
+          path: ${{ runner.temp }}/crawl-admission-fixture/*.txt
           retention-days: 7
           if-no-files-found: warn
 
