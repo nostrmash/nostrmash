@@ -15,10 +15,12 @@ import (
 )
 
 const (
-	crawlFilterAuthors = 8
-	crawlMaxBatch      = 32
-	crawlMaxRoutes     = 4
-	crawlConcurrent    = 3
+	crawlFilterAuthors  = 8
+	crawlMaxBatch       = 32
+	crawlMaxRoutes      = 4
+	crawlWireReadBytes  = 3 << 20
+	crawlWireWriteBytes = 64 << 10
+	crawlConcurrent     = 3
 )
 
 type crawlPageFetcher interface {
@@ -77,6 +79,7 @@ func fetchCrawlAuthors(ctx context.Context, fetcher crawlPageFetcher, routes map
 					}
 					page.data, page.err = fetcher.FetchBoundedPage(ctx, relay, filters, backfill.PageLimits{
 						Timeout: 8 * time.Second, FrameBytes: 257 << 10, TotalBytes: 2 << 20, Frames: 32,
+						WireReadBytes: crawlWireReadBytes, WireWriteBytes: crawlWireWriteBytes,
 					})
 				}
 				pages[i] = append(pages[i], page)

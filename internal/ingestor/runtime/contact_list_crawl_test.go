@@ -57,7 +57,7 @@ func TestSelectContactCrawlRelays(t *testing.T) {
 
 	fallback := selectContactCrawlRelays(
 		[]string{"wss://outside.example", "ws://insecure.example"},
-		[]string{"wss://fallback.example", "wss://disabled.example", "ws://skip.example"},
+		[]string{"wss://fallback.example", "wss://disabled.example", "wss://outside.example", "ws://skip.example"},
 		[]string{"wss://fallback.example"},
 		[]string{"wss://disabled.example"},
 		true,
@@ -205,7 +205,7 @@ func TestRunContactListCrawlCycleRecordsProjectedWinnerOnly(t *testing.T) {
 			st := &fakeContactCrawlStore{claimed: []store.ContactListCrawlEntry{{Pubkey: signed.Pubkey, Hop: tc.hop}}, state: tc.state}
 			runContactListCrawlCycle(t.Context(), nil, st, config.IngestorContactCrawlConfig{
 				BatchSize: 1, MaxHops: 2, MaxPending: 100, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour,
-			}, []string{"wss://one.example"}, nil, nil, true,
+			}, []string{"wss://one.example"}, []string{"wss://one.example"}, nil, true,
 				fakeCrawlFetcher(func(_ context.Context, _ string, filters []backfill.PageRequest, _ backfill.PageLimits) (backfill.PageResult, error) {
 					if filters[0].Kinds[0] == 3 {
 						return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Prior}, EOSESeen: true}, nil

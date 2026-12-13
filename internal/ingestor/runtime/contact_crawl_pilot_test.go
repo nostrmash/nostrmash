@@ -1,10 +1,14 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,4 +55,49 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 	if _, _, err := restarted.reserve(t.Context(), cfg); !errors.Is(err, crawlbudget.ErrStopped) {
 		t.Fatalf("old file authorized a restart: %v", err)
 	}
+}
+
+func TestCrawlPilotRequiresSecureProcessIdentity(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	if pilot, err := newCrawlPilot("", log, strings.NewReader("")); pilot != nil || err == nil {
+		t.Fatalf("missing permit path created a pilot: %v, %v", pilot, err)
+	}
+	if pilot, err := newCrawlPilot("permit.json", log, strings.NewReader("short")); pilot != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short entropy read created a pilot: %v, %v", pilot, err)
+	}
+}
+
+type noWorkCrawlStore struct {
+	contactListCrawlStore
+}
+
+type noRequestsCrawlFetcher struct {
+	crawlPageFetcher
+}
+
+func TestCrawlLoopRequiresPermitAndExplicitRelayAllowlist(t *testing.T) {
+	for name, cfg := range map[string]config.IngestorContactCrawlConfig{
+		"missing permit path":     {Enabled: true, RelayAllowlist: []string{"wss://approved.example"}},
+		"missing permit file":     {Enabled: true, PilotFile: filepath.Join(t.TempDir(), "missing"), RelayAllowlist: []string{"wss://approved.example"}},
+		"missing crawl allowlist": {Enabled: true, PilotFile: filepath.Join(t.TempDir(), "permit")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
+				[]string{"wss://implicit.example"}, []string{"wss://implicit.example"}, nil, true, noRequestsCrawlFetcher{},
+				func(context.Context, string, []byte) error {
+					t.Fatal("an unapproved pilot dispatched event ingestion")
+					return nil
+				})
+		})
+	}
+}
+
+func TestCrawlLoopDoesNotUseUnbudgetedCanonicalIngestion(t *testing.T) {
+	cfg := config.IngestorContactCrawlConfig{
+		Enabled: true, PilotFile: filepath.Join(t.TempDir(), "permit"), RelayAllowlist: []string{"wss://approved.example"},
+	}
+	// The production assembly supplies no admission handler until the graph
+	// work this crawler can enqueue has an enforceable bound.
+	runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
+		[]string{"wss://approved.example"}, nil, nil, true, noRequestsCrawlFetcher{}, nil)
 }

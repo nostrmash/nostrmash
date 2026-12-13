@@ -89,3 +89,20 @@ func TestExpiredLeaseRejectsEvenFreshTelemetry(t *testing.T) {
 		t.Fatal("expired lease admitted a batch", err)
 	}
 }
+
+func TestLateHeartbeatCannotRenewAStaleLease(t *testing.T) {
+	now := time.Now()
+	guard, err := New(t.Context(), "p", Lease{"p", now.Add(time.Hour), Resources{2, 4, 800, 200}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Close()
+	_, cancel, err := guard.Reserve(Pressure{now.Add(time.Minute), true}, Resources{1, 1, 10, 20}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, _, err := guard.Reserve(Pressure{now.Add(2 * time.Minute), true}, Resources{1, 1, 10, 20}, now.Add(time.Minute)); !errors.Is(err, ErrStopped) {
+		t.Fatal("renewing after the previous telemetry expired resumed work", err)
+	}
+}

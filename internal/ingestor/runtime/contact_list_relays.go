@@ -13,7 +13,7 @@ func writeRelaysFromKind10002(raw []byte) []string {
 }
 
 // selectContactCrawlRelays prefers the author's write relays when they are on
-// the crawl allowlist, and fills remaining slots from the configured ingest relays.
+// the crawl allowlist, then fills remaining slots from allowlisted ingest relays.
 // Disabled relays are dropped from both lists. The result is normalized and capped.
 func selectContactCrawlRelays(writeRelays, fallback, allowlist, disabled []string, requireTLS bool, max int) []string {
 	if max <= 0 {
@@ -30,6 +30,9 @@ func selectContactCrawlRelays(writeRelays, fallback, allowlist, disabled []strin
 		return !skip
 	})
 	fallback = filterNormalizedRelays(fallback, opts, func(relayURL string) bool {
+		if _, ok := allow[relayURL]; !ok {
+			return false
+		}
 		_, skip := blocked[relayURL]
 		return !skip
 	})
