@@ -3,6 +3,7 @@ package trust_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/store/trust"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -50,6 +51,7 @@ func BenchmarkQualifiedAudiencePublisherLifecycle(b *testing.B) {
 				b.Fatal(err)
 			}
 
+			var electorate, aggregation, repair time.Duration
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				b.StopTimer()
@@ -61,6 +63,9 @@ func BenchmarkQualifiedAudiencePublisherLifecycle(b *testing.B) {
 				if err != nil || progress.Phase != "ready" || progress.Generation != int64(i+1) {
 					b.Fatalf("publication = %#v/%v", progress, err)
 				}
+				electorate += progress.Electorate
+				aggregation += progress.Aggregation
+				repair += progress.Repair
 			}
 			b.StopTimer()
 			var count, candidateBytes int64
@@ -72,6 +77,9 @@ func BenchmarkQualifiedAudiencePublisherLifecycle(b *testing.B) {
 			`).Scan(&count, &candidateBytes); err != nil || count != int64(voters) {
 				b.Fatalf("hub count = %d/%v", count, err)
 			}
+			b.ReportMetric(float64(electorate.Nanoseconds())/float64(b.N), "ns/pin")
+			b.ReportMetric(float64(aggregation.Nanoseconds())/float64(b.N), "ns/aggregate")
+			b.ReportMetric(float64(repair.Nanoseconds())/float64(b.N), "ns/repair")
 			b.ReportMetric(float64(edges), "edges/fixture")
 			b.ReportMetric(float64(candidateBytes), "publisher-B")
 		})

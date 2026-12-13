@@ -22,14 +22,19 @@ func runQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, publisher
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
-			log.Error("qualified_audience_shadow_failed", "phase", progress.Phase,
-				"generation", progress.Generation, "duration_ms", time.Since(started).Milliseconds(), "error", err)
-		} else if progress.Generation != 0 &&
-			(progress.Generation != previous.Generation || progress.Phase != previous.Phase || progress.Reconciled != 0) {
-			log.Info("qualified_audience_shadow_advanced", "phase", progress.Phase, "generation", progress.Generation,
-				"duration_ms", time.Since(started).Milliseconds(), "reconciled", progress.Reconciled)
-			previous = progress
+		if err != nil || (progress.Generation != 0 &&
+			(progress.Generation != previous.Generation || progress.Phase != previous.Phase || progress.Reconciled != 0)) {
+			attrs := []any{
+				"phase", progress.Phase, "generation", progress.Generation, "duration_ms", time.Since(started).Milliseconds(),
+				"electorate_ms", progress.Electorate.Milliseconds(), "aggregation_ms", progress.Aggregation.Milliseconds(),
+				"repair_ms", progress.Repair.Milliseconds(), "reconciled", progress.Reconciled,
+			}
+			if err != nil {
+				log.Error("qualified_audience_shadow_failed", append(attrs, "error", err)...)
+			} else {
+				log.Info("qualified_audience_shadow_advanced", attrs...)
+				previous = progress
+			}
 		}
 		select {
 		case <-ctx.Done():

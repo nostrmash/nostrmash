@@ -1198,7 +1198,7 @@ release decisions. The new reader runs against the writable primary because
 unlogged tables are rebuildable scratch data.
 
 Watch `qualified_audience_shadow_advanced` and
-`qualified_audience_shadow_failed` for generation, phase, time and the number
+`qualified_audience_shadow_failed` for generation, phase, electorate, aggregate and repair timings, and the number
 of dirty targets settled in a slice. Compare build, drain and withholding
 time with graph mutation latency, job queue age, retained WAL and PostgreSQL
 temporary space. The work slice has a three-minute deadline, a 150-second SQL

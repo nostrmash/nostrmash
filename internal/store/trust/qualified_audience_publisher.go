@@ -23,9 +23,12 @@ const (
 )
 
 type QualifiedAudienceProgress struct {
-	Generation int64
-	Phase      string
-	Reconciled int
+	Generation  int64
+	Phase       string
+	Reconciled  int
+	Electorate  time.Duration
+	Aggregation time.Duration
+	Repair      time.Duration
 }
 
 type qualifiedAudienceState struct {
@@ -115,7 +118,10 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 		}
 	}
 	if s.phase == "preparing" {
-		if err := p.pin(ctx, *s.snapshot); err != nil {
+		started := time.Now()
+		err := p.pin(ctx, *s.snapshot)
+		progress.Electorate = time.Since(started)
+		if err != nil {
 			return progress, err
 		}
 		progress.Phase = "building"
@@ -129,13 +135,18 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 			}
 		}
 		progress.Phase = "building"
-		if err := p.aggregate(ctx, s.generation); err != nil {
+		started := time.Now()
+		err := p.aggregate(ctx, s.generation)
+		progress.Aggregation = time.Since(started)
+		if err != nil {
 			return progress, err
 		}
 		progress.Phase = "draining"
 	}
 	for i := 0; i < qualificationBatchLimit; i++ {
+		started := time.Now()
 		reconciled, err := p.reconcile(ctx)
+		progress.Repair += time.Since(started)
 		if err != nil {
 			return progress, err
 		}
