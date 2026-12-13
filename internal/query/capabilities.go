@@ -100,6 +100,7 @@ type socialCapabilities struct {
 	followersPage        followersPageCapability
 	rankedFollowers      rankedFollowersCapability
 	observedAudience     observedAudienceCapability
+	recommendations      recommendationsCapability
 }
 
 type eventCapabilities struct {

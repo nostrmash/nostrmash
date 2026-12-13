@@ -112,6 +112,7 @@ func wireSocialGroup(g SocialReads, caps *serviceCapabilities) {
 	caps.social.followersPage = g
 	caps.social.rankedFollowers = g
 	caps.social.observedAudience = g
+	caps.social.recommendations = g
 }
 
 func wireEventGroup(g EventReads, caps *serviceCapabilities) {

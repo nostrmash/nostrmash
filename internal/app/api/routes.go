@@ -148,6 +148,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/discovery/conversations/hot", true, http.HandlerFunc(handlers.GetHotConversations)),
 		newPublicRoute("GET /api/v1/discovery/home", true, http.HandlerFunc(handlers.GetDiscoveryHome)),
 		newPublicRoute("GET /api/v1/discovery/profiles/trending", true, http.HandlerFunc(handlers.GetTrendingProfiles)),
+		newPublicRoute("GET /api/v1/discovery/profiles/recommended", true, http.HandlerFunc(handlers.GetGlobalRecommendations)),
 		newPublicRoute("GET /api/v1/discovery/profiles/rising", true, http.HandlerFunc(handlers.GetRisingProfiles)),
 		newPublicRoute("GET /api/v1/discovery/profiles/followed", true, http.HandlerFunc(handlers.GetMostFollowedProfiles)),
 		newPublicRoute("GET /api/v1/discovery/profiles/supported", true, http.HandlerFunc(handlers.GetMostSupportedProfiles)),
@@ -313,6 +314,9 @@ func openRankingRoutes(handlers api.Handlers, extensions api.OpenRankingExtensio
 	if extensions.Followers {
 		routes = append(routes, newPublicRoute("POST "+api.OpenRankingFollowersPath, true, http.HandlerFunc(handlers.PostOpenRankingFollowers)))
 	}
+	if extensions.Recommendations {
+		routes = append(routes, newPublicRoute("POST "+api.OpenRankingRecommendationsPath, true, http.HandlerFunc(handlers.PostOpenRankingRecommendations)))
+	}
 	return routes
 }
 
@@ -320,6 +324,6 @@ func ContractOwnedRoutes() []routeDefinition {
 	handlers := api.Handlers{}
 	return append(
 		buildRouteDefinitions(nil, handlers, api_primal.Handlers{}, api_primal.WSGateway{}, api_primal.WSGateway{}, true, api.AdminHandlers{}),
-		openRankingRoutes(handlers, api.OpenRankingExtensions{Search: true, Followers: true})...,
+		openRankingRoutes(handlers, api.OpenRankingExtensions{Search: true, Followers: true, Recommendations: true})...,
 	)
 }
