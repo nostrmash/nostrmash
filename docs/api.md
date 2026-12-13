@@ -239,6 +239,10 @@ Example response shape:
 }
 ```
 
+`POST /api/v1/relationships/witnesses/revalidate` accepts up to 8,000 unique directed witnesses and returns `checked`, `as_of` and the zero-based `mismatches` requiring a fresh signed-evidence read. It uses one local PostgreSQL statement snapshot, a 1.5-second database deadline, a 3 MiB body limit, and one in-flight request plus 12 requests per minute per API process. The route requires a dedicated `API_RELATIONSHIP_WITNESS_TOKEN`. An unset token leaves the route disabled.
+
+A trusted application must capture each witness from a definitive signed-evidence read and keep it bound to its own workflow and candidate set. The revalidation request carries that verdict and its immutable source event ID. The API checks the newest accepted list, projection, edge and provenance again. It does not authenticate a verdict or authorize an application action. Keep the token and witness state server-side. The returned timestamp describes the NostrMash snapshot. An application commit in another database can occur later and should record the decision timestamp and guard against changes to the candidate revision.
+
 ## Open Ranking provider
 
 Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. The public API serves the mandatory endpoints from [Open Ranking draft revision `337721ce`](https://github.com/Open-Ranking/protocol/tree/337721ce802dc2d4129610dcf2470cbf8cabba6f). All reads are anonymous.

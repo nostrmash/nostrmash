@@ -3544,6 +3544,63 @@ paths:
           description: Rate limit exceeded.
         '503':
           description: Local evidence unavailable within the read budget. Every supplied pair is unresolved for this request.
+  /api/v1/relationships/witnesses/revalidate:
+    post:
+      tags: [public]
+      summary: Revalidate server-owned directed relationship witnesses in one decision snapshot
+      security:
+        - BearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [witnesses]
+              properties:
+                witnesses:
+                  type: array
+                  minItems: 1
+                  maxItems: 8000
+                  items:
+                    type: object
+                    required: [follower_pubkey, followed_pubkey, source_event_id, status]
+                    properties:
+                      follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      source_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      status: { type: string, enum: [present, absent] }
+      responses:
+        '200':
+          description: Snapshot and zero-based request positions that require fresh signed evidence.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checked, as_of, mismatches]
+                properties:
+                  checked: { type: integer, minimum: 1 }
+                  as_of: { type: string, format: date-time }
+                  mismatches:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, reason]
+                      properties:
+                        index: { type: integer, minimum: 0 }
+                        reason: { type: string }
+        '400':
+          description: Invalid witness or repeated directed pair.
+        '401':
+          description: The dedicated service token was omitted or rejected.
+        '404':
+          description: Witness revalidation is disabled.
+        '413':
+          description: Request exceeded the 3 MiB body limit.
+        '429':
+          description: Witness verification request or concurrency budget exceeded.
+        '503':
+          description: Complete snapshot unavailable within the read budget.
   /api/v1/users/{pubkey}/followers:
     get:
       tags: [public]

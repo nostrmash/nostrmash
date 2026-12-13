@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -100,26 +102,55 @@ func TestFollowEvidenceSignedAcceptedBeforeProjection(t *testing.T) {
 			t.Fatalf("evidence = %+v, want %s/%s event %s", item, status, reason, id)
 		}
 	}
+	handlers, err := NewHandlersWithOptions(pgStore, HandlersOptions{RelationshipWitnessToken: "fixture-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	witnessHandler := handlers.RelationshipWitnessHandler()
+	expectWitness := func(status, id, reason string) {
+		t.Helper()
+		witness := readmodel.FollowWitness{FollowPair: pair, SourceEventID: id, Status: status}
+		raw, err := json.Marshal(map[string][]readmodel.FollowWitness{"witnesses": {witness}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/relationships/witnesses/revalidate", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer fixture-token")
+		witnessHandler.ServeHTTP(rec, req)
+		var result readmodel.FollowWitnessValidation
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Checked != 1 || result.AsOf.IsZero() {
+			t.Fatalf("witness response: %d %s", rec.Code, rec.Body)
+		}
+		if reason == "" && len(result.Mismatches) != 0 ||
+			reason != "" && (len(result.Mismatches) != 1 || result.Mismatches[0].Index != 0 || result.Mismatches[0].Reason != reason) {
+			t.Fatalf("witness mismatches = %+v, want %q", result.Mismatches, reason)
+		}
+	}
 	expect("unknown", "missing_contact_list", "")
 	initial := signed(3, 0, "", []string{"p", target})
 	accept(initial)
 	expect("unknown", "accepted_winner_ahead", initial.ID)
 	derive(initial)
 	expect("present", "", initial.ID)
+	expectWitness("present", initial.ID, "")
 
 	empty := signed(3, 1, "")
 	accept(empty)
 	expect("unknown", "accepted_winner_ahead", empty.ID)
+	expectWitness("present", initial.ID, "source_changed")
 	if err := projector.UpdateReplaceableState(ctx, empty.ID); err != nil {
 		t.Fatal(err)
 	}
 	expect("unknown", "winner_conflict", empty.ID)
 	derive(empty)
 	expect("absent", "", empty.ID)
+	expectWitness("absent", empty.ID, "")
 
 	added := signed(3, 2, "", []string{"p", target})
 	accept(added)
 	expect("unknown", "accepted_winner_ahead", added.ID)
+	expectWitness("absent", empty.ID, "source_changed")
 	derive(added)
 	expect("present", "", added.ID)
 	// Damage both the projected list and edge. A signed target missing in both

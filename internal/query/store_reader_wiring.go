@@ -107,6 +107,9 @@ func wireSocialGroup(g SocialReads, caps *serviceCapabilities) {
 	}
 	caps.social.userFollowing = g
 	caps.social.followEvidence = g
+	if witnesses, ok := g.(followWitnessCapability); ok {
+		caps.social.followWitness = witnesses
+	}
 	caps.social.mutualFollows = g
 	caps.social.mutualFollowsPage = g
 	caps.social.followersPage = g
