@@ -28,7 +28,19 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	if err := store.Migrate(ctx, pool, "crawl-admission"); err != nil {
 		t.Fatal(err)
 	}
+	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
+	// A completed existing workflow is older than every fresh queue row.
+	// First-import claims must skip it while still admitting NULL
+	// found_list values from untouched authors.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at, found_list)
+		VALUES ('already-indexed-list', 0, now() - interval '1 day', true)
+	`); err != nil {
+		t.Fatal(err)
+	}
 
 	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
@@ -36,7 +48,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			ON CONFLICT (pubkey) DO UPDATE SET next_eligible_at = now(), found_list = false, lease_token = NULL, lease_until = NULL`, event.Pubkey); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := st.ClaimContactListCrawl(ctx, 1, time.Minute)
+		claimed, err := st.ClaimContactListFirstImport(ctx, 1, time.Minute)
 		if err != nil || len(claimed) != 1 || claimed[0].Pubkey != event.Pubkey {
 			t.Fatalf("claim entry = %+v, %v", claimed, err)
 		}
@@ -56,6 +68,9 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			t.Fatalf("claim backfill job = %+v, %v", work, err)
 		}
 		t.Cleanup(func() {
+			if _, err := pool.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, work[0].ID); err != nil {
+				t.Error(err)
+			}
 			if _, err := pool.Exec(ctx, `DELETE FROM contact_list_crawl WHERE pubkey = $1`, event.Pubkey); err != nil {
 				t.Error(err)
 			}
@@ -310,6 +325,9 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 			ctx := b.Context()
 			pool := dbtest.SetupSchemaPool(b, ctx, dbtest.DatabaseURL(b, "contact crawl benchmark"), "crawl_bench")
 			if err := store.Migrate(ctx, pool, "crawl-benchmark"); err != nil {
+				b.Fatal(err)
+			}
+			if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
 				b.Fatal(err)
 			}
 			st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
