@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -35,6 +36,28 @@ func TestRetentionFailureStreakClearsOnEmptySuccessfulBatch(t *testing.T) {
 		!strings.Contains(body, `nostrmash_retention_last_success_timestamp_seconds{target="test_retention_recovery"}`) ||
 		!strings.Contains(body, `nostrmash_retention_purge_runs_total{result="error",target="test_retention_recovery"} 2`) {
 		t.Fatal("incorrect metrics after recovery")
+	}
+}
+
+func TestTrustComputeStageMetrics(t *testing.T) {
+	const stage = "test_compact_graph_scan"
+	t.Cleanup(func() {
+		trustComputeStageDuration.DeleteLabelValues(stage, "error")
+		trustComputeStageDuration.DeleteLabelValues(stage, "success")
+		trustComputeStageHeapBytes.DeleteLabelValues(stage)
+	})
+	ObserveTrustComputeStage(stage, time.Second, nil)
+	ObserveTrustComputeStage(stage, time.Minute, errors.New("test cancellation"))
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	for _, line := range []string{
+		`nostrmash_trust_compute_stage_duration_seconds_sum{outcome="success",stage="test_compact_graph_scan"} 1`,
+		`nostrmash_trust_compute_stage_duration_seconds_sum{outcome="error",stage="test_compact_graph_scan"} 60`,
+		`nostrmash_trust_compute_stage_heap_bytes{stage="test_compact_graph_scan"}`,
+	} {
+		if !strings.Contains(rec.Body.String(), line) {
+			t.Fatalf("scrape omitted %q", line)
+		}
 	}
 }
 

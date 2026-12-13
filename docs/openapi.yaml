@@ -4141,7 +4141,8 @@ paths:
       summary: Compare follow-only vs follow+interaction trust rankings
       description: >
         Operator-facing report for evaluating TRUST_ENABLE_INTERACTION_GRAPH before
-        enabling it for score publication. Expensive on large graphs.
+        enabling it for score publication on an isolated small graph. The route admits
+        one comparison per database at a time and uses a three-second deadline.
       security: [{ BearerToken: [] }]
       parameters:
         - in: query
@@ -4150,12 +4151,19 @@ paths:
         - in: query
           name: refresh
           schema: { type: boolean, default: false }
-          description: When true, rebuild trust_interaction_edge_weights before comparing.
+          description: When true, rebuild trust_interaction_edge_weights within the admitted comparison transaction.
       responses:
         '200':
           description: Rank correlation and top-N overlap report
         '400':
           $ref: '#/components/responses/Error'
+        '503':
+          description: The comparison is already running, exceeds its time budget, or the graph or refresh inputs exceed the 10,000-row budget.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
 components:
   parameters:
     Viewer:

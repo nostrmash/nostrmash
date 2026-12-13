@@ -35,3 +35,26 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "A production storage or spam check is missing or stale"
+      - alert: NostrMashContactCrawlUnexpectedlyStopped
+        expr: |
+          (nostrmash:contact_crawl:expected_running == 1)
+          unless on() (nostrmash:contact_crawl:pause_until_seconds > time())
+          unless on() (
+            (nostrmash_contact_list_crawl_config{job="nostrmash-ingestor",setting="enabled"} == 1)
+            and on(job, instance) (nostrmash_contact_list_crawl_running{job="nostrmash-ingestor"} == 1)
+            and on(job, instance) (up{job="nostrmash-ingestor"} == 1)
+          )
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "The contact-list crawler is expected to run but is disabled or lacks healthy telemetry"
+          description: "Check the effective ingestor setting, loop startup, and scrape before considering a restart."
+      - alert: NostrMashContactCrawlPauseExpired
+        expr: |
+          (nostrmash:contact_crawl:expected_running == 1)
+          and on() (nostrmash:contact_crawl:pause_until_seconds > 0)
+          and on() (nostrmash:contact_crawl:pause_until_seconds <= time())
+        labels: {severity: warning}
+        annotations:
+          summary: "An intentional contact-list crawler pause has expired"
+          description: "Ask the deployment owner to review the recorded reason and renew or clear the pause. The alert does not activate the crawler."

@@ -48,8 +48,11 @@ func runContactListCrawlLoop(
 	if log == nil {
 		log = slog.Default()
 	}
+	metrics.SetContactListCrawlRunning(true)
+	defer metrics.SetContactListCrawlRunning(false)
 	run := func() {
 		runContactListCrawlCycle(ctx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, fetcher, onMessage)
+		metrics.RecordContactListCrawlCycle()
 	}
 	run()
 	if cfg.Interval <= 0 {
@@ -216,7 +219,9 @@ func crawlOneContactList(
 	}
 	if markErr := st.MarkContactListCrawlFetched(ctx, entry.Pubkey, found, cfg.RefetchInterval); markErr != nil {
 		log.Warn("contact_list_crawl_mark_fetched_failed", "pubkey", entry.Pubkey, "error", markErr)
+		return enqueued, "error"
 	}
+	metrics.RecordContactListCrawlCheck()
 	if found {
 		return enqueued, "found"
 	}

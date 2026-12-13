@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -400,39 +401,46 @@ func LoadAdjacencyFromPostgres(ctx context.Context, pool *pgxpool.Pool) (map[str
 	if pool == nil {
 		return nil, nil, fmt.Errorf("postgres pool is required")
 	}
-	adj := make(map[string][]string)
-	nodeSet := make(map[string]struct{})
-	if err := withHeavyStatementTimeout(ctx, pool, trustEdgeScanStatementTimeout, func(conn *pgxpool.Conn) error {
-		rows, err := conn.Query(ctx, `
-			SELECT follower_pubkey, followed_pubkey
-			FROM follower_edges
-		`)
-		if err != nil {
-			return fmt.Errorf("query follower edges for ranking: %w", err)
-		}
-		defer rows.Close()
+	var adj map[string][]string
+	var nodes map[string]struct{}
+	err := withHeavyStatementTimeout(ctx, pool, trustEdgeScanStatementTimeout, func(conn *pgxpool.Conn) error {
+		var err error
+		adj, nodes, err = loadFollowAdjacency(ctx, conn)
+		return err
+	})
+	return adj, nodes, err
+}
 
-		for rows.Next() {
-			var follower string
-			var followed string
-			if err := rows.Scan(&follower, &followed); err != nil {
-				return fmt.Errorf("scan follower edge for ranking: %w", err)
-			}
-			follower = strings.TrimSpace(follower)
-			followed = strings.TrimSpace(followed)
-			if follower == "" || followed == "" {
-				continue
-			}
-			adj[follower] = append(adj[follower], followed)
-			nodeSet[follower] = struct{}{}
-			nodeSet[followed] = struct{}{}
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read follower edge rows for ranking: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return nil, nil, err
+type graphRowsQueryer interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+func loadFollowAdjacency(ctx context.Context, source graphRowsQueryer) (map[string][]string, map[string]struct{}, error) {
+	rows, err := source.Query(ctx, `
+		SELECT follower_pubkey, followed_pubkey FROM follower_edges
+	`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("query follower edges for ranking: %w", err)
 	}
-	return adj, nodeSet, nil
+	defer rows.Close()
+
+	adj := make(map[string][]string)
+	nodes := make(map[string]struct{})
+	for rows.Next() {
+		var follower, followed string
+		if err := rows.Scan(&follower, &followed); err != nil {
+			return nil, nil, fmt.Errorf("scan follower edge for ranking: %w", err)
+		}
+		follower, followed = strings.TrimSpace(follower), strings.TrimSpace(followed)
+		if follower == "" || followed == "" {
+			continue
+		}
+		adj[follower] = append(adj[follower], followed)
+		nodes[follower] = struct{}{}
+		nodes[followed] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read follower edge rows for ranking: %w", err)
+	}
+	return adj, nodes, nil
 }
