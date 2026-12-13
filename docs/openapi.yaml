@@ -3535,6 +3535,60 @@ paths:
       responses:
         '200':
           description: Referencing events
+  /api/v1/relationships/batch:
+    post:
+      tags: [public]
+      summary: Read directed follow evidence from the local contact graph
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pairs]
+              properties:
+                pairs:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [follower_pubkey, followed_pubkey]
+                    properties:
+                      follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200':
+          description: One result per distinct pair, in first occurrence order, from one local index snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [coverage, as_of, items]
+                properties:
+                  coverage: { type: string, enum: [locally_indexed] }
+                  as_of: { type: string, format: date-time }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [follower_pubkey, followed_pubkey, status]
+                      properties:
+                        follower_pubkey: { type: string }
+                        followed_pubkey: { type: string }
+                        status: { type: string, enum: [present, absent, unknown] }
+                        reason: { type: string, enum: [missing_contact_list, accepted_winner_ahead, projection_pending, projection_inconsistent, winner_conflict, deleted_winner, raw_contact_list_missing, verification_over_budget] }
+                        source_event_id: { type: string }
+                        published_at: { type: integer, format: int64, description: Signed list publication time in Unix seconds. }
+                        first_indexed_at: { type: string, format: date-time }
+        '400':
+          description: Invalid pair or application batch cap exceeded.
+        '413':
+          description: Request body too large.
+        '429':
+          description: Rate limit exceeded.
+        '503':
+          description: Local evidence unavailable within the read budget. Every supplied pair is unresolved for this request.
   /api/v1/users/{pubkey}/followers:
     get:
       tags: [public]
@@ -3553,9 +3607,21 @@ paths:
           description: >
             Opaque keyset token. Order is contact_list_created_at DESC,
             source_event_id DESC, follower_pubkey ASC.
+        - in: query
+          name: snapshot
+          schema: { type: boolean, default: false }
+          description: >
+            true returns up to 1000 candidates from one read of the follower edge projection.
+            The snapshot has coverage locally_indexed and evidence projected_edges.
+            complete describes projection traversal only. A capped snapshot has
+            complete false and incomplete_reason roster_limit. Use no cursor.
       responses:
         '200':
-          description: Follower edge rows, with next_cursor when another page exists.
+          description: Follower edge rows, with next_cursor when another ordinary page exists.
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The requested follower candidate snapshot was unavailable.
   /api/v1/users/{pubkey}/mutual-follows:
     get:
       tags: [public]
@@ -3575,9 +3641,23 @@ paths:
         - in: query
           name: cursor
           schema: { type: string }
+        - in: query
+          name: snapshot
+          schema: { type: boolean, default: false }
+          description: >
+            true verifies same-account mutuals in one bounded read-only transaction.
+            Use the same path and user_pubkey and omit the cursor. The snapshot
+            has coverage locally_indexed and evidence verified_relationships.
+            complete is false with incomplete_reason roster_limit when the
+            owner's current list exceeds 1000 candidates or relationship_evidence_pending
+            when the available evidence is incomplete.
       responses:
         '200':
-          description: Pubkeys ordered ascending, with next_cursor when another page exists.
+          description: Pubkeys ordered ascending, with next_cursor when another ordinary page exists.
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The requested mutual follow snapshot was unavailable.
   /api/v1/users/{pubkey}/notifications:
     get:
       tags: [public]
@@ -4253,7 +4333,8 @@ paths:
       summary: Compare follow-only vs follow+interaction trust rankings
       description: >
         Operator-facing report for evaluating TRUST_ENABLE_INTERACTION_GRAPH before
-        enabling it for score publication. Expensive on large graphs.
+        enabling it for score publication on an isolated small graph. The route admits
+        one comparison per database at a time and uses a three-second deadline.
       security: [{ BearerToken: [] }]
       parameters:
         - in: query
@@ -4262,12 +4343,19 @@ paths:
         - in: query
           name: refresh
           schema: { type: boolean, default: false }
-          description: When true, rebuild trust_interaction_edge_weights before comparing.
+          description: When true, rebuild trust_interaction_edge_weights within the admitted comparison transaction.
       responses:
         '200':
           description: Rank correlation and top-N overlap report
         '400':
           $ref: '#/components/responses/Error'
+        '503':
+          description: The comparison is already running, exceeds its time budget, or the graph or refresh inputs exceed the 10,000-row budget.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
 components:
   parameters:
     Viewer:

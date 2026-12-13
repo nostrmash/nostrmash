@@ -95,8 +95,8 @@ func (s *Read) GetFollowersByPubkeyPage(
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > readmodel.MaxFollowRosterSnapshot {
+		limit = readmodel.MaxFollowRosterSnapshot
 	}
 	query := `
 		SELECT json_build_object(
@@ -190,8 +190,8 @@ func (s *Read) GetMutualFollowsPage(
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > readmodel.MaxFollowRosterSnapshot {
+		limit = readmodel.MaxFollowRosterSnapshot
 	}
 	var (
 		query string

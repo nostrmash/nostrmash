@@ -718,6 +718,8 @@ Useful endpoints:
 - `GET /admin/v1/trust/scores` and `GET /api/v1/trust/scores` for score visibility
 - `GET /admin/v1/relays/suggestions` for operator-facing trust-weighted relay recommendations
 
+Run `GET /admin/v1/trust/interaction-rank-comparison` against a small isolated dataset. One comparison can run per PostgreSQL database at a time, with a three-second deadline. A read admits up to 10,000 combined follower and stored interaction rows. With `refresh=true`, the existing interaction projection must independently fit 10,000 rows, and follower plus raw interaction input rows must fit 10,000 combined. The API checks these limits before loading the graph or changing weights. A comparison above budget returns `503` and leaves the existing projection intact. Use offline ranking benchmarks for a large graph.
+
 Trust execution phases:
 
 - `trust_sync_graph_redis`: materialize run-scoped graph snapshot keys in Redis from `follower_edges` and active `trust_seeds`
@@ -751,6 +753,11 @@ Trust metrics:
 - `nostrmash_trust_active_snapshot_age_seconds`
 - `nostrmash_trust_score_rows_published_total`
 - `nostrmash_trust_phase_duration_seconds{phase,outcome}`
+- `nostrmash_trust_compute_stage_duration_seconds{stage,outcome}` covers graph loading, adjacency and weight preparation, ranking iterations, ordering, staging, publication and post-publication recount. Read from the trust worker scrape. Some stages include substages.
+- `nostrmash_trust_compute_stage_heap_bytes{stage}` samples process-wide allocated Go heap objects at stage completion. Pair it with process RSS, GC series, cgroup memory peak and pressure events. A sampled end-of-stage value cannot establish peak headroom.
+- `nostrmash_trust_rank_iterations{implementation}` and `nostrmash_trust_rank_residual{implementation}` describe convergence for the last nonempty successful computation, independently of publication.
+
+For an approved capacity canary, set `TRUST_ENABLE_COMPACT_RANKING=true` on a PostgreSQL follow-only trust worker. Compare stage times, worker peak RSS, cgroup pressure, iteration residual, published score order and snapshot age against a matched reference run. Redis snapshots and interaction graphs use the existing weighted implementation. On parity, pressure or freshness failure, stop expansion and restore the flag to false before retrying. Both paths use the same staged transaction and last published scores.
 
 Trust incidents and recovery:
 
@@ -783,7 +790,15 @@ Trust fetch and suggestion metrics:
 
 ### Contact list crawl
 
-Follower counts only include kind-3 contact lists stored locally. Live ingest asks relays for events newer than a short lookback, so a follow list published before this server started never arrives. `INGESTOR_CONTACT_CRAWL_ENABLED` (library default `false`; the Coolify ingestor sets it to `true`) turns on a paced crawl in the ingestor:
+Follower counts reflect locally stored kind-3 contact lists. The paced crawler runs in the ingestor when its effective `INGESTOR_CONTACT_CRAWL_ENABLED` is true. The library default is disabled. Coolify's Compose fallback is enabled and a deployment override takes precedence.
+
+Inspect `nostrmash_contact_list_crawl_config{job="nostrmash-ingestor",setting="enabled"}` and the ingestor loop's `nostrmash_contact_list_crawl_running`. The latter drops when the loop exits or unwinds after a panic. The last-cycle gauge is a loop heartbeat. Last-recorded-check measures a persisted legacy found/miss outcome. It does not certify complete relay reconciliation. The zero startup timestamp means no observation since the process started.
+
+The operator owns the expected state in [monitoring inventory](../observability/recording_rules/contact_crawl_expectation.yml), independently of the ingestor's current effective state. Keep expectation off until the activation gate is approved. For an intentional pause leave expectation on, record the owner, reason and expiry in the deployment change record, and set the approved Unix expiry in the inventory. Clear the pause timestamp after resuming. Scrape loss, absent loop telemetry and disabled crawling alert after five minutes when enabled operation is expected. An expired pause alerts separately. Review the current resource envelope and failure before authorizing a restart. The alert never enables crawling.
+
+For a bounded local evidence snapshot, use `psql -X -v ON_ERROR_STOP=1 -v target=PUBLIC_HEX_KEY -f scripts/ops/social-graph-diagnostics.sql` in the authorized DB session. The queue result is the oldest 1,000 due rows across hops. The target read checks up to 1,001 indexed edges including the over-budget sentinel. The script emits aggregate counts and provenance mismatches and has short read-only transaction timeouts. Record the deployment SHA with results. For an over-budget target, use the bounded comparison method in the [execution plan](design/social-graph-integrity.md#reproducing-the-diagnostics).
+
+The current crawler uses these paths.
 
 - Queue hop 0 from active `trust_seeds`, then from `profile_public_stats` authors who have notes and no `contact_lists_latest` row. The stats scan keeps a cursor and waits `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` (default `6h`) between full passes.
 - For each pubkey, request kinds `3` and `10002` by author, with no `since`. The first relay that returns a kind 3 stops the walk. A finished fetch (list stored, or every tried relay closed with EOSE and no kind 3) waits `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` (default `168h`). If a relay fails, or a relay closes without EOSE, the pubkey retries after `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` (default `10m`).

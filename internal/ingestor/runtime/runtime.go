@@ -73,6 +73,8 @@ type runner struct {
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
+	crawl := cfg.ContactCrawl
+	metrics.SetContactListCrawlConfig(crawl.Enabled, crawl.Interval, crawl.BatchSize, crawl.SeedBatch, crawl.MaxHops, crawl.MaxPending, crawl.MaxRelaysPerPubkey)
 	pool, shutdown, err := BootstrapRuntime(ctx, log, cfg, build)
 	if err != nil {
 		return err

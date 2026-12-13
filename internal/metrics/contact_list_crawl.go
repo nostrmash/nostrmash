@@ -1,8 +1,16 @@
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 var (
+	contactListCrawlConfig       *prometheus.GaugeVec
+	contactListCrawlRunning      *prometheus.GaugeVec
+	contactListCrawlLastCycle    *prometheus.GaugeVec
+	contactListCrawlLastRecorded *prometheus.GaugeVec
 	contactListCrawlQueueDepth   *prometheus.GaugeVec
 	contactListCrawlCyclesTotal  *prometheus.CounterVec
 	contactListCrawlPubkeysTotal *prometheus.CounterVec
@@ -10,6 +18,16 @@ var (
 )
 
 func registerContactListCrawlMetrics() {
+	// Vectors are instantiated by the ingestor. Other binary roles must not
+	// export zeros that can be mistaken for an ingestor with crawling disabled.
+	contactListCrawlConfig = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_contact_list_crawl_config",
+		Help: "Effective contact-list crawler configuration from the ingestor, by setting.",
+	}, []string{"setting"})
+	contactListCrawlRunning = crawlStateGauge("running", "Whether the contact-list crawl loop is running.")
+	contactListCrawlLastCycle = crawlStateGauge("last_cycle_timestamp_seconds", "Unix time of the latest returned crawl cycle, including empty and failed cycles.")
+	contactListCrawlLastRecorded = crawlStateGauge("last_recorded_check_timestamp_seconds", "Unix time of the latest persisted crawl found or miss outcome. Legacy outcomes do not establish complete relay reconciliation.")
+
 	contactListCrawlQueueDepth = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "nostrmash_contact_list_crawl_queue_depth",
@@ -38,11 +56,60 @@ func registerContactListCrawlMetrics() {
 		},
 	)
 	registry.MustRegister(
+		contactListCrawlConfig,
+		contactListCrawlRunning,
+		contactListCrawlLastCycle,
+		contactListCrawlLastRecorded,
 		contactListCrawlQueueDepth,
 		contactListCrawlCyclesTotal,
 		contactListCrawlPubkeysTotal,
 		contactListCrawlTagsEnqueued,
 	)
+}
+
+func crawlStateGauge(suffix, help string) *prometheus.GaugeVec {
+	return prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_contact_list_crawl_" + suffix,
+		Help: help,
+	}, nil)
+}
+
+func SetContactListCrawlConfig(enabled bool, interval time.Duration, batchSize, seedBatch, maxHops, maxPending, maxRelaysPerAuthor int) {
+	ensureRegistered()
+	enabledValue := float64(0)
+	if enabled {
+		enabledValue = 1
+	}
+	contactListCrawlConfig.WithLabelValues("enabled").Set(enabledValue)
+	contactListCrawlConfig.WithLabelValues("interval_seconds").Set(interval.Seconds())
+	contactListCrawlConfig.WithLabelValues("batch_size").Set(float64(batchSize))
+	contactListCrawlConfig.WithLabelValues("seed_batch").Set(float64(seedBatch))
+	contactListCrawlConfig.WithLabelValues("max_hops").Set(float64(maxHops))
+	contactListCrawlConfig.WithLabelValues("max_pending").Set(float64(maxPending))
+	contactListCrawlConfig.WithLabelValues("max_relays_per_author").Set(float64(maxRelaysPerAuthor))
+	SetContactListCrawlRunning(false)
+	contactListCrawlLastCycle.WithLabelValues()
+	contactListCrawlLastRecorded.WithLabelValues()
+}
+
+func SetContactListCrawlRunning(running bool) {
+	ensureRegistered()
+	gauge := contactListCrawlRunning.WithLabelValues()
+	if running {
+		gauge.Set(1)
+	} else {
+		gauge.Set(0)
+	}
+}
+
+func RecordContactListCrawlCycle() {
+	ensureRegistered()
+	contactListCrawlLastCycle.WithLabelValues().SetToCurrentTime()
+}
+
+func RecordContactListCrawlCheck() {
+	ensureRegistered()
+	contactListCrawlLastRecorded.WithLabelValues().SetToCurrentTime()
 }
 
 func SetContactListCrawlQueueDepth(hop string, count float64) {

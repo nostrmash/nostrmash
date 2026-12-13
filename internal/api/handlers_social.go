@@ -188,6 +188,18 @@ func (h Handlers) GetFollowers(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "pubkey is required")
 		return
 	}
+	snapshot := r.URL.Query().Get("snapshot") == "true"
+	if snapshot && r.URL.Query().Get("cursor") != "" {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "snapshot reads cannot continue a cursor")
+		return
+	}
+	ctx := r.Context()
+	if snapshot {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	limit, err := parseBoundedPositiveInt(r, "limit", 20, 100)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -198,10 +210,14 @@ func (h Handlers) GetFollowers(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_cursor", "cursor is malformed")
 		return
 	}
-	items, next, err := h.service.GetFollowersPage(r.Context(), pubkey, limit, cursor)
+	items, next, err := h.service.GetFollowersPage(ctx, pubkey, limit, cursor, snapshot)
 	if err != nil {
 		if query.IsUnsupportedCapability(err) {
 			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "follower pagination is not available on this deployment")
+			return
+		}
+		if snapshot {
+			writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "follower candidate snapshot could not be read")
 			return
 		}
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
@@ -219,6 +235,17 @@ func (h Handlers) GetFollowers(w http.ResponseWriter, r *http.Request) {
 		"pubkey":      pubkey,
 		"items":       items,
 		"consistency": "eventual",
+	}
+	if snapshot {
+		payload["consistency"] = "snapshot"
+		payload["coverage"] = "locally_indexed"
+		payload["evidence"] = "projected_edges"
+		payload["complete"] = next == nil
+		if next != nil {
+			payload["incomplete_reason"] = "roster_limit"
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
 	}
 	if nextCursor != "" {
 		payload["next_cursor"] = nextCursor
