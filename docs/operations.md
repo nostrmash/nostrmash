@@ -1250,6 +1250,15 @@ These are offline limits to validate against representative pressure and
 cardinality before considering production activation. A request performs
 indexed status reads and does not invoke aggregation or reconciliation.
 
+The first shadow activation tries a nonblocking edge-writer fence, including
+writers that used the disabled fast path. Retry a deferred activation on the
+normal worker ticker. A superseded moderation revision keeps qualified
+counts pending until the next complete publication. An active publisher
+also leaves changed targets pending until their dirty revisions settle.
+Measure writer lock waits, dirty-target production and drain side by side
+before activation. A fixture that drives repeated maintenance slices directly
+does not include the time between scheduled production slices.
+
 To stop shadow work, restore the flag to false and use the normal worker
 deployment rollback. Qualified exposure should remain disabled during shadow
 validation. Any already-pinned generation stops accepting new dirty targets

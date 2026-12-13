@@ -2,10 +2,12 @@ package trust
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -32,12 +34,13 @@ type QualifiedAudienceProgress struct {
 }
 
 type qualifiedAudienceState struct {
-	generation  int64
-	phase       string
-	snapshot    *time.Time
-	expired     bool
-	invalidated bool
-	sealed      bool
+	generation        int64
+	phase             string
+	snapshot          *time.Time
+	expired           bool
+	invalidated       bool
+	sealed            bool
+	moderationChanged bool
 }
 
 type qualificationPublisher struct {
@@ -87,14 +90,16 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 	err := p.conn.QueryRow(ctx, `
 		SELECT p.generation,p.phase,p.snapshot_at,
 		       COALESCE(p.expires_at <= now(),false),p.invalidated,
-		       EXISTS (SELECT 1 FROM qualified_audience_count_seal c WHERE c.generation = p.generation)
-		FROM qualified_audience_publication p WHERE singleton
-	`).Scan(&s.generation, &s.phase, &s.snapshot, &s.expired, &s.invalidated, &s.sealed)
+		       EXISTS (SELECT 1 FROM qualified_audience_count_seal c WHERE c.generation = p.generation),
+		       p.moderation_revision IS NOT NULL AND p.moderation_revision <> m.revision
+		FROM qualified_audience_publication p JOIN qualified_audience_moderation m USING (singleton)
+		WHERE p.singleton
+	`).Scan(&s.generation, &s.phase, &s.snapshot, &s.expired, &s.invalidated, &s.sealed, &s.moderationChanged)
 	if err != nil {
 		return QualifiedAudienceProgress{}, fmt.Errorf("read qualification phase: %w", err)
 	}
 	progress := QualifiedAudienceProgress{Generation: s.generation, Phase: s.phase}
-	if s.phase == "disabled" || s.expired || s.phase == "ready" {
+	if s.phase == "disabled" || s.expired || s.phase == "ready" || s.moderationChanged {
 		var snapshot *time.Time
 		if err := p.conn.QueryRow(ctx, `
 			SELECT max(g.refreshed_at)
@@ -105,15 +110,15 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 		`, qualificationFreshness.Seconds()).Scan(&snapshot); err != nil {
 			return progress, fmt.Errorf("find genuine qualification snapshot: %w", err)
 		}
-		if snapshot != nil && (s.snapshot == nil || snapshot.After(*s.snapshot)) {
-			next, err := p.start(ctx, *snapshot)
+		if snapshot != nil && (s.snapshot == nil || snapshot.After(*s.snapshot) || s.moderationChanged) {
+			next, err := p.start(ctx, *snapshot, s.phase == "disabled")
 			if err != nil || next == 0 {
 				return progress, err
 			}
 			progress.Generation = next
 			progress.Phase = "preparing"
 			s = qualifiedAudienceState{generation: next, phase: "preparing", snapshot: snapshot}
-		} else if s.phase == "disabled" || s.expired {
+		} else if s.phase == "disabled" || s.expired || s.moderationChanged {
 			return progress, nil
 		}
 	}
@@ -197,17 +202,33 @@ func (p *qualificationPublisher) fence(ctx context.Context, work func(pgx.Tx) er
 	})
 }
 
-func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time) (int64, error) {
+func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, initial bool) (int64, error) {
 	var generation int64
 	err := p.fence(ctx, func(tx pgx.Tx) error {
+		if initial {
+			// A disabled read-committed writer skips the advisory fence. Wait
+			// for a naturally idle boundary by trying the table lock without
+			// waiting while holding the exclusive publisher fence.
+			if _, err := tx.Exec(ctx, `LOCK TABLE follower_edges IN SHARE ROW EXCLUSIVE MODE NOWAIT`); err != nil {
+				return err
+			}
+		}
 		return tx.QueryRow(ctx, `
 			UPDATE qualified_audience_publication
 			SET generation=generation+1, phase='preparing', snapshot_at=$1, policy=$3,
-			    electorate_at=NULL, expires_at=$2, published_at=NULL, invalidated=false
+			    electorate_at=NULL, moderation_revision=NULL, expires_at=$2, published_at=NULL, invalidated=false
 			WHERE singleton RETURNING generation
 		`, snapshot, snapshot.Add(qualificationFreshness), QualifiedAudiencePolicy).Scan(&generation)
 	})
+	if qualificationLockUnavailable(err) {
+		return 0, nil
+	}
 	return generation, err
+}
+
+func qualificationLockUnavailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
 func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) error {
@@ -242,7 +263,7 @@ func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) er
 			SELECT g.pubkey
 			FROM trust_graph_snapshot g
 			WHERE g.refreshed_at=$1 AND g.genuine_min_hops BETWEEN 0 AND 3
-			  AND g.pubkey ~ '^[0-9a-f]{64}$'
+			  AND g.pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
 			  AND NOT EXISTS (SELECT 1 FROM spam_accounts sa WHERE sa.pubkey=g.pubkey)
 			LIMIT $2
 		`, *latest, qualificationVoterLimit+1)
@@ -254,7 +275,9 @@ func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) er
 		}
 		_, err = tx.Exec(ctx, `
 			UPDATE qualified_audience_publication SET phase='building', snapshot_at=$1,
-			    electorate_at=now(), expires_at=$2 WHERE singleton
+			    electorate_at=now(), expires_at=$2,
+			    moderation_revision=(SELECT revision FROM qualified_audience_moderation WHERE singleton)
+			WHERE singleton
 		`, *latest, latest.Add(qualificationFreshness))
 		return err
 	})
@@ -284,7 +307,7 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 			INSERT INTO qualified_audience_counts(pubkey,follower_count)
 			SELECT e.followed_pubkey,count(*)
 			FROM follower_edges e JOIN qualified_audience_voters v ON v.pubkey=e.follower_pubkey
-			WHERE e.followed_pubkey <> e.follower_pubkey AND e.followed_pubkey ~ '^[0-9a-f]{64}$'
+			WHERE e.followed_pubkey <> e.follower_pubkey AND e.followed_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
 			GROUP BY e.followed_pubkey
 			LIMIT $1
 		`, qualificationTargetLimit+1)
@@ -340,16 +363,23 @@ func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
 func (p *qualificationPublisher) publish(ctx context.Context, generation int64) (bool, error) {
 	var published bool
 	err := p.fence(ctx, func(tx pgx.Tx) error {
+		var moderationRevision int64
+		if err := tx.QueryRow(ctx, `SELECT revision FROM qualified_audience_moderation WHERE singleton FOR SHARE NOWAIT`).Scan(&moderationRevision); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE qualified_audience_publication p
 			SET phase='ready', published_at=now()
 			WHERE p.singleton AND p.generation=$1 AND p.phase='draining' AND NOT p.invalidated
-			  AND p.expires_at > now()
+			  AND p.expires_at > now() AND p.moderation_revision=$2
 			  AND EXISTS (SELECT 1 FROM qualified_audience_count_seal s WHERE s.generation=p.generation)
 			  AND NOT EXISTS (SELECT 1 FROM qualified_audience_dirty_targets)
-		`, generation)
+		`, generation, moderationRevision)
 		published = tag.RowsAffected() == 1
 		return err
 	})
+	if qualificationLockUnavailable(err) {
+		return false, nil
+	}
 	return published, err
 }
