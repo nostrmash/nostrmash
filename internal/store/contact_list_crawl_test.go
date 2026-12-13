@@ -199,6 +199,23 @@ func TestClaimContactListCrawl_LowestHopFirstAndLease(t *testing.T) {
 	if lastError == nil || *lastError != "relay down" {
 		t.Fatalf("last_error = %v", lastError)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl SET next_eligible_at = now() WHERE pubkey = 'hop-one'`); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.ClaimContactListCrawl(ctx, 1, time.Hour)
+	if err != nil || len(retry) != 1 || retry[0].Lane != "retry" {
+		t.Fatalf("expected a retry lease: %v (%v)", retry, err)
+	}
+	if err := s.MarkContactListCrawlFailed(ctx, retry[0], time.Minute, errors.New("relay still down")); err != nil {
+		t.Fatal(err)
+	}
+	var consecutive int
+	if err := pool.QueryRow(ctx, `
+		SELECT consecutive_failures, next_eligible_at FROM contact_list_crawl WHERE pubkey = 'hop-one'
+	`).Scan(&consecutive, &eligible); err != nil || consecutive != 2 || !eligible.After(time.Now().Add(90*time.Second)) {
+		t.Fatalf("expected longer retry after consecutive failure: failures=%d eligibility=%v (%v)", consecutive, eligible, err)
+	}
+
 }
 
 func TestLatestKind10002Raw_UsesNewest(t *testing.T) {

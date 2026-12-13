@@ -11,7 +11,8 @@ ALTER TABLE contact_list_crawl
     ADD COLUMN IF NOT EXISTS expansion_after TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS expansion_done BOOLEAN NOT NULL DEFAULT TRUE,
     ADD COLUMN IF NOT EXISTS expansion_max_hops INTEGER,
-    ADD COLUMN IF NOT EXISTS last_complete_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS last_complete_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS consecutive_failures SMALLINT NOT NULL DEFAULT 0;
 
 ALTER TABLE contact_list_crawl_cursor
     ADD COLUMN IF NOT EXISTS expansion_scan_after TEXT NOT NULL DEFAULT '';
