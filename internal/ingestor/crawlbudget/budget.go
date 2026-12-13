@@ -15,25 +15,27 @@ var ErrStopped = errors.New("contact-list crawl pilot stopped")
 // Resources stores upper bounds rather than observed usage. Reserve a full
 // attempt even if some requests fail or accepted events project after stop.
 type Resources struct {
-	Authors  int64 `json:"authors"`
-	Requests int64 `json:"requests"`
-	Bytes    int64 `json:"bytes"`
-	Edges    int64 `json:"edges"`
+	Authors             int64 `json:"authors"`
+	Requests            int64 `json:"requests"`
+	Bytes               int64 `json:"bytes"`
+	Edges               int64 `json:"edges"`
+	FirstImportAttempts int64 `json:"first_import_attempts"`
 }
 
 func (r Resources) nonnegative() bool {
-	return r.Authors >= 0 && r.Requests >= 0 && r.Bytes >= 0 && r.Edges >= 0
+	return r.Authors >= 0 && r.Requests >= 0 && r.Bytes >= 0 && r.Edges >= 0 && r.FirstImportAttempts >= 0
 }
 
 func (r Resources) within(remaining Resources) bool {
 	return r.Authors <= remaining.Authors && r.Requests <= remaining.Requests &&
-		r.Bytes <= remaining.Bytes && r.Edges <= remaining.Edges
+		r.Bytes <= remaining.Bytes && r.Edges <= remaining.Edges && r.FirstImportAttempts <= remaining.FirstImportAttempts
 }
 
 func (r Resources) subtract(used Resources) Resources {
 	return Resources{
 		Authors: r.Authors - used.Authors, Requests: r.Requests - used.Requests,
 		Bytes: r.Bytes - used.Bytes, Edges: r.Edges - used.Edges,
+		FirstImportAttempts: r.FirstImportAttempts - used.FirstImportAttempts,
 	}
 }
 

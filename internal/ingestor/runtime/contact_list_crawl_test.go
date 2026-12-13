@@ -79,6 +79,10 @@ func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.
 	return 0, nil
 }
 
+func (f *fakeContactCrawlStore) ClaimContactListFirstImport(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, error) {
+	return f.claimed, nil
+}
+
 func (f *fakeContactCrawlStore) ClaimContactListCrawl(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, error) {
 	return f.claimed, nil
 }
@@ -211,7 +215,7 @@ func TestRunContactListCrawlCycleRecordsProjectedWinnerOnly(t *testing.T) {
 						return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Prior}, EOSESeen: true}, nil
 					}
 					return backfill.PageResult{EOSESeen: true}, nil
-				}), func(context.Context, string, []byte) error { return nil })
+				}), func(context.Context, string, []byte) error { return nil }, nil)
 			if tc.state == "current" && (st.found == nil || !*st.found || st.failed != nil) || tc.state != "current" && st.failed == nil {
 				t.Fatalf("found=%v failed=%v", st.found, st.failed)
 			}

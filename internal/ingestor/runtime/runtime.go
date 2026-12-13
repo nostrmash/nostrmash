@@ -387,10 +387,7 @@ func runLifecycle(
 					ConnectTimeout: cfg.Backfill.ConnectTimeout,
 					IdleTimeout:    cfg.Backfill.IdleTimeout,
 				},
-				// A finite relay permit cannot cap what the general derivation
-				// bundle commits later. Wire a bounded canonical admission path
-				// before enabling scheduler or relay work in a recovery pilot.
-				nil,
+				newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool)),
 			)
 		})
 		log.Info(

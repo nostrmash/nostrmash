@@ -40,7 +40,12 @@ class PilotObserverTest(unittest.TestCase):
 
     def test_publish_is_process_bound_and_reflects_hard_pressure(self):
         now = datetime.datetime.now(datetime.timezone.utc)
-        data = {"lease": {"process": "example"}, "max_requests_per_relay": 12}
+        data = {
+            "mode": "first_import_v1",
+            "lease": {"process": "example"},
+            "relays": ["wss://approved.example"],
+            "max_requests_per_relay": 12,
+        }
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "permit"
             observer["publish"](output, data, now, True)
@@ -51,4 +56,38 @@ class PilotObserverTest(unittest.TestCase):
             self.assertEqual(result["pressure"]["healthy_until"], now.isoformat())
             self.assertEqual(result["lease"]["process"], "example")
             self.assertEqual(result["max_requests_per_relay"], 12)
+            self.assertEqual(result["relays"], data["relays"])
+            self.assertEqual(result["mode"], "first_import_v1")
             self.assertEqual(list(Path(directory).iterdir()), [output])
+
+    def test_operator_configuration_requires_the_exact_permit_shape(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        valid = {
+            "mode": "first_import_v1",
+            "prometheus": "https://prometheus.example",
+            "checks": [check],
+            "max_requests_per_relay": 1,
+            "relays": ["wss://approved.example"],
+            "lease": {
+                "process": "test",
+                "expires_at": (now + datetime.timedelta(minutes=5)).isoformat(),
+                "maximum": {
+                    "authors": 1, "requests": 1, "bytes": 3211264, "edges": 128, "first_import_attempts": 2,
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            configuration = Path(directory) / "config.json"
+            configuration.write_text(json.dumps(valid))
+            loaded, _ = observer["load_configuration"](configuration)
+            self.assertEqual(loaded, valid)
+            invalid = (
+                ("mode", "full_refresh"),
+                ("relays", []),
+                ("relays", ["wss://later.example", "wss://earlier.example"]),
+                ("relays", ["wss://user:password@relay.example"]),
+            )
+            for field, value in invalid:
+                configuration.write_text(json.dumps({**valid, field: value}))
+                with self.assertRaises(ValueError):
+                    observer["load_configuration"](configuration)

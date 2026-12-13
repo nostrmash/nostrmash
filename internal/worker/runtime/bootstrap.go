@@ -169,6 +169,9 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 		FollowerGainStore:      postgresStore,
 		TrustRetention:         postgresStore,
 		ProcessJob: func(jobCtx context.Context, job jobs.Job) error {
+			if job.JobType == jobs.JobTypeContactCrawlImport {
+				return processContactCrawlImport(jobCtx, postgresStore, handlers, job)
+			}
 			if job.JobType == jobs.JobTypeHydrateAccount {
 				return processHydrateAccountJob(jobCtx, hydrationService, job)
 			}
