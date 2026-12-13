@@ -57,6 +57,7 @@ paths:
                   - type: object
                     properties:
                       ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
+                      followers: { type: integer, minimum: 0, description: Optional bounded count of valid followers in the local graph projection. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -583,6 +584,31 @@ paths:
           description: Profile projection
         '404':
           $ref: '#/components/responses/Error'
+  /api/v1/profiles/{pubkey}/audience:
+    get:
+      tags: [public]
+      summary: Read versioned local audience measures
+      description: Requires API_VERSIONED_AUDIENCE_ENABLED. Counts reflect the locally projected graph at read time. Coverage varies and recent events may still be awaiting projection.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Audience values and independent availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, observed, qualified]
+                properties:
+                  version: { type: string, enum: [local-audience-v1] }
+                  observed: { $ref: '#/components/schemas/AudienceCount' }
+                  qualified: { $ref: '#/components/schemas/AudienceCount' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /api/v1/profiles/{pubkey}/topics:
     get:
       tags: [public]
@@ -4316,6 +4342,17 @@ components:
         id: { type: string, pattern: '^[a-z0-9.-]+$' }
         name: { type: string }
         description: { type: string }
+    AudienceCount:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, pending, stale, unknown, unavailable] }
+        count: { type: integer, minimum: 0, description: Present only with ready status. Zero is a valid assessed count. }
+        observed_at: { type: string, format: date-time }
+        computed_at: { type: string, format: date-time }
+        policy: { type: string }
+        generation: { type: integer, format: int64 }
+        reason: { type: string }
     OpenRankingPubkey:
       type: string
       pattern: '^[0-9a-f]{64}$'

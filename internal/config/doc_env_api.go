@@ -17,6 +17,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Maximum IDs accepted by batch event/profile API requests.",
 		},
 		{
+			Name:         "API_VERSIONED_AUDIENCE_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable versioned local audience reads and optional observed followers in Open Ranking stats.",
+		},
+		{
 			Name:         "API_OPEN_RANKING_ENABLED",
 			Runtimes:     []string{"api"},
 			DefaultValue: "false",

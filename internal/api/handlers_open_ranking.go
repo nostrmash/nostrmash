@@ -93,19 +93,31 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusUnprocessableEntity, "invalid_pubkey", "pubkey must be 64 lowercase hexadecimal characters")
 		return
 	}
-	scores, ttl := h.openRankingScores(w, r, []string{pubkey})
+	snapshot, err := h.service.GetTrustRankingSnapshot(r.Context(), []string{pubkey})
+	ttl := h.openRankingPublicationTTL(w, r, snapshot.PublishedAt, snapshot.Building, err)
 	if ttl == 0 {
 		return
 	}
-	score, ok := scores[pubkey]
+	score, ok := snapshot.Scores[pubkey]
 	if !ok {
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", "pubkey is outside the NostrMash trust projection")
 		return
 	}
+	var followers *int64
+	if h.audienceEnabled {
+		audience := h.service.GetAudience(r.Context(), pubkey)
+		if audience.Observed.Status == readmodel.AudienceReady {
+			followers = audience.Observed.Count
+		}
+		if ttl = h.openRankingPublicationTTL(w, r, snapshot.PublishedAt, snapshot.Building, nil); ttl == 0 {
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, struct {
 		openRankingScore
-		TTL int `json:"ttl"`
-	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl})
+		TTL       int    `json:"ttl"`
+		Followers *int64 `json:"followers,omitempty"`
+	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl, Followers: followers})
 }
 
 func (h Handlers) PostOpenRankingRank(w http.ResponseWriter, r *http.Request) {

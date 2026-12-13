@@ -252,6 +252,7 @@ func classifyPublicEndpoint(path string) publicEndpointClass {
 		path == "/api/v1/discovery/zaps/leaderboard",
 		path == "/api/v1/hashtags/emerging",
 		strings.HasSuffix(path, "/history") && strings.HasPrefix(path, "/api/v1/hashtags/"),
+		strings.HasSuffix(path, "/audience") && strings.HasPrefix(path, "/api/v1/profiles/"),
 		strings.HasSuffix(path, "/moderation") && strings.HasPrefix(path, "/api/v1/profiles/"),
 		strings.HasSuffix(path, "/health/history") && strings.HasPrefix(path, "/api/v1/relays/"),
 		path == "/api/v1/relays/roles",
