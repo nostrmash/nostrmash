@@ -28,6 +28,9 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	if err := store.Migrate(ctx, pool, "crawl-admission"); err != nil {
 		t.Fatal(err)
 	}
+	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
 	st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
 
 	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
@@ -56,6 +59,9 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			t.Fatalf("claim backfill job = %+v, %v", work, err)
 		}
 		t.Cleanup(func() {
+			if _, err := pool.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, work[0].ID); err != nil {
+				t.Error(err)
+			}
 			if _, err := pool.Exec(ctx, `DELETE FROM contact_list_crawl WHERE pubkey = $1`, event.Pubkey); err != nil {
 				t.Error(err)
 			}
@@ -310,6 +316,9 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 			ctx := b.Context()
 			pool := dbtest.SetupSchemaPool(b, ctx, dbtest.DatabaseURL(b, "contact crawl benchmark"), "crawl_bench")
 			if err := store.Migrate(ctx, pool, "crawl-benchmark"); err != nil {
+				b.Fatal(err)
+			}
+			if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
 				b.Fatal(err)
 			}
 			st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)

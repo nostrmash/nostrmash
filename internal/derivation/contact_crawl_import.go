@@ -32,6 +32,13 @@ func (h *Handlers) DeriveContactCrawlFirstImportTx(
 	targets := contactlist.Targets(event.Pubkey, tags)
 	impacted := contactListImpactedPubkeys(event.Pubkey, nil, targets)
 
+	// Acquire the missing-reference fence before any projections. An
+	// obviously over-budget repair candidate can then roll back immediately
+	// rather than writing counters and graph rows before the bundle reaches
+	// its regular repair step.
+	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
+		return err
+	}
 	if err := importer.DeriveEventBundle(ctx, event.ID); err != nil {
 		return err
 	}
