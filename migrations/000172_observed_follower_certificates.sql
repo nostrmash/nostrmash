@@ -162,3 +162,17 @@ $$;
 
 CREATE TRIGGER observed_follower_edges_truncated AFTER TRUNCATE ON follower_edges
     FOR EACH STATEMENT EXECUTE FUNCTION invalidate_observed_follower_certificates_on_truncate();
+
+-- Enrollment and absolute verification are operator operations. The
+-- application can read certificates and maintain them through edge writes.
+REVOKE EXECUTE ON FUNCTION enroll_observed_follower_certificate(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION certify_observed_follower_count(text, integer) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'nostrmash_runtime') THEN
+        REVOKE EXECUTE ON FUNCTION enroll_observed_follower_certificate(text) FROM nostrmash_runtime;
+        REVOKE EXECUTE ON FUNCTION certify_observed_follower_count(text, integer) FROM nostrmash_runtime;
+        GRANT SELECT, UPDATE ON observed_follower_certificates TO nostrmash_runtime;
+    END IF;
+END;
+$$;
