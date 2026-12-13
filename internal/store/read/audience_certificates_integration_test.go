@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
@@ -175,4 +176,127 @@ func TestObservedFollowerCertificates(t *testing.T) {
 	assertAudience(late, readmodel.AudienceReady, 0)
 	exec("TRUNCATE follower_edges")
 	assertAudience(hub, readmodel.AudienceUnknown, 0)
+}
+
+func TestObservedFollowerCertificatesLockOverlappingReplacements(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "audience_certificate_locks"), "audience_certificate_locks")
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	first, second := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	authorA, authorB := strings.Repeat("c", 64), strings.Repeat("d", 64)
+	for _, target := range []string{first, second} {
+		if _, err := pool.Exec(ctx, "SELECT enroll_observed_follower_certificate($1)", target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create := func(author, before string) {
+		t.Helper()
+		id := "list-" + author[:1]
+		for _, stmt := range []string{
+			`INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
+			 VALUES ($1,$2,100,3,'','','{}')`,
+			`INSERT INTO contact_lists_latest (pubkey, event_id, created_at, contacts_json, derivation_version)
+			 SELECT $2,$1,100,jsonb_build_array($3::text),1`,
+			`INSERT INTO replaceable_state (pubkey, kind, event_id, created_at, derivation_version)
+			 VALUES ($2,3,$1,100,1)`,
+			`INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at, derivation_version)
+			 VALUES ($3,$2,$1,100,1)`,
+		} {
+			var err error
+			if strings.Contains(stmt, "$3") {
+				_, err = pool.Exec(ctx, stmt, id, author, before)
+			} else {
+				_, err = pool.Exec(ctx, stmt, id, author)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	create(authorA, first)
+	create(authorB, second)
+	for _, target := range []string{first, second} {
+		var status string
+		if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1, 10)", target).Scan(&status); err != nil || status != "ready" {
+			t.Fatalf("certify %s: %s, %v", target, status, err)
+		}
+	}
+
+	txA, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = txA.Rollback(context.Background()) }()
+	txB, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = txB.Rollback(context.Background()) }()
+	const lock = "SELECT lock_observed_follower_certificates($1, $2)"
+	if _, err := txA.Exec(ctx, lock, []string{first}, []string{second, first}); err != nil {
+		t.Fatal(err)
+	}
+	// The second transaction must wait before it deletes its retained edge.
+	// An implementation that only locks the first statement instead admits
+	// both writers and then deadlocks when each inserts the other's target.
+	waiting := make(chan error, 1)
+	pid := txB.Conn().PgConn().PID()
+	go func() {
+		_, err := txB.Exec(ctx, lock, []string{second}, []string{first, second})
+		waiting <- err
+	}()
+	defer func() {
+		cancel()
+		if waiting != nil {
+			<-waiting
+		}
+	}()
+	for {
+		var blocked bool
+		if err := txA.QueryRow(ctx, "SELECT cardinality(pg_blocking_pids($1)) > 0", pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-waiting:
+			waiting = nil
+			t.Fatalf("opposite replacement acquired locks before the first finished: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	replace := func(tx pgx.Tx, author string) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `UPDATE contact_lists_latest
+			SET contacts_json=jsonb_build_array($2::text,$3::text) WHERE pubkey=$1`, author, first, second); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM follower_edges WHERE follower_pubkey=$1", author); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at, derivation_version)
+			SELECT target, pubkey, event_id, created_at, 1 FROM contact_lists_latest, unnest($2::text[]) target WHERE pubkey=$1`,
+			author, []string{first, second}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(txA, authorA)
+	err = <-waiting
+	waiting = nil
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace(txB, authorB)
+	for _, target := range []string{first, second} {
+		var count int64
+		if err := pool.QueryRow(ctx, "SELECT follower_count FROM observed_follower_certificates WHERE pubkey=$1", target).Scan(&count); err != nil || count != 2 {
+			t.Fatalf("certificate %s Count=%d, err=%v", target, count, err)
+		}
+	}
 }
