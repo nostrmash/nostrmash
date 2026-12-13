@@ -1,0 +1,54 @@
+import datetime
+import io
+import json
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+observer = runpy.run_path(Path(__file__).with_name("crawl-pilot-observer.py"))
+check = {
+    "name": "disk",
+    "query": "disk",
+    "age_query": "disk_age",
+    "min": 100,
+    "max_age_seconds": 30,
+}
+
+
+class PilotObserverTest(unittest.TestCase):
+    def test_exact_floors_and_staleness(self):
+        evaluate = observer["evaluate"]
+        self.assertEqual(evaluate([check], {"disk": 100, "disk_age": 30}.__getitem__), [])
+        for samples in ({"disk": 99, "disk_age": 1}, {"disk": 120, "disk_age": 31},
+                        {"disk": 120}, {"disk": 120, "disk_age": float("nan")}):
+            self.assertEqual(evaluate([check], samples.__getitem__), ["disk"])
+
+    def test_prometheus_payload_must_have_one_finite_sample(self):
+        def payload(rows):
+            return json.dumps({
+                "status": "success",
+                "data": {"resultType": "vector", "result": [{"value": [20, row]} for row in rows]},
+            }).encode()
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(payload(["42"]))):
+            self.assertEqual(observer["query_value"]("http://prometheus.local", "trusted"), 42)
+        for rows in ([], ["42", "43"], ["NaN"], ["+Inf"]):
+            with patch("urllib.request.urlopen", return_value=io.BytesIO(payload(rows))):
+                with self.assertRaises(ValueError):
+                    observer["query_value"]("http://prometheus.local", "trusted")
+
+    def test_publish_is_process_bound_and_reflects_hard_pressure(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        data = {"lease": {"process": "example"}, "max_requests_per_relay": 12}
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "permit"
+            observer["publish"](output, data, now, True)
+            self.assertTrue(json.loads(output.read_text())["pressure"]["safe"])
+            observer["publish"](output, data, now, False)
+            result = json.loads(output.read_text())
+            self.assertFalse(result["pressure"]["safe"])
+            self.assertEqual(result["pressure"]["healthy_until"], now.isoformat())
+            self.assertEqual(result["lease"]["process"], "example")
+            self.assertEqual(result["max_requests_per_relay"], 12)
+            self.assertEqual(list(Path(directory).iterdir()), [output])
