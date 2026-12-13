@@ -249,6 +249,7 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 			  AND (
 			    $4::float8 <= 0
 			    OR s.pubkey IS NULL
+			    OR p.requires_public_stats
 			    OR s.projected_at < now() - make_interval(secs => $4::float8)
 			  )
 			ORDER BY p.marked_at ASC, p.pubkey ASC
@@ -319,11 +320,19 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	if err := setSweeperStatementTimeout(ctx, tx); err != nil {
 		return err
 	}
+	var forcePublicStats bool
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE((
+			SELECT requires_public_stats FROM pending_profile_stats_recomputes WHERE pubkey = $1
+		), false)
+	`, pubkey).Scan(&forcePublicStats); err != nil {
+		return fmt.Errorf("read public stats repair status: %w", err)
+	}
 	needed, err := pubkeyNeedsProjectionRebuild(ctx, tx, pubkey)
 	if err != nil {
 		return err
 	}
-	if !needed {
+	if !needed && !forcePublicStats {
 		// Nothing to aggregate, including a gift-wrap-only key. Drop a
 		// leftover discovery score so a rescore still removes a phantom
 		// row, without running the window scans.
@@ -340,7 +349,7 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	// inside the 45s statement timeout, and a derive bundle can hold
 	// profile_discovery_stats until its multi-pubkey transaction commits.
 	// Try-lock fails immediately; the caller keeps the claim leased.
-	if !h.incrementalProfilePublicStats {
+	if forcePublicStats || !h.incrementalProfilePublicStats {
 		locked, err := tryLockPubkeyForWriteTx(ctx, tx, pubkey, pubkeyLockNamespaceProfilePublicStats)
 		if err != nil {
 			return err
@@ -365,6 +374,10 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	if !h.incrementalProfilePublicStats {
 		if err := h.projectProfilePublicStatsForPubkeysTx(ctx, tx, []string{pubkey}, nil); err != nil {
 			return fmt.Errorf("rebuild profile public stats: %w", err)
+		}
+	} else if forcePublicStats {
+		if err := h.repairFollowerStatsTx(ctx, tx, pubkey); err != nil {
+			return err
 		}
 	}
 

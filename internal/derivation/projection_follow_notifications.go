@@ -19,6 +19,10 @@ func (h *Handlers) projectFollowNotifications(ctx context.Context, author, event
 			SELECT followed_pubkey, '1:' || followed_pubkey || ':' || $3 AS dedupe_key
 			FROM follower_gain_events
 			WHERE follower_pubkey = $1 AND gained_at = $2 AND followed_pubkey <> $1
+			  AND (
+			    source_event_id IS NULL
+			    OR (source_event_id = $3 AND gained_at >= EXTRACT(epoch FROM now() - interval '7 days')::bigint)
+			  )
 		), eligible AS MATERIALIZED (
 			SELECT followed_pubkey, sha256(convert_to(dedupe_key, 'UTF8')) AS fingerprint
 			FROM gains g
