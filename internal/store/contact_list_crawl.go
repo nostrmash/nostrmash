@@ -530,3 +530,42 @@ func trimContactCrawlError(err error) string {
 	}
 	return msg
 }
+
+// CheckContactListCrawl reconciles a verified relay candidate with the latest
+// accepted raw event and canonical/projected winners in one statement. The
+// runtime must recheck the same winner inside a fenced expansion transaction
+// before allowing resumable expansion to act on this evidence.
+func (s *PostgresStore) CheckContactListCrawl(ctx context.Context, author, eventID string) (string, error) {
+	if s == nil || s.pool == nil {
+		return "", fmt.Errorf("store is not initialized")
+	}
+	var outcome string
+	err := s.pool.QueryRow(ctx, `
+		WITH newest AS (
+			SELECT e.id
+			FROM events e
+			WHERE e.pubkey = $1 AND e.kind = 3
+			  AND NOT relay_intel_deleted($1, 3, '', e.id, e.created_at)
+			ORDER BY e.created_at DESC, e.id ASC LIMIT 1
+		)
+		SELECT CASE
+			WHEN $2 = '' AND newest.id IS NULL AND rs.event_id IS NULL AND c.event_id IS NULL THEN 'missing'
+			WHEN $2 = '' THEN 'unconfirmed'
+			WHEN newest.id IS NULL THEN 'not_accepted'
+			WHEN newest.id <> $2 THEN
+				CASE WHEN EXISTS (SELECT 1 FROM events WHERE id = $2 AND pubkey = $1 AND kind = 3
+					AND NOT relay_intel_deleted($1, 3, '', id, created_at))
+					THEN 'superseded' ELSE 'not_accepted' END
+			WHEN rs.event_id IS DISTINCT FROM $2 OR c.event_id IS DISTINCT FROM $2 THEN 'projection_pending'
+			ELSE 'current'
+		END
+		FROM (VALUES (1)) AS anchor(n)
+		LEFT JOIN newest ON true
+		LEFT JOIN replaceable_state rs ON rs.pubkey = $1 AND rs.kind = 3 AND rs.d_tag = ''
+		LEFT JOIN contact_lists_latest c ON c.pubkey = $1
+	`, author, eventID).Scan(&outcome)
+	if err != nil {
+		return "", fmt.Errorf("check persisted contact-list winner: %w", err)
+	}
+	return outcome, nil
+}

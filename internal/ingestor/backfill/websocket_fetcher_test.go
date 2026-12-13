@@ -230,3 +230,55 @@ func jsonString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
 }
+
+func TestFetchBoundedPageKeepsPartialDataWhenRelayExceedsFrameBudget(t *testing.T) {
+	url := startTestRelay(t, func(_ context.Context, conn *websocket.Conn) {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var req []json.RawMessage
+		if err := json.Unmarshal(raw, &req); err != nil || len(req) != 4 {
+			t.Errorf("expected two independent filters: %s (%v)", raw, err)
+			return
+		}
+		var sub string
+		if err := json.Unmarshal(req[1], &sub); err != nil {
+			t.Error(err)
+			return
+		}
+		for range 3 {
+			if err := conn.WriteJSON([]any{"EVENT", sub, map[string]string{"id": "test"}}); err != nil {
+				return
+			}
+		}
+	})
+	page, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url, []PageRequest{
+		{Kinds: []int{3}, Authors: []string{"a"}, Limit: 1},
+		{Kinds: []int{3}, Authors: []string{"b"}, Limit: 1},
+	}, PageLimits{Timeout: time.Second, FrameBytes: 512, TotalBytes: 1024, Frames: 2})
+	if err == nil || page.EOSESeen || len(page.Events) != 2 || page.BytesRead <= 0 {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
+
+func TestFetchBoundedPageClosedNeverActsLikeEOSE(t *testing.T) {
+	url := startTestRelay(t, func(_ context.Context, conn *websocket.Conn) {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var req []json.RawMessage
+		if err := json.Unmarshal(raw, &req); err != nil || len(req) < 2 {
+			return
+		}
+		_ = conn.WriteJSON([]any{"CLOSED", req[1], "rate-limited"})
+	})
+	page, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url, []PageRequest{
+		{Kinds: []int{3}, Authors: []string{"a"}, Limit: 1},
+	}, PageLimits{Timeout: time.Second, FrameBytes: 512, TotalBytes: 1024, Frames: 4})
+	if err == nil || page.EOSESeen {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
