@@ -32,39 +32,30 @@ func (h *Handlers) DeriveContactCrawlFirstImportTx(
 	targets := contactlist.Targets(event.Pubkey, tags)
 	impacted := contactListImpactedPubkeys(event.Pubkey, nil, targets)
 
-	// Acquire the missing-reference fence before any projections. An
-	// obviously over-budget repair candidate can then roll back immediately
-	// rather than writing counters and graph rows before the bundle reaches
-	// its regular repair step.
-	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
-		return err
-	}
 	if err := importer.DeriveEventBundle(ctx, event.ID); err != nil {
 		return err
 	}
-	// The ordinary graph projection dirties discovery even when counters
-	// are incremental. Own and rebuild these keys now instead of leaving
-	// a variable amount of graph-derived work after a pause. A pre-existing
-	// sweeper claim is a deferral; never delete or take over its claim.
-	var claimed bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
-		    SELECT 1 FROM pending_profile_stats_recomputes
-		    WHERE pubkey = ANY($1::text[]) AND claim_token IS NOT NULL
-		)
-	`, impacted).Scan(&claimed); err != nil {
-		return fmt.Errorf("check first-import profile stats ownership: %w", err)
-	}
-	if claimed {
-		return ErrContactCrawlImportDeferred
-	}
+	// Recheck immediately about each bounded rebuild. Standard graph writers
+	// share the held stripes. Ordinary content and engagement may commit
+	// between statements, so reject growth beyond the envelope before commit.
+	remaining := crawlImportMaxTotalInputRows
 	for _, pubkey := range impacted {
+		allowance := min(remaining, crawlImportMaxProfileInputRows)
+		before, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
+		if err != nil {
+			return err
+		}
 		if err := importer.rebuildClaimedProfileStatsPubkey(ctx, pubkey); err != nil {
 			if errors.Is(err, errProfileStatsLockBusy) {
 				return ErrContactCrawlImportDeferred
 			}
 			return fmt.Errorf("derive first-import profile stats: %w", err)
 		}
+		after, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
+		if err != nil {
+			return err
+		}
+		remaining -= max(before, after)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes WHERE pubkey = ANY($1::text[])`, impacted); err != nil {
 		return fmt.Errorf("settle first-import profile stats: %w", err)

@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,21 +15,27 @@ import (
 const (
 	JobTypeContactCrawlImport  = "contact_crawl_first_import"
 	contactCrawlSlot           = JobTypeContactCrawlImport + ":slot"
-	ContactCrawlImportAttempts = 2
+	ContactCrawlImportAttempts = 1
 	ContactCrawlImportMaxBytes = 24 << 10
 	ContactCrawlImportDrain    = 15 * time.Second
 )
 
-var ErrContactCrawlImportOccupied = errors.New("first-import work is already outstanding")
+var (
+	ErrContactCrawlImportOccupied = errors.New("first-import work is already outstanding")
+	ErrContactCrawlImportHalted   = errors.New("contact crawl reservation failed under this pilot grant")
+)
 
 type ContactCrawlImportPayload struct {
-	Event      json.RawMessage `json:"event"`
-	Relay      string          `json:"relay"`
-	ObservedAt time.Time       `json:"observed_at"`
-	ValidUntil time.Time       `json:"valid_until"`
-	Author     string          `json:"author"`
-	ClaimToken string          `json:"crawl_claim_token"`
-	Cooldown   time.Duration   `json:"cooldown_ns"`
+	Event         json.RawMessage `json:"event"`
+	Relay         string          `json:"relay"`
+	ObservedAt    time.Time       `json:"observed_at"`
+	ValidUntil    time.Time       `json:"valid_until"`
+	Author        string          `json:"author"`
+	ClaimToken    string          `json:"crawl_claim_token"`
+	Cooldown      time.Duration   `json:"cooldown_ns"`
+	PermitProcess string          `json:"permit_process"`
+	MaxWALBytes   int64           `json:"max_wal_bytes"`
+	WALStartLSN   string          `json:"wal_start_lsn"`
 }
 
 // EnqueueContactCrawlImport reserves the existing queue's unique admission
@@ -43,12 +50,8 @@ func (q *Queue) EnqueueContactCrawlImport(ctx context.Context, payload ContactCr
 		!json.Valid(payload.Event) || strings.TrimSpace(payload.Relay) == "" ||
 		payload.ObservedAt.IsZero() || payload.ValidUntil.After(payload.ObservedAt.Add(ContactCrawlImportDrain)) ||
 		!payload.ValidUntil.After(now) || payload.ValidUntil.After(now.Add(ContactCrawlImportDrain)) ||
-		payload.Author == "" || payload.ClaimToken == "" || payload.Cooldown <= 0 {
+		payload.Author == "" || payload.ClaimToken == "" || payload.Cooldown <= 0 || !validCrawlPermitProcess(payload.PermitProcess) || payload.MaxWALBytes <= 0 {
 		return fmt.Errorf("contact crawl reservation has invalid input or deadline")
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("encode first-import reservation: %w", err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -68,12 +71,23 @@ func (q *Queue) EnqueueContactCrawlImport(ctx context.Context, payload ContactCr
 	if !locked {
 		return ErrContactCrawlImportOccupied
 	}
+	if err := tx.QueryRow(ctx, `SELECT pg_current_wal_insert_lsn()::text`).Scan(&payload.WALStartLSN); err != nil {
+		return fmt.Errorf("start first-import WAL reservation observation: %w", err)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode first-import reservation: %w", err)
+	}
 	// Terminal jobs remain available to existing metrics and retention.
 	// Release just their unique slot, without recycling a row or job ID.
 	if _, err := tx.Exec(ctx, `
 		UPDATE jobs SET idempotency_key = NULL, payload = payload - 'event'
-		WHERE idempotency_key = $1 AND status IN ('succeeded', 'dead')
-	`, contactCrawlSlot); err != nil {
+		WHERE idempotency_key = $1
+		  AND (
+		    status = 'succeeded' OR
+		    (status = 'dead' AND payload->>'permit_process' IS DISTINCT FROM $2)
+		  )
+	`, contactCrawlSlot, payload.PermitProcess); err != nil {
 		return fmt.Errorf("release terminal first-import slot: %w", err)
 	}
 	tag, err := tx.Exec(ctx, `
@@ -92,6 +106,47 @@ func (q *Queue) EnqueueContactCrawlImport(ctx context.Context, payload ContactCr
 		return fmt.Errorf("commit first-import reservation: %w", err)
 	}
 	return nil
+}
+
+func validCrawlPermitProcess(process string) bool {
+	if len(process) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(process)
+	return err == nil
+}
+
+// CheckContactCrawlImportSlot avoids network work while admission is busy or
+// after a hard failure. A new process still needs its own valid pilot permit
+// before it may retire a terminal failure from the previous grant.
+func (q *Queue) CheckContactCrawlImportSlot(ctx context.Context, permitProcess string) error {
+	if q == nil || q.pool == nil || !validCrawlPermitProcess(permitProcess) {
+		return fmt.Errorf("contact crawl admission slot is unavailable")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	var status, previousProcess string
+	err := q.pool.QueryRow(ctx, `
+		SELECT status, COALESCE(payload->>'permit_process', '')
+		FROM jobs WHERE idempotency_key = $1
+	`, contactCrawlSlot).Scan(&status, &previousProcess)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read outstanding first-import reservation: %w", err)
+	}
+	switch status {
+	case "succeeded":
+		return nil
+	case "dead":
+		if previousProcess == permitProcess {
+			return ErrContactCrawlImportHalted
+		}
+		return nil
+	default:
+		return ErrContactCrawlImportOccupied
+	}
 }
 
 // LockContactCrawlImportTx fences canonical acceptance to the worker claim

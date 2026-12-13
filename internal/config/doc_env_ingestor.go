@@ -105,7 +105,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "Read-only path to the required finite process-bound `first_import_v1` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
+			Description:  "Read-only path to the required finite process-bound `first_import_v2` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL",
