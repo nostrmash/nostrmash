@@ -1,20 +1,16 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
-	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/store"
-)
-
-const (
-	crawlAuthor  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	crawlFollow1 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	crawlFollow2 = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 )
 
 func TestWriteRelaysFromKind10002(t *testing.T) {
@@ -72,209 +68,9 @@ func TestSelectContactCrawlRelays(t *testing.T) {
 	}
 }
 
-func TestFetchContactList_RequestsCurrentListAndStops(t *testing.T) {
-	t.Parallel()
-	var requests []backfill.PageRequest
-	var relays []string
-	fetcher := fakeFetcher{
-		fetchPageFn: func(_ context.Context, relayURL string, req backfill.PageRequest) (backfill.PageResult, error) {
-			relays = append(relays, relayURL)
-			requests = append(requests, req)
-			if relayURL == "wss://first.example" {
-				return backfill.PageResult{
-					Events:   [][]byte{[]byte(`{"kind":10002,"tags":[["r","wss://first.example"]]}`)},
-					EOSESeen: true,
-				}, nil
-			}
-			return backfill.PageResult{
-				Events: [][]byte{
-					[]byte(`{"kind":10002,"tags":[["r","wss://second.example"]]}`),
-					[]byte(`{"kind":3,"created_at":10,"tags":[["p","` + crawlFollow1 + `"],["p","not-hex"],["p","` + crawlAuthor + `"],["p","` + crawlFollow1 + `"],["p","` + crawlFollow2 + `"]]}`),
-				},
-				EOSESeen: true,
-			}, nil
-		},
-	}
-	var persisted int
-	found, contacts, err := fetchContactList(
-		context.Background(),
-		fetcher,
-		func(context.Context, string, []byte) error {
-			persisted++
-			return nil
-		},
-		[]string{"wss://first.example", "wss://second.example", "wss://third.example"},
-		crawlAuthor,
-	)
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if !found {
-		t.Fatal("expected a contact list")
-	}
-	if len(relays) != 2 || relays[1] != "wss://second.example" {
-		t.Fatalf("relays = %#v", relays)
-	}
-	if len(requests) != 2 || requests[0].Since != nil || requests[0].Until != nil || requests[0].Limit != 2 {
-		t.Fatalf("request = %#v", requests[0])
-	}
-	if len(requests[0].Kinds) != 2 || requests[0].Kinds[0] != 3 || requests[0].Kinds[1] != 10002 {
-		t.Fatalf("kinds = %#v", requests[0].Kinds)
-	}
-	if len(requests[0].Authors) != 1 || requests[0].Authors[0] != crawlAuthor {
-		t.Fatalf("authors = %#v", requests[0].Authors)
-	}
-	if persisted != 3 {
-		t.Fatalf("persisted %d events, want 3", persisted)
-	}
-	if len(contacts) != 2 || contacts[0] != crawlFollow1 || contacts[1] != crawlFollow2 {
-		t.Fatalf("contacts = %#v", contacts)
-	}
-}
-
-func TestFetchContactList_ConfirmedMissAndRelayErrors(t *testing.T) {
-	t.Parallel()
-	missFetcher := fakeFetcher{
-		fetchPageFn: func(context.Context, string, backfill.PageRequest) (backfill.PageResult, error) {
-			return backfill.PageResult{EOSESeen: true}, nil
-		},
-	}
-	found, contacts, err := fetchContactList(context.Background(), missFetcher, func(context.Context, string, []byte) error { return nil }, []string{"wss://relay.example"}, crawlAuthor)
-	if err != nil || found || len(contacts) != 0 {
-		t.Fatalf("miss found=%v contacts=%v err=%v", found, contacts, err)
-	}
-
-	errFetcher := fakeFetcher{
-		fetchPageFn: func(context.Context, string, backfill.PageRequest) (backfill.PageResult, error) {
-			return backfill.PageResult{}, errors.New("dial failed")
-		},
-	}
-	_, _, err = fetchContactList(context.Background(), errFetcher, func(context.Context, string, []byte) error { return nil }, []string{"wss://relay.example"}, crawlAuthor)
-	if err == nil {
-		t.Fatal("expected relay errors to retry")
-	}
-
-	mixed := fakeFetcher{
-		fetchPageFn: func(_ context.Context, relayURL string, _ backfill.PageRequest) (backfill.PageResult, error) {
-			if relayURL == "wss://down.example" {
-				return backfill.PageResult{}, errors.New("dial failed")
-			}
-			return backfill.PageResult{EOSESeen: true}, nil
-		},
-	}
-	_, _, err = fetchContactList(context.Background(), mixed, func(context.Context, string, []byte) error { return nil }, []string{"wss://down.example", "wss://empty.example"}, crawlAuthor)
-	if err == nil {
-		t.Fatal("expected a failed relay plus an empty EOSE to retry")
-	}
-
-	idle := fakeFetcher{
-		fetchPageFn: func(context.Context, string, backfill.PageRequest) (backfill.PageResult, error) {
-			return backfill.PageResult{}, nil
-		},
-	}
-	_, _, err = fetchContactList(context.Background(), idle, func(context.Context, string, []byte) error { return nil }, []string{"wss://relay.example"}, crawlAuthor)
-	if err == nil {
-		t.Fatal("expected a close without EOSE to retry")
-	}
-}
-
-func TestRunContactListCrawlCycle_UsesWriteRelayAndEnqueuesNextHop(t *testing.T) {
-	t.Parallel()
-	st := &fakeContactCrawlStore{
-		claimed: []store.ContactListCrawlEntry{{Pubkey: crawlAuthor, Hop: 0}},
-		raw:     []byte(`{"kind":10002,"tags":[["r","wss://write.example","write"],["r","wss://read.example","read"]]}`),
-	}
-	var dialed []string
-	fetcher := fakeFetcher{
-		fetchPageFn: func(_ context.Context, relayURL string, req backfill.PageRequest) (backfill.PageResult, error) {
-			dialed = append(dialed, relayURL)
-			if req.Since != nil || req.Limit != contactListPageLimit {
-				t.Fatalf("request = %#v", req)
-			}
-			return backfill.PageResult{
-				Events:   [][]byte{[]byte(`{"kind":3,"tags":[["p","` + crawlFollow1 + `"]]}`)},
-				EOSESeen: true,
-			}, nil
-		},
-	}
-	runContactListCrawlCycle(
-		context.Background(),
-		nil,
-		st,
-		config.IngestorContactCrawlConfig{
-			Enabled:            true,
-			BatchSize:          20,
-			MaxHops:            2,
-			MaxPending:         100,
-			MaxRelaysPerPubkey: 3,
-			RefetchInterval:    time.Hour,
-			RetryDelay:         time.Minute,
-		},
-		[]string{"wss://fallback.example"},
-		[]string{"wss://write.example", "wss://fallback.example"},
-		nil,
-		true,
-		fetcher,
-		func(context.Context, string, []byte) error { return nil },
-	)
-	if len(dialed) != 1 || dialed[0] != "wss://write.example" {
-		t.Fatalf("dialed %#v", dialed)
-	}
-	if st.found == nil || !*st.found {
-		t.Fatalf("found = %v", st.found)
-	}
-	if st.enqueuedHop != 1 || len(st.enqueued) != 1 || st.enqueued[0] != crawlFollow1 {
-		t.Fatalf("enqueued hop=%d pubkeys=%v", st.enqueuedHop, st.enqueued)
-	}
-	if st.failed != nil {
-		t.Fatalf("unexpected failure: %v", st.failed)
-	}
-}
-
-func TestRunContactListCrawlCycle_DoesNotEnqueuePastMaxHops(t *testing.T) {
-	t.Parallel()
-	st := &fakeContactCrawlStore{
-		claimed: []store.ContactListCrawlEntry{{Pubkey: crawlAuthor, Hop: 2}},
-	}
-	fetcher := fakeFetcher{
-		fetchPageFn: func(context.Context, string, backfill.PageRequest) (backfill.PageResult, error) {
-			return backfill.PageResult{
-				Events:   [][]byte{[]byte(`{"kind":3,"tags":[["p","` + crawlFollow1 + `"]]}`)},
-				EOSESeen: true,
-			}, nil
-		},
-	}
-	runContactListCrawlCycle(
-		context.Background(),
-		nil,
-		st,
-		config.IngestorContactCrawlConfig{
-			Enabled:            true,
-			BatchSize:          1,
-			MaxHops:            2,
-			MaxPending:         100,
-			MaxRelaysPerPubkey: 3,
-			RefetchInterval:    time.Hour,
-			RetryDelay:         time.Minute,
-		},
-		[]string{"wss://fallback.example"},
-		[]string{"wss://fallback.example"},
-		nil,
-		true,
-		fetcher,
-		func(context.Context, string, []byte) error { return nil },
-	)
-	if len(st.enqueued) != 0 {
-		t.Fatalf("enqueued past max hops: %#v", st.enqueued)
-	}
-	if st.found == nil || !*st.found {
-		t.Fatalf("found = %v", st.found)
-	}
-}
-
 type fakeContactCrawlStore struct {
 	claimed     []store.ContactListCrawlEntry
-	raw         []byte
+	state       string
 	enqueuedHop int
 	enqueued    []string
 	found       *bool
@@ -310,5 +106,125 @@ func (f *fakeContactCrawlStore) ContactListCrawlDueByHop(context.Context) (map[i
 }
 
 func (f *fakeContactCrawlStore) LatestKind10002Raw(context.Context, string) ([]byte, error) {
-	return f.raw, nil
+	return nil, nil
+}
+
+func (f *fakeContactCrawlStore) CheckContactListCrawl(context.Context, string, string) (string, error) {
+	return f.state, nil
+}
+
+type fakeCrawlFetcher func(context.Context, string, []backfill.PageRequest, backfill.PageLimits) (backfill.PageResult, error)
+
+func (f fakeCrawlFetcher) FetchBoundedPage(ctx context.Context, relay string, requests []backfill.PageRequest, limits backfill.PageLimits) (backfill.PageResult, error) {
+	return f(ctx, relay, requests, limits)
+}
+
+func TestCrawlReconcilesSignedListsAcrossRelays(t *testing.T) {
+	fixture := loadContactCrawlEvidence(t)
+	prior := nostr.ParseAndValidate(fixture.Synthetic.Prior, nostr.Options{}).Event
+	tie := nostr.ParseAndValidate(fixture.Synthetic.Tie, nostr.Options{}).Event
+	empty := nostr.ParseAndValidate(fixture.PublicEmpty.Event, nostr.Options{}).Event
+	routes := map[string][]string{
+		prior.Pubkey: {"wss://one.example", "wss://two.example"},
+		empty.Pubkey: {"wss://one.example"},
+	}
+	fetcher := fakeCrawlFetcher(func(_ context.Context, relay string, requests []backfill.PageRequest, limits backfill.PageLimits) (backfill.PageResult, error) {
+		for _, filter := range requests {
+			if len(filter.Authors) != 1 || filter.Limit != 1 || len(filter.Kinds) != 1 || filter.Kinds[0] != 3 || filter.Since != nil {
+				t.Errorf("unexpected bounded filter: %#v", filter)
+			}
+		}
+		if limits.Timeout <= 0 || limits.TotalBytes <= 0 || limits.FrameBytes <= 0 || limits.Frames <= 0 {
+			t.Errorf("unbounded request: %+v", limits)
+		}
+		if relay == "wss://one.example" {
+			if len(requests) != 2 {
+				t.Errorf("shared relay had %d filters", len(requests))
+			}
+			return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Prior, fixture.PublicEmpty.Event}, EOSESeen: true}, nil
+		}
+		return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Tie}, EOSESeen: true}, nil
+	})
+	results := fetchCrawlAuthors(t.Context(), fetcher, routes, 3)
+	if winner := results[prior.Pubkey]; !winner.complete || winner.best.event == nil || winner.best.event.ID != min(prior.ID, tie.ID) {
+		t.Fatalf("same-time winner: %+v", winner)
+	}
+	if winner := results[empty.Pubkey]; !winner.complete || winner.best.event == nil || winner.best.event.ID != empty.ID || len(winner.best.event.Tags) != 0 {
+		t.Fatalf("valid empty winner: %+v", winner)
+	}
+}
+
+func TestCrawlReconciliationRetriesPartialRejectedAndSuperseded(t *testing.T) {
+	fixture := loadContactCrawlEvidence(t)
+	signed := nostr.ParseAndValidate(fixture.Synthetic.Later, nostr.Options{}).Event
+	const first, second = "wss://one.example", "wss://two.example"
+	routes := map[string][]string{signed.Pubkey: {first, second}}
+	bad := bytes.Replace(fixture.Synthetic.Later, []byte(signed.Sig), []byte(strings.Repeat("0", 128)), 1)
+	for _, tc := range []struct {
+		name     string
+		second   [][]byte
+		relayErr error
+		local    string
+		want     string
+	}{
+		{name: "relay failure preserves the better signed hint", relayErr: context.DeadlineExceeded, want: "partial"},
+		{name: "invalid signature never certifies EOSE", second: [][]byte{bad}, want: "rejected_page"},
+		{name: "local newer winner", local: "superseded", want: "superseded"},
+		{name: "locally rejected", local: "not_accepted", want: "not_accepted"},
+		{name: "projector has not caught up", local: "projection_pending", want: "projection_pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fetcher := fakeCrawlFetcher(func(_ context.Context, relay string, _ []backfill.PageRequest, _ backfill.PageLimits) (backfill.PageResult, error) {
+				if relay == first {
+					return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Later}, EOSESeen: true}, nil
+				}
+				return backfill.PageResult{Events: tc.second, EOSESeen: tc.relayErr == nil}, tc.relayErr
+			})
+			results := fetchCrawlAuthors(t.Context(), fetcher, routes, 3)
+			ingested := false
+			disposition, err := reconcileCrawlAuthor(t.Context(), &fakeContactCrawlStore{state: tc.local}, func(_ context.Context, relay string, payload []byte) error {
+				ingested = relay == first && bytes.Equal(payload, fixture.Synthetic.Later)
+				return nil
+			}, signed.Pubkey, results[signed.Pubkey])
+			if disposition != tc.want || err == nil || !ingested {
+				t.Fatalf("disposition=%q error=%v ingested=%t", disposition, err, ingested)
+			}
+		})
+	}
+}
+
+func TestRunContactListCrawlCycleExpandsProjectedWinnerOnly(t *testing.T) {
+	fixture := loadContactCrawlEvidence(t)
+	signed := nostr.ParseAndValidate(fixture.Synthetic.Prior, nostr.Options{}).Event
+	for _, tc := range []struct {
+		name, state string
+		hop         int
+		wantEnqueue bool
+	}{
+		{"current", "current", 0, true},
+		{"at hop limit", "current", 2, false},
+		{"pending", "projection_pending", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeContactCrawlStore{claimed: []store.ContactListCrawlEntry{{Pubkey: signed.Pubkey, Hop: tc.hop}}, state: tc.state}
+			runContactListCrawlCycle(t.Context(), nil, st, config.IngestorContactCrawlConfig{
+				BatchSize: 1, MaxHops: 2, MaxPending: 100, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour,
+			}, []string{"wss://one.example"}, nil, nil, true,
+				fakeCrawlFetcher(func(_ context.Context, _ string, filters []backfill.PageRequest, _ backfill.PageLimits) (backfill.PageResult, error) {
+					if filters[0].Kinds[0] == 3 {
+						return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Prior}, EOSESeen: true}, nil
+					}
+					return backfill.PageResult{EOSESeen: true}, nil
+				}), func(context.Context, string, []byte) error { return nil })
+			if (len(st.enqueued) > 0) != tc.wantEnqueue {
+				t.Fatalf("enqueued %v", st.enqueued)
+			}
+			if tc.wantEnqueue && (len(st.enqueued) != 1 || st.enqueued[0] != fixture.Synthetic.Target || st.enqueuedHop != 1) {
+				t.Fatalf("enqueued hop=%d keys=%v", st.enqueuedHop, st.enqueued)
+			}
+			if tc.state == "current" && (st.found == nil || !*st.found || st.failed != nil) || tc.state != "current" && st.failed == nil {
+				t.Fatalf("found=%v failed=%v", st.found, st.failed)
+			}
+		})
+	}
 }

@@ -19,9 +19,38 @@ type WebsocketFetcher struct {
 	IdleTimeout    time.Duration
 }
 
+// PageLimits bounds locally accepted relay data, including unsolicited frames.
+// A bounded request with an empty result is complete only if EOSE was seen.
+type PageLimits struct {
+	Timeout    time.Duration
+	FrameBytes int64
+	TotalBytes int64
+	Frames     int
+}
+
 func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, request PageRequest) (PageResult, error) {
-	if request.Limit <= 0 {
-		return PageResult{}, fmt.Errorf("page limit must be > 0")
+	return f.fetchPage(ctx, relayURL, []PageRequest{request}, PageLimits{})
+}
+
+// FetchBoundedPage sends independent filters on one subscription. A relay's
+// declared per-filter limits never replace the local transport limits.
+func (f WebsocketFetcher) FetchBoundedPage(ctx context.Context, relayURL string, requests []PageRequest, limits PageLimits) (PageResult, error) {
+	if limits.Timeout <= 0 || limits.FrameBytes <= 0 || limits.TotalBytes < limits.FrameBytes || limits.Frames <= 0 {
+		return PageResult{}, fmt.Errorf("invalid bounded relay page limits")
+	}
+	ctx, cancel := context.WithTimeout(ctx, limits.Timeout)
+	defer cancel()
+	return f.fetchPage(ctx, relayURL, requests, limits)
+}
+
+func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, requests []PageRequest, limits PageLimits) (PageResult, error) {
+	if len(requests) == 0 {
+		return PageResult{}, fmt.Errorf("at least one relay filter is required")
+	}
+	for _, request := range requests {
+		if request.Limit <= 0 {
+			return PageResult{}, fmt.Errorf("page limit must be > 0")
+		}
 	}
 	if f.ConnectTimeout <= 0 {
 		f.ConnectTimeout = 10 * time.Second
@@ -44,10 +73,19 @@ func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, reques
 		return PageResult{}, fmt.Errorf("dial websocket: %w", err)
 	}
 	defer conn.Close()
+	if limits.FrameBytes > 0 {
+		conn.SetReadLimit(limits.FrameBytes)
+		_ = conn.SetWriteDeadline(time.Now().Add(limits.Timeout))
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	subID := fmt.Sprintf("nm-backfill-%d", time.Now().UnixNano())
-	filter := buildFilter(request)
-	req := []any{"REQ", subID, filter}
+	req := make([]any, 0, len(requests)+2)
+	req = append(req, "REQ", subID)
+	for _, request := range requests {
+		req = append(req, buildFilter(request))
+	}
 	reqRaw, err := json.Marshal(req)
 	if err != nil {
 		return PageResult{}, fmt.Errorf("marshal backfill req: %w", err)
@@ -58,26 +96,19 @@ func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, reques
 
 	result := PageResult{}
 
-	// A cancelled caller has to close the socket. ReadMessage does not watch
-	// ctx, and gorilla/websocket treats a failed read as permanent: another
-	// ReadMessage returns that same error immediately and panics after 1000
-	// repeats ("repeated read on failed websocket connection").
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
 	readFailed := false
 	defer func() {
-		if readFailed {
+		if readFailed || limits.Frames > 0 {
 			return
 		}
 		closeMsg, _ := json.Marshal([]any{"CLOSE", subID})
 		_ = conn.WriteMessage(websocket.TextMessage, closeMsg)
 	}()
 
-	for {
+	for frames := 1; ; frames++ {
 		if err := ctx.Err(); err != nil {
 			readFailed = true
-			return PageResult{}, err
+			return result, err
 		}
 
 		// One deadline for the whole idle window. Timing out is a finished
@@ -87,7 +118,7 @@ func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, reques
 		if err != nil {
 			readFailed = true
 			if ctx.Err() != nil {
-				return PageResult{}, ctx.Err()
+				return result, ctx.Err()
 			}
 			if websocket.IsCloseError(err,
 				websocket.CloseNormalClosure,
@@ -100,16 +131,27 @@ func (f WebsocketFetcher) FetchPage(ctx context.Context, relayURL string, reques
 			if ne, ok := err.(interface{ Timeout() bool }); ok && ne.Timeout() {
 				return result, nil
 			}
-			return PageResult{}, fmt.Errorf("read relay frame: %w", err)
+			return result, fmt.Errorf("read relay frame: %w", err)
 		}
 
+		result.BytesRead += int64(len(frame))
+		if limits.Frames > 0 && (frames > limits.Frames || result.BytesRead > limits.TotalBytes) {
+			return result, fmt.Errorf("relay response exceeded bounded page limits")
+		}
 		envType, gotSubID, payload, ok := parseNostrEnvelope(frame)
 		if !ok || gotSubID != subID {
+			if limits.Frames > 0 {
+				return result, fmt.Errorf("unexpected frame in bounded relay subscription")
+			}
 			continue
 		}
 		switch envType {
 		case "EVENT":
 			result.Events = append(result.Events, payload)
+		case "CLOSED":
+			if limits.Frames > 0 {
+				return result, fmt.Errorf("relay closed the bounded subscription")
+			}
 		case "EOSE":
 			result.EOSESeen = true
 			return result, nil
@@ -148,7 +190,7 @@ func parseNostrEnvelope(frame []byte) (envType string, subID string, payload []b
 	if envType == "EVENT" && len(env) >= 3 {
 		return envType, subID, env[2], true
 	}
-	if envType == "EOSE" {
+	if envType == "EOSE" || envType == "CLOSED" {
 		return envType, subID, nil, true
 	}
 	return "", "", nil, false

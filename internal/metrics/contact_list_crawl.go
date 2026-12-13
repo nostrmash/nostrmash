@@ -7,6 +7,8 @@ import (
 )
 
 var (
+	contactListCrawlRelayPages   *prometheus.CounterVec
+	contactListCrawlRelayBytes   prometheus.Counter
 	contactListCrawlConfig       *prometheus.GaugeVec
 	contactListCrawlRunning      *prometheus.GaugeVec
 	contactListCrawlLastCycle    *prometheus.GaugeVec
@@ -18,6 +20,15 @@ var (
 )
 
 func registerContactListCrawlMetrics() {
+	contactListCrawlRelayPages = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_contact_list_crawl_relay_pages_total",
+		Help: "Contact-list crawl transport pages by outcome.",
+	}, []string{"outcome"})
+	contactListCrawlRelayBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "nostrmash_contact_list_crawl_relay_bytes_total",
+		Help: "Received contact-list crawl application frame bytes, including incomplete pages.",
+	})
+
 	// Vectors are instantiated by the ingestor. Other binary roles must not
 	// export zeros that can be mistaken for an ingestor with crawling disabled.
 	contactListCrawlConfig = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -56,6 +67,8 @@ func registerContactListCrawlMetrics() {
 		},
 	)
 	registry.MustRegister(
+		contactListCrawlRelayPages,
+		contactListCrawlRelayBytes,
 		contactListCrawlConfig,
 		contactListCrawlRunning,
 		contactListCrawlLastCycle,
@@ -136,4 +149,12 @@ func AddContactListCrawlTagsEnqueued(count float64) {
 		return
 	}
 	contactListCrawlTagsEnqueued.Add(count)
+}
+
+func ObserveContactListCrawlRelayPage(outcome string, bytesRead int64) {
+	ensureRegistered()
+	contactListCrawlRelayPages.WithLabelValues(outcome).Inc()
+	if bytesRead > 0 {
+		contactListCrawlRelayBytes.Add(float64(bytesRead))
+	}
 }

@@ -2,21 +2,16 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
-
-// contactListPageLimit is one kind-3 list plus one kind-10002 relay list.
-const contactListPageLimit = 2
 
 type contactListCrawlStore interface {
 	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration) (int, error)
@@ -26,6 +21,7 @@ type contactListCrawlStore interface {
 	EnqueueContactListCrawl(ctx context.Context, pubkeys []string, hop int, maxPending int) (int, error)
 	ContactListCrawlDueByHop(ctx context.Context) (map[int]int, error)
 	LatestKind10002Raw(ctx context.Context, pubkey string) ([]byte, error)
+	CheckContactListCrawl(ctx context.Context, author, eventID string) (string, error)
 }
 
 var _ contactListCrawlStore = (*store.PostgresStore)(nil)
@@ -39,7 +35,7 @@ func runContactListCrawlLoop(
 	relayAllowlist []string,
 	disabledRelays []string,
 	requireTLS bool,
-	fetcher backfill.PageFetcher,
+	fetcher crawlPageFetcher,
 	onMessage backfill.MessageHandler,
 ) {
 	if st == nil || fetcher == nil || onMessage == nil || !cfg.Enabled {
@@ -79,7 +75,7 @@ func runContactListCrawlCycle(
 	relayAllowlist []string,
 	disabledRelays []string,
 	requireTLS bool,
-	fetcher backfill.PageFetcher,
+	fetcher crawlPageFetcher,
 	onMessage backfill.MessageHandler,
 ) {
 	if log == nil {
@@ -92,7 +88,8 @@ func runContactListCrawlCycle(
 	if err != nil {
 		log.Warn("contact_list_crawl_seed_failed", "error", err)
 	}
-	claimed, err := st.ClaimContactListCrawl(ctx, cfg.BatchSize, cfg.RetryDelay)
+	claimLease := max(cfg.RetryDelay, time.Minute)
+	claimed, err := st.ClaimContactListCrawl(ctx, min(cfg.BatchSize, crawlMaxBatch), claimLease)
 	if err != nil {
 		metrics.IncContactListCrawlCycle("claim_error")
 		log.Warn("contact_list_crawl_claim_failed", "error", err)
@@ -114,26 +111,69 @@ func runContactListCrawlCycle(
 	if len(cfg.RelayAllowlist) > 0 {
 		allow = cfg.RelayAllowlist
 	}
-	found := 0
-	missing := 0
-	failures := 0
-	enqueued := 0
+	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	defer cancel()
+	routes := make(map[string][]string, len(claimed))
+	metadataRoutes := make(map[string][]string)
 	for _, entry := range claimed {
-		if err := ctx.Err(); err != nil {
+		if !contactlist.ValidPubkey(entry.Pubkey) {
+			continue
+		}
+		raw, err := st.LatestKind10002Raw(ctx, entry.Pubkey)
+		if err != nil {
+			log.Warn("contact_list_crawl_relay_list_failed", "error", err)
+		}
+		relays := selectContactCrawlRelays(writeRelaysFromKind10002(raw), fallbackRelays, allow, disabledRelays, requireTLS, min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes))
+		routes[entry.Pubkey] = relays
+		if len(raw) == 0 && len(relays) > 0 && len(metadataRoutes) < crawlFilterAuthors {
+			metadataRoutes[entry.Pubkey] = relays[:1]
+		}
+	}
+	lists := fetchCrawlAuthors(ctx, fetcher, routes, 3)
+	found, missing, failures, enqueued := 0, 0, 0, 0
+	for _, entry := range claimed {
+		if ctx.Err() != nil {
 			return
 		}
-		n, outcome := crawlOneContactList(ctx, log, st, cfg, entry, fallbackRelays, allow, disabledRelays, requireTLS, fetcher, onMessage)
-		enqueued += n
-		switch outcome {
-		case "found":
-			found++
-			metrics.IncContactListCrawlPubkey("found")
-		case "missing":
-			missing++
-			metrics.IncContactListCrawlPubkey("missing")
-		default:
+		result := lists[entry.Pubkey]
+		outcome, err := reconcileCrawlAuthor(ctx, st, onMessage, entry.Pubkey, result)
+		if err == nil && outcome == "current" && entry.Hop < cfg.MaxHops {
+			contacts := contactlist.Targets(entry.Pubkey, result.best.event.Tags)
+			n, enqueueErr := st.EnqueueContactListCrawl(ctx, contacts, entry.Hop+1, cfg.MaxPending)
+			err = enqueueErr
+			enqueued += n
+		}
+		if err == nil {
+			err = st.MarkContactListCrawlFetched(ctx, entry.Pubkey, outcome == "current", cfg.RefetchInterval)
+		}
+		if err != nil {
+			if markErr := st.MarkContactListCrawlFailed(ctx, entry.Pubkey, cfg.RetryDelay, err); markErr != nil {
+				log.Warn("contact_list_crawl_mark_failed", "error", markErr)
+			}
 			failures++
 			metrics.IncContactListCrawlPubkey("error")
+			if outcome != "current" && outcome != "missing" {
+				metrics.IncContactListCrawlPubkey(outcome)
+			}
+			continue
+		}
+		metrics.RecordContactListCrawlCheck()
+		if outcome == "current" {
+			found++
+			metrics.IncContactListCrawlPubkey("found")
+		} else {
+			missing++
+			metrics.IncContactListCrawlPubkey("missing")
+		}
+	}
+
+	// Optional metadata discovery has a smaller, distinct request budget.
+	// It cannot make a missing or failed kind-3 request look successful.
+	for _, metadata := range fetchCrawlAuthors(ctx, fetcher, metadataRoutes, 10002) {
+		if candidate := metadata.best; candidate.event != nil && ctx.Err() == nil {
+			if err := onMessage(ctx, candidate.relay, candidate.payload); err != nil {
+				log.Warn("contact_list_crawl_relay_metadata_failed", "error", err)
+			}
 		}
 	}
 	metrics.AddContactListCrawlTagsEnqueued(float64(enqueued))
@@ -171,180 +211,4 @@ func publishContactListCrawlDepth(ctx context.Context, log *slog.Logger, st cont
 	for hop := 0; hop <= maxHops; hop++ {
 		metrics.SetContactListCrawlQueueDepth(strconv.Itoa(hop), float64(depths[hop]))
 	}
-}
-
-func crawlOneContactList(
-	ctx context.Context,
-	log *slog.Logger,
-	st contactListCrawlStore,
-	cfg config.IngestorContactCrawlConfig,
-	entry store.ContactListCrawlEntry,
-	fallbackRelays []string,
-	allowlist []string,
-	disabledRelays []string,
-	requireTLS bool,
-	fetcher backfill.PageFetcher,
-	onMessage backfill.MessageHandler,
-) (int, string) {
-	raw, err := st.LatestKind10002Raw(ctx, entry.Pubkey)
-	if err != nil {
-		log.Warn("contact_list_crawl_relay_list_failed", "pubkey", entry.Pubkey, "error", err)
-		raw = nil
-	}
-	relays := selectContactCrawlRelays(
-		writeRelaysFromKind10002(raw),
-		fallbackRelays,
-		allowlist,
-		disabledRelays,
-		requireTLS,
-		cfg.MaxRelaysPerPubkey,
-	)
-	found, contacts, err := fetchContactList(ctx, fetcher, onMessage, relays, entry.Pubkey)
-	if err != nil {
-		if markErr := st.MarkContactListCrawlFailed(ctx, entry.Pubkey, cfg.RetryDelay, err); markErr != nil {
-			log.Warn("contact_list_crawl_mark_failed", "pubkey", entry.Pubkey, "error", markErr)
-		}
-		return 0, "error"
-	}
-	enqueued := 0
-	if found && entry.Hop < cfg.MaxHops && len(contacts) > 0 {
-		n, enqErr := st.EnqueueContactListCrawl(ctx, contacts, entry.Hop+1, cfg.MaxPending)
-		if enqErr != nil {
-			if markErr := st.MarkContactListCrawlFailed(ctx, entry.Pubkey, cfg.RetryDelay, enqErr); markErr != nil {
-				log.Warn("contact_list_crawl_mark_failed", "pubkey", entry.Pubkey, "error", markErr)
-			}
-			return 0, "error"
-		}
-		enqueued = n
-	}
-	if markErr := st.MarkContactListCrawlFetched(ctx, entry.Pubkey, found, cfg.RefetchInterval); markErr != nil {
-		log.Warn("contact_list_crawl_mark_fetched_failed", "pubkey", entry.Pubkey, "error", markErr)
-		return enqueued, "error"
-	}
-	metrics.RecordContactListCrawlCheck()
-	if found {
-		return enqueued, "found"
-	}
-	return 0, "missing"
-}
-
-// fetchContactList requests the current kind-3 and kind-10002 for one pubkey.
-// There is no since filter: relays return the latest replaceable list however
-// old its created_at is. The first relay that returns a kind 3 stops the walk.
-func fetchContactList(
-	ctx context.Context,
-	fetcher backfill.PageFetcher,
-	onMessage backfill.MessageHandler,
-	relays []string,
-	pubkey string,
-) (found bool, contacts []string, err error) {
-	if fetcher == nil || onMessage == nil {
-		return false, nil, fmt.Errorf("contact list fetch is not configured")
-	}
-	pubkey = strings.TrimSpace(pubkey)
-	if pubkey == "" {
-		return false, nil, fmt.Errorf("pubkey is required")
-	}
-	if len(relays) == 0 {
-		return false, nil, fmt.Errorf("no relays configured for contact list crawl")
-	}
-
-	var lastErr error
-	// A miss is confirmed only when every relay ends with EOSE and no kind 3.
-	// One empty relay must not hide a list that a failed relay might hold.
-	confirmedMiss := true
-	for _, relayURL := range relays {
-		if err := ctx.Err(); err != nil {
-			return false, nil, err
-		}
-		page, err := fetcher.FetchPage(ctx, relayURL, backfill.PageRequest{
-			Kinds:   []int{3, 10002},
-			Authors: []string{pubkey},
-			Limit:   contactListPageLimit,
-		})
-		if err != nil {
-			lastErr = err
-			confirmedMiss = false
-			continue
-		}
-		var best *parsedCrawlEvent
-		for _, payload := range page.Events {
-			if err := onMessage(ctx, relayURL, payload); err != nil {
-				return false, nil, err
-			}
-			parsed, ok := parseCrawlEvent(payload, pubkey)
-			if !ok || !parsed.IsContact {
-				continue
-			}
-			if best == nil || parsed.CreatedAt >= best.CreatedAt {
-				copy := parsed
-				best = &copy
-			}
-		}
-		if best != nil {
-			return true, best.Contacts, nil
-		}
-		if !page.EOSESeen {
-			confirmedMiss = false
-		}
-	}
-	if confirmedMiss {
-		return false, nil, nil
-	}
-	if lastErr != nil {
-		return false, nil, lastErr
-	}
-	return false, nil, fmt.Errorf("no relay confirmed a missing contact list for %s", pubkey)
-}
-
-type parsedCrawlEvent struct {
-	CreatedAt int64
-	Contacts  []string
-	IsContact bool
-}
-
-func parseCrawlEvent(payload []byte, author string) (parsedCrawlEvent, bool) {
-	var event struct {
-		Kind      int        `json:"kind"`
-		CreatedAt int64      `json:"created_at"`
-		Tags      [][]string `json:"tags"`
-	}
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return parsedCrawlEvent{}, false
-	}
-	if event.Kind != 3 {
-		return parsedCrawlEvent{CreatedAt: event.CreatedAt}, true
-	}
-	seen := make(map[string]struct{})
-	contacts := make([]string, 0)
-	for _, tag := range event.Tags {
-		if len(tag) < 2 || tag[0] != "p" {
-			continue
-		}
-		pubkey := strings.TrimSpace(tag[1])
-		if pubkey == author || !isLowerHex64(pubkey) {
-			continue
-		}
-		if _, ok := seen[pubkey]; ok {
-			continue
-		}
-		seen[pubkey] = struct{}{}
-		contacts = append(contacts, pubkey)
-	}
-	return parsedCrawlEvent{CreatedAt: event.CreatedAt, Contacts: contacts, IsContact: true}, true
-}
-
-func isLowerHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		isDigit := c >= '0' && c <= '9'
-		isLower := c >= 'a' && c <= 'f'
-		if !isDigit && !isLower {
-			return false
-		}
-	}
-	return true
 }
