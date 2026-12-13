@@ -1018,6 +1018,40 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/accounts:
+    get:
+      summary: Ranked public accounts for an authorized creator
+      security: [{ BearerToken: [] }]
+      description: Requires the dedicated creator Analytics service bearer token and eight successive local-midnight Unix-second boundaries.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: boundary
+          required: true
+          schema:
+            type: array
+            minItems: 8
+            maxItems: 8
+            items:
+              type: integer
+              format: int64
+      responses:
+        "200":
+          description: Ten ranked accounts per supported sort and observed account totals
+        "400":
+          description: Invalid period or creator
+        "401":
+          description: Invalid service bearer token
+        "404":
+          description: Account rankings are disabled
+        "410":
+          description: The requested period is beyond source retention
+        "503":
+          description: Account rankings are unavailable
   /api/v1/authors/{pubkey}/analytics/follower-activity:
     get:
       tags: [public]
