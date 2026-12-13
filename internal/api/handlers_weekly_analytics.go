@@ -258,16 +258,27 @@ func cappedWeeklyEvidence[T any](items []T, covered bool) weeklyEvidence[T] {
 	return weeklyEvidence[T]{Status: "pending", Items: []T{}}
 }
 
+// Keep reply, edge, and parent lookups keyed to the author's weekly contributions.
+// OFFSET 0 keeps the indexed lookups lateral when PostgreSQL plans the joins.
 const weeklyRepliesSQL = `
 	SELECT reply.id, c.source_created_at, reply.pubkey, parent.id,
-	       COALESCE(NULLIF(edge.root_event_id,''), parent.id),
+	       COALESCE(NULLIF(reply.root_event_id,''), parent.id),
 	       left(reply.content,180), left(parent.content,180)
 	FROM reply_count_contributions c
-	JOIN events reply ON reply.id=c.source_event_id
-	JOIN events parent ON parent.id=c.target_event_id AND parent.pubkey=$1
-	JOIN thread_edges edge ON edge.child_event_id=reply.id AND edge.parent_event_id=parent.id
+	JOIN LATERAL (
+		SELECT event.id, event.pubkey, event.content, edge.root_event_id
+		FROM events event
+		JOIN thread_edges edge ON edge.child_event_id=event.id
+		WHERE event.id=c.source_event_id AND edge.parent_event_id=c.target_event_id AND NOT event.compact_reply
+		OFFSET 0
+	) reply ON true
+	JOIN LATERAL (
+		SELECT id, content FROM events
+		WHERE id=c.target_event_id AND pubkey=$1 AND kind IN (1,30023)
+		OFFSET 0
+	) parent ON true
 	WHERE c.target_pubkey=$1 AND c.source_created_at >= $2 AND c.source_created_at < $3
-	  AND c.source_pubkey <> $1 AND parent.kind IN (1,30023) AND NOT reply.compact_reply
+	  AND c.source_pubkey <> $1
 	ORDER BY c.source_created_at DESC, reply.id DESC
 	LIMIT $4
 `
