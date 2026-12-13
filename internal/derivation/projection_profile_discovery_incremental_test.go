@@ -28,11 +28,11 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 	now := time.Now().UTC()
 
 	events := []model.Event{
-		newEventForTest("inc_disc_note", "disc_author", now.Add(-2*time.Hour).Unix(), 1, nil, "note", now.Add(-2*time.Hour)),
+		newEventForTest("inc_disc_note", contactTestKey("disc_author"), now.Add(-2*time.Hour).Unix(), 1, nil, "note", now.Add(-2*time.Hour)),
 		newEventForTest("inc_disc_reply", "disc_replier", now.Add(-90*time.Minute).Unix(), 1, [][]string{{"e", "inc_disc_note", "", "reply"}}, "reply", now.Add(-90*time.Minute)),
 		newEventForTest("inc_disc_react", "disc_reactor", now.Add(-80*time.Minute).Unix(), 7, [][]string{{"e", "inc_disc_note"}}, "+", now.Add(-80*time.Minute)),
 		newEventForTest("inc_disc_zap", "disc_zapper", now.Add(-70*time.Minute).Unix(), 9735, [][]string{
-			{"p", "disc_author"},
+			{"p", contactTestKey("disc_author")},
 			{"e", "inc_disc_note"},
 			{"amount", "21000"},
 		}, "zap", now.Add(-70*time.Minute)),
@@ -43,7 +43,7 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 			fmt.Sprintf("inc_disc_follower_%d", i),
 			now.Add(-60*time.Minute).Unix(),
 			3,
-			[][]string{{"p", "disc_author"}},
+			[][]string{{"p", contactTestKey("disc_author")}},
 			"contacts",
 			now.Add(-60*time.Minute),
 		))
@@ -69,7 +69,7 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 		       recent_engagement_received, recent_zap_volume_msats, recent_active_days,
 		       recent_activity_at
 		FROM profile_discovery_stats
-		WHERE pubkey = 'disc_author'
+		WHERE pubkey = '`+contactTestKey("disc_author")+`'
 	`).Scan(&score24h, &rising24h, &posts, &replies, &engagement, &zapMsats, &activeDays, &recentActivityAt); err != nil {
 		t.Fatalf("query profile_discovery_stats: %v", err)
 	}
@@ -106,8 +106,8 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 		}
 		return gained
 	}
-	if gained := countGains("disc_author"); gained != 5 {
-		t.Fatalf("expected 5 follower gains, got %d", gained)
+	if gained := countGains(contactTestKey("disc_author")); gained != 0 {
+		t.Fatalf("first observations should not create follower gains, got %d", gained)
 	}
 
 	// A contact-list rewrite that still follows disc_author must not
@@ -117,7 +117,7 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 		"inc_disc_follower_0",
 		now.Add(-30*time.Minute).Unix(),
 		3,
-		[][]string{{"p", "disc_author"}, {"p", "disc_other"}},
+		[][]string{{"p", contactTestKey("disc_author")}, {"p", contactTestKey("disc_other")}},
 		"contacts",
 		now.Add(-30*time.Minute),
 	)
@@ -127,10 +127,10 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 	if err := handlers.DeriveEventBundle(ctx, rewrite.ID); err != nil {
 		t.Fatalf("derive rewrite bundle: %v", err)
 	}
-	if gained := countGains("disc_author"); gained != 5 {
-		t.Fatalf("expected rewrite to not re-count disc_author gains, got %d", gained)
+	if gained := countGains(contactTestKey("disc_author")); gained != 0 {
+		t.Fatalf("rewrite should not count an unchanged relationship, got %d", gained)
 	}
-	if gained := countGains("disc_other"); gained != 1 {
+	if gained := countGains(contactTestKey("disc_other")); gained != 1 {
 		t.Fatalf("expected 1 gain for newly-followed disc_other, got %d", gained)
 	}
 
@@ -141,7 +141,7 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 		"inc_disc_follower_0",
 		now.Add(-20*time.Minute).Unix(),
 		3,
-		[][]string{{"p", "disc_other"}},
+		[][]string{{"p", contactTestKey("disc_other")}},
 		"contacts",
 		now.Add(-20*time.Minute),
 	)
@@ -150,11 +150,15 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 		"inc_disc_follower_0",
 		now.Add(-10*time.Minute).Unix(),
 		3,
-		[][]string{{"p", "disc_author"}, {"p", "disc_other"}},
+		[][]string{{"p", contactTestKey("disc_author")}, {"p", contactTestKey("disc_other")}},
 		"contacts",
 		now.Add(-10*time.Minute),
 	)
-	for _, event := range []model.Event{unfollow, refollow} {
+	secondUnfollow := newEventForTest("second_unfollow", "inc_disc_follower_0", now.Add(-8*time.Minute).Unix(), 3,
+		[][]string{{"p", contactTestKey("disc_other")}}, "", now)
+	secondRefollow := newEventForTest("second_refollow", "inc_disc_follower_0", now.Add(-6*time.Minute).Unix(), 3,
+		[][]string{{"p", contactTestKey("disc_author")}, {"p", contactTestKey("disc_other")}}, "", now)
+	for _, event := range []model.Event{unfollow, refollow, secondUnfollow, secondRefollow} {
 		if err := pgStore.InsertCanonicalEvent(ctx, event, extractTagsFromRaw(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
 			t.Fatalf("insert event %s: %v", event.ID, err)
 		}
@@ -162,13 +166,13 @@ func TestIncrementalProfileDiscoveryStats_RollsFromDailyTables(t *testing.T) {
 			t.Fatalf("derive event bundle %s: %v", event.ID, err)
 		}
 	}
-	if gained := countGains("disc_author"); gained != 5 {
-		t.Fatalf("expected refollow churn to dedupe, got %d gains", gained)
+	if gained := countGains(contactTestKey("disc_author")); gained != 1 {
+		t.Fatalf("expected refollow churn to dedupe to one observed gain, got %d", gained)
 	}
 
 	var discoveryRecent int64
 	if err := pool.QueryRow(ctx, `
-		SELECT recent_activity_at FROM profile_discovery_recent_activity WHERE pubkey = 'disc_author'
+		SELECT recent_activity_at FROM profile_discovery_recent_activity WHERE pubkey = '`+contactTestKey("disc_author")+`'
 	`).Scan(&discoveryRecent); err != nil {
 		t.Fatalf("query profile_discovery_recent_activity: %v", err)
 	}
