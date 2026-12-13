@@ -747,6 +747,11 @@ Trust metrics:
 - `nostrmash_trust_active_snapshot_age_seconds`
 - `nostrmash_trust_score_rows_published_total`
 - `nostrmash_trust_phase_duration_seconds{phase,outcome}`
+- `nostrmash_trust_compute_stage_duration_seconds{stage,outcome}` covers graph loading, adjacency and weight preparation, ranking iterations, ordering, staging, publication and post-publication recount. Read from the trust worker scrape. Some stages include substages.
+- `nostrmash_trust_compute_stage_heap_bytes{stage}` samples process-wide allocated Go heap objects at stage completion. Pair it with process RSS, GC series, cgroup memory peak and pressure events. A sampled end-of-stage value cannot establish peak headroom.
+- `nostrmash_trust_rank_iterations{implementation}` and `nostrmash_trust_rank_residual{implementation}` describe convergence for the last nonempty successful computation, independently of publication.
+
+For an approved capacity canary, set `TRUST_ENABLE_COMPACT_RANKING=true` on a PostgreSQL follow-only trust worker. Compare stage times, worker peak RSS, cgroup pressure, iteration residual, published score order and snapshot age against a matched reference run. Redis snapshots and interaction graphs use the existing weighted implementation. On parity, pressure or freshness failure, stop expansion and restore the flag to false before retrying. Both paths use the same staged transaction and last published scores.
 
 Trust incidents and recovery:
 
