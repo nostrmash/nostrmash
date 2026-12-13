@@ -848,6 +848,41 @@ Metrics:
 - `nostrmash_contact_list_crawl_tags_enqueued_total`
 - `nostrmash_ingestor_background_loop_panics_total{loop}` counts a recovered panic in the crawl or any other ingestor background loop. Live relay subscriptions stay up; the named loop stops until the process restarts.
 
+#### Crawl pilot disk and WAL estimate
+
+Run `python3 scripts/ops/crawl-pilot-budget.py reviewed-baseline.json` with
+current measurements from the shared mount and matched workload windows. Use
+decimal bytes for all byte fields. The calculator reports the disk deductions
+in `disk_holds_bytes`, remaining space for permanent growth in
+`available_growth_bytes`, and any shortfall in `disk_shortfall_bytes`.
+
+- Reserve the greater of 100 GB and the measured recovery and rollback floor.
+  Project unrelated shared growth over at least seven days.
+- Enter peak additional WAL that remains on the mount in
+  `additional_retained_wal_peak_bytes`. Also account for generated WAL in the
+  hourly and daily throughput limits. Include concurrent maintenance WAL in
+  their background deductions when the measurements omit that maintenance.
+- Enter the maximum simultaneous extra filesystem occupancy of planned
+  reindexing, rewrites, shadow objects, and sort scratch in
+  `additional_temporary_maintenance_peak_bytes`. Include copies that coexist
+  through the swap and any space needed until abort or rollback completes.
+  Existing baseline files are already reflected in available disk. Reserve
+  space for overlapping maintenance together and use the largest peak among
+  operations whose schedules enforce separation. Older input files default
+  to zero and represent a pilot with no concurrent maintenance reservation.
+- Reserve the remaining cost of draining in-flight work in
+  `inflight_drain_bytes`. Assign each increment to one disk deduction.
+  Allocate drain-related retained WAL to the retained-WAL estimate.
+
+An audited snapshot with 141.53 GB available on the mount and a 100 GB floor
+leaves 41.53 GB before the other deductions. A second copy the size of the
+approximately 27 GB ordered follower lookup index would leave 14.53 GB before
+retained WAL, sort scratch, unrelated growth, and drain. For example, adding
+3 GB of sort scratch, 2 GB of retained WAL, 7 GB of unrelated growth, and 1 GB
+of drain leaves 1.53 GB for permanent growth. These are illustrative inputs.
+The production rebuild size, achievable reclamation, rollback space, and
+maximum concurrent usage require separate measurements and operator approval.
+
 ### Invalid events
 
 Invalid relay payloads are not dropped silently. They are written to `invalid_events` with error code, message, optional payload, and relay source when available.

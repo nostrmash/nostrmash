@@ -37,6 +37,7 @@ class BudgetTest(unittest.TestCase):
     def test_components_and_binding_limit(self):
         budget = calculate(fixture())
         self.assertEqual(budget["available_growth_bytes"], 900_000)
+        self.assertEqual(budget["disk_shortfall_bytes"], 0)
         self.assertEqual(budget["total_author_budget"], 200)
         self.assertEqual(budget["rates"]["hour"]["max_claims"], 10)
         self.assertEqual(budget["rates"]["day"]["max_claims"], 100)
@@ -45,6 +46,37 @@ class BudgetTest(unittest.TestCase):
         budget = calculate(dict(fixture(), relay_requests_per_day=6))
         self.assertEqual(budget["rates"]["hour"]["max_claims"], 3)
         self.assertEqual(budget["rates"]["day"]["max_claims"], 3)
+
+    def test_older_inputs_assume_no_concurrent_maintenance(self):
+        explicit_zero = dict(fixture(), additional_temporary_maintenance_peak_bytes=0)
+        self.assertEqual(calculate(fixture()), calculate(explicit_zero))
+
+    def test_temporary_space_reduces_disk_budget_independently_of_wal_rate(self):
+        budget = calculate(dict(fixture(), additional_temporary_maintenance_peak_bytes=897_000))
+        self.assertEqual(budget["disk_holds_bytes"], {
+            "recovery_reserve": 100_000_000_000,
+            "other_growth_over_runway": 70_000,
+            "additional_retained_wal_peak": 20_000,
+            "additional_temporary_maintenance_peak": 897_000,
+            "inflight_drain": 10_000,
+        })
+        self.assertEqual(budget["available_growth_bytes"], 3_000)
+        self.assertEqual(budget["disk_author_budget"], 30)
+        self.assertEqual(budget["trust_author_budget"], 200)
+        self.assertEqual(budget["rates"]["day"]["limit_by_resource"]["wal"], 100)
+        self.assertEqual(budget["rates"]["day"]["max_claims"], 30)
+
+    def test_simultaneous_holds_can_exhaust_shared_disk(self):
+        budget = calculate(dict(fixture(), additional_temporary_maintenance_peak_bytes=900_001))
+        self.assertEqual(budget["available_growth_bytes"], 0)
+        self.assertEqual(budget["disk_shortfall_bytes"], 1)
+        self.assertFalse(budget["has_positive_capacity_estimate"])
+
+    def test_temporary_space_requires_nonnegative_bytes_when_supplied(self):
+        for invalid in (-1, True, None, "30000000000", 1.5):
+            with self.subTest(invalid=invalid):
+                with self.assertRaisesRegex(ValueError, "additional_temporary_maintenance_peak_bytes"):
+                    calculate(dict(fixture(), additional_temporary_maintenance_peak_bytes=invalid))
 
     def test_insufficient_reserved_capacity(self):
         for delta in [{"disk_recovery_reserve_bytes": 200_000_000_000},
