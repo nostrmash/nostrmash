@@ -58,8 +58,10 @@ func TestObservedFollowerCertificates(t *testing.T) {
 		UNION ALL SELECT 'late-list', $2, 101, 3, '', '', '{}'::jsonb
 	`, degree, late)
 	exec(`
-		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, derivation_version)
-		SELECT pubkey, id, created_at, 1 FROM events;
+		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, contacts_json, derivation_version)
+		SELECT pubkey, id, created_at, jsonb_build_array($1::text), 1 FROM events
+	`, hub)
+	exec(`
 		INSERT INTO replaceable_state (pubkey, kind, event_id, created_at, derivation_version)
 		SELECT pubkey, kind, id, created_at, 1 FROM events
 	`)
@@ -76,6 +78,10 @@ func TestObservedFollowerCertificates(t *testing.T) {
 	exec("SELECT enroll_observed_follower_certificate($1)", hub)
 	assertAudience(hub, readmodel.AudiencePending, 0)
 	certify(hub, degree, "edge_budget")
+
+	exec("UPDATE contact_lists_latest SET contacts_json='[]' WHERE event_id='list-2'")
+	certify(hub, 50000, "projection_conflict")
+	exec("UPDATE contact_lists_latest SET contacts_json=jsonb_build_array($1::text) WHERE event_id='list-2'", hub)
 
 	exec("UPDATE follower_edges SET contact_list_created_at=99 WHERE source_event_id='list-2'")
 	certify(hub, 50000, "projection_conflict")

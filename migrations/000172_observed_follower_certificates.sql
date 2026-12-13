@@ -63,6 +63,7 @@ BEGIN
     FROM valid i
     LEFT JOIN contact_lists_latest c ON c.pubkey = i.follower_pubkey
         AND c.event_id = i.source_event_id AND c.created_at = i.contact_list_created_at
+        AND jsonb_typeof(c.contacts_json) = 'array' AND c.contacts_json ? p_pubkey
     LEFT JOIN replaceable_state r ON r.pubkey = c.pubkey AND r.kind = 3 AND r.d_tag = ''
         AND r.event_id = c.event_id AND r.created_at = c.created_at
     LEFT JOIN events e ON e.id = c.event_id AND e.pubkey = c.pubkey
