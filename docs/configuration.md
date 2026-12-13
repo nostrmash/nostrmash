@@ -9,6 +9,7 @@ Do not hand-edit this file.
 | Env var | Runtime(s) | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `ADMIN_BEARER_TOKEN` | `api` | optional | `-` | Optional bearer token for admin HTTP endpoints. |
+| `API_CREATOR_ANALYTICS_TOKEN` | `api` | optional | `-` | Dedicated service token for owner-authorized creator account rankings. Unset keeps the route unavailable. |
 | `API_DISCOVERY_CACHE_BUNDLE_TTL` | `api` | optional | `5m0s` | TTL for cached homepage/public bundle responses. The API also refreshes the default homepage variants on a timer so a request usually hits a warm entry. |
 | `API_DISCOVERY_CACHE_DISCOVERY_TTL` | `api` | optional | `60s` | TTL for cached public discovery responses (trending and discovery detail endpoints). |
 | `API_DISCOVERY_CACHE_ENABLED` | `api` | optional | `true` | Enable short-TTL response caching for public discovery trending and stats endpoints. |
