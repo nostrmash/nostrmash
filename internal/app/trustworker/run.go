@@ -127,7 +127,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 	go jobs.RunRowCountMetricsReporter(ctx, log, pool, 60*time.Second)
 	go runTrustGraphSnapshotRefreshLoop(ctx, log, st, cfg.Shared.TrustPolicy.MaxHops, cfg.GraphSnapshotRefreshInterval)
 	if cfg.EnableScoreCompute {
-		go runTrustRunSchedulerLoop(ctx, log, pool, runtime, cfg.RunSchedulerInterval)
+		go runTrustRunSchedulerLoop(ctx, log, runtime, cfg.RunSchedulerInterval)
 	}
 
 	runClaimLoop(
@@ -277,7 +277,7 @@ type trustGraphSnapshotRefresher interface {
 
 // globalTrustRunner triggers a global trust run; satisfied by *trust.Runtime.
 type globalTrustRunner interface {
-	TriggerGlobalRun(ctx context.Context) (trust.Run, error)
+	TriggerDueGlobalRun(ctx context.Context, interval time.Duration) (trust.Run, error)
 }
 
 // runTrustGraphSnapshotRefreshLoop rebuilds trust_graph_snapshot from the
@@ -320,42 +320,30 @@ func runTrustGraphSnapshotRefreshLoop(ctx context.Context, log interface {
 	}
 }
 
-// runTrustRunSchedulerLoop periodically triggers a global trust run (PageRank
-// scores). It skips triggering when a run is already pending/running so slow
-// compute cannot stack overlapping runs.
+// runTrustRunSchedulerLoop checks the persisted schedule frequently enough
+// that restarting the worker cannot defer an overdue run by a full interval.
 func runTrustRunSchedulerLoop(ctx context.Context, log interface {
 	Info(msg string, args ...any)
 	Error(msg string, args ...any)
-}, pool *pgxpool.Pool, runner globalTrustRunner, every time.Duration) {
+}, runner globalTrustRunner, every time.Duration) {
 	if every <= 0 {
 		return
 	}
-	ticker := time.NewTicker(every)
+	ticker := time.NewTicker(min(every, time.Minute))
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			var active int64
-			if err := pool.QueryRow(ctx, `
-				SELECT COUNT(*)
-				FROM trust_runs
-				WHERE status IN ('pending', 'running')
-			`).Scan(&active); err != nil {
-				log.Error("trust_run_active_check_failed", "error", err)
-				continue
-			}
-			if active > 0 {
-				log.Info("trust_run_schedule_skipped", "reason", "run already active", "active", active)
-				continue
-			}
-			run, err := runner.TriggerGlobalRun(ctx)
+			run, err := runner.TriggerDueGlobalRun(ctx, every)
 			if err != nil {
 				log.Error("trust_run_schedule_failed", "error", err)
 				continue
 			}
-			log.Info("trust_run_scheduled", "run_id", run.ID)
+			if run.ID != 0 {
+				log.Info("trust_run_scheduled", "run_id", run.ID)
+			}
 		}
 	}
 }

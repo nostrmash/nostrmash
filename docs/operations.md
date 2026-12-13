@@ -774,7 +774,7 @@ Trust-bounded ingest gate (storage bounding):
 
 - `INGESTOR_TRUST_GATE_MODE`: `open` (shadow, default) or `trusted_only` (enforce author trust for kind-1 roots and kinds 4/5/20/21/22/1984/9802/10000/10001/10003/30000/30023/30311/34235/34236; kind-1 replies and kind 1111 use a stored root, otherwise author trust; kinds 6/7/16/9735 use target-exists).
 - `INGESTOR_TRUST_GATE_MAX_HOPS` (default `2`) and `INGESTOR_TRUST_GATE_REFRESH_INTERVAL` (default `2m`) control the in-memory trusted set loaded from `trust_graph_snapshot`.
-- Prerequisites on `trust_worker`: `TRUST_SEED_PUBKEYS`, `TRUST_GRAPH_SNAPSHOT_REFRESH_INTERVAL`, `TRUST_RUN_INTERVAL`.
+- Prerequisites on `trust_worker`: `TRUST_SEED_PUBKEYS`, `TRUST_GRAPH_SNAPSHOT_REFRESH_INTERVAL`, `TRUST_RUN_INTERVAL`. The global scheduler uses the last recorded run creation to preserve the cadence across restarts. An overdue interval gets one scheduled attempt once the worker is up. Pending or running jobs keep the next scheduled attempt waiting.
 - Rollout guide: [Trust-bounded ingest rollout](#trust-bounded-ingest-rollout).
 
 Trust fetch and suggestion metrics:
