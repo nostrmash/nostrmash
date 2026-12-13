@@ -36,6 +36,7 @@ func (h Handlers) GetCreatorFollowerActivity(w http.ResponseWriter, r *http.Requ
 	var buckets json.RawMessage
 	err = h.pool.QueryRow(ctx, creatorFollowerActivitySQL,
 		pubkey, bounds, zone, retained, verified, now.Add(-20*time.Minute).Unix(),
+		wholeHourTimezone(location, bounds[0], bounds[28]),
 	).Scan(&followers, &buckets)
 	if err != nil {
 		slog.WarnContext(ctx, "creator follower activity read failed", "error", err)
@@ -50,6 +51,21 @@ func (h Handlers) GetCreatorFollowerActivity(w http.ResponseWriter, r *http.Requ
 	})
 }
 
+// A materialized UTC hour maps to a single local three-hour bucket only
+// when timezone offsets and transitions align to UTC hours.
+func wholeHourTimezone(location *time.Location, start, end int64) bool {
+	if start%3600 != 0 || end%3600 != 0 {
+		return false
+	}
+	for at := start; at <= end; at += 1800 {
+		_, offset := time.Unix(at, 0).In(location).Zone()
+		if offset%3600 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Count public activity once per follower and local window. Eight adjacent
 // three-hour windows keep the grid useful at Nostr's current coverage.
 // Retained and verified days are evaluated before publishing a zero.
@@ -58,18 +74,39 @@ WITH followers AS MATERIALIZED (
   SELECT follower_pubkey FROM follower_edges WHERE followed_pubkey=$1 AND follower_pubkey<>$1 LIMIT 10001
 ), size AS (
   SELECT count(*) AS total FROM followers
-), activity AS (
-  SELECT DISTINCT f.follower_pubkey,local.at::date AS day,(extract(hour FROM local.at)::int/3)*3 AS hour
-  FROM followers f
-  CROSS JOIN (VALUES (1),(6),(7),(16),(30023)) AS public_kind(kind)
+), interval AS (
+  SELECT greatest(($2::bigint[])[1],$4::bigint) AS first_at,($2::bigint[])[29] AS last_at
+), public_activity AS (
+  SELECT f.follower_pubkey,raw.at
+  FROM interval i
+  CROSS JOIN (SELECT * FROM followers WHERE (SELECT total FROM size) BETWEEN 5 AND 10000) f
   CROSS JOIN LATERAL (
-    SELECT to_timestamp(e.created_at) AT TIME ZONE $3::text AS at
-    FROM events e
-    WHERE e.pubkey=f.follower_pubkey AND e.kind=public_kind.kind AND NOT e.compact_reply
-      AND e.created_at>=greatest(($2::bigint[])[1],$4::bigint) AND e.created_at<($2::bigint[])[29]
-    OFFSET 0
-  ) local
-  WHERE (SELECT total FROM size) BETWEEN 5 AND 10000
+    SELECT extract(epoch FROM (h.activity_date::timestamp AT TIME ZONE 'UTC'))::bigint
+      + h.hour_of_day::bigint*3600 AS at
+    FROM author_hourly_activity h
+    WHERE $7::boolean AND h.pubkey=f.follower_pubkey AND h.post_count>0
+      AND h.activity_date >= (to_timestamp(i.first_at) AT TIME ZONE 'UTC')::date
+      AND h.activity_date <= (to_timestamp(i.last_at) AT TIME ZONE 'UTC')::date
+    UNION ALL
+    SELECT r.created_at FROM reaction_events r
+    WHERE r.reactor_pubkey=f.follower_pubkey AND r.created_at>=i.first_at AND r.created_at<i.last_at
+    UNION ALL
+    SELECT r.created_at FROM repost_events r
+    WHERE r.reposter_pubkey=f.follower_pubkey AND r.created_at>=i.first_at AND r.created_at<i.last_at
+    UNION ALL
+    SELECT e.created_at FROM events e
+    WHERE e.pubkey=f.follower_pubkey AND e.kind IN (16,30023) AND NOT e.compact_reply
+      AND e.created_at>=i.first_at AND e.created_at<i.last_at
+    UNION ALL
+    SELECT e.created_at FROM events e
+    WHERE NOT $7::boolean AND e.pubkey=f.follower_pubkey AND e.kind=1 AND NOT e.compact_reply
+      AND e.created_at>=i.first_at AND e.created_at<i.last_at
+  ) raw
+  WHERE raw.at>=i.first_at AND raw.at<i.last_at
+), activity AS (
+  SELECT DISTINCT p.follower_pubkey,local.at::date AS day,(extract(hour FROM local.at)::int/3)*3 AS hour
+  FROM public_activity p
+  CROSS JOIN LATERAL (SELECT to_timestamp(p.at) AT TIME ZONE $3::text AS at) local
 ), daily AS (
   SELECT day,hour,count(*) AS active FROM activity GROUP BY day,hour
 ), dates AS (
