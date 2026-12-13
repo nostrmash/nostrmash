@@ -25,3 +25,15 @@ Fresh edge storage was 95.9 MB heap and 307.3 MB in indexes. One row averaged 24
 The large ordered index serves the exact timestamp/source-ID/pubkey ordering and keyset cursor in `GetFollowersByPubkeyPage`. Test nonempty cursors, cohorts with many identical timestamps, warm/cold latency, concurrent list churn and fallback plans at production-like hub sizes before replacing it. The primary key enforces one edge per pair and supports direct incoming membership. The outgoing prefix serves compact author lookup, while the two-key covering index serves index-only graph/cohort reads. The source-event index protects foreign-key cascades. Gain-event indexes serve distinct pair deduplication, discovery time windows, bounded insert-age retention, spam refresh and covering cohort reads. Test those paths and capture counter deltas over a known reset window before removing indexes.
 
 The synthetic table excludes canonical-event payloads and gain/loss histories. Budget signed JSON, legacy retention, contact-list JSON, gain/loss churn, vacuum, free space and rebuild scratch separately using the [capacity model](../../docs/design/social-graph-integrity.md#phase-2--storage-efficiency-write-amplification-and-graph-computation-capacity). The current tag writer suppresses kind-3 p-tag duplication in `event_tags`. Residual older rows require a separate bounded sample before any cleanup. No migration or index removal is part of the set-based writer change.
+
+### Deep follower pagination
+
+Run `psql -d social_graph_pagination_bench -f benchmarks/social-graph/edge-pagination.sql` against a disposable PostgreSQL 18 instance. The fixture has 160,000 synthetic edges across two targets. One deep cursor covers 60,000 newer, distinct publication timestamps. The other cursor is 20,000 rows into a 30,000-edge equal-timestamp group. The test evicts shared buffers before each plan. Results may benefit from the OS cache and are single-run observations.
+
+| Index keys after target | Bytes | Distinct times, current → bounded read blocks | Timestamp collision, current → bounded read blocks |
+| --- | ---: | ---: | ---: |
+| Time, event, follower | 41,754,624 | 1,881 → 6 | 2,194 → 632 |
+| Time, event | 30,384,128 | 4,901 → 9 | 6,302 → 2,225 |
+| Time | 13,959,168 | 4,296 → 8 | 5,370 → 1,796 |
+
+The additional timestamp predicate is implied by the existing lexicographic seek and permits an index range start. It preserves cursor bytes and tie order. The equal-time path still has a substantial scan. Keep the wide index while this path and production density remain unresolved. Neither the synthetic sizes nor the production scan counter establish removable bloat.
