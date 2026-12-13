@@ -352,6 +352,8 @@ After the deployment webhook runs, check `/ready` and match the API build commit
 
 After approval for optional profile search, enable `API_OPEN_RANKING_SEARCH_ENABLED` on the API. Confirm the capability document includes `/search/pubkeys`, then check an exact key, a lexical match and an empty result from the intended client. The route shares the native search request bucket. Monitor search DB and index latency, `429` and `503`, including when the search index is unavailable. Roll back by setting the search flag to false and refreshing the client capability cache. npub.world refreshes provider capabilities on a one-hour interval.
 
+After approval for optional ranked followers, enable `API_OPEN_RANKING_FOLLOWERS_ENABLED` and confirm capability discovery. Check a small audience with total, a high-degree audience with a bounded exact result, and a request that returns unavailable when its exact answer exceeds the probe budget. Check `404` for an unknown key and `200` with total zero for a known key with no indexed followers. Restore the flag to false and refresh client capabilities on rollback.
+
 Monitor latency and `429` and `503` responses for `/stats/pubkey` and `/rank/pubkeys` in the API metrics. The trust worker's `nostrmash_trust_active_snapshot_age_seconds` tracks time since its latest successful run. Open Ranking POST requests share a separate per-client bucket using `HTTP_BATCH_RATE_LIMIT_RPM`, with a burst capped at four requests.
 
 To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm the well-known URL and both POST endpoints return `404`. See the [provider URL and usage examples](api.md#open-ranking-provider) for client integration.

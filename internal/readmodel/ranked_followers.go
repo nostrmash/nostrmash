@@ -16,6 +16,7 @@ type RankedFollower struct {
 }
 
 type RankedFollowers struct {
+	Known       bool
 	Items       []RankedFollower
 	Total       *int64
 	PublishedAt *time.Time

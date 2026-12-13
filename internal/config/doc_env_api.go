@@ -51,6 +51,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable and advertise the indexed profile search extension when the Open Ranking provider is enabled.",
 		},
 		{
+			Name:         "API_OPEN_RANKING_FOLLOWERS_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable and advertise exact bounded ranked followers when the Open Ranking provider is enabled.",
+		},
+		{
 			Name:         "API_OPEN_RANKING_MAX_SCORE_AGE",
 			Runtimes:     []string{"api"},
 			DefaultValue: "3h",

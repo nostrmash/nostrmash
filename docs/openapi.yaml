@@ -153,6 +153,48 @@ paths:
     options:
       responses:
         '200': { description: CORS preflight }
+  /followers:
+    post:
+      tags: [public]
+      summary: Read exact ranked local followers using Open Ranking
+      description: Requires the Open Ranking provider and its optional ranked-follower extension. A page beyond its compute budget returns unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pubkey]
+              properties:
+                pubkey: { $ref: '#/components/schemas/OpenRankingPubkey' }
+                algorithm: { type: string, default: nostrmash-trust-v1, enum: [nostrmash-trust-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Exact top followers in the locally indexed collection. Total is present when the complete local degree was verified within budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+                  total: { type: integer, minimum: 0 }
+                  ttl: { type: integer, minimum: 1, maximum: 60 }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '404': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
   /api/v1/capabilities:
     get:
       summary: Report active deployment capabilities and coverage knowledge

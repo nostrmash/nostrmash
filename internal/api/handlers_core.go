@@ -62,24 +62,24 @@ func Ready(pool *pgxpool.Pool) http.HandlerFunc {
 type EventReader = query.StoreReader
 
 type Handlers struct {
-	service                  query.Service
-	pool                     *pgxpool.Pool
-	maxBatchSize             int
-	discoveryCache           *discoveryResponseCache
-	personalizedCache        *discoveryResponseCache
-	accountStatsCache        *discoveryResponseCache
-	publicStatsMemo          *publicStatsMemo
-	cacheConfig              discoveryCacheConfig
-	cacheLookupObserver      cacheLookupObserver
-	hydration                config.HydrationConfig
-	hydrationLimiter         *minuteRateLimiter
-	relayCatalogFreshness    time.Duration
-	openRankingMaxScoreAge   time.Duration
-	openRankingSearchEnabled bool
-	audienceEnabled          bool
-	audienceQualified        bool
-	relayIntel               *relayintel.Service
-	optimizeGate             *optimizeGate
+	service                query.Service
+	pool                   *pgxpool.Pool
+	maxBatchSize           int
+	discoveryCache         *discoveryResponseCache
+	personalizedCache      *discoveryResponseCache
+	accountStatsCache      *discoveryResponseCache
+	publicStatsMemo        *publicStatsMemo
+	cacheConfig            discoveryCacheConfig
+	cacheLookupObserver    cacheLookupObserver
+	hydration              config.HydrationConfig
+	hydrationLimiter       *minuteRateLimiter
+	relayCatalogFreshness  time.Duration
+	openRankingMaxScoreAge time.Duration
+	openRankingExtensions  OpenRankingExtensions
+	audienceEnabled        bool
+	audienceQualified      bool
+	relayIntel             *relayintel.Service
+	optimizeGate           *optimizeGate
 
 	relationshipWitnessToken string
 	creatorAnalyticsToken    string
@@ -89,18 +89,18 @@ type Handlers struct {
 var apiErrLog = logging.New("api")
 
 type HandlersOptions struct {
-	MaxBatchSize             int
-	Pool                     *pgxpool.Pool
-	QueryOptions             query.ServiceOptions
-	DiscoveryCache           *DiscoveryCacheOptions
-	CacheLookupObserver      cacheLookupObserver
-	Hydration                config.HydrationConfig
-	RelayCatalogFreshness    time.Duration
-	OpenRankingMaxScoreAge   time.Duration
-	OpenRankingSearchEnabled bool
-	AudienceEnabled          bool
-	AudienceQualified        bool
-	RelayIntel               config.RelayIntelConfig
+	MaxBatchSize           int
+	Pool                   *pgxpool.Pool
+	QueryOptions           query.ServiceOptions
+	DiscoveryCache         *DiscoveryCacheOptions
+	CacheLookupObserver    cacheLookupObserver
+	Hydration              config.HydrationConfig
+	RelayCatalogFreshness  time.Duration
+	OpenRankingMaxScoreAge time.Duration
+	OpenRankingExtensions  OpenRankingExtensions
+	AudienceEnabled        bool
+	AudienceQualified      bool
+	RelayIntel             config.RelayIntelConfig
 
 	RelationshipWitnessToken string
 	CreatorAnalyticsToken    string
@@ -157,24 +157,24 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		optimizeGate = newOptimizeGate(options.RelayIntel.OptimizeConcurrency)
 	}
 	return Handlers{
-		service:                  service,
-		pool:                     options.Pool,
-		maxBatchSize:             maxBatchSize,
-		discoveryCache:           discoveryCache,
-		personalizedCache:        personalizedCache,
-		publicStatsMemo:          statsMemo,
-		accountStatsCache:        accountStatsCache,
-		cacheConfig:              cacheConfig,
-		cacheLookupObserver:      lookupObserver,
-		hydration:                options.Hydration,
-		hydrationLimiter:         hydrationLimiter,
-		relayCatalogFreshness:    catalogFreshness,
-		openRankingMaxScoreAge:   options.OpenRankingMaxScoreAge,
-		openRankingSearchEnabled: options.OpenRankingSearchEnabled,
-		audienceEnabled:          options.AudienceEnabled,
-		audienceQualified:        options.AudienceQualified,
-		relayIntel:               relayIntelService,
-		optimizeGate:             optimizeGate,
+		service:                service,
+		pool:                   options.Pool,
+		maxBatchSize:           maxBatchSize,
+		discoveryCache:         discoveryCache,
+		personalizedCache:      personalizedCache,
+		publicStatsMemo:        statsMemo,
+		accountStatsCache:      accountStatsCache,
+		cacheConfig:            cacheConfig,
+		cacheLookupObserver:    lookupObserver,
+		hydration:              options.Hydration,
+		hydrationLimiter:       hydrationLimiter,
+		relayCatalogFreshness:  catalogFreshness,
+		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
+		openRankingExtensions:  options.OpenRankingExtensions,
+		audienceEnabled:        options.AudienceEnabled,
+		audienceQualified:      options.AudienceQualified,
+		relayIntel:             relayIntelService,
+		optimizeGate:           optimizeGate,
 
 		relationshipWitnessToken: options.RelationshipWitnessToken,
 		creatorAnalyticsToken:    options.CreatorAnalyticsToken,
