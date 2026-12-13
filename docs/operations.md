@@ -375,6 +375,8 @@ Rolling back the API binary removes the optimization limit. It does not require 
 
 Canonical repair can delete a superseded profile projection. The search trigger then finds the latest remaining profile with the same normalized NIP-05 name. On an existing populated `profiles_latest`, prebuild migration `000152`'s lookup index outside a transaction.
 
+Keep `SEARCH_VERIFIED_NIP05_ENABLED` false while upgrading the NIP-05 verification worker. Deploy and drain any older verifier instances before relying on fresh proofs. Enable exact precedence only after the eligible proof set has been refreshed under the fenced verifier or the operator has verified that older proofs cannot be selected. A bounded staging cohort should include duplicate claims, old proofs and accepted profile metadata awaiting projection. Compare degraded responses and profile-search latency against the existing API baseline. Set the option back to false to restore lexical search behavior without rolling back the proof write safeguard.
+
 ```sql
 CREATE INDEX CONCURRENTLY idx_profiles_latest_nip05_normalized
     ON profiles_latest (lower(btrim(nip05)));
