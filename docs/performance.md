@@ -336,4 +336,14 @@ Why this level of strictness now:
 - Compatibility/load surfaces are valuable as directional signals but not universally deterministic gates yet.
 - This mechanism preserves evidence and introduces optional strictness only when a release manager explicitly opts in.
 
+## Qualification recount comparison
+
+Run the opt-in PostgreSQL experiment in an isolated database specified by `TEST_DATABASE_URL`. It creates a disposable schema and uses 425,600 follow edges with varying degrees, 120,000 stats rows and four voter-change samples. It compares a bounded fresh recount, a complete count into rebuildable staging with bounded application, and differential invalidation and recomputation.
+
+```bash
+NOSTRMASH_QUALIFICATION_BENCH=1 go test ./internal/store/trust -run '^TestQualificationRecountStrategies$' -v -count=1
+```
+
+Compare elapsed time, largest statement, statement WAL, shared and temporary blocks, transient relation bytes, and qualified values readable during processing. All strategies must match an absolute recount after completion. The lock probe confirms that a concurrent read still returns observed count and withholds pending qualified count while a competing write waits. The experiment keeps a fixed graph and electorate for each measurement. It does not characterize sustained worker contention, restart under live graph writes, process peak memory, or production availability. Use measured production voter turnover and replay a live update pattern before selecting a publication strategy.
+
 Keep historical tuning narratives in PRs, perf artifacts, or issue threads rather than in this doc. This page is the standing reference for how to measure and evaluate performance work, not a changelog of past optimizations.
