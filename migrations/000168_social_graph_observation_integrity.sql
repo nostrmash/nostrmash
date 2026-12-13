@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '2s';
+
 -- Additive, nullable provenance. Existing gains are historical observations
 -- with no exact event ID. This is intentionally not an FK: evidence must
 -- survive normal superseded replaceable-event retention.
