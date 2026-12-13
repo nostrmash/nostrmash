@@ -31,7 +31,8 @@ func TestCreatorPerformanceRanksAcrossDays(t *testing.T) {
 		t.Fatal(err)
 	}
 	bounds := []int64{1000, 87400, 173800, 260200, 346600, 433000, 519400, 605800}
-	days, leaders, err := (Handlers{pool: pool}).readCreatorPerformance(ctx, "creator", bounds, 1000, "{[1000,605800)}", 606000, 1)
+	h := Handlers{pool: pool}
+	days, leaders, workDays, err := h.readCreatorPerformance(ctx, "creator", bounds, 1000, "{[1000,605800)}", 606000, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,5 +60,40 @@ func TestCreatorPerformanceRanksAcrossDays(t *testing.T) {
 	if len(works) != 3 || works[0].ID != "older" || works[0].Metric != "interactions" ||
 		works[0].Value != 64 || works[0].Rank != 1 || works[1].Value != 63 {
 		t.Fatalf("the old note should win the week: %s", leaders)
+	}
+	if len(workDays) != 0 {
+		t.Fatalf("the existing response should omit work days: %s", workDays)
+	}
+	_, _, workDays, err = h.readCreatorPerformance(ctx, "creator", bounds, 1000, "{[1000,87400)}", 606000, 1, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type workDay struct {
+		Coverage string
+		Targets  int
+		Works    []struct {
+			ID                          string
+			Reactions, Replies, Reposts int
+		}
+	}
+	var series []workDay
+	if err := json.Unmarshal(workDays, &series); err != nil {
+		t.Fatal(err)
+	}
+	if len(series) != 7 || series[0].Coverage != "covered" || series[1].Coverage != "unconfirmed" ||
+		series[0].Targets != 9 || len(series[0].Works) != 9 || series[0].Works[8].ID != "older" ||
+		series[0].Works[8].Reactions != 9 || series[0].Works[8].Reposts != 1 {
+		t.Fatalf("expected source-aligned days without top-rank truncation: %s", workDays)
+	}
+	_, _, workDays, err = h.readCreatorPerformance(ctx, "creator", bounds, 87400, "{[1000,605800)}", 606000, 1, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(workDays, &series); err != nil {
+		t.Fatal(err)
+	}
+	if series[0].Coverage != "unavailable" || series[0].Works != nil || series[1].Coverage != "limited" ||
+		series[1].Works != nil || series[1].Targets != 9 {
+		t.Fatalf("expired and limited days must withhold work values: %s", workDays)
 	}
 }
