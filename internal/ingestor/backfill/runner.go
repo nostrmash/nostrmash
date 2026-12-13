@@ -38,8 +38,9 @@ type PageRequest struct {
 
 // PageResult is one relay history response.
 type PageResult struct {
-	Events   [][]byte
-	EOSESeen bool
+	Events    [][]byte
+	EOSESeen  bool
+	BytesRead int64
 }
 
 // PageFetcher fetches one page for a relay.
