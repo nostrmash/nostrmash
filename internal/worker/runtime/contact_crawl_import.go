@@ -47,15 +47,18 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		CreatedAt: result.Event.CreatedAt, Sig: result.Event.Sig, Content: result.Event.Content,
 		RawJSON: result.RawJSON, FirstSeenAt: input.ObservedAt,
 	}
+	var plan derivation.ContactCrawlProfileStatsPlan
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
 		store.ContactCrawlImportWork{
 			MaxWALBytes: input.MaxWALBytes,
 			WALStartLSN: input.WALStartLSN,
 			Preflight: func(ctx context.Context, tx pgx.Tx) error {
-				return handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags)
+				var err error
+				plan, err = handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags)
+				return err
 			},
 			Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
-				if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags); err != nil {
+				if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, result.Event.Tags, plan); err != nil {
 					return err
 				}
 				return store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{

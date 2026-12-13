@@ -7,6 +7,7 @@ import datetime
 import json
 import math
 import os
+import re
 import tempfile
 import time
 import urllib.parse
@@ -19,7 +20,7 @@ def query_value(endpoint, expression):
     with urllib.request.urlopen(f"{endpoint.rstrip('/')}/api/v1/query?{params}", timeout=3) as response:
         payload = json.loads(response.read(65_537))
     data = payload["data"]
-    if payload["status"] != "success" or data["resultType"] != "vector" or len(data["result"]) != 1:
+    if payload["status"] != "success" or payload.get("warnings") or data["resultType"] != "vector" or len(data["result"]) != 1:
         raise ValueError("check must return one instant-vector sample")
     number = float(data["result"][0]["value"][1])
     if not math.isfinite(number):
@@ -77,19 +78,23 @@ def load_configuration(path):
     lease = data["lease"]
     expires = datetime.datetime.fromisoformat(lease["expires_at"])
     now = datetime.datetime.now(datetime.timezone.utc)
-    if not expires.tzinfo or not now < expires <= now + datetime.timedelta(hours=1):
-        raise ValueError("the operator lease requires an expiry within one hour")
+    if not expires.tzinfo or not now < expires <= now + datetime.timedelta(minutes=5):
+        raise ValueError("the operator lease requires an expiry within five minutes")
     if data["mode"] != "first_import_v2":
         raise ValueError("the operator lease requires explicit first-import authorization")
+    if not isinstance(data.get("author"), str) or not re.fullmatch(r"[0-9a-f]{64}", data["author"]):
+        raise ValueError("the proof requires one explicit canonical author")
     totals = lease["maximum"]
     for field in ("authors", "requests", "bytes", "edges", "first_import_attempts", "wal_bytes"):
         if type(totals[field]) is not int or totals[field] <= 0:
             raise ValueError(f"the operator lease requires a positive integer {field} budget")
+    if any(totals[field] != 1 for field in ("authors", "requests", "first_import_attempts")):
+        raise ValueError("the proof permits exactly one author, relay request and import attempt")
     cap = data["max_wal_bytes_per_attempt"]
-    if type(cap) is not int or not 0 < cap <= totals["wal_bytes"]:
+    if type(cap) is not int or cap != totals["wal_bytes"]:
         raise ValueError("the operator lease requires a per-attempt WAL charge within the global grant")
     relays = data["relays"]
-    if not isinstance(relays, list) or not relays or not all(isinstance(url, str) for url in relays):
+    if not isinstance(relays, list) or len(relays) != 1 or not all(isinstance(url, str) for url in relays):
         raise ValueError("supply the sorted, canonicalized crawler relay allowlist")
     if relays != sorted(set(relays)):
         raise ValueError("the crawler relay allowlist must be sorted and unique")
@@ -98,7 +103,7 @@ def load_configuration(path):
         if relay.scheme not in {"ws", "wss"} or not relay.hostname or relay.username or relay.password or relay.fragment:
             raise ValueError("supply the canonicalized, credential-free crawler relay allowlist")
     cap = data["max_requests_per_relay"]
-    if type(cap) is not int or not 0 < cap <= lease["maximum"]["requests"]:
+    if type(cap) is not int or cap != 1:
         raise ValueError("the operator lease requires a per-relay cap within the global grant")
     return data, expires
 
@@ -106,6 +111,7 @@ def load_configuration(path):
 def publish(path, data, healthy_until, safe, reader_gid=None):
     state = {
         "mode": data["mode"],
+        "author": data["author"],
         "lease": data["lease"],
         "relays": data["relays"],
         "max_requests_per_relay": data["max_requests_per_relay"],

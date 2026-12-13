@@ -32,15 +32,24 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
-	// A completed existing workflow is older than every fresh queue row.
-	// First-import claims must skip it while still admitting NULL
-	// found_list values from untouched authors.
+	// Even another untouched, due author must remain untouched. The
+	// permit names one author and a rejected claim cannot pick a substitute.
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at, found_list)
-		VALUES ('already-indexed-list', 0, now() - interval '1 day', true)
+		VALUES (repeat('f',64), 0, now() - interval '1 day', NULL)
 	`); err != nil {
 		t.Fatal(err)
 	}
+
+	if claimed, err := st.ClaimContactListFirstImport(ctx, strings.Repeat("e", 64), time.Minute); err != nil || len(claimed) != 0 {
+		t.Fatalf("unavailable named author had a substitute: %v, %v", claimed, err)
+	}
+	t.Cleanup(func() {
+		var attempts int
+		if err := pool.QueryRow(context.Background(), `SELECT attempts FROM contact_list_crawl WHERE pubkey = repeat('f',64)`).Scan(&attempts); err != nil || attempts != 0 {
+			t.Errorf("different due author claimed: attempts=%d err=%v", attempts, err)
+		}
+	})
 
 	permitProcess := strings.Repeat("a", 32)
 	// Other schemas share this server's WAL position during the race suite.
@@ -48,20 +57,20 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	// WAL brake case sets a tiny budget, and the isolated benchmark retains
 	// the finite per-attempt workload budget.
 	const fixtureWAL = (1 << 63) - 1
-	stageWithBudget := func(t *testing.T, event model.Event, maxWAL int64) (jobs.ContactCrawlImportPayload, jobs.Job) {
+	stageWithPermit := func(t *testing.T, event model.Event, maxWAL int64, process string) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)
 			ON CONFLICT (pubkey) DO UPDATE SET next_eligible_at = now(), found_list = false, lease_token = NULL, lease_until = NULL`, event.Pubkey); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := st.ClaimContactListFirstImport(ctx, 1, time.Minute)
+		claimed, err := st.ClaimContactListFirstImport(ctx, event.Pubkey, time.Minute)
 		if err != nil || len(claimed) != 1 || claimed[0].Pubkey != event.Pubkey {
 			t.Fatalf("claim entry = %+v, %v", claimed, err)
 		}
 		input := jobs.ContactCrawlImportPayload{
 			Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: time.Now().UTC(),
 			ValidUntil: time.Now().UTC().Add(10 * time.Second), Author: claimed[0].Pubkey,
-			ClaimToken: claimed[0].Token, Cooldown: time.Hour, PermitProcess: permitProcess, MaxWALBytes: maxWAL,
+			ClaimToken: claimed[0].Token, Cooldown: time.Hour, PermitProcess: process, MaxWALBytes: maxWAL,
 		}
 		if err := queue.EnqueueContactCrawlImport(ctx, input); err != nil {
 			t.Fatal(err)
@@ -82,6 +91,10 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			}
 		})
 		return input, work[0]
+	}
+	stageWithBudget := func(t *testing.T, event model.Event, maxWAL int64) (jobs.ContactCrawlImportPayload, jobs.Job) {
+		t.Helper()
+		return stageWithPermit(t, event, maxWAL, permitProcess)
 	}
 	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
@@ -153,6 +166,167 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			checkCanonical(t, event, true, size)
 			finish(t, work)
 		}
+	})
+	t.Run("large histories use existing follower counter baselines", func(t *testing.T) {
+		author := signedCrawlKey(12)
+		mediumHub := strings.Repeat("8", 64)
+		largeHub := strings.Repeat("9", 64)
+		newTarget := strings.Repeat("e", 64)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+			SELECT 'crawl-history-note-' || n, $1, 1, n, '', '', '{}'::jsonb
+			FROM generate_series(1, 10000) n
+		`, author); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
+			SELECT $1, 'crawl-history-gain-' || n, 10 FROM generate_series(1, 300) n
+		`, largeHub); err != nil {
+			t.Fatal(err)
+		}
+		// Shape the existing, locally indexed graph independently of the
+		// small first list. Each of the 52,000 incoming edges has a distinct
+		// author and canonical source row.
+		if _, err := pool.Exec(ctx, `
+			WITH accepted AS (
+				INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+				SELECT 'crawl-hub-list-' || n, lpad(to_hex(n + 50000), 64, '0'), 3, n, '', '', '{}'::jsonb
+				FROM generate_series(1, 52000) n
+				RETURNING id, pubkey, created_at
+			)
+			INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at, derivation_version)
+			SELECT CASE WHEN created_at <= 10000 THEN $1 ELSE $2 END, pubkey, id, created_at, $3 FROM accepted
+		`, mediumHub, largeHub, derivation.FollowerEdgesVersion); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO profile_public_stats (pubkey, note_count, follower_count, derivation_version)
+			VALUES ($1, 10000, 0, $4), ($2, 0, 10000, $4), ($3, 0, 42000, $4)
+		`, author, mediumHub, largeHub, derivation.ProfilePublicStatsVersion); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO trust_pubkeys_latest (pubkey, min_hops) VALUES ($1, 1)
+		`, author); err != nil {
+			t.Fatal(err)
+		}
+		markedAt := time.Now().UTC().Truncate(time.Microsecond)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at) VALUES ($1, $2)
+		`, largeHub, markedAt); err != nil {
+			t.Fatal(err)
+		}
+		tags := [][]string{{"p", mediumHub}, {"p", largeHub}, {"p", newTarget}}
+		event := signedCrawlEvent(t, 12, 400, tags)
+		input, work := stage(t, event)
+		walPosition := func() string {
+			t.Helper()
+			var position string
+			if err := pool.QueryRow(ctx, `SELECT pg_current_wal_insert_lsn()::text`).Scan(&position); err != nil {
+				t.Fatal(err)
+			}
+			return position
+		}
+		logWAL := func(outcome string, before string, started time.Time) {
+			t.Helper()
+			elapsed := time.Since(started)
+			var walBytes int64
+			if err := pool.QueryRow(ctx, `
+				SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint
+			`, before).Scan(&walBytes); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("bounded established-profile %s: %s, %d cluster WAL bytes", outcome, elapsed, walBytes)
+		}
+
+		// Write the same bounded projections, then abort before commit.
+		// Replaying a dead reservation requires a fresh process-bound permit.
+		var staged jobs.ContactCrawlImportPayload
+		if err := json.Unmarshal(work.Payload, &staged); err != nil {
+			t.Fatal(err)
+		}
+		var plan derivation.ContactCrawlProfileStatsPlan
+		simulated := errors.New("stop after established-profile projection")
+		walStart, started := walPosition(), time.Now()
+		persisted, err := st.InsertCrawledContactList(ctx, work, event, tags, input.Relay,
+			store.ContactCrawlImportWork{
+				MaxWALBytes: fixtureWAL,
+				WALStartLSN: staged.WALStartLSN,
+				Preflight: func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					plan, err = handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
+					return err
+				},
+				Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
+					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags, plan); err != nil {
+						return err
+					}
+					return simulated
+				},
+			})
+		if persisted || !errors.Is(err, simulated) {
+			t.Fatalf("rolled-back publication returned %v, %v", persisted, err)
+		}
+		if _, err := queue.FailJob(ctx, work.ID, "crawl-worker", simulated.Error(), 0); err != nil {
+			t.Fatal(err)
+		}
+		logWAL("abort and terminal settlement", walStart, started)
+		checkCanonical(t, event, false, 0)
+		if err := queue.CheckContactCrawlImportSlot(ctx, permitProcess); !errors.Is(err, jobs.ErrContactCrawlImportHalted) {
+			t.Fatalf("old grant can retry failed work: %v", err)
+		}
+
+		walStart, started = walPosition(), time.Now()
+		_, work = stageWithPermit(t, event, fixtureWAL, strings.Repeat("b", 32))
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, work)
+		logWAL("fresh-permit retry and success", walStart, started)
+		checkCanonical(t, event, true, 3)
+		var following, notes, existingMedium, existingLarge, newFollowers, trustedFollowers, unexpectedRepairs, unexpectedNotices int
+		var markedUnchanged bool
+		err = pool.QueryRow(ctx, `
+			SELECT a.following_count, a.note_count, m.follower_count, l.follower_count, n.follower_count,
+			       m.trusted_follower_count + l.trusted_follower_count + n.trusted_follower_count,
+			       (SELECT count(*) FROM pending_profile_stats_recomputes WHERE pubkey IN ($1, $2, $4)),
+			       (SELECT count(*) FROM primal_notifications WHERE pubkey IN ($2, $3, $4)),
+			       EXISTS (SELECT 1 FROM pending_profile_stats_recomputes
+			               WHERE pubkey = $3 AND marked_at = $5 AND NOT requires_public_stats)
+			FROM profile_public_stats a, profile_public_stats m, profile_public_stats l, profile_public_stats n
+			WHERE a.pubkey = $1 AND m.pubkey = $2 AND l.pubkey = $3 AND n.pubkey = $4
+		`, author, mediumHub, largeHub, newTarget, markedAt).Scan(&following, &notes, &existingMedium, &existingLarge, &newFollowers, &trustedFollowers, &unexpectedRepairs, &unexpectedNotices, &markedUnchanged)
+		if err != nil || following != 3 || notes != 10000 || existingMedium != 10001 || existingLarge != 42001 ||
+			newFollowers != 1 || trustedFollowers != 3 || unexpectedRepairs != 0 || unexpectedNotices != 0 || !markedUnchanged {
+			t.Fatalf("following=%d notes=%d medium=%d large=%d new=%d trusted=%d repairs=%d notices=%d preserved=%v: %v",
+				following, notes, existingMedium, existingLarge, newFollowers, trustedFollowers, unexpectedRepairs, unexpectedNotices, markedUnchanged, err)
+		}
+	})
+	t.Run("repairs an inconsistent small baseline within the reservation", func(t *testing.T) {
+		target := strings.Repeat("3", 64)
+		_, err := pool.Exec(ctx, `
+			INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version)
+			VALUES ($1, 5, $2)
+		`, target, derivation.ProfilePublicStatsVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event := signedCrawlEvent(t, 13, 410, [][]string{{"p", target}})
+		_, work := stage(t, event)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, true, 1)
+		var count, queued int
+		err = pool.QueryRow(ctx, `
+			SELECT follower_count, (SELECT count(*) FROM pending_profile_stats_recomputes WHERE pubkey = $1)
+			FROM profile_public_stats WHERE pubkey = $1
+		`, target).Scan(&count, &queued)
+		if err != nil || count != 1 || queued != 0 {
+			t.Fatalf("repaired follower count=%d pending=%d err=%v", count, queued, err)
+		}
+		finish(t, work)
 	})
 	t.Run("prior canonical event wins the admission race", func(t *testing.T) {
 		event := signedCrawlEvent(t, 3, 150, [][]string{{"p", strings.Repeat("c", 64)}})
@@ -233,15 +407,18 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			t.Fatal(err)
 		}
 		simulated := errors.New("stop after projection")
+		var plan derivation.ContactCrawlProfileStatsPlan
 		persisted, err := st.InsertCrawledContactList(ctx, claim, event, tags, "wss://sample.example",
 			store.ContactCrawlImportWork{
 				MaxWALBytes: fixtureWAL,
 				WALStartLSN: stageWAL.WALStartLSN,
 				Preflight: func(ctx context.Context, tx pgx.Tx) error {
-					return handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
+					var err error
+					plan, err = handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
+					return err
 				},
 				Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
-					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags); err != nil {
+					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags, plan); err != nil {
 						return err
 					}
 					return simulated
@@ -281,21 +458,44 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects a hub with retained gain history", func(t *testing.T) {
+	t.Run("defers a hub without a usable baseline", func(t *testing.T) {
 		target := strings.Repeat("f", 64)
-		event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
-		_, work := stage(t, event)
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
 			SELECT $1, format('seed-%s', n), 10 FROM generate_series(1, 257) n
 		`, target); err != nil {
 			t.Fatal(err)
 		}
-		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
-			t.Fatal(err)
+		for _, fixture := range []struct {
+			name  string
+			setup string
+		}{
+			{name: "missing"},
+			{name: "inconsistent", setup: `
+				INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version) VALUES ($1, 1, $2)
+			`},
+			{name: "pending repair", setup: `
+				WITH fixed AS (
+					UPDATE profile_public_stats SET follower_count = 0, derivation_version = $2 WHERE pubkey = $1
+				)
+				INSERT INTO pending_profile_stats_recomputes (pubkey, requires_public_stats) VALUES ($1, true)
+			`},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				if fixture.setup != "" {
+					if _, err := pool.Exec(ctx, fixture.setup, target, derivation.ProfilePublicStatsVersion); err != nil {
+						t.Fatal(err)
+					}
+				}
+				event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
+				_, work := stage(t, event)
+				if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+					t.Fatal(err)
+				}
+				checkCanonical(t, event, false, 0)
+				finish(t, work)
+			})
 		}
-		checkCanonical(t, event, false, 0)
-		finish(t, work)
 	})
 
 	t.Run("WAL brake rolls back and holds further work", func(t *testing.T) {
@@ -410,7 +610,7 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 				if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)`, event.Pubkey); err != nil {
 					b.Fatal(err)
 				}
-				authors, err := st.ClaimContactListFirstImport(ctx, 1, time.Minute)
+				authors, err := st.ClaimContactListFirstImport(ctx, event.Pubkey, time.Minute)
 				if err != nil || len(authors) != 1 || authors[0].Pubkey != event.Pubkey {
 					b.Fatalf("claim author = %+v, %v", authors, err)
 				}

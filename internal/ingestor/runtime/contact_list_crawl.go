@@ -19,7 +19,7 @@ import (
 
 type contactListCrawlStore interface {
 	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error)
-	ClaimContactListFirstImport(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
+	ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]store.ContactListCrawlEntry, error)
 	ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
 	ClaimContactListCrawlWithReputation(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, store.ContactCrawlPriorityShadow, error)
 	CompareContactCrawlDiscovery(ctx context.Context, slots int) (store.ContactCrawlPriorityShadow, error)
@@ -158,7 +158,11 @@ func runContactListCrawlCycle(
 	limit := min(cfg.BatchSize, crawlMaxBatch)
 	var err error
 	if firstImport != nil {
-		claimed, err = st.ClaimContactListFirstImport(ctx, limit, claimLease)
+		grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+		if !ok || !contactlist.ValidPubkey(grant.author) {
+			return
+		}
+		claimed, err = st.ClaimContactListFirstImport(ctx, grant.author, claimLease)
 	} else {
 		enqueued, err = st.AdvanceContactListExpansion(ctx, cfg.MaxHops, cfg.MaxPending)
 		if err != nil {

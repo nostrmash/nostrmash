@@ -158,6 +158,13 @@ services:
   ingestor:
     <<: *nostrmash-service
     command: ["/app/ingestor"]
+    volumes:
+      # An empty directory is safe. A root-owned host observer writes permits.
+      # Mount the directory so atomic file replacement is visible in the container.
+      - type: bind
+        source: ${NOSTRMASH_CRAWL_PILOT_CONTROL_DIR:-/var/lib/nostrmash/contact-crawl}
+        target: /run/nostrmash/contact-crawl
+        read_only: true
     depends_on:
       <<: *depends-on-migrate
     environment:
@@ -197,10 +204,11 @@ services:
       INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW: ${INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW:-false}
       INGESTOR_CONTACT_CRAWL_INTERVAL: ${INGESTOR_CONTACT_CRAWL_INTERVAL:-1m}
       INGESTOR_CONTACT_CRAWL_BATCH_SIZE: ${INGESTOR_CONTACT_CRAWL_BATCH_SIZE:-20}
+      INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY: ${INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY:-3}
       INGESTOR_CONTACT_CRAWL_SEED_BATCH: ${INGESTOR_CONTACT_CRAWL_SEED_BATCH:-200}
       INGESTOR_CONTACT_CRAWL_MAX_HOPS: ${INGESTOR_CONTACT_CRAWL_MAX_HOPS:-2}
       INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST: ${INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST:-}
-      INGESTOR_CONTACT_CRAWL_PILOT_FILE: ${INGESTOR_CONTACT_CRAWL_PILOT_FILE:-}
+      INGESTOR_CONTACT_CRAWL_PILOT_FILE: ${INGESTOR_CONTACT_CRAWL_PILOT_FILE:-/run/nostrmash/contact-crawl/permit.json}
       RELAY_REGISTRY_ENABLED: ${RELAY_REGISTRY_ENABLED:-false}
       RELAY_REGISTRY_RECONCILE_POLL_INTERVAL: ${RELAY_REGISTRY_RECONCILE_POLL_INTERVAL:-30s}
       RELAY_REGISTRY_RECONCILE_DRAIN_TIMEOUT: ${RELAY_REGISTRY_RECONCILE_DRAIN_TIMEOUT:-10s}

@@ -61,6 +61,7 @@ class PilotMountTest(unittest.TestCase):
             now = datetime.datetime.now(datetime.timezone.utc)
             data = {
                 "mode": "first_import_v2",
+                "author": "ab" * 32,
                 "lease": {"process": "mount-test"},
                 "relays": ["wss://approved.example"],
                 "max_requests_per_relay": 1,
