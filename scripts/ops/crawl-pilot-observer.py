@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Renew the contact crawl pressure file from operator-approved Prometheus checks."""
+
+import argparse
+import concurrent.futures
+import datetime
+import json
+import math
+import os
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+
+def query_value(endpoint, expression):
+    params = urllib.parse.urlencode({"query": expression})
+    with urllib.request.urlopen(f"{endpoint.rstrip('/')}/api/v1/query?{params}", timeout=3) as response:
+        payload = json.loads(response.read(65_537))
+    data = payload["data"]
+    if payload["status"] != "success" or data["resultType"] != "vector" or len(data["result"]) != 1:
+        raise ValueError("check must return one instant-vector sample")
+    number = float(data["result"][0]["value"][1])
+    if not math.isfinite(number):
+        raise ValueError("check sample is non-finite")
+    return number
+
+
+def evaluate(checks, query):
+    """Return labels of controls whose value or source freshness is unproven."""
+    def passes(check):
+        try:
+            age = query(check["age_query"])
+            if not 0 <= age <= check["max_age_seconds"]:
+                return False
+            value = query(check["query"])
+            return check.get("min", -math.inf) <= value <= check.get("max", math.inf)
+        except (OSError, KeyError, TypeError, IndexError, ValueError):
+            return False
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        return [check["name"] for check, ok in zip(checks, pool.map(passes, checks)) if not ok]
+
+
+def load_configuration(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    parsed = urllib.parse.urlsplit(data["prometheus"])
+    if (
+        parsed.scheme not in {"https", "http"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("supply the approved Prometheus base URL without credentials or URL parameters")
+    checks = data["checks"]
+    if not isinstance(checks, list) or not 1 <= len(checks) <= 12:
+        raise ValueError("supply one to twelve bounded aggregate checks")
+    names = set()
+    for check in checks:
+        name = check["name"]
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError("each aggregate check needs a unique name")
+        names.add(name)
+        for key in ("query", "age_query"):
+            if not isinstance(check[key], str) or not check[key].strip():
+                raise ValueError(f"{name} requires {key}")
+        if not any(key in check for key in ("min", "max")):
+            raise ValueError(f"{name} requires at least one hard bound")
+        for value in (check[key] for key in ("min", "max", "max_age_seconds") if key in check):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError(f"{name} requires finite numeric thresholds")
+        if check.get("max", math.inf) < check.get("min", -math.inf) or check["max_age_seconds"] <= 0:
+            raise ValueError(f"{name} has invalid thresholds")
+    lease = data["lease"]
+    expires = datetime.datetime.fromisoformat(lease["expires_at"])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if not expires.tzinfo or not now < expires <= now + datetime.timedelta(hours=1):
+        raise ValueError("the operator lease requires an expiry within one hour")
+    cap = data["max_requests_per_relay"]
+    if type(cap) is not int or not 0 < cap <= lease["maximum"]["requests"]:
+        raise ValueError("the operator lease requires a per-relay cap within the global grant")
+    return data, expires
+
+
+def publish(path, data, healthy_until, safe):
+    state = {
+        "lease": data["lease"],
+        "max_requests_per_relay": data["max_requests_per_relay"],
+        "pressure": {"safe": safe, "healthy_until": healthy_until.isoformat()},
+    }
+    # The observer writes in the mounted directory and the ingestor reads a
+    # whole version. Launch the observer under the mount's intended owner.
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(state, file)
+            file.flush()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path, help="reviewed JSON with lease and aggregate pressure checks")
+    parser.add_argument("output", type=Path, help="operator-owned pressure file path")
+    parser.add_argument("--once", action="store_true", help="evaluate and write one heartbeat")
+    args = parser.parse_args()
+    try:
+        data, expiry = load_configuration(args.config)
+    except (OSError, KeyError, TypeError, ValueError) as err:
+        parser.error(str(err))
+    while True:
+        started = datetime.datetime.now(datetime.timezone.utc)
+        if started >= expiry:
+            publish(args.output, data, expiry, False)
+            return 0
+        failures = evaluate(data["checks"], lambda expr: query_value(data["prometheus"], expr))
+        observed = datetime.datetime.now(datetime.timezone.utc)
+        # A slow check cannot carry its oldest observation forward indefinitely.
+        safe = not failures and observed < min(expiry, started + datetime.timedelta(seconds=45))
+        publish(args.output, data, min(expiry, started + datetime.timedelta(seconds=45)), safe)
+        if not safe:
+            print("Pilot stopped. Unverified controls: " + (", ".join(failures) or "heartbeat deadline"))
+            return 1
+        if args.once:
+            return 0
+        time.sleep(10)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
