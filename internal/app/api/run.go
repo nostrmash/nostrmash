@@ -254,8 +254,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 	discoveryCacheEnabled := cfg.DiscoveryCache.Enabled
 	extensions := api.OpenRankingExtensions{
-		Search:    cfg.OpenRanking.SearchEnabled,
-		Followers: cfg.OpenRanking.FollowersEnabled,
+		Search:          cfg.OpenRanking.SearchEnabled,
+		Followers:       cfg.OpenRanking.FollowersEnabled,
+		Recommendations: cfg.OpenRanking.RecommendationsEnabled,
 	}
 
 	handlers, err := api.NewHandlersWithOptions(queryStore, api.HandlersOptions{

@@ -35,6 +35,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable and advertise exact bounded ranked followers when the Open Ranking provider is enabled.",
 		},
 		{
+			Name:         "API_GLOBAL_RECOMMENDATIONS_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable bounded global profile recommendations in native discovery and an enabled Open Ranking provider.",
+		},
+		{
 			Name:         "API_OPEN_RANKING_MAX_SCORE_AGE",
 			Runtimes:     []string{"api"},
 			DefaultValue: "3h",
