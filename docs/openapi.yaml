@@ -3444,6 +3444,52 @@ paths:
       responses:
         '200':
           description: Follower edge rows, with next_cursor when another page exists.
+  /api/v1/users/{pubkey}/ranked-followers:
+    get:
+      tags: [public]
+      summary: Exact first page of locally indexed followers ranked by published graph reputation
+      description: This optional route returns exact top K for one projected graph and score snapshot. It has no continuation cursor.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema: { type: string }
+          description: A hexadecimal pubkey or npub.
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Exact top K ordered by score descending and pubkey ascending.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pubkey, items, coverage, result, score_run_id, score_published_at]
+                properties:
+                  pubkey: { type: string }
+                  coverage: { type: string, enum: [locally_indexed] }
+                  result: { type: string, enum: [exact_top_k] }
+                  score_run_id: { type: integer, format: int64 }
+                  score_published_at: { type: string, format: date-time }
+                  total: { type: integer, format: int64, description: Present when the local edge projection total is known within the read budget. }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [pubkey, score, ranked]
+                      properties:
+                        pubkey: { type: string }
+                        score: { type: number, format: double }
+                        ranked: { type: boolean, description: False for a local follower without a score in this generation. }
+        '400':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The publication or an exact result is unavailable within the read budget.
   /api/v1/users/{pubkey}/mutual-follows:
     get:
       tags: [public]

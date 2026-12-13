@@ -80,6 +80,12 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Ranked followers
+
+`GET /api/v1/users/{pubkey}/ranked-followers` returns the exact first top-K page from the local follower projection and a single fresh score generation. The limit is 1–100. Scores descend and pubkeys break ties. Unranked local followers carry `ranked: false` and score zero. The response includes the publication time and run ID. A total is optional and appears only when the edge probe establishes it.
+
+The native route uses the discovery request budget and is disabled by default. It returns 503 when the score publication is stale, unavailable, or bounded probes fail to prove the requested top K. The route has no continuation. Ordinary chronological follower pages retain their existing cursor and behavior.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.

@@ -267,6 +267,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Per-IP requests per minute for the search endpoint.",
 		},
 		{
+			Name:         "API_RANKED_FOLLOWERS_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking.",
+		},
+		{
 			Name:         "HTTP_SUGGEST_RATE_LIMIT_RPM",
 			Runtimes:     []string{"api"},
 			Required:     false,

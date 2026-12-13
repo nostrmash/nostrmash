@@ -65,6 +65,7 @@ type Handlers struct {
 	hydrationLimiter       *minuteRateLimiter
 	relayCatalogFreshness  time.Duration
 	openRankingMaxScoreAge time.Duration
+	rankedFollowersEnabled bool
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
 }
@@ -80,6 +81,7 @@ type HandlersOptions struct {
 	Hydration              config.HydrationConfig
 	RelayCatalogFreshness  time.Duration
 	OpenRankingMaxScoreAge time.Duration
+	RankedFollowersEnabled bool
 	RelayIntel             config.RelayIntelConfig
 }
 
@@ -147,6 +149,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		hydrationLimiter:       hydrationLimiter,
 		relayCatalogFreshness:  catalogFreshness,
 		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
+		rankedFollowersEnabled: options.RankedFollowersEnabled,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
 	}, nil
