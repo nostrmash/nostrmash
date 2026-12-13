@@ -79,7 +79,7 @@ func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.
 	return 0, nil
 }
 
-func (f *fakeContactCrawlStore) ClaimContactListFirstImport(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, error) {
+func (f *fakeContactCrawlStore) ClaimContactListFirstImport(context.Context, string, time.Duration) ([]store.ContactListCrawlEntry, error) {
 	return f.claimed, nil
 }
 
@@ -241,7 +241,8 @@ func TestCrawlFirstImportOnlyStagesCompleteKind3(t *testing.T) {
 			}
 			return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Prior}, EOSESeen: complete}, nil
 		})
-		runContactListCrawlCycle(t.Context(), nil, st, config.IngestorContactCrawlConfig{
+		ctx := context.WithValue(t.Context(), crawlPermitGrantKey{}, crawlPermitGrant{author: signed.Event.Pubkey})
+		runContactListCrawlCycle(ctx, nil, st, config.IngestorContactCrawlConfig{
 			BatchSize: 1, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour,
 		}, []string{"wss://approved.example"}, []string{"wss://approved.example"}, nil, true, fetch, nil, &crawlRecoveryAdmission{
 			handle: func(_ context.Context, entry store.ContactListCrawlEntry, candidate crawlCandidate, cooldown time.Duration) error {

@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '2s';
+
 -- Additive state only. The ingestor initializes resident accounting under
 -- the cursor lock when the bounded scheduler first runs.
 ALTER TABLE contact_list_crawl_cursor

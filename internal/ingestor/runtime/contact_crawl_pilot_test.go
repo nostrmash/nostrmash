@@ -22,12 +22,13 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
 	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "test"}
 	state := crawlPilotFile{
+		Author:                strings.Repeat("a", 64),
 		Mode:                  firstImportPermitMode,
 		MaxWALBytesPerAttempt: 1 << 20,
 		MaxRequestsPerRelay:   1,
 		Relays:                []string{"wss://approved.example"},
-		Lease:                 crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg, 20, 1<<20)},
-		Pressure:              crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(time.Minute)},
+		Lease:                 crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(2 * time.Minute), Maximum: worstCrawlCycle(cfg, 20, 1<<20)},
+		Pressure:              crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(30 * time.Second)},
 	}
 	write := func() {
 		t.Helper()
@@ -39,6 +40,19 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	valid := state.Lease.Maximum
+	state.Lease.Maximum.Requests++
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
+		t.Fatal("an oversized permit authorized work")
+	}
+	state.Lease.Maximum = valid
+	state.Author = ""
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
+		t.Fatal("a permit without an author authorized work")
+	}
+	state.Author = strings.Repeat("a", 64)
 	state.Relays[0] = "wss://unapproved.example"
 	write()
 	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
@@ -51,6 +65,15 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cancel()
+	grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+	if !ok || grant.author != state.Author {
+		t.Fatalf("granted author = %q", grant.author)
+	}
+	state.Author = strings.Repeat("b", 64)
+	if pilot.checkPressure(state, now).Safe {
+		t.Fatal("different author renewed matching pressure")
+	}
+	state.Author = grant.author
 	state.Pressure.Safe = false
 	write()
 	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) || ctx.Err() == nil {

@@ -42,9 +42,10 @@ class PilotObserverTest(unittest.TestCase):
         now = datetime.datetime.now(datetime.timezone.utc)
         data = {
             "mode": "first_import_v2",
+            "author": "ab" * 32,
             "lease": {"process": "example"},
             "relays": ["wss://approved.example"],
-            "max_requests_per_relay": 12,
+            "max_requests_per_relay": 1,
             "max_wal_bytes_per_attempt": 1024,
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -56,9 +57,10 @@ class PilotObserverTest(unittest.TestCase):
             self.assertFalse(result["pressure"]["safe"])
             self.assertEqual(result["pressure"]["healthy_until"], now.isoformat())
             self.assertEqual(result["lease"]["process"], "example")
-            self.assertEqual(result["max_requests_per_relay"], 12)
+            self.assertEqual(result["max_requests_per_relay"], 1)
             self.assertEqual(result["relays"], data["relays"])
             self.assertEqual(result["mode"], "first_import_v2")
+            self.assertEqual(result["author"], "ab" * 32)
             self.assertEqual(result["max_wal_bytes_per_attempt"], 1024)
             self.assertEqual(list(Path(directory).iterdir()), [output])
 
@@ -66,6 +68,7 @@ class PilotObserverTest(unittest.TestCase):
         now = datetime.datetime.now(datetime.timezone.utc)
         valid = {
             "mode": "first_import_v2",
+            "author": "ab" * 32,
             "prometheus": "https://prometheus.example",
             "checks": [check],
             "max_requests_per_relay": 1,
@@ -86,6 +89,9 @@ class PilotObserverTest(unittest.TestCase):
             self.assertEqual(loaded, valid)
             invalid = (
                 ("mode", "full_refresh"),
+                ("author", ""),
+                ("author", "AB" * 32),
+                ("max_requests_per_relay", 2),
                 ("max_wal_bytes_per_attempt", 1025),
                 ("relays", []),
                 ("relays", ["wss://later.example", "wss://earlier.example"]),

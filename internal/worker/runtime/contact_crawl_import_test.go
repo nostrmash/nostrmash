@@ -32,15 +32,24 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
-	// A completed existing workflow is older than every fresh queue row.
-	// First-import claims must skip it while still admitting NULL
-	// found_list values from untouched authors.
+	// Even another untouched, due author must remain untouched. The
+	// permit names one author and a rejected claim cannot pick a substitute.
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at, found_list)
-		VALUES ('already-indexed-list', 0, now() - interval '1 day', true)
+		VALUES (repeat('f',64), 0, now() - interval '1 day', NULL)
 	`); err != nil {
 		t.Fatal(err)
 	}
+
+	if claimed, err := st.ClaimContactListFirstImport(ctx, strings.Repeat("e", 64), time.Minute); err != nil || len(claimed) != 0 {
+		t.Fatalf("unavailable named author had a substitute: %v, %v", claimed, err)
+	}
+	t.Cleanup(func() {
+		var attempts int
+		if err := pool.QueryRow(context.Background(), `SELECT attempts FROM contact_list_crawl WHERE pubkey = repeat('f',64)`).Scan(&attempts); err != nil || attempts != 0 {
+			t.Errorf("different due author claimed: attempts=%d err=%v", attempts, err)
+		}
+	})
 
 	permitProcess := strings.Repeat("a", 32)
 	// Other schemas share this server's WAL position during the race suite.
@@ -54,7 +63,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			ON CONFLICT (pubkey) DO UPDATE SET next_eligible_at = now(), found_list = false, lease_token = NULL, lease_until = NULL`, event.Pubkey); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := st.ClaimContactListFirstImport(ctx, 1, time.Minute)
+		claimed, err := st.ClaimContactListFirstImport(ctx, event.Pubkey, time.Minute)
 		if err != nil || len(claimed) != 1 || claimed[0].Pubkey != event.Pubkey {
 			t.Fatalf("claim entry = %+v, %v", claimed, err)
 		}
@@ -410,7 +419,7 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 				if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)`, event.Pubkey); err != nil {
 					b.Fatal(err)
 				}
-				authors, err := st.ClaimContactListFirstImport(ctx, 1, time.Minute)
+				authors, err := st.ClaimContactListFirstImport(ctx, event.Pubkey, time.Minute)
 				if err != nil || len(authors) != 1 || authors[0].Pubkey != event.Pubkey {
 					b.Fatalf("claim author = %+v, %v", authors, err)
 				}

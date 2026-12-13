@@ -399,11 +399,11 @@ func (s *PostgresStore) ClaimContactListCrawl(ctx context.Context, limit int, le
 	return out, nil
 }
 
-// ClaimContactListFirstImport takes a batch from the existing due queue.
+// ClaimContactListFirstImport fences a single approved author in the existing due queue.
 // This mode never seeds or expands the queue. Subsequent acceptance
 // repeats the predecessor proof under the common author-coordinate lock.
-func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
-	if s == nil || s.pool == nil || limit <= 0 || lease <= 0 {
+func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || !contactlist.ValidPubkey(author) || lease <= 0 {
 		return nil, fmt.Errorf("first-import claim is unavailable")
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -415,12 +415,16 @@ func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, limit i
 		return nil, fmt.Errorf("set first-import claim timeouts: %w", err)
 	}
 	entries, err := claimCrawlLane(ctx, tx, `
-		found_list IS NOT TRUE AND NOT EXISTS (
-		    SELECT 1 FROM contact_lists_latest WHERE pubkey = contact_list_crawl.pubkey
+		pubkey = $3 AND attempts = 0 AND found_list IS NOT TRUE AND NOT EXISTS (
+		    SELECT 1 FROM contact_lists_latest WHERE pubkey = $3
 		) AND NOT EXISTS (
-		    SELECT 1 FROM events WHERE events.pubkey = contact_list_crawl.pubkey AND events.kind = 3
+		    SELECT 1 FROM events WHERE events.pubkey = $3 AND events.kind = 3
+		) AND NOT EXISTS (
+		    SELECT 1 FROM replaceable_state WHERE pubkey = $3 AND kind = 3 AND d_tag = ''
+		) AND NOT EXISTS (
+		    SELECT 1 FROM follower_edges WHERE follower_pubkey = $3
 		)
-	`, "first_import", limit, lease)
+	`, "first_import", 1, lease, author)
 	if err != nil {
 		return nil, err
 	}
@@ -430,8 +434,9 @@ func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, limit i
 	return entries, nil
 }
 
-func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
+func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limit int, lease time.Duration, extra ...any) ([]ContactListCrawlEntry, error) {
 	// predicate is a fixed caller-owned expression, never request data.
+	args := append([]any{limit, lease.Seconds()}, extra...)
 	rows, err := tx.Query(ctx, `
 		WITH picked AS (
 			SELECT pubkey, next_eligible_at
@@ -447,7 +452,7 @@ func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limi
 		)
 		SELECT c.* FROM claimed c JOIN picked p USING(pubkey)
 		ORDER BY p.next_eligible_at, c.hop, c.pubkey
-	`, limit, lease.Seconds())
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("claim %s contact-list crawl lane: %w", lane, err)
 	}
