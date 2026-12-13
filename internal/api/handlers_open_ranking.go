@@ -112,9 +112,10 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", "pubkey is outside the NostrMash trust projection")
 		return
 	}
-	var followers *int64
+	var followers, follows *int64
 	if h.audienceEnabled {
 		audience := h.service.GetAudience(r.Context(), pubkey)
+		follows = audience.Follows
 		if audience.Observed.Status == readmodel.AudienceReady {
 			followers = audience.Observed.Count
 		}
@@ -126,7 +127,8 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		openRankingScore
 		TTL       int    `json:"ttl"`
 		Followers *int64 `json:"followers,omitempty"`
-	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl, Followers: followers})
+		Follows   *int64 `json:"follows,omitempty"`
+	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl, Followers: followers, Follows: follows})
 }
 
 func (h Handlers) PostOpenRankingRank(w http.ResponseWriter, r *http.Request) {

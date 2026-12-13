@@ -10,7 +10,7 @@ import (
 const observedAudienceReadTimeout = 400 * time.Millisecond
 
 type observedAudienceCapability interface {
-	GetObservedAudience(context.Context, string) (readmodel.AudienceCount, error)
+	GetLocalAudience(context.Context, string) (readmodel.AudienceCount, *int64, error)
 }
 
 // GetAudience keeps the two measures independent. The legacy trusted
@@ -31,8 +31,9 @@ func (s Service) GetAudience(ctx context.Context, key string) readmodel.Audience
 	}
 	ctx, cancel := context.WithTimeout(ctx, observedAudienceReadTimeout)
 	defer cancel()
-	if count, err := reader.GetObservedAudience(ctx, key); err == nil {
+	if count, follows, err := reader.GetLocalAudience(ctx, key); err == nil {
 		out.Observed = count
+		out.Follows = follows
 	}
 	return out
 }

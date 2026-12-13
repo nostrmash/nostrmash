@@ -32,7 +32,11 @@ func TestVersionedAudienceContract(t *testing.T) {
 	follower := strings.Repeat("e", 64)
 	exec(`
 		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
-		VALUES ('test-list', $1, 100, 3, '', '', '{}')
+		VALUES ('test-list', $1, 100, 3, '', '', '{"tags":[]}')
+	`, zero)
+	exec(`
+		INSERT INTO replaceable_state (pubkey, kind, event_id, created_at, derivation_version)
+		VALUES ($1, 3, 'test-list', 100, 1)
 	`, zero)
 	exec(`
 		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, derivation_version)
@@ -86,24 +90,26 @@ func TestVersionedAudienceContract(t *testing.T) {
 		}
 		return payload
 	}
-	oreFollowers := func(s http.Handler, pubkey string) *int64 {
+	type oreAudience struct {
+		Followers *int64 `json:"followers"`
+		Follows   *int64 `json:"follows"`
+	}
+	oreStats := func(s http.Handler, pubkey string) oreAudience {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, api.OpenRankingStatsPath, strings.NewReader(fmt.Sprintf(`{"pubkey":%q}`, pubkey)))
 		req.Header.Set("Content-Type", "application/json")
 		s.ServeHTTP(rec, req)
-		var payload struct {
-			Followers *int64 `json:"followers"`
-		}
+		var payload oreAudience
 		if err := json.Unmarshal(rec.Body.Bytes(), &payload); rec.Code != http.StatusOK || err != nil {
 			t.Fatalf("Open Ranking %s returned %d: %s (%v)", pubkey, rec.Code, rec.Body.String(), err)
 		}
-		return payload.Followers
+		return payload
 	}
 
 	disabled := server(false)
 	native(disabled, target, http.StatusNotFound)
-	if count := oreFollowers(disabled, target); count != nil {
+	if count := oreStats(disabled, target).Followers; count != nil {
 		t.Fatal("inactive feature changed the ORE stats response")
 	}
 	enabled := server(true)
@@ -127,14 +133,30 @@ func TestVersionedAudienceContract(t *testing.T) {
 				got.Observed.ObservedAt == nil || got.Observed.ComputedAt == nil {
 				t.Fatalf("invalid ready count: %+v", got.Observed)
 			}
-			if count := oreFollowers(enabled, test.key); count == nil || *count != test.count {
+			if count := oreStats(enabled, test.key).Followers; count == nil || *count != test.count {
 				t.Fatalf("provider count differs from native count: %v", count)
 			}
 		} else if got.Observed.Count != nil {
 			t.Fatalf("unavailable count was returned: %+v", got.Observed)
 		}
 	}
-	if count := oreFollowers(enabled, hub); count != nil {
+	if result := native(enabled, zero, http.StatusOK); result.Follows == nil || *result.Follows != 0 {
+		t.Fatalf("known empty outgoing list omitted: %+v", result)
+	}
+	if count := oreStats(enabled, zero).Follows; count == nil || *count != 0 {
+		t.Fatalf("provider omitted known empty follows: %v", count)
+	}
+	exec(`
+		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
+		VALUES ('raw-ahead', $1, 101, 3, '', '', '{"tags":[]}')
+	`, zero)
+	if result := native(enabled, zero, http.StatusOK); result.Follows != nil || result.Observed.Status != readmodel.AudienceReady {
+		t.Fatalf("raw winner lag should withhold only following: %+v", result)
+	}
+	if count := oreStats(enabled, zero).Follows; count != nil {
+		t.Fatalf("provider leaked outgoing value during projection lag: %v", count)
+	}
+	if count := oreStats(enabled, hub).Followers; count != nil {
 		t.Fatal("provider returned a truncated hub count")
 	}
 	native(enabled, "bad", http.StatusBadRequest)

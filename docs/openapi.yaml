@@ -58,6 +58,7 @@ paths:
                     properties:
                       ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
                       followers: { type: integer, minimum: 0, description: Optional bounded count of valid followers in the local graph projection. }
+                      follows: { type: integer, minimum: 0, description: Optional valid targets in the verified locally authoritative outgoing list. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -644,6 +645,7 @@ paths:
                 properties:
                   version: { type: string, enum: [local-audience-v1] }
                   observed: { $ref: '#/components/schemas/AudienceCount' }
+                  follows: { type: integer, minimum: 0, description: Valid targets in the verified locally authoritative outgoing list when available. }
                   qualified: { $ref: '#/components/schemas/AudienceCount' }
         '400': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }

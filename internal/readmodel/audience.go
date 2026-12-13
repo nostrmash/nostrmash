@@ -28,5 +28,6 @@ type AudienceCount struct {
 type Audience struct {
 	Version   string        `json:"version"`
 	Observed  AudienceCount `json:"observed"`
+	Follows   *int64        `json:"follows,omitempty"`
 	Qualified AudienceCount `json:"qualified"`
 }
