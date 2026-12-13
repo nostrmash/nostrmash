@@ -36,4 +36,12 @@ Run `psql -d social_graph_pagination_bench -f benchmarks/social-graph/edge-pagin
 | Time, event | 30,384,128 | 4,901 → 9 | 6,302 → 2,225 |
 | Time | 13,959,168 | 4,296 → 8 | 5,370 → 1,796 |
 
-The additional timestamp predicate is implied by the existing lexicographic seek and permits an index range start. It preserves cursor bytes and tie order. The equal-time path still has a substantial scan. Keep the wide index while this path and production density remain unresolved. Neither the synthetic sizes nor the production scan counter establish removable bloat.
+The additional timestamp predicate is implied by the existing lexicographic seek and permits an index range start. A second hosted run added the equally implied bound on the time and source event pair. The existing follower-pubkey tie-break still defines the page. The benchmark checks identical ordered results for every layout and bound.
+
+| Index keys after target | Distinct times, timestamp-only → pair-bound blocks read | Timestamp collision, timestamp-only → pair-bound blocks read |
+| --- | ---: | ---: |
+| Time, event, follower | 6 → 6 | 632 → 7 |
+| Time, event | 9 → 9 | 2,225 → 58 |
+| Time | 8 → 8 | 1,796 → 1,796 |
+
+The pair bound improves the existing index without a layout change. Keep that index while testing the narrower alternative under wider workloads, retained-edge churn and measured production occupancy. Neither the synthetic sizes nor the production scan counter establish removable bloat. See [the isolated PostgreSQL run](https://github.com/nostrmash/nostrmash/actions/runs/49133991867).
