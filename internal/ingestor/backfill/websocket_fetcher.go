@@ -3,12 +3,20 @@ package backfill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gorilla/websocket"
+)
+
+var (
+	ErrRelayRateLimited = errors.New("relay rate limited")
+	ErrRelayPageClosed  = errors.New("relay closed the bounded subscription")
+	ErrRelayPageCapped  = errors.New("relay response exceeded bounded page limits")
 )
 
 // WebsocketFetcher retrieves one backfill page per REQ.
@@ -70,6 +78,9 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 		_ = resp.Body.Close()
 	}
 	if err != nil {
+		if limits.Frames > 0 && resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+			return PageResult{RetryAfter: parseRelayRetryAfter(resp.Header.Get("Retry-After"), time.Now())}, ErrRelayRateLimited
+		}
 		return PageResult{}, fmt.Errorf("dial websocket: %w", err)
 	}
 	defer conn.Close()
@@ -136,7 +147,7 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 
 		result.BytesRead += int64(len(frame))
 		if limits.Frames > 0 && (frames > limits.Frames || result.BytesRead > limits.TotalBytes) {
-			return result, fmt.Errorf("relay response exceeded bounded page limits")
+			return result, ErrRelayPageCapped
 		}
 		envType, gotSubID, payload, ok := parseNostrEnvelope(frame)
 		if !ok || gotSubID != subID {
@@ -150,13 +161,23 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 			result.Events = append(result.Events, payload)
 		case "CLOSED":
 			if limits.Frames > 0 {
-				return result, fmt.Errorf("relay closed the bounded subscription")
+				return result, ErrRelayPageClosed
 			}
 		case "EOSE":
 			result.EOSESeen = true
 			return result, nil
 		}
 	}
+}
+
+func parseRelayRetryAfter(value string, now time.Time) time.Duration {
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
+		return time.Duration(min(seconds, 24*60*60)) * time.Second
+	}
+	if at, err := http.ParseTime(value); err == nil {
+		return min(24*time.Hour, max(0, at.Sub(now)))
+	}
+	return 0
 }
 
 func buildFilter(request PageRequest) map[string]any {
