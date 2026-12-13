@@ -3549,6 +3549,12 @@ paths:
       responses:
         '200':
           description: |
+            stats.availability and hero.counters.availability describe the local
+            public statistics baseline. ready permits an actual zero. pending
+            means an absolute repair is queued. unknown means there is no
+            baseline. Compatibility numeric fields can contain zero or a previous
+            value while pending or unknown.
+
             Product-shaped profile explorer payload with a single identity-first `hero` section plus ordered exploration modules:
             `recent_notes`, `related_discovery`, and `identity_details`.
 
