@@ -1247,9 +1247,17 @@ paths:
         - { in: path, name: id, required: true, schema: { type: string } }
         - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: hours, schema: { type: integer, enum: [1, 6, 24] } }
+        - { in: query, name: compare, schema: { type: string }, description: Share ID for the matched-post comparison }
+        - { in: query, name: follow, schema: { type: string }, description: Share ID for the aggregate 24-hour follow sequence }
       responses:
         '200':
-          description: Bounded share timeline with retention and overlap indicators
+          description: >-
+            Bounded share timeline with retention and overlap indicators. An optional
+            follow_sequence counts directly interacting accounts with signed evidence
+            of still not following after the interaction and a subsequent recorded
+            contact-list gain. Incomplete ordering and small groups are withheld.
+            The sequence does not establish a referral source.
         '400':
           $ref: '#/components/responses/Error'
         '404':
@@ -1350,9 +1358,12 @@ paths:
         coverage in both intervals. Counts from incomplete current coverage are observations.
         Positive groups smaller than five and their complementary splits are withheld. The read
         caps at 10,000 eligible replies per interval and returns no account identifiers.
+        With prior_topic, compare first-window repliers on a different hashtag against the current
+        series. Notes with both hashtags are excluded from this comparison. Both periods need verified coverage.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: topic, required: true, schema: { type: string, maxLength: 64 } }
+        - { in: query, name: prior_topic, schema: { type: string, maxLength: 64 } }
         - { in: query, name: lookback_start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
@@ -1380,6 +1391,14 @@ paths:
                   returning: { type: integer, nullable: true, minimum: 0 }
                   first_observed: { type: integer, nullable: true, minimum: 0 }
                   installment_count: { type: integer, nullable: true, minimum: 0 }
+                  across_series:
+                    type: object
+                    properties:
+                      prior_topic: { type: string }
+                      status: { type: string, enum: [covered, unconfirmed, unavailable, limited, suppressed, split_withheld] }
+                      prior_accounts: { type: integer, nullable: true, minimum: 0 }
+                      accounts: { type: integer, nullable: true, minimum: 0 }
+                      returning: { type: integer, nullable: true, minimum: 0 }
                   installments:
                     type: array
                     maxItems: 8
