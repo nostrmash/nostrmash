@@ -26,6 +26,27 @@ BEGIN
 END;
 $$;
 
+-- A replacement can delete a retained edge and insert it again. Acquire
+-- the union before either statement so opposite replacements cannot acquire
+-- disjoint first-statement locks and then wait on one another.
+CREATE FUNCTION lock_observed_follower_certificates(p_previous text[], p_next text[])
+RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+    -- Enrollment takes SHARE ROW EXCLUSIVE NOWAIT. Hold the same table lock
+    -- the edge DML will need so no newly enrolled target can be missed.
+    LOCK TABLE follower_edges IN ROW EXCLUSIVE MODE;
+    PERFORM c.pubkey
+    FROM observed_follower_certificates c
+    JOIN (
+        SELECT pubkey FROM unnest(p_previous) AS previous(pubkey)
+        UNION
+        SELECT pubkey FROM unnest(p_next) AS next(pubkey)
+    ) targets USING (pubkey)
+    ORDER BY c.pubkey COLLATE "C"
+    FOR UPDATE OF c;
+END;
+$$;
+
 CREATE FUNCTION certify_observed_follower_count(p_pubkey TEXT, p_edge_limit integer)
 RETURNS text LANGUAGE plpgsql AS $$
 DECLARE
@@ -138,6 +159,8 @@ BEGIN
             JOIN observed_follower_certificates c ON c.pubkey = changes.followed_pubkey
             LEFT JOIN contact_lists_latest cl ON changes.delta = 1 AND cl.pubkey = changes.follower_pubkey
                 AND cl.event_id = changes.source_event_id AND cl.created_at = changes.contact_list_created_at
+                AND jsonb_typeof(cl.contacts_json) = 'array'
+                AND cl.contacts_json ? changes.followed_pubkey
             WHERE changes.follower_pubkey <> c.pubkey
                 AND changes.follower_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
             GROUP BY c.pubkey
