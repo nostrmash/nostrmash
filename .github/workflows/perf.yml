@@ -79,7 +79,7 @@ jobs:
     name: Isolated trust ranking lifecycle
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.ranking_lifecycle_scale != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 26
     permissions:
       contents: read
     services:
@@ -123,7 +123,7 @@ jobs:
           mkdir "$output"
           for path in reference compact; do
             docker exec "$POSTGRES_CONTAINER" cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/io.stat > "$output/$path.pg.before"
-            NOSTRMASH_RANK_BENCH_POSTGRES_PATH="$path" /usr/bin/time -v -o "$output/$path.resources"               "$RUNNER_TEMP/trust-lifecycle.test" -test.run '^TestRuntime_DegreeSkewedRankingPostgres$'               -test.timeout=8m -test.v | tee "$output/$path.log"
+            NOSTRMASH_RANK_BENCH_POSTGRES_PATH="$path" /usr/bin/time -v -o "$output/$path.resources"               "$RUNNER_TEMP/trust-lifecycle.test" -test.run '^TestRuntime_DegreeSkewedRankingPostgres$'               -test.timeout=12m -test.v | tee "$output/$path.log"
             docker exec "$POSTGRES_CONTAINER" cat /sys/fs/cgroup/cpu.stat /sys/fs/cgroup/io.stat > "$output/$path.pg.after"
             grep -o 'rank_digest=[a-f0-9]*' "$output/$path.log" | sort -u > "$output/$path.digest"
             test "$(wc -l < "$output/$path.digest")" -eq 1

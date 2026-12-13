@@ -47,10 +47,18 @@ func TestRuntime_DegreeSkewedRankingPostgres(t *testing.T) {
 			continue
 		}
 		t.Run(mode.name, func(t *testing.T) {
+			// A 3.4M-edge hosted run spent 269s building the indexed fixture.
+			// Give setup its own ceiling so its elapsed time cannot truncate a
+			// worker lifecycle or improve its measured runtime.
+			setupCtx, cancelSetup := context.WithTimeout(t.Context(), 6*time.Minute)
+			defer cancelSetup()
+			setupStarted := time.Now()
+			pool := setupTrustRuntimePool(t, setupCtx)
+			nodes, edges := seedPostgresRankBenchmark(t, setupCtx, pool, scale)
+			cancelSetup()
+			t.Logf("%s fixture setup duration=%s", mode.name, time.Since(setupStarted))
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 			defer cancel()
-			pool := setupTrustRuntimePool(t, ctx)
-			nodes, edges := seedPostgresRankBenchmark(t, ctx, pool, scale)
 			r := NewRuntime(pool, false, true).WithSeedTeleport(true).WithCompactRanking(mode.compact)
 			queue := jobs.NewQueue(pool)
 			for cycle := 1; cycle <= 3; cycle++ {
