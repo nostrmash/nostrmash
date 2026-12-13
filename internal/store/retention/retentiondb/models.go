@@ -1958,11 +1958,12 @@ type ThreadSummary struct {
 }
 
 type TrustGraphSnapshot struct {
-	Pubkey      string
-	MinHops     int32
-	IsSeed      bool
-	SourceRunID pgtype.Int8
-	RefreshedAt pgtype.Timestamptz
+	Pubkey         string
+	MinHops        int32
+	IsSeed         bool
+	SourceRunID    pgtype.Int8
+	RefreshedAt    pgtype.Timestamptz
+	GenuineMinHops pgtype.Int4
 }
 
 type TrustInteractionEdgeWeight struct {

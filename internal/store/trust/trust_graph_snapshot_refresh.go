@@ -101,8 +101,10 @@ func (s *Trust) RefreshTrustGraphSnapshot(ctx context.Context, maxHops int) (Tru
 			FROM reachable
 			GROUP BY pubkey
 		)
-		INSERT INTO trust_graph_snapshot (pubkey, min_hops, is_seed, source_run_id, refreshed_at)
-		SELECT pubkey, min_hops, is_seed, $2, now()
+		INSERT INTO trust_graph_snapshot (
+			pubkey, min_hops, is_seed, source_run_id, refreshed_at, genuine_min_hops
+		)
+		SELECT pubkey, min_hops, is_seed, $2, now(), min_hops
 		FROM agg
 	`, maxHops, sourceRunID)
 	if err != nil {
