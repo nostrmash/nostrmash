@@ -19,11 +19,12 @@ import (
 )
 
 const (
-	OpenRankingCapabilitiesPath = "/.well-known/open-ranking.json"
-	OpenRankingStatsPath        = "/stats/pubkey"
-	OpenRankingRankPath         = "/rank/pubkeys"
-	OpenRankingSearchPath       = "/search/pubkeys"
-	OpenRankingFollowersPath    = "/followers"
+	OpenRankingCapabilitiesPath    = "/.well-known/open-ranking.json"
+	OpenRankingStatsPath           = "/stats/pubkey"
+	OpenRankingRankPath            = "/rank/pubkeys"
+	OpenRankingSearchPath          = "/search/pubkeys"
+	OpenRankingFollowersPath       = "/followers"
+	OpenRankingRecommendationsPath = "/recommend/pubkeys"
 
 	openRankingAlgorithm       = "nostrmash-trust-v1"
 	openRankingSearchAlgorithm = "nostrmash-profile-relevance-v1"
@@ -38,8 +39,9 @@ const (
 // OpenRankingExtensions controls optional capability registration and
 // advertisement. Both routes default off pending staging and rollout.
 type OpenRankingExtensions struct {
-	Search    bool
-	Followers bool
+	Search          bool
+	Followers       bool
+	Recommendations bool
 }
 
 type openRankingRequest struct {
@@ -79,6 +81,13 @@ func (h Handlers) GetOpenRankingCapabilities(w http.ResponseWriter, _ *http.Requ
 	}
 	if h.openRankingExtensions.Followers {
 		capabilities[OpenRankingFollowersPath] = algorithms
+	}
+	if h.openRankingExtensions.Recommendations {
+		capabilities[OpenRankingRecommendationsPath] = []algorithm{{
+			ID:          openRankingRecommendationsAlgorithm,
+			Name:        "NostrMash global profile reputation",
+			Description: "Published reputation from a bounded candidate pool, with local profile and moderation checks.",
+		}}
 	}
 	writeJSON(w, http.StatusOK, capabilities)
 }

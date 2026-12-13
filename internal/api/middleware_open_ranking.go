@@ -22,9 +22,10 @@ func WithOpenRankingHTTP(next http.Handler, extensions OpenRankingExtensions) ht
 		case OpenRankingCapabilitiesPath:
 			allowed = "GET, HEAD, OPTIONS"
 			methodAllowed = r.Method == http.MethodGet || r.Method == http.MethodHead
-		case OpenRankingStatsPath, OpenRankingRankPath, OpenRankingSearchPath, OpenRankingFollowersPath:
+		case OpenRankingStatsPath, OpenRankingRankPath, OpenRankingSearchPath, OpenRankingFollowersPath, OpenRankingRecommendationsPath:
 			if (r.URL.Path == OpenRankingSearchPath && !extensions.Search) ||
-				(r.URL.Path == OpenRankingFollowersPath && !extensions.Followers) {
+				(r.URL.Path == OpenRankingFollowersPath && !extensions.Followers) ||
+				(r.URL.Path == OpenRankingRecommendationsPath && !extensions.Recommendations) {
 				next.ServeHTTP(w, r)
 				return
 			}

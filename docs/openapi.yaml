@@ -153,6 +153,45 @@ paths:
     options:
       responses:
         '200': { description: CORS preflight }
+  /recommend/pubkeys:
+    post:
+      tags: [public]
+      summary: Recommend locally indexed profiles from published global reputation
+      description: Requires API_GLOBAL_RECOMMENDATIONS_ENABLED and an enabled Open Ranking provider. Returns a bounded global candidate result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                algorithm: { type: string, default: nostrmash-global-profile-reputation-v1, enum: [nostrmash-global-profile-reputation-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                topic: { type: string, description: Ignored for this topic-independent algorithm. }
+                limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Candidates ordered by descending score and ascending pubkey
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results, ttl]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+                  ttl: { type: integer, minimum: 1, maximum: 60 }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
   /followers:
     post:
       tags: [public]
@@ -2642,6 +2681,24 @@ paths:
               schema: { $ref: '#/components/schemas/DiscoveryListResponse' }
         '400':
           $ref: '#/components/responses/Error'
+  /api/v1/discovery/profiles/recommended:
+    get:
+      tags: [public]
+      summary: Get bounded global profile recommendations
+      description: Requires API_GLOBAL_RECOMMENDATIONS_ENABLED. Uses the same published candidate pool as the Open Ranking global algorithm.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Published candidates, generation and publication time
+        '202':
+          description: Initial ranking is building
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/v1/discovery/profiles/rising:
     get:
       tags: [public]

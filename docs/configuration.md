@@ -18,6 +18,7 @@ Do not hand-edit this file.
 | `API_DISCOVERY_CACHE_STATS_TTL` | `api` | optional | `10m` | TTL for cached public stats responses. |
 | `API_DISCOVERY_CACHE_SUGGESTION_TTL` | `api` | optional | `60s` | TTL for cached public suggestion responses. |
 | `API_DISCOVERY_CACHE_TRENDING_TTL` | `api` | optional | `60s` | Compatibility alias for bundle/discovery/suggestion TTL defaults. |
+| `API_GLOBAL_RECOMMENDATIONS_ENABLED` | `api` | optional | `false` | Enable bounded global profile recommendations in native discovery and an enabled Open Ranking provider. |
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
 | `API_OPEN_RANKING_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable and advertise exact bounded ranked followers when the Open Ranking provider is enabled. |
