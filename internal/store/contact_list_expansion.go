@@ -101,7 +101,7 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 		return 0, 0, err
 	}
 	if disposition != "current" {
-		if disposition == "projection_pending" {
+		if disposition == "projection_pending" || disposition == "verification_over_budget" {
 			return 0, 0, nil
 		}
 		// A later checked winner opens a new pass.

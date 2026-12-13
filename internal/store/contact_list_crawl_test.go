@@ -398,3 +398,59 @@ func TestCrawlLaneRotationServicesAllLanesWithOneSlot(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlWinnerVerificationRemainsPendingAtHistoryCap(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	s := NewPostgresStore(pool)
+	source := strings.Repeat("a", 64)
+	winnerID := strings.Repeat("0", 64)
+
+	insertCrawlEvent(t, ctx, pool, winnerID, source, 3, "{}")
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+		VALUES ($1,3,'',$2,1,1)
+	`, source, winnerID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CheckContactListCrawl(ctx, source, winnerID); err != nil || got != "projection_pending" {
+		t.Fatalf("missing projection = %q (%v)", got, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		VALUES ($1,$2,1,'[]'::jsonb,1)
+	`, source, winnerID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CheckContactListCrawl(ctx, source, winnerID); err != nil || got != "current" {
+		t.Fatalf("verified local winner = %q (%v)", got, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events(id, pubkey, created_at, kind, sig, content, raw_json)
+		SELECT lpad(g::text,64,'0'), $1, 1, 3, 'sig', '', '{}'::jsonb
+		FROM generate_series(1,65) AS g
+	`, source); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.CheckContactListCrawl(ctx, source, winnerID); err != nil || got != "verification_over_budget" {
+		t.Fatalf("truncated timestamp tie = %q (%v)", got, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_list_crawl(pubkey,hop,expansion_event_id,expansion_after,expansion_done,expansion_max_hops)
+		VALUES ($1,0,$2,'prior-progress',FALSE,2)
+	`, source, winnerID); err != nil {
+		t.Fatal(err)
+	}
+	if admitted, err := s.AdvanceContactListExpansion(ctx, 2, 100); err != nil || admitted != 0 {
+		t.Fatalf("unverified expansion admitted %d: %v", admitted, err)
+	}
+	var savedID, cursor string
+	var done bool
+	if err := pool.QueryRow(ctx, `
+		SELECT expansion_event_id, expansion_after, expansion_done
+		FROM contact_list_crawl WHERE pubkey=$1
+	`, source).Scan(&savedID, &cursor, &done); err != nil || savedID != winnerID || cursor != "prior-progress" || done {
+		t.Fatalf("checkpoint was reset: %q, %q, %t (%v)", savedID, cursor, done, err)
+	}
+}
