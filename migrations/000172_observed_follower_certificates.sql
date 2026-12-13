@@ -1,0 +1,164 @@
+SET LOCAL lock_timeout = '2s';
+
+-- Sparse, opt-in counter baselines for accounts that exceed the public scan
+-- budget. A NULL count records that the target still needs verification.
+CREATE TABLE observed_follower_certificates (
+    pubkey TEXT PRIMARY KEY CHECK (pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'),
+    follower_count BIGINT CHECK (follower_count >= 0),
+    certified_at TIMESTAMPTZ,
+    CHECK ((follower_count IS NULL) = (certified_at IS NULL))
+);
+
+CREATE FUNCTION enroll_observed_follower_certificate(p_pubkey TEXT)
+RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+    -- Enrollment is a short, separate transaction. Exclude overlapping edge
+    -- writers until registration is visible to their statement triggers.
+    LOCK TABLE follower_edges IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+    IF EXISTS (SELECT FROM observed_follower_certificates WHERE pubkey = p_pubkey) THEN
+        RETURN true;
+    END IF;
+    IF (SELECT count(*) FROM observed_follower_certificates) >= 10000 THEN
+        RETURN false;
+    END IF;
+    INSERT INTO observed_follower_certificates (pubkey) VALUES (p_pubkey);
+    RETURN true;
+END;
+$$;
+
+CREATE FUNCTION certify_observed_follower_count(p_pubkey TEXT, p_edge_limit integer)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE
+    v_candidates bigint;
+    v_valid bigint;
+    v_conflicts bigint;
+BEGIN
+    IF p_edge_limit IS NULL OR p_edge_limit NOT BETWEEN 1 AND 100000 THEN
+        RAISE EXCEPTION 'invalid observed follower certification edge budget';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'observed follower certification requires read committed';
+    END IF;
+    PERFORM 1 FROM observed_follower_certificates WHERE pubkey = p_pubkey FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'not_enrolled';
+    END IF;
+
+    -- This statement takes its snapshot after obtaining the certificate row
+    -- lock. A writer blocked by the same lock will apply its delta after us.
+    WITH incoming AS MATERIALIZED (
+        SELECT follower_pubkey, source_event_id, contact_list_created_at
+        FROM follower_edges
+        WHERE followed_pubkey = p_pubkey
+        ORDER BY follower_pubkey
+        LIMIT p_edge_limit + 1
+    ), valid AS MATERIALIZED (
+        SELECT * FROM incoming
+        WHERE follower_pubkey <> p_pubkey
+          AND follower_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
+    )
+    SELECT (SELECT count(*) FROM incoming), count(*),
+        count(*) FILTER (WHERE c.pubkey IS NULL OR r.pubkey IS NULL OR e.id IS NULL)
+    INTO v_candidates, v_valid, v_conflicts
+    FROM valid i
+    LEFT JOIN contact_lists_latest c ON c.pubkey = i.follower_pubkey
+        AND c.event_id = i.source_event_id AND c.created_at = i.contact_list_created_at
+    LEFT JOIN replaceable_state r ON r.pubkey = c.pubkey AND r.kind = 3 AND r.d_tag = ''
+        AND r.event_id = c.event_id AND r.created_at = c.created_at
+    LEFT JOIN events e ON e.id = c.event_id AND e.pubkey = c.pubkey
+        AND e.kind = 3 AND e.created_at = c.created_at;
+
+    IF v_candidates > p_edge_limit OR v_conflicts > 0 THEN
+        UPDATE observed_follower_certificates SET follower_count = NULL, certified_at = NULL
+        WHERE pubkey = p_pubkey;
+        RETURN CASE WHEN v_candidates > p_edge_limit THEN 'edge_budget' ELSE 'projection_conflict' END;
+    END IF;
+    IF v_valid = 0 AND NOT EXISTS (
+        SELECT FROM observed_follower_certificates WHERE pubkey = p_pubkey AND follower_count IS NOT NULL
+        UNION ALL SELECT FROM contact_lists_latest WHERE pubkey = p_pubkey
+        UNION ALL SELECT FROM profiles_latest WHERE pubkey = p_pubkey
+    ) THEN
+        RETURN 'unassessed_target';
+    END IF;
+    UPDATE observed_follower_certificates
+    SET follower_count = v_valid, certified_at = clock_timestamp()
+    WHERE pubkey = p_pubkey;
+    RETURN 'ready';
+END;
+$$;
+
+CREATE FUNCTION apply_observed_follower_certificate_deltas()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    v_added text := 'SELECT NULL::text AS followed_pubkey, NULL::text AS follower_pubkey,
+        NULL::text AS source_event_id, NULL::bigint AS contact_list_created_at WHERE false';
+    v_removed text := 'SELECT NULL::text AS followed_pubkey, NULL::text AS follower_pubkey WHERE false';
+BEGIN
+    -- An older repeatable-read writer could miss a newly enrolled target.
+    -- The projection, deletion and retention writers use read committed.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'observed follower deltas require read committed';
+    END IF;
+    IF NOT EXISTS (SELECT FROM observed_follower_certificates) THEN
+        RETURN NULL;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        v_added := 'SELECT followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at
+            FROM inserted_edges';
+    END IF;
+    IF TG_OP IN ('DELETE', 'UPDATE') THEN
+        v_removed := 'SELECT followed_pubkey, follower_pubkey FROM deleted_edges';
+    END IF;
+    EXECUTE format($query$
+        WITH affected AS MATERIALIZED (
+            SELECT c.pubkey, sum(changes.delta) AS delta,
+                bool_or(changes.delta = 1 AND cl.pubkey IS NULL) AS conflict
+            FROM (
+                SELECT followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at,
+                    1 AS delta FROM (%s) added
+                UNION ALL
+                SELECT followed_pubkey, follower_pubkey, NULL, NULL, -1 AS delta FROM (%s) removed
+            ) changes
+            JOIN observed_follower_certificates c ON c.pubkey = changes.followed_pubkey
+            LEFT JOIN contact_lists_latest cl ON changes.delta = 1 AND cl.pubkey = changes.follower_pubkey
+                AND cl.event_id = changes.source_event_id AND cl.created_at = changes.contact_list_created_at
+            WHERE changes.follower_pubkey <> c.pubkey
+                AND changes.follower_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
+            GROUP BY c.pubkey
+            HAVING sum(changes.delta) <> 0 OR bool_or(changes.delta = 1 AND cl.pubkey IS NULL)
+        ), locked AS MATERIALIZED (
+            SELECT c.pubkey, a.delta, a.conflict
+            FROM observed_follower_certificates c JOIN affected a USING (pubkey)
+            ORDER BY c.pubkey COLLATE "C"
+            FOR UPDATE OF c
+        )
+        UPDATE observed_follower_certificates c
+        SET follower_count = CASE WHEN NOT l.conflict AND c.follower_count + l.delta >= 0 THEN c.follower_count + l.delta END,
+            certified_at = CASE WHEN NOT l.conflict AND c.follower_count + l.delta >= 0 THEN c.certified_at END
+        FROM locked l
+        WHERE c.pubkey = l.pubkey
+    $query$, v_added, v_removed);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER observed_follower_edges_inserted AFTER INSERT ON follower_edges
+    REFERENCING NEW TABLE AS inserted_edges FOR EACH STATEMENT
+    EXECUTE FUNCTION apply_observed_follower_certificate_deltas();
+CREATE TRIGGER observed_follower_edges_deleted AFTER DELETE ON follower_edges
+    REFERENCING OLD TABLE AS deleted_edges FOR EACH STATEMENT
+    EXECUTE FUNCTION apply_observed_follower_certificate_deltas();
+CREATE TRIGGER observed_follower_edges_updated AFTER UPDATE ON follower_edges
+    REFERENCING OLD TABLE AS deleted_edges NEW TABLE AS inserted_edges FOR EACH STATEMENT
+    EXECUTE FUNCTION apply_observed_follower_certificate_deltas();
+
+CREATE FUNCTION invalidate_observed_follower_certificates_on_truncate()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE observed_follower_certificates SET follower_count = NULL, certified_at = NULL;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER observed_follower_edges_truncated AFTER TRUNCATE ON follower_edges
+    FOR EACH STATEMENT EXECUTE FUNCTION invalidate_observed_follower_certificates_on_truncate();
