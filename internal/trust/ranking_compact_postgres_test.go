@@ -2,10 +2,13 @@ package trust
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"math"
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -20,15 +23,17 @@ import (
 // Compare the real PostgreSQL-only worker jobs on matching fixtures. The mode
 // subtests seed and clean up separately so only one large edge copy exists.
 func TestRuntime_DegreeSkewedRankingPostgres(t *testing.T) {
-	scale := 1
-	switch os.Getenv("NOSTRMASH_RANK_BENCH_POSTGRES") {
-	case "2":
-		scale = 2
-	case "3":
-		scale = 3
-	case "1":
-	default:
-		t.Skip("set NOSTRMASH_RANK_BENCH_POSTGRES=1, 2, or 3 and TEST_DATABASE_URL to benchmark the Postgres lifecycle")
+	scaleEnv := os.Getenv("NOSTRMASH_RANK_BENCH_POSTGRES")
+	if scaleEnv == "" {
+		t.Skip("set NOSTRMASH_RANK_BENCH_POSTGRES to an isolated fixture scale between 1 and 8")
+	}
+	scale, err := strconv.Atoi(scaleEnv)
+	if err != nil || scale < 1 || scale > 8 {
+		t.Fatalf("invalid NOSTRMASH_RANK_BENCH_POSTGRES scale %q", scaleEnv)
+	}
+	singlePath := os.Getenv("NOSTRMASH_RANK_BENCH_POSTGRES_PATH")
+	if singlePath != "" && singlePath != "reference" && singlePath != "compact" {
+		t.Fatalf("invalid NOSTRMASH_RANK_BENCH_POSTGRES_PATH %q", singlePath)
 	}
 	if os.Getenv("TEST_DATABASE_URL") == "" {
 		t.Fatal("the lifecycle benchmark requires a disposable TEST_DATABASE_URL")
@@ -38,6 +43,9 @@ func TestRuntime_DegreeSkewedRankingPostgres(t *testing.T) {
 		name    string
 		compact bool
 	}{{"reference", false}, {"compact", true}} {
+		if singlePath != "" && singlePath != mode.name {
+			continue
+		}
 		t.Run(mode.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 			defer cancel()
@@ -77,6 +85,7 @@ func TestRuntime_DegreeSkewedRankingPostgres(t *testing.T) {
 				}
 
 				ranked := checkPostgresRankBenchmark(t, ctx, pool, r, run.ID, nodes, edges)
+				t.Logf("%s cycle %d rank_digest=%x", mode.name, cycle, postgresRankDigest(ranked))
 				if reference == nil {
 					reference = ranked
 				} else if !slices.Equal(ranked, reference) {
@@ -212,6 +221,18 @@ func checkPostgresRankBenchmark(t *testing.T, ctx context.Context, pool *pgxpool
 		t.Fatalf("published %d rows, want %d (%v)", len(ranked), nodes, err)
 	}
 	return ranked
+}
+
+func postgresRankDigest(ranking []postgresRankResult) []byte {
+	digest := sha256.New()
+	var fields [binary.MaxVarintLen64 + 8]byte
+	for _, row := range ranking {
+		n := binary.PutVarint(fields[:], row.rank)
+		binary.BigEndian.PutUint64(fields[n:], row.score)
+		_, _ = digest.Write([]byte(row.pubkey))
+		_, _ = digest.Write(fields[:n+8])
+	}
+	return digest.Sum(nil)
 }
 
 type postgresRankStageSample struct {
