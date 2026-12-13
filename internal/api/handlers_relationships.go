@@ -15,7 +15,7 @@ func (h Handlers) BatchGetRelationships(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSONBodyLimited(w, r, publicBatchBodyLimitBytes, &req, false) {
 		return
 	}
-	if len(req.Pairs) < 1 || len(req.Pairs) > min(50, h.maxBatchSize) {
+	if len(req.Pairs) < 1 || len(req.Pairs) > min(readmodel.MaxFollowEvidencePairs, h.maxBatchSize) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected a bounded list of directed pairs")
 		return
 	}

@@ -148,6 +148,14 @@ func (s Service) GetFollowersPage(
 	return items, followerCursorFromStore(next), nil
 }
 
+func (s Service) ReadMutualFollowSnapshot(ctx context.Context, pubkey string) (readmodel.MutualFollowSnapshot, error) {
+	reader := s.capabilities.social.mutualFollowSnapshot
+	if reader == nil {
+		return readmodel.MutualFollowSnapshot{}, unsupportedCapabilityError("mutual follow snapshot")
+	}
+	return reader.ReadMutualFollowSnapshot(ctx, pubkey)
+}
+
 // GetMutualFollowsPage lists mutual pubkeys. The same pubkey for both
 // arguments is that account's mutuals. afterPubkey is the last pubkey of the
 // previous page; empty starts at the beginning. The result includes at most
@@ -158,7 +166,6 @@ func (s Service) GetMutualFollowsPage(
 	userPubkey string,
 	limit int,
 	afterPubkey string,
-	snapshot bool,
 ) (pubkeys []string, next string, err error) {
 	pubkey = strings.TrimSpace(pubkey)
 	userPubkey = strings.TrimSpace(userPubkey)
@@ -166,11 +173,7 @@ func (s Service) GetMutualFollowsPage(
 	if pubkey == "" || userPubkey == "" {
 		return nil, "", fmt.Errorf("pubkey is required")
 	}
-	if snapshot {
-		limit = readmodel.MaxFollowRosterSnapshot
-	} else {
-		limit = normalizeAuthorEventsLimit(limit)
-	}
+	limit = normalizeAuthorEventsLimit(limit)
 	reader := s.capabilities.social.mutualFollowsPage
 	if reader == nil {
 		return nil, "", unsupportedCapabilityError("mutual follows")

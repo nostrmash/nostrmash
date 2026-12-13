@@ -121,6 +121,15 @@ func TestBatchRelationshipsLocalWinner(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO deletion_addresses (event_id,pubkey,kind,d_tag,created_at) VALUES ($1,$2,3,'',$3)`, deletionID, deleted, pubAt); err != nil {
 		t.Fatal(err)
 	}
+	// The least ID can be beyond the ordered index read cap. Even a matching
+	// projection within the returned slice cannot establish the winner.
+	tieOverflow := strings.Repeat("5", 64)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events (id,pubkey,created_at,kind,sig,content,raw_json)
+		SELECT lpad(to_hex(i),64,'0'),$1,$2,3,'fixture','','{"tags":[]}'
+		FROM generate_series(200,265) i`, tieOverflow, pubAt); err != nil {
+		t.Fatal(err)
+	}
 	pairs := []readmodel.FollowPair{
 		{FollowerPubkey: a, FollowedPubkey: hub},
 		{FollowerPubkey: hub, FollowedPubkey: a},
@@ -133,6 +142,7 @@ func TestBatchRelationshipsLocalWinner(t *testing.T) {
 		{FollowerPubkey: deleted, FollowedPubkey: hub},
 		{FollowerPubkey: whitespace, FollowedPubkey: hub},
 		{FollowerPubkey: conflict, FollowedPubkey: hub},
+		{FollowerPubkey: tieOverflow, FollowedPubkey: hub},
 		{FollowerPubkey: a, FollowedPubkey: hub},
 	}
 	raw, err := json.Marshal(map[string]any{"pairs": pairs})
@@ -156,7 +166,7 @@ func TestBatchRelationshipsLocalWinner(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	want := [][2]string{{"present", ""}, {"absent", ""}, {"present", ""}, {"present", ""}, {"absent", ""}, {"unknown", "projection_pending"}, {"unknown", "missing_contact_list"}, {"unknown", "projection_inconsistent"}, {"unknown", "deleted_winner"}, {"unknown", "projection_inconsistent"}, {"unknown", "winner_conflict"}}
+	want := [][2]string{{"present", ""}, {"absent", ""}, {"present", ""}, {"present", ""}, {"absent", ""}, {"unknown", "projection_pending"}, {"unknown", "missing_contact_list"}, {"unknown", "projection_inconsistent"}, {"unknown", "deleted_winner"}, {"unknown", "projection_inconsistent"}, {"unknown", "winner_conflict"}, {"unknown", "verification_over_budget"}}
 	if out.Coverage != "locally_indexed" || out.AsOf.IsZero() || len(out.Items) != len(want) {
 		t.Fatalf("unexpected envelope: %+v", out)
 	}
@@ -203,18 +213,32 @@ func TestFollowRosterSnapshotAndLegacyPage(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
 		t.Fatal(err)
 	}
-	hub, id := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	hub, id, memberID := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	member := fmt.Sprintf("%064x", 1001)
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO events (id,pubkey,created_at,kind,sig,content,raw_json) VALUES ($1,$2,100,3,'fixture','','{}')`, id, hub); err != nil {
+		INSERT INTO events (id,pubkey,created_at,kind,sig,content,raw_json) VALUES
+		($1,$2,100,3,'fixture','',jsonb_build_object('tags',jsonb_build_array(jsonb_build_array('p',$3::text)))),
+		($4,$3,100,3,'fixture','',jsonb_build_object('tags',jsonb_build_array(jsonb_build_array('p',$2::text))))`,
+		id, hub, member, memberID); err != nil {
 		t.Fatal(err)
 	}
-	// The hub has 1,001 indexed followers, of which exactly one follows
-	// reciprocally. The immutable snapshot reports its cap rather than
-	// claiming that the first 1,000 are the complete local follower roster.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+		SELECT pubkey,kind,'',id,created_at,1 FROM events`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		SELECT pubkey,id,created_at,jsonb_build_array(raw_json -> 'tags' -> 0 -> 1),1 FROM events`); err != nil {
+		t.Fatal(err)
+	}
+	// The hub has 1,001 indexed follower candidates, but one reciprocal
+	// pair with verified accepted contact lists.
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
-		SELECT $1,lpad(to_hex(i),64,'0'),$2,100,1 FROM generate_series(1,1001) AS i
-		UNION ALL SELECT lpad(to_hex(1001),64,'0'),$1,$2,100,1`, hub, id); err != nil {
+		SELECT $1,lpad(to_hex(i),64,'0'),$2,100,1 FROM generate_series(1,1000) AS i
+		UNION ALL SELECT $1,$3,$4,100,1
+		UNION ALL SELECT $3,$1,$2,100,1`, hub, id, member, memberID); err != nil {
 		t.Fatal(err)
 	}
 	h, err := NewHandlersWithOptions(store.NewPostgresStore(pool), HandlersOptions{Pool: pool})
@@ -224,20 +248,12 @@ func TestFollowRosterSnapshotAndLegacyPage(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/users/{pubkey}/followers", h.GetFollowers)
 	mux.HandleFunc("GET /api/v1/users/{pubkey}/mutual-follows", h.GetMutualFollows)
-	for _, test := range []struct {
-		path        string
-		want        int
-		complete    *bool
-		consistency string
-	}{
-		{"/followers?limit=100", 100, nil, "eventual"},
-		{"/followers?snapshot=true", 1000, new(false), "snapshot"},
-		{"/mutual-follows?snapshot=true", 1, new(true), "snapshot"},
-	} {
+	check := func(path string, want int, complete *bool, consistency, evidence, reason string) {
+		t.Helper()
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/"+hub+test.path, nil))
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/"+hub+path, nil))
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", test.path, rec.Code, rec.Body.String())
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
 		}
 		var out struct {
 			Items       []json.RawMessage `json:"items"`
@@ -245,17 +261,41 @@ func TestFollowRosterSnapshotAndLegacyPage(t *testing.T) {
 			Consistency string            `json:"consistency"`
 			Complete    *bool             `json:"complete"`
 			NextCursor  string            `json:"next_cursor"`
+			Evidence    string            `json:"evidence"`
+			Reason      string            `json:"incomplete_reason"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		if len(out.Items)+len(out.Pubkeys) != test.want || out.Consistency != test.consistency ||
-			(test.complete == nil && (out.Complete != nil || out.NextCursor == "")) ||
-			(test.complete != nil && (out.Complete == nil || *out.Complete != *test.complete || out.NextCursor != "")) {
-			t.Fatalf("%s: got %d items, consistency %s, complete %v, cursor %q", test.path, len(out.Items)+len(out.Pubkeys), out.Consistency, out.Complete, out.NextCursor)
+		if len(out.Items)+len(out.Pubkeys) != want || out.Consistency != consistency || out.Evidence != evidence || out.Reason != reason ||
+			(complete == nil && (out.Complete != nil || out.NextCursor == "")) ||
+			(complete != nil && (out.Complete == nil || *out.Complete != *complete || out.NextCursor != "")) {
+			t.Fatalf("%s: got %d items, consistency %s, evidence %s, reason %s, complete %v, cursor %q", path, len(out.Items)+len(out.Pubkeys), out.Consistency, out.Evidence, out.Reason, out.Complete, out.NextCursor)
 		}
-		if strings.HasPrefix(test.path, "/mutual") && out.Pubkeys[0] != fmt.Sprintf("%064x", 1001) {
+		if strings.HasPrefix(path, "/mutual") && want == 1 && out.Pubkeys[0] != member {
 			t.Fatalf("unexpected reciprocal member %v", out.Pubkeys)
 		}
 	}
+	check("/followers?limit=100", 100, nil, "eventual", "", "")
+	check("/followers?snapshot=true", 1000, new(false), "snapshot", "projected_edges", "roster_limit")
+	check("/mutual-follows?snapshot=true", 1, new(true), "snapshot", "verified_relationships", "")
+
+	// A reciprocal author can accept a newer empty list before deriving it.
+	// An internally consistent projected roster must report pending.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events (id,pubkey,created_at,kind,sig,content,raw_json)
+		VALUES ($1,$2,101,3,'fixture','','{"tags":[]}')`, strings.Repeat("d", 64), member); err != nil {
+		t.Fatal(err)
+	}
+	check("/mutual-follows?snapshot=true", 0, new(false), "snapshot", "verified_relationships", "relationship_evidence_pending")
+
+	// Check the owner candidate bound before looking up an inverse at all.
+	if _, err := pool.Exec(ctx, `
+		UPDATE events SET raw_json = (
+			SELECT jsonb_build_object('tags',jsonb_agg(jsonb_build_array('p',lpad(to_hex(i),64,'0'))))
+			FROM generate_series(1,1001) AS i
+		) WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	check("/mutual-follows?snapshot=true", 0, new(false), "snapshot", "verified_relationships", "roster_limit")
 }

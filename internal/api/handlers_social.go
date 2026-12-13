@@ -216,6 +216,10 @@ func (h Handlers) GetFollowers(w http.ResponseWriter, r *http.Request) {
 			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "follower pagination is not available on this deployment")
 			return
 		}
+		if snapshot {
+			writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "follower candidate snapshot could not be read")
+			return
+		}
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -235,7 +239,11 @@ func (h Handlers) GetFollowers(w http.ResponseWriter, r *http.Request) {
 	if snapshot {
 		payload["consistency"] = "snapshot"
 		payload["coverage"] = "locally_indexed"
-		payload["complete"] = !(next != nil)
+		payload["evidence"] = "projected_edges"
+		payload["complete"] = next == nil
+		if next != nil {
+			payload["incomplete_reason"] = "roster_limit"
+		}
 		writeJSON(w, http.StatusOK, payload)
 		return
 	}

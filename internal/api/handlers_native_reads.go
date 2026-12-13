@@ -127,7 +127,32 @@ func (h Handlers) GetMutualFollows(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_cursor", "cursor is malformed")
 		return
 	}
-	pubkeys, next, err := h.service.GetMutualFollowsPage(ctx, pubkey, userPubkey, limit, after, snapshot)
+	if snapshot {
+		if !creatorKey(pubkey) {
+			writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "snapshot pubkey must be lowercase hexadecimal")
+			return
+		}
+		roster, err := h.service.ReadMutualFollowSnapshot(ctx, pubkey)
+		if query.IsUnsupportedCapability(err) {
+			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "mutual follow snapshots are not available on this deployment")
+			return
+		}
+		if err != nil {
+			writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "mutual follow evidence could not be read")
+			return
+		}
+		payload := map[string]any{
+			"pubkey": pubkey, "user_pubkey": userPubkey, "pubkeys": roster.Pubkeys,
+			"consistency": "snapshot", "coverage": "locally_indexed", "evidence": "verified_relationships",
+			"complete": roster.IncompleteReason == "",
+		}
+		if roster.IncompleteReason != "" {
+			payload["incomplete_reason"] = roster.IncompleteReason
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
+	}
+	pubkeys, next, err := h.service.GetMutualFollowsPage(ctx, pubkey, userPubkey, limit, after)
 	if err != nil {
 		if query.IsUnsupportedCapability(err) {
 			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "mutual follows are not available on this deployment")
@@ -144,13 +169,6 @@ func (h Handlers) GetMutualFollows(w http.ResponseWriter, r *http.Request) {
 		"user_pubkey": userPubkey,
 		"pubkeys":     pubkeys,
 		"consistency": "eventual",
-	}
-	if snapshot {
-		payload["consistency"] = "snapshot"
-		payload["coverage"] = "locally_indexed"
-		payload["complete"] = !(next != "")
-		writeJSON(w, http.StatusOK, payload)
-		return
 	}
 	if next != "" {
 		encoded, encErr := encodePubkeyCursor(next)

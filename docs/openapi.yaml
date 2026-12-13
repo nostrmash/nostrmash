@@ -3465,7 +3465,7 @@ paths:
                         follower_pubkey: { type: string }
                         followed_pubkey: { type: string }
                         status: { type: string, enum: [present, absent, unknown] }
-                        reason: { type: string, enum: [missing_contact_list, projection_pending, projection_inconsistent, winner_conflict, deleted_winner] }
+                        reason: { type: string, enum: [missing_contact_list, accepted_winner_ahead, projection_pending, projection_inconsistent, winner_conflict, deleted_winner, raw_contact_list_missing, verification_over_budget] }
                         source_event_id: { type: string }
                         published_at: { type: integer, format: int64, description: Signed list publication time in Unix seconds. }
                         first_indexed_at: { type: string, format: date-time }
@@ -3499,12 +3499,17 @@ paths:
           name: snapshot
           schema: { type: boolean, default: false }
           description: >
-            true requests one bounded statement for up to 1000 locally indexed candidates.
-            Do not use a cursor or a different mutual-follows account with this mode.
-            A complete false response is a sample. The usual pagination remains available separately.
+            true returns up to 1000 candidates from one read of the follower edge projection.
+            The snapshot has coverage locally_indexed and evidence projected_edges.
+            complete describes projection traversal only. A capped snapshot has
+            complete false and incomplete_reason roster_limit. Use no cursor.
       responses:
         '200':
-          description: Follower edge rows, with next_cursor when another page exists.
+          description: Follower edge rows, with next_cursor when another ordinary page exists.
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The requested follower candidate snapshot was unavailable.
   /api/v1/users/{pubkey}/mutual-follows:
     get:
       tags: [public]
@@ -3528,12 +3533,19 @@ paths:
           name: snapshot
           schema: { type: boolean, default: false }
           description: >
-            true requests one bounded statement for up to 1000 locally indexed candidates.
-            Do not use a cursor or a different mutual-follows account with this mode.
-            A complete false response is a sample. The usual pagination remains available separately.
+            true verifies same-account mutuals in one bounded read-only transaction.
+            Use the same path and user_pubkey and omit the cursor. The snapshot
+            has coverage locally_indexed and evidence verified_relationships.
+            complete is false with incomplete_reason roster_limit when the
+            owner's current list exceeds 1000 candidates or relationship_evidence_pending
+            when the available evidence is incomplete.
       responses:
         '200':
-          description: Pubkeys ordered ascending, with next_cursor when another page exists.
+          description: Pubkeys ordered ascending, with next_cursor when another ordinary page exists.
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The requested mutual follow snapshot was unavailable.
   /api/v1/users/{pubkey}/notifications:
     get:
       tags: [public]
