@@ -1146,6 +1146,73 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/performance-week:
+    get:
+      tags: [public]
+      summary: Weekly content performance with metric-specific rankings
+      description: >-
+        Daily and ranked counts share one database snapshot. Rankings cover the full
+        retained interval before the limit applies. Interactions sum direct replies,
+        reactions and native reposts from other accounts. Quotes and zap receipts are
+        separate. Posts counts authored top-level notes, including quote notes.
+        Dates outside retention and unconfirmed empty buckets have null measurements.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - in: query
+          name: boundary
+          required: true
+          style: form
+          explode: true
+          schema: { type: array, minItems: 8, maxItems: 8, items: { type: integer, format: int64 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 20, default: 3 } }
+      responses:
+        '200':
+          description: Weekly daily values, coverage, relay scope and ranked public work IDs
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/follower-activity:
+    get:
+      tags: [public]
+      summary: Public activity of currently indexed followers
+      description: >-
+        Counts distinct accounts in recurring three-hour local windows over the four
+        latest completed weeks. Small values and complements are withheld. An indexed
+        follower set exceeding 10,000 accounts returns a limit indication.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: timezone, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Follower cohort size, measurement period and weekday/time buckets with coverage
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/shares/{id}:
+    get:
+      tags: [public]
+      summary: Recorded share events and activity after each share
+      description: >-
+        Returns up to 20 exact native repost or quote events. Directly linked activity
+        on a share is separate from later activity on the original and account-wide
+        follow gains. Where two 24-hour windows overlap, the account and original
+        measurements are withheld. These are observations without referral attribution.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: Bounded share timeline with retention and overlap indicators
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/resurfaced-conversations:
     get:
       tags: [public]
