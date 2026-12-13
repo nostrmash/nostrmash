@@ -41,8 +41,8 @@ func registerContactListCrawlMetrics() {
 
 	contactListCrawlQueueDepth = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "nostrmash_contact_list_crawl_queue_depth",
-			Help: "Contact-list crawl rows that are due to be fetched, by hop.",
+			Name: "nostrmash_contact_list_crawl_due_sample",
+			Help: "Contact-list crawl rows in the oldest 1024 due rows, by hop.",
 		},
 		[]string{"hop"},
 	)

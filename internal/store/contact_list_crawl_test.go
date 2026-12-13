@@ -25,7 +25,7 @@ func TestSeedContactListCrawl_TrustSeedsBeforeAuthors(t *testing.T) {
 	}
 	insertProfileStats(t, ctx, pool, "author-1", 1, 100)
 
-	inserted, err := s.SeedContactListCrawl(ctx, 1, time.Hour)
+	inserted, err := s.SeedContactListCrawl(ctx, 1, time.Hour, 100)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestSeedContactListCrawl_TrustSeedsBeforeAuthors(t *testing.T) {
 		t.Fatal("author was queued before trust seeds were exhausted")
 	}
 
-	inserted, err = s.SeedContactListCrawl(ctx, 1, time.Hour)
+	inserted, err = s.SeedContactListCrawl(ctx, 1, time.Hour, 100)
 	if err != nil {
 		t.Fatalf("seed authors: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestSeedContactListCrawl_CursorAndRescan(t *testing.T) {
 	insertProfileStats(t, ctx, pool, "listed", 1, 900)
 
 	for i := 0; i < 3; i++ {
-		inserted, err := s.SeedContactListCrawl(ctx, 1, time.Hour)
+		inserted, err := s.SeedContactListCrawl(ctx, 1, time.Hour, 100)
 		if err != nil {
 			t.Fatalf("seed %d: %v", i, err)
 		}
@@ -88,7 +88,7 @@ func TestSeedContactListCrawl_CursorAndRescan(t *testing.T) {
 		t.Fatal("queued an author with no notes or an author who already has a contact list")
 	}
 
-	inserted, err := s.SeedContactListCrawl(ctx, 1, time.Hour)
+	inserted, err := s.SeedContactListCrawl(ctx, 1, time.Hour, 100)
 	if err != nil {
 		t.Fatalf("exhaust seed: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestSeedContactListCrawl_CursorAndRescan(t *testing.T) {
 	}
 
 	insertProfileStats(t, ctx, pool, "author-new", 1, 600)
-	inserted, err = s.SeedContactListCrawl(ctx, 1, time.Hour)
+	inserted, err = s.SeedContactListCrawl(ctx, 1, time.Hour, 100)
 	if err != nil {
 		t.Fatalf("seed during pause: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestSeedContactListCrawl_CursorAndRescan(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("reset cursor: %v", err)
 	}
-	inserted, err = s.SeedContactListCrawl(ctx, 1, time.Hour)
+	inserted, err = s.SeedContactListCrawl(ctx, 1, time.Hour, 100)
 	if err != nil {
 		t.Fatalf("seed after rescan: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestClaimContactListCrawl_LowestHopFirstAndLease(t *testing.T) {
 		t.Fatalf("leased and future rows were claimed: %+v", fourth)
 	}
 
-	if err := s.MarkContactListCrawlFetched(ctx, "hop-zero", true, time.Hour); err != nil {
+	if err := s.MarkContactListCrawlFetched(ctx, first[0], "known-winner", 2, time.Hour); err != nil {
 		t.Fatalf("mark fetched: %v", err)
 	}
 	var found bool
@@ -189,7 +189,7 @@ func TestClaimContactListCrawl_LowestHopFirstAndLease(t *testing.T) {
 		t.Fatalf("found=%v eligible=%s", found, eligible)
 	}
 
-	if err := s.MarkContactListCrawlFailed(ctx, "hop-one", time.Minute, errors.New("relay down")); err != nil {
+	if err := s.MarkContactListCrawlFailed(ctx, second[0], time.Minute, errors.New("relay down")); err != nil {
 		t.Fatalf("mark failed: %v", err)
 	}
 	var lastError *string
@@ -198,56 +198,6 @@ func TestClaimContactListCrawl_LowestHopFirstAndLease(t *testing.T) {
 	}
 	if lastError == nil || *lastError != "relay down" {
 		t.Fatalf("last_error = %v", lastError)
-	}
-}
-
-func TestEnqueueContactListCrawl_PendingCapAndConflict(t *testing.T) {
-	ctx := context.Background()
-	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
-	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
-	s := NewPostgresStore(pool)
-
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at) VALUES
-			('due-1', 0, now() - interval '1 minute'),
-			('due-2', 0, now() - interval '1 minute'),
-			('kept', 0, now() - interval '1 minute')
-	`); err != nil {
-		t.Fatalf("insert queue: %v", err)
-	}
-
-	enqueued, err := s.EnqueueContactListCrawl(ctx, []string{"extra"}, 1, 2)
-	if err != nil {
-		t.Fatalf("enqueue at cap: %v", err)
-	}
-	if enqueued != 0 || crawlExists(t, ctx, pool, "extra") {
-		t.Fatalf("enqueued %d at cap", enqueued)
-	}
-
-	enqueued, err = s.EnqueueContactListCrawl(ctx, []string{"extra", "kept"}, 5, 5)
-	if err != nil {
-		t.Fatalf("enqueue: %v", err)
-	}
-	if enqueued != 1 {
-		t.Fatalf("enqueued = %d, want 1", enqueued)
-	}
-	if got := crawlHop(t, ctx, pool, "kept"); got != 0 {
-		t.Fatalf("existing hop = %d, want 0", got)
-	}
-	if got := crawlHop(t, ctx, pool, "extra"); got != 5 {
-		t.Fatalf("new hop = %d, want 5", got)
-	}
-
-	// One slot left, and the first candidate is already queued. The new pubkey still fits.
-	enqueued, err = s.EnqueueContactListCrawl(ctx, []string{"kept", "tail"}, 4, 5)
-	if err != nil {
-		t.Fatalf("enqueue around duplicate: %v", err)
-	}
-	if enqueued != 1 || crawlHop(t, ctx, pool, "tail") != 4 {
-		t.Fatalf("enqueued = %d, tail hop = %d", enqueued, crawlHop(t, ctx, pool, "tail"))
-	}
-	if got := crawlHop(t, ctx, pool, "kept"); got != 0 {
-		t.Fatalf("existing hop = %d, want 0", got)
 	}
 }
 
@@ -316,4 +266,100 @@ func crawlHop(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pubkey stri
 		t.Fatalf("crawl hop %s: %v", pubkey, err)
 	}
 	return hop
+}
+
+func TestCrawlFrontierResumesAtCapacityAndFencesOldLease(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	s := NewPostgresStore(pool)
+	source := strings.Repeat("a", 64)
+	first := strings.Repeat("b", 64)
+	second := strings.Repeat("c", 64)
+
+	insertCrawlEvent(t, ctx, pool, "winning-list", source, 3, "{}")
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+		SELECT $1,3,'','winning-list',1,1;
+	`, source); err != nil {
+		t.Fatal(err)
+	}
+	for i, stmt := range []string{
+		`INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		  SELECT $1,'winning-list',1,jsonb_build_array($2::text,$3::text),1`,
+		`INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		  VALUES($2,$1,'winning-list',1,1),($3,$1,'winning-list',1,1)`,
+		`INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at)
+		  VALUES ($1,0,now()-interval '1 minute'),($2,5,now()+interval '1 day')`,
+	} {
+		n := 3
+		if i == 2 {
+			n = 2
+		}
+		if _, err := pool.Exec(ctx, stmt, []any{source, first, second}[:n]...); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	claim, err := s.ClaimContactListCrawl(ctx, 1, time.Hour)
+	if err != nil || len(claim) != 1 {
+		t.Fatalf("claim=%v err=%v", claim, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl SET lease_until = now() - interval '1 minute' WHERE pubkey = $1`, source); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.ClaimContactListCrawl(ctx, 1, time.Hour)
+	if err != nil || len(current) != 1 || current[0].Token == claim[0].Token {
+		t.Fatalf("current=%v err=%v", current, err)
+	}
+	err = s.MarkContactListCrawlFetched(ctx, claim[0], "obsolete", 2, time.Hour)
+	if !errors.Is(err, ErrContactCrawlLeaseLost) {
+		t.Fatalf("stale worker acknowledged: %v", err)
+	}
+	if err := s.MarkContactListCrawlFetched(ctx, current[0], "winning-list", 2, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.AdvanceContactListExpansion(ctx, 2, 2); err != nil || n != 0 {
+		t.Fatalf("full queue advanced with %d new rows, err=%v", n, err)
+	}
+	if crawlExists(t, ctx, pool, second) || crawlHop(t, ctx, pool, first) != 1 {
+		t.Fatal("duplicate did not get shorter hop or the full queue admitted an extra child")
+	}
+	var done bool
+	if err := pool.QueryRow(ctx, `SELECT expansion_done FROM contact_list_crawl WHERE pubkey=$1`, source).Scan(&done); err != nil || done {
+		t.Fatalf("full queue lost the deferred suffix: done=%t err=%v", done, err)
+	}
+	for range 4 {
+		if _, err := s.AdvanceContactListExpansion(ctx, 2, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count, resident int
+	if err := pool.QueryRow(ctx, `SELECT count(*), (SELECT resident_count FROM contact_list_crawl_cursor) FROM contact_list_crawl`).Scan(&count, &resident); err != nil || count != 3 || resident != count {
+		t.Fatalf("resumed resident=%d actual=%d err=%v", resident, count, err)
+	}
+	if !crawlExists(t, ctx, pool, second) {
+		t.Fatal("deferred child did not resume")
+	}
+}
+
+func TestCrawlLaneRotationServicesAllLanesWithOneSlot(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	s := NewPostgresStore(pool)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at,last_fetched_at,last_error)
+		VALUES ('new',2,now()-interval '1 minute',NULL,NULL),
+		       ('refresh',1,now()-interval '10 minutes',now()-interval '1 day',NULL),
+		       ('retry',0,now()-interval '1 day',NULL,'earlier failure')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"new", "refresh", "retry"} {
+		claims, err := s.ClaimContactListCrawl(ctx, 1, time.Hour)
+		if err != nil || len(claims) != 1 || claims[0].Pubkey != want {
+			t.Fatalf("rotation %d wanted %s, got %v (%v)", i, want, claims, err)
+		}
+	}
 }

@@ -69,15 +69,13 @@ func TestSelectContactCrawlRelays(t *testing.T) {
 }
 
 type fakeContactCrawlStore struct {
-	claimed     []store.ContactListCrawlEntry
-	state       string
-	enqueuedHop int
-	enqueued    []string
-	found       *bool
-	failed      error
+	claimed []store.ContactListCrawlEntry
+	state   string
+	found   *bool
+	failed  error
 }
 
-func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.Duration) (int, error) {
+func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.Duration, int) (int, error) {
 	return 0, nil
 }
 
@@ -85,20 +83,19 @@ func (f *fakeContactCrawlStore) ClaimContactListCrawl(context.Context, int, time
 	return f.claimed, nil
 }
 
-func (f *fakeContactCrawlStore) MarkContactListCrawlFetched(_ context.Context, _ string, foundList bool, _ time.Duration) error {
+func (f *fakeContactCrawlStore) MarkContactListCrawlFetched(_ context.Context, _ store.ContactListCrawlEntry, winner string, _ int, _ time.Duration) error {
+	foundList := winner != ""
 	f.found = &foundList
 	return nil
 }
 
-func (f *fakeContactCrawlStore) MarkContactListCrawlFailed(_ context.Context, _ string, _ time.Duration, cause error) error {
+func (f *fakeContactCrawlStore) MarkContactListCrawlFailed(_ context.Context, _ store.ContactListCrawlEntry, _ time.Duration, cause error) error {
 	f.failed = cause
 	return nil
 }
 
-func (f *fakeContactCrawlStore) EnqueueContactListCrawl(_ context.Context, pubkeys []string, hop int, _ int) (int, error) {
-	f.enqueuedHop = hop
-	f.enqueued = append([]string(nil), pubkeys...)
-	return len(pubkeys), nil
+func (f *fakeContactCrawlStore) AdvanceContactListExpansion(context.Context, int, int) (int, error) {
+	return 0, nil
 }
 
 func (f *fakeContactCrawlStore) ContactListCrawlDueByHop(context.Context) (map[int]int, error) {
@@ -193,17 +190,16 @@ func TestCrawlReconciliationRetriesPartialRejectedAndSuperseded(t *testing.T) {
 	}
 }
 
-func TestRunContactListCrawlCycleExpandsProjectedWinnerOnly(t *testing.T) {
+func TestRunContactListCrawlCycleRecordsProjectedWinnerOnly(t *testing.T) {
 	fixture := loadContactCrawlEvidence(t)
 	signed := nostr.ParseAndValidate(fixture.Synthetic.Prior, nostr.Options{}).Event
 	for _, tc := range []struct {
 		name, state string
 		hop         int
-		wantEnqueue bool
 	}{
-		{"current", "current", 0, true},
-		{"at hop limit", "current", 2, false},
-		{"pending", "projection_pending", 0, false},
+		{"current", "current", 0},
+		{"at hop limit", "current", 2},
+		{"pending", "projection_pending", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &fakeContactCrawlStore{claimed: []store.ContactListCrawlEntry{{Pubkey: signed.Pubkey, Hop: tc.hop}}, state: tc.state}
@@ -216,12 +212,6 @@ func TestRunContactListCrawlCycleExpandsProjectedWinnerOnly(t *testing.T) {
 					}
 					return backfill.PageResult{EOSESeen: true}, nil
 				}), func(context.Context, string, []byte) error { return nil })
-			if (len(st.enqueued) > 0) != tc.wantEnqueue {
-				t.Fatalf("enqueued %v", st.enqueued)
-			}
-			if tc.wantEnqueue && (len(st.enqueued) != 1 || st.enqueued[0] != fixture.Synthetic.Target || st.enqueuedHop != 1) {
-				t.Fatalf("enqueued hop=%d keys=%v", st.enqueuedHop, st.enqueued)
-			}
 			if tc.state == "current" && (st.found == nil || !*st.found || st.failed != nil) || tc.state != "current" && st.failed == nil {
 				t.Fatalf("found=%v failed=%v", st.found, st.failed)
 			}

@@ -1,0 +1,132 @@
+package runtime
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/ingestor/crawlbudget"
+)
+
+type crawlPilotFile struct {
+	Lease    crawlbudget.Lease    `json:"lease"`
+	Pressure crawlbudget.Pressure `json:"pressure"`
+}
+
+type crawlPilot struct {
+	path, process string
+	lease         crawlbudget.Lease
+	guard         *crawlbudget.Guard
+}
+
+func newCrawlPilot(path string, log *slog.Logger) *crawlPilot {
+	id := make([]byte, 16)
+	rand.Read(id)
+	process := hex.EncodeToString(id)
+	log.Info("contact_list_crawl_waiting_for_pilot_lease", "process", process)
+	return &crawlPilot{path: path, process: process}
+}
+
+func readCrawlPilot(path string) (crawlPilotFile, error) {
+	const limit = 4096
+	initial, err := os.Lstat(path)
+	if err != nil {
+		return crawlPilotFile{}, err
+	}
+	if !initial.Mode().IsRegular() || initial.Size() > limit {
+		return crawlPilotFile{}, fmt.Errorf("crawl pilot expects a regular file of at most %d bytes", limit)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return crawlPilotFile{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return crawlPilotFile{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return crawlPilotFile{}, fmt.Errorf("crawl pilot expects a regular file of at most %d bytes", limit)
+	}
+	decoder := json.NewDecoder(io.LimitReader(file, limit+1))
+	decoder.DisallowUnknownFields()
+	var state crawlPilotFile
+	if err := decoder.Decode(&state); err != nil {
+		return crawlPilotFile{}, err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return crawlPilotFile{}, fmt.Errorf("unexpected trailing data in crawl pilot file")
+	}
+	return state, nil
+}
+
+func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactCrawlConfig) (context.Context, context.CancelFunc, error) {
+	now := time.Now()
+	state, err := readCrawlPilot(p.path)
+	if err != nil {
+		if p.guard != nil {
+			p.guard.Observe(crawlbudget.Pressure{}, now)
+		}
+		return nil, nil, err
+	}
+	if p.guard == nil {
+		if state.Lease.ExpiresAt.After(now.Add(time.Hour)) {
+			return nil, nil, fmt.Errorf("crawl pilot cannot exceed one hour")
+		}
+		guard, err := crawlbudget.New(parent, p.process, state.Lease, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.guard, p.lease = guard, state.Lease
+	} else if p.lease != state.Lease {
+		p.guard.Observe(crawlbudget.Pressure{}, now)
+		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
+	}
+	return p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg), now)
+}
+
+func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
+	if state.Lease != p.lease || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
+		return crawlbudget.Pressure{}
+	}
+	return state.Pressure
+}
+
+func (p *crawlPilot) monitor(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			state, err := readCrawlPilot(p.path)
+			if err != nil {
+				p.guard.Observe(crawlbudget.Pressure{}, now)
+				return
+			}
+			p.guard.Observe(p.checkPressure(state, now), now)
+		}
+	}
+}
+
+// Price worst-case fragmentation by routes, response overrun by one capped
+// frame and all edge writes which may be derived after cancellation. Include
+// seed and expansion room independently from network fetch work.
+func worstCrawlCycle(cfg config.IngestorContactCrawlConfig) crawlbudget.Resources {
+	authors := int64(min(crawlMaxBatch, cfg.BatchSize))
+	requests := authors*int64(min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes)) + min(authors, crawlFilterAuthors)
+	queueRows := int64(min(200, cfg.SeedBatch)) + 16
+	return crawlbudget.Resources{
+		Authors: authors, Requests: requests,
+		Bytes: requests*(3<<20) + queueRows*2048,
+		Edges: authors * 4096,
+	}
+}
