@@ -97,6 +97,7 @@ type IngestorContactCrawlConfig struct {
 	RefetchInterval    time.Duration
 	RetryDelay         time.Duration
 	RelayAllowlist     []string
+	PilotFile          string
 }
 
 // LoadIngestor reads ingestor configuration from environment variables.
@@ -209,6 +210,7 @@ func LoadIngestor() (IngestorConfig, error) {
 			RefetchInterval:    getEnvDuration("INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL", 168*time.Hour),
 			RetryDelay:         getEnvDuration("INGESTOR_CONTACT_CRAWL_RETRY_DELAY", 10*time.Minute),
 			RelayAllowlist:     parseCSVEnv("INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST"),
+			PilotFile:          strings.TrimSpace(getEnv("INGESTOR_CONTACT_CRAWL_PILOT_FILE", "")),
 		},
 		AuthorMetadataDiscovery: IngestorAuthorMetadataDiscoveryConfig{
 			Enabled:           getEnvBool("INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED", true),

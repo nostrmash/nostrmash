@@ -793,10 +793,13 @@ The current crawler uses these paths.
 - Group up to 32 claimed authors by approved relay, with up to eight independent kind-3 filters in a subscription. The transport caps each author at four selected routes and allows three concurrent relay groups. One relay runs one request at a time. Requests carry hard frame, byte and wall limits. Fetch a smaller kind-10002 batch separately for authors without local write-relay metadata.
 - Prefer allowlisted write relays, then fill remaining route slots from configured ingestion relays. Ignore disabled routes. The observed relay set is scoped to the routes selected for that author.
 - Verify signatures and reconcile all selected routes by newest timestamp then lowest event ID. Valid newer input can be ingested from an incomplete batch. Only a usable EOSE result across all required routes can support a completed check. A scoped miss preserves any locally known list. When local and remote winners disagree or projection has not caught up, keep the short retry.
-- Use the normal canonical ingest path. Check locally accepted events and the projected winner before considering expansion. Phase 3b adds the transactional recheck and resumable queue cursor required before activation of this transport in production.
-- Enqueue `p` tags at the next hop, up to `INGESTOR_CONTACT_CRAWL_MAX_HOPS` (default 2), while due queue rows are under `INGESTOR_CONTACT_CRAWL_MAX_PENDING`.
+- Use the normal canonical ingest path. Check locally accepted events and the projected winner before considering expansion. Recheck that winner while holding the same author coordinate lock as the writer.
+- The resident cap includes future cooldowns and active leases. The scheduler rotates discovery, refresh and retry preference. A lease token fences old completions. A bounded expansion checkpoint resumes from its last considered target after temporary saturation, without another network fetch. Existing queue entries get shorter rediscovery hops without losing their current refresh deadline. A small seed share alternates between passive metadata keys and lists without an existing refresh schedule.
+- Exclude active leases and unfinished expansion from queue recycling. The scheduler only recycles aged, completed misses without a local list. An excess or saturated queue cannot admit new residents until capacity is available. Preserve and monitor deferred suffixes.
 
 A first import of a list older than 7 days does not count as new followers and does not emit new-follower notifications. A later edit still does.
+
+For a finite pilot, provide a regular JSON file as `INGESTOR_CONTACT_CRAWL_PILOT_FILE`. Mount the operator-managed directory read-only into the ingestor and update the file via atomic replacement. Keep production disabled pending the evidence and operator gates in the [execution plan](design/social-graph-integrity.md#execution-ledger-and-dependency-gates). Set the grant's `lease.process` to the process logged as waiting for a pilot lease. Set `lease.expires_at` within one hour and `lease.maximum` with integer `authors`, `requests`, `bytes` and `edges` for the whole grant. Set `pressure.safe` and `pressure.healthy_until` from the matched approved thresholds, with expiry within two minutes. Use UTC RFC 3339 timestamps. The ingestor reserves at the start of each cycle and debits worst-case work even after partial completion or cancellation. During in-flight work it polls every five seconds. A missing, stale or unsafe heartbeat or a depleted lease stops further work and cancels in-flight requests. It does not roll back events already committed. Reauthorize only after operator review and a new process-bound grant. This setting does not enable crawling by itself.
 
 The crawl stays a lower bound. Lists that are not on an allowlisted write relay or on `INGESTOR_RELAY_URLS`, and followers more than `MAX_HOPS` away from a queued author, are still missing. Widen `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` with common write relays without adding those relays to the live subscription set.
 
@@ -804,7 +807,7 @@ Pacing is `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` (default 20) every `INGESTOR_CONTA
 
 Metrics:
 
-- `nostrmash_contact_list_crawl_queue_depth{hop}`
+- `nostrmash_contact_list_crawl_due_sample{hop}` (oldest 1,024 due rows)
 - `nostrmash_contact_list_crawl_cycles_total{outcome}`
 - `nostrmash_contact_list_crawl_pubkeys_total{outcome}`
 - `nostrmash_contact_list_crawl_tags_enqueued_total`

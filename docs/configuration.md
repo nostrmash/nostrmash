@@ -79,10 +79,11 @@ Do not hand-edit this file.
 | `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Enable the paced contact-list crawl. When on, the ingestor fetches current kind-3 follow lists with no time filter and walks their p-tags so follower counts include lists published before this server started. |
 | `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often the contact-list crawl seeds and fetches a batch. |
 | `INGESTOR_CONTACT_CRAWL_MAX_HOPS` | `ingestor` | optional | `2` | How far to walk p-tags from hop-0 pubkeys. 0 fetches queued authors and does not enqueue who they follow. |
-| `INGESTOR_CONTACT_CRAWL_MAX_PENDING` | `ingestor` | optional | `100000` | Maximum due rows in the contact-list crawl queue. p-tags beyond this cap wait until the backlog drains. |
+| `INGESTOR_CONTACT_CRAWL_MAX_PENDING` | `ingestor` | optional | `100000` | Maximum resident rows in the contact-list crawl queue, including cooldowns and active leases. Deferred expansion waits for capacity. |
 | `INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY` | `ingestor` | optional | `3` | Maximum relays dialed for one pubkey during a contact-list crawl. |
+| `INGESTOR_CONTACT_CRAWL_PILOT_FILE` | `ingestor` | optional | `-` | Read-only path to a finite process-bound crawler pilot lease and pressure heartbeat. A configured pilot stops when its lease or healthy telemetry expires. |
 | `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` | `ingestor` | optional | `168h` | Wait after a finished contact-list fetch (list found or confirmed absent) before fetching that pubkey again. |
-| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS are the fallback when no allowlisted write relay matches. |
+| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS fill any remaining route slots. |
 | `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Wait after every relay fails before retrying that pubkey. Also how long a claimed row stays leased if the process stops mid-fetch. |
 | `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Hop-0 pubkeys queued per contact-list crawl cycle. Active trust seeds are queued first, then note authors who have no contact list yet. |
 | `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` | `ingestor` | optional | `6h` | After one full pass of profile_public_stats, wait this long before scanning for new authors again. |

@@ -91,7 +91,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "100000",
-			Description:  "Maximum due rows in the contact-list crawl queue. p-tags beyond this cap wait until the backlog drains.",
+			Description:  "Maximum resident rows in the contact-list crawl queue, including cooldowns and active leases. Deferred expansion waits for capacity.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY",
@@ -99,6 +99,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Required:     false,
 			DefaultValue: "3",
 			Description:  "Maximum relays dialed for one pubkey during a contact-list crawl.",
+		},
+		{
+			Name:         "INGESTOR_CONTACT_CRAWL_PILOT_FILE",
+			Runtimes:     []string{"ingestor"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Read-only path to a finite process-bound crawler pilot lease and pressure heartbeat. A configured pilot stops when its lease or healthy telemetry expires.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL",
@@ -112,7 +119,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS are the fallback when no allowlisted write relay matches.",
+			Description:  "CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS fill any remaining route slots.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_RETRY_DELAY",
