@@ -1215,8 +1215,9 @@ paths:
         latest completed weeks. Small values and complements are withheld. An indexed
         follower set exceeding 10,000 accounts returns a limit indication.
         For hour-aligned timezones, posting activity uses the hourly author projection.
-        With activity_scope=auto, a slow broader query can return posting alone. The
-        response identifies the measured scope.
+        With activity_scope=auto, a slow broader query can return posting alone.
+        Larger cohorts use a deterministic sample of up to 256 currently indexed
+        followers. The response identifies the measured scope and sample size.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: timezone, required: true, schema: { type: string } }
