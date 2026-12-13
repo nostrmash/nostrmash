@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -30,38 +31,15 @@ func TestQualificationRecountStrategies(t *testing.T) {
 		INSERT INTO bench_epoch VALUES (false,false);
 		CREATE TABLE bench_before (pubkey text PRIMARY KEY, n bigint NOT NULL);
 		CREATE TABLE bench_after (pubkey text PRIMARY KEY, n bigint NOT NULL);
-		INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
-		SELECT key, key, 3, 0, 'benchmark', '', '{}'
-		FROM (SELECT lpad(to_hex(i), 64, '0') AS key FROM generate_series(0, 9999) i) keys;
-		WITH authors AS (
-			SELECT i, i / 1000 AS community,
-				CASE WHEN i % 1000 < 20 THEN 1000
-				     WHEN i % 1000 < 100 THEN 192
-				     WHEN i % 1000 < 400 THEN 24 ELSE 0 END AS degree
-			FROM generate_series(0, 9999) i
-		), pairs AS (
-			SELECT i, community*1000 + ((i+j) % 1000) AS peer
-			FROM authors JOIN LATERAL generate_series(1, degree-1) j ON true
-			UNION ALL
-			SELECT i, ((community+1) % 10)*1000 + (i % 32)
-			FROM authors WHERE degree > 0
-		)
-		INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at, derivation_version)
-		SELECT lpad(to_hex(peer), 64, '0'), lpad(to_hex(i), 64, '0'), lpad(to_hex(i), 64, '0'), 0, 1
-		FROM pairs;
-		INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version)
-		SELECT lpad(to_hex(i), 64, '0'), COALESCE(s.n, 0), 1
-		FROM generate_series(0, 119999) i
-		LEFT JOIN (SELECT followed_pubkey, count(*) AS n FROM follower_edges GROUP BY followed_pubkey)
-		     AS s ON s.followed_pubkey=lpad(to_hex(i), 64, '0');
+	`)
+	populateQualificationBenchmarkGraph(t, ctx, pool)
+	execBenchSQL(t, ctx, pool, `
 		INSERT INTO bench_before (pubkey, n)
 		SELECT e.followed_pubkey, count(*)
 		FROM follower_edges e
 		JOIN (SELECT lpad(to_hex(i),64,'0') AS pubkey FROM generate_series(0,9999,5) i) v
 		ON v.pubkey=e.follower_pubkey
 		GROUP BY e.followed_pubkey;
-		ANALYZE profile_public_stats;
-		ANALYZE follower_edges;
 	`)
 	for _, scenario := range []struct {
 		name     string
@@ -234,6 +212,38 @@ func TestQualificationRecountStrategies(t *testing.T) {
 	}
 }
 
+func populateQualificationBenchmarkGraph(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	execBenchSQL(t, ctx, pool, `
+		INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+		SELECT key, key, 3, 0, 'benchmark', '', '{}'
+		FROM (SELECT lpad(to_hex(i), 64, '0') AS key FROM generate_series(0, 9999) i) keys;
+		WITH authors AS (
+			SELECT i, i / 1000 AS community,
+				CASE WHEN i % 1000 < 20 THEN 1000
+				     WHEN i % 1000 < 100 THEN 192
+				     WHEN i % 1000 < 400 THEN 24 ELSE 0 END AS degree
+			FROM generate_series(0, 9999) i
+		), pairs AS (
+			SELECT i, community*1000 + ((i+j) % 1000) AS peer
+			FROM authors JOIN LATERAL generate_series(1, degree-1) j ON true
+			UNION ALL
+			SELECT i, ((community+1) % 10)*1000 + (i % 32)
+			FROM authors WHERE degree > 0
+		)
+		INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id, contact_list_created_at, derivation_version)
+		SELECT lpad(to_hex(peer), 64, '0'), lpad(to_hex(i), 64, '0'), lpad(to_hex(i), 64, '0'), 0, 1
+		FROM pairs;
+		INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version)
+		SELECT lpad(to_hex(i), 64, '0'), COALESCE(s.n, 0), 1
+		FROM generate_series(0, 119999) i
+		LEFT JOIN (SELECT followed_pubkey, count(*) AS n FROM follower_edges GROUP BY followed_pubkey)
+		     AS s ON s.followed_pubkey=lpad(to_hex(i), 64, '0');
+		ANALYZE profile_public_stats;
+		ANALYZE follower_edges;
+	`)
+}
+
 type recountBenchOutcome struct {
 	maximum time.Duration
 	wal     int64
@@ -241,7 +251,11 @@ type recountBenchOutcome struct {
 	temp    int64
 }
 
-func (o *recountBenchOutcome) observe(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) {
+type qualificationQueryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (o *recountBenchOutcome) observe(t *testing.T, ctx context.Context, pool qualificationQueryRower, statement string, args ...any) {
 	t.Helper()
 	var raw []byte
 	started := time.Now()
