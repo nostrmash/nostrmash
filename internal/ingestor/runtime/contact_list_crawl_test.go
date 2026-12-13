@@ -76,6 +76,7 @@ type fakeContactCrawlStore struct {
 	shadowReads   int
 	orderedClaims int
 	plainClaims   int
+	importClaims  int
 }
 
 func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.Duration, int) (int, error) {
@@ -83,6 +84,7 @@ func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.
 }
 
 func (f *fakeContactCrawlStore) ClaimContactListFirstImport(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, error) {
+	f.importClaims++
 	return f.claimed, nil
 }
 
@@ -133,23 +135,30 @@ func TestContactListCrawlReputationOptIn(t *testing.T) {
 		name        string
 		shadow      bool
 		ordering    bool
+		firstImport bool
 		wantShadow  int
 		wantPlain   int
 		wantOrdered int
+		wantImports int
 	}{
 		{name: "default", wantPlain: 1},
 		{name: "shadow", shadow: true, wantShadow: 1, wantPlain: 1},
 		{name: "ordering", ordering: true, wantOrdered: 1},
 		{name: "ordering subsumes shadow", ordering: true, shadow: true, wantOrdered: 1},
+		{name: "first import ignores reputation and shadow", ordering: true, shadow: true, firstImport: true, wantImports: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := &fakeContactCrawlStore{}
+			var firstImport *crawlRecoveryAdmission
+			if tc.firstImport {
+				firstImport = &crawlRecoveryAdmission{}
+			}
 			runContactListCrawlCycle(t.Context(), nil, st, config.IngestorContactCrawlConfig{
 				BatchSize: 6, ReputationShadow: tc.shadow, ReputationOrdering: tc.ordering,
-			}, nil, nil, nil, true, nil, nil)
-			if st.shadowReads != tc.wantShadow || st.plainClaims != tc.wantPlain || st.orderedClaims != tc.wantOrdered {
-				t.Fatalf("shadow/plain/ordered calls = %d/%d/%d; want %d/%d/%d",
-					st.shadowReads, st.plainClaims, st.orderedClaims, tc.wantShadow, tc.wantPlain, tc.wantOrdered)
+			}, nil, nil, nil, true, nil, nil, firstImport)
+			if st.shadowReads != tc.wantShadow || st.plainClaims != tc.wantPlain || st.orderedClaims != tc.wantOrdered || st.importClaims != tc.wantImports {
+				t.Fatalf("shadow/plain/ordered/import calls = %d/%d/%d/%d; want %d/%d/%d/%d",
+					st.shadowReads, st.plainClaims, st.orderedClaims, st.importClaims, tc.wantShadow, tc.wantPlain, tc.wantOrdered, tc.wantImports)
 			}
 		})
 	}
