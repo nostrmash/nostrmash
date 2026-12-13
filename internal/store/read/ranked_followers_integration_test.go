@@ -114,3 +114,39 @@ func BenchmarkRankedFollowersHub(b *testing.B) {
 		}
 	}
 }
+
+func TestRankedFollowersHubUsesBoundedPublishedRankPrefix(t *testing.T) {
+	ctx, reader, f := setupRankedFollowersFixture(t)
+	// Make the global publication much larger than the rank prefix. The
+	// rank index is authoritative for the order the trust publisher writes.
+	if _, err := reader.pool.Exec(ctx, `
+		INSERT INTO trust_scores_global (pubkey, score, rank, run_id, derivation_name, target_version)
+		SELECT lpad(to_hex(n), 64, '0'), 0.05, n, $1, 'trust_scores_global', 1
+		FROM generate_series(13001, 80000) n
+	`, f.publication); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.pool.Exec(ctx, "ANALYZE trust_scores_global"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := reader.pool.Query(ctx, "EXPLAIN (COSTS OFF) "+indexedRankedFollowersSQL, f.hub, f.publication, 2, rankedFollowerGlobalProbes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(plan, "\n")
+	if !strings.Contains(text, "idx_trust_scores_global_rank") || strings.Contains(text, "Seq Scan on trust_scores_global") {
+		t.Fatalf("global score prefix is not an indexed read:\n%s", text)
+	}
+}

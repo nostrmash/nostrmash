@@ -188,6 +188,19 @@ func testRuntimeLifecycleWithoutRedis(t *testing.T, compact bool) {
 	if publishedRows != 2 {
 		t.Fatalf("expected two published trust score rows, got %d", publishedRows)
 	}
+	var firstRank, secondRank int
+	var first, second string
+	var firstScore, secondScore float64
+	if err := pool.QueryRow(ctx, `
+		SELECT first.pubkey, first.score, first.rank, second.pubkey, second.score, second.rank
+		FROM trust_scores_global first, trust_scores_global second
+		WHERE first.run_id=$1 AND second.run_id=$1 AND first.rank=1 AND second.rank=2
+	`, run.ID).Scan(&first, &firstScore, &firstRank, &second, &secondScore, &secondRank); err != nil {
+		t.Fatalf("read ordinal trust publication: %v", err)
+	}
+	if first != "alice" || second != "bob" || firstScore != secondScore || firstRank != 1 || secondRank != 2 {
+		t.Fatalf("published rank did not preserve score/pubkey order: %s (%f, %d), %s (%f, %d)", first, firstScore, firstRank, second, secondScore, secondRank)
+	}
 
 	var latestRows int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM trust_pubkeys_latest WHERE rank IS NOT NULL`).Scan(&latestRows); err != nil {
