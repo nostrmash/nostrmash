@@ -28,8 +28,9 @@ type APIConfig struct {
 	// not consult TrustWeighted.
 	DiscoveryEngagement WorkerDiscoveryEngagementConfig
 	// Personalized ranks discovery lists toward accounts the viewer follows.
-	Personalized PersonalizedDiscoveryConfig
-	OpenRanking  OpenRankingConfig
+	Personalized    PersonalizedDiscoveryConfig
+	OpenRanking     OpenRankingConfig
+	AudienceEnabled bool
 	// RelayIntel serves role-aware relay recommendations. The API copy of this
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
@@ -358,6 +359,7 @@ func LoadAPI() (APIConfig, error) {
 		},
 		RelayCatalogFreshness: relayCatalogFreshness,
 		Personalized:          personalized,
+		AudienceEnabled:       getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
 		OpenRanking: OpenRankingConfig{
 			Enabled:          getEnvBool("API_OPEN_RANKING_ENABLED", false),
 			SearchEnabled:    getEnvBool("API_OPEN_RANKING_SEARCH_ENABLED", false),

@@ -239,6 +239,10 @@ Example response shape:
 }
 ```
 
+## Versioned profile audience
+
+\`GET /api/v1/profiles/{pubkey}/audience\` is available with \`API_VERSIONED_AUDIENCE_ENABLED=true\`. The response has version \`local-audience-v1\` and separate \`observed\` and \`qualified\` objects. Each includes a status. Only a ready value has a count, and a known zero is returned as \`0\`. Observed followers count valid, non-self incoming edges in the local projection at the reported read time. Coverage varies and recent writes may still await projection. The initial reader checks at most 4,097 edges per target, including the sentinel. Large audiences report \`unavailable\` when the check exceeds this budget. Unassessed targets report \`unknown\`. Qualified values remain unknown until a usable qualified generation is published. Existing audience fields keep their current definitions. The endpoint does not read relays.
+
 ## Open Ranking provider
 
 Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. The public API serves the mandatory endpoints from [Open Ranking draft revision `337721ce`](https://github.com/Open-Ranking/protocol/tree/337721ce802dc2d4129610dcf2470cbf8cabba6f). All reads are anonymous.
@@ -246,7 +250,7 @@ Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. T
 | Method and path | Request or result |
 | --- | --- |
 | `GET /.well-known/open-ranking.json` | Advertises enabled routes and their algorithms |
-| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
+| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`, plus `followers` when versioned observed audience is enabled and available. Keys outside the trust projection return `404`. |
 | `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
 | `POST /search/pubkeys` | Optional indexed profile search. Takes `query` (1–512 characters) and `limit` (1–100, default 20). Uses the same profile order as native search. It returns ordinal relevance within the result. Scores from different queries or the trust algorithm have different meanings. |
 | `POST /followers` | Optional exact ranked page of local incoming relationships. Takes `pubkey` and `limit` (1–100, default 20). Sorts by published trust score, then pubkey. Unknown targets return `404`. |

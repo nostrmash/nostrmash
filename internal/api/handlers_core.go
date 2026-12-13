@@ -66,6 +66,7 @@ type Handlers struct {
 	relayCatalogFreshness  time.Duration
 	openRankingMaxScoreAge time.Duration
 	openRankingExtensions  OpenRankingExtensions
+	audienceEnabled        bool
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
 }
@@ -82,6 +83,7 @@ type HandlersOptions struct {
 	RelayCatalogFreshness  time.Duration
 	OpenRankingMaxScoreAge time.Duration
 	OpenRankingExtensions  OpenRankingExtensions
+	AudienceEnabled        bool
 	RelayIntel             config.RelayIntelConfig
 }
 
@@ -150,6 +152,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		relayCatalogFreshness:  catalogFreshness,
 		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
 		openRankingExtensions:  options.OpenRankingExtensions,
+		audienceEnabled:        options.AudienceEnabled,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
 	}, nil

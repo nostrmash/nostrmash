@@ -266,6 +266,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		RelayCatalogFreshness:  cfg.RelayCatalogFreshness,
 		OpenRankingMaxScoreAge: cfg.OpenRanking.MaxScoreAge,
 		OpenRankingExtensions:  extensions,
+		AudienceEnabled:        cfg.AudienceEnabled,
 		RelayIntel:             cfg.RelayIntel,
 		DiscoveryCache: &api.DiscoveryCacheOptions{
 			Enabled:         &discoveryCacheEnabled,
