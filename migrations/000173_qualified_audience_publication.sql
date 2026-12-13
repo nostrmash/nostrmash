@@ -136,7 +136,7 @@ LANGUAGE sql STABLE AS $$
             WHEN p.expires_at <= statement_timestamp() THEN 'stale'
             WHEN p.phase <> 'ready' OR p.invalidated THEN 'pending'
             WHEN s.generation IS NULL THEN 'unavailable'
-            WHEN NOT p_observed_verified THEN 'unknown'
+            WHEN p_observed_verified IS NOT TRUE THEN 'unknown'
             WHEN d.pubkey IS NOT NULL THEN 'pending'
             ELSE 'ready'
         END
