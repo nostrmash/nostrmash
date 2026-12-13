@@ -10,6 +10,11 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Optional bearer token for admin HTTP endpoints.",
 		},
 		{
+			Name:        "API_CREATOR_ANALYTICS_TOKEN",
+			Runtimes:    []string{"api"},
+			Description: "Dedicated service token for owner-authorized creator account rankings. Unset keeps the route unavailable.",
+		},
+		{
 			Name:        "API_RELATIONSHIP_WITNESS_TOKEN",
 			Runtimes:    []string{"api"},
 			Description: "Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable.",

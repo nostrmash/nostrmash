@@ -274,6 +274,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		RelayIntel:             cfg.RelayIntel,
 
 		RelationshipWitnessToken: cfg.HTTP.RelationshipWitnessToken,
+		CreatorAnalyticsToken:    cfg.HTTP.CreatorAnalyticsToken,
 		DiscoveryCache: &api.DiscoveryCacheOptions{
 			Enabled:         &discoveryCacheEnabled,
 			MaxEntries:      cfg.DiscoveryCache.MaxEntries,

@@ -1172,6 +1172,40 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/accounts:
+    get:
+      summary: Ranked public accounts for an authorized creator
+      security: [{ BearerToken: [] }]
+      description: Requires the dedicated creator Analytics service bearer token and eight successive local-midnight Unix-second boundaries.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: boundary
+          required: true
+          schema:
+            type: array
+            minItems: 8
+            maxItems: 8
+            items:
+              type: integer
+              format: int64
+      responses:
+        "200":
+          description: Ten ranked accounts per supported sort and observed account totals
+        "400":
+          description: Invalid period or creator
+        "401":
+          description: Invalid service bearer token
+        "404":
+          description: Account rankings are disabled
+        "410":
+          description: The requested period is beyond source retention
+        "503":
+          description: Account rankings are unavailable
   /api/v1/authors/{pubkey}/analytics/follower-activity:
     get:
       tags: [public]
@@ -1181,9 +1215,12 @@ paths:
         latest completed weeks. Small values and complements are withheld. An indexed
         follower set exceeding 10,000 accounts returns a limit indication.
         For hour-aligned timezones, posting activity uses the hourly author projection.
+        With activity_scope=auto, a slow broader query can return posting alone. The
+        response identifies the measured scope.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: timezone, required: true, schema: { type: string } }
+        - { in: query, name: activity_scope, schema: { type: string, enum: [auto] } }
       responses:
         '200':
           description: Follower cohort size, measurement period and weekday/time buckets with coverage
