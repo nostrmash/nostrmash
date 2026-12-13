@@ -209,9 +209,71 @@ jobs:
           retention-days: 30
           if-no-files-found: ignore
 
+
+  crawl-admission-fixture:
+    name: Bounded first-import PostgreSQL fixture
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'social-graph/crawl-admission-perf-fixture' && inputs.enforcement_mode == 'crawl_admission_fixture' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable&connect_timeout=3
+      BENCH_ITERATIONS: ${{ inputs.bench_count }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.12"
+          cache: true
+
+      - name: Run signed first-import correctness and WAL fixtures
+        shell: bash
+        run: |
+          set -o pipefail
+          case "${BENCH_ITERATIONS}" in
+            5|10) ;;
+            *) echo "Use a bounded repetition count of 5 or 10"; exit 2 ;;
+          esac
+          mkdir -p "${RUNNER_TEMP}/crawl-admission-fixture"
+          {
+            git rev-parse HEAD
+            go version
+            docker exec "${{ job.services.postgres.id }}" postgres --version
+            go test -p 2 ./internal/worker/runtime -count=1 -timeout=90s -v \
+              -run '^TestContactCrawlImportCommitsOnlyBoundedFirstLists$' \
+              -bench '^BenchmarkContactCrawlFirstImport$' -benchtime="${BENCH_ITERATIONS}x"
+          } 2>&1 | tee "${RUNNER_TEMP}/crawl-admission-fixture/results.txt"
+
+      - name: Upload fixture output
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crawl-admission-fixture-${{ github.run_number }}
+          path: ${{ runner.temp }}/crawl-admission-fixture/results.txt
+          retention-days: 7
+          if-no-files-found: warn
+
   snapshot:
     name: Manual perf snapshot
-    if: github.event_name == 'workflow_dispatch'
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.enforcement_mode != 'crawl_admission_fixture' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
