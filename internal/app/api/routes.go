@@ -232,6 +232,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/users/{pubkey}/mentions", true, http.HandlerFunc(handlers.GetMentions)),
 		newPublicRoute("POST /api/v1/relationships/batch", true, http.HandlerFunc(handlers.BatchGetRelationships)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/followers", true, http.HandlerFunc(handlers.GetFollowers)),
+		newPublicRoute("GET /api/v1/users/{pubkey}/ranked-followers", true, http.HandlerFunc(handlers.GetRankedFollowers)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/mutual-follows", true, http.HandlerFunc(handlers.GetMutualFollows)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/notifications", true, http.HandlerFunc(handlers.GetNotifications)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/mute-list", true, http.HandlerFunc(handlers.GetMuteList)),

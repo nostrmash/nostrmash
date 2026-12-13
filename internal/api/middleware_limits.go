@@ -263,7 +263,8 @@ func classifyPublicEndpoint(path string) publicEndpointClass {
 		path == "/api/v1/relays/verify",
 		strings.HasPrefix(path, "/api/v1/profiles/") && (strings.HasSuffix(path, "/relay-config") || strings.HasSuffix(path, "/relay-diagnostics") || strings.HasSuffix(path, "/relay-recommendations")):
 		return publicEndpointClassPersonalized
-	case strings.HasPrefix(path, "/api/v1/discovery/"):
+	case strings.HasPrefix(path, "/api/v1/discovery/"),
+		strings.HasPrefix(path, "/api/v1/users/") && strings.HasSuffix(path, "/ranked-followers"):
 		return publicEndpointClassDiscovery
 	default:
 		return publicEndpointClassUnknown

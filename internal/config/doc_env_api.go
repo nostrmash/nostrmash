@@ -298,6 +298,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Resolve an exact current verified NIP-05 address before ordinary profile relevance ranking. Enable only after the verifier has refreshed pre-upgrade proofs.",
 		},
 		{
+			Name:         "API_RANKED_FOLLOWERS_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking.",
+		},
+		{
 			Name:         "HTTP_SUGGEST_RATE_LIMIT_RPM",
 			Runtimes:     []string{"api"},
 			Required:     false,
