@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -119,7 +120,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			for i := range size {
 				tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+1000)})
 			}
-			event := signedCrawlEvent(t, byte(size+2), 110, tags)
+			event := signedCrawlEvent(t, uint64(size+2), 110, tags)
 			_, work := stage(t, event)
 			if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
 				t.Fatal(err)
@@ -240,7 +241,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+3000)})
 		}
 		for _, spec := range []struct {
-			key     byte
+			key     uint64
 			tags    [][]string
 			expired bool
 		}{{6, tags, false}, {7, nil, true}} {
@@ -259,18 +260,24 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	})
 }
 
-func signedCrawlKey(seed byte) string {
-	key, _ := btcec.PrivKeyFromBytes([]byte{seed})
-	return hex.EncodeToString(schnorr.SerializePubKey(key.PubKey()))
+func signedCrawlPrivateKey(seed uint64) *btcec.PrivateKey {
+	var raw [8]byte
+	binary.BigEndian.PutUint64(raw[:], seed)
+	key, _ := btcec.PrivKeyFromBytes(raw[:])
+	return key
 }
 
-func signedCrawlEvent(t *testing.T, keySeed byte, timestamp int64, tags [][]string) model.Event {
+func signedCrawlKey(seed uint64) string {
+	return hex.EncodeToString(schnorr.SerializePubKey(signedCrawlPrivateKey(seed).PubKey()))
+}
+
+func signedCrawlEvent(t testing.TB, keySeed uint64, timestamp int64, tags [][]string) model.Event {
 	t.Helper()
 	if tags == nil {
 		tags = [][]string{}
 	}
-	priv, _ := btcec.PrivKeyFromBytes([]byte{keySeed})
-	key := signedCrawlKey(keySeed)
+	priv := signedCrawlPrivateKey(keySeed)
+	key := hex.EncodeToString(schnorr.SerializePubKey(priv.PubKey()))
 	content := "{}"
 	encoded, err := json.Marshal([]any{0, key, timestamp, 3, tags, content})
 	if err != nil {
@@ -293,4 +300,66 @@ func signedCrawlEvent(t *testing.T, keySeed byte, timestamp int64, tags [][]stri
 		t.Fatal(err)
 	}
 	return event
+}
+
+// BenchmarkContactCrawlFirstImport measures the signed first-import path on
+// PostgreSQL. Run on an otherwise idle disposable server to attribute WAL.
+func BenchmarkContactCrawlFirstImport(b *testing.B) {
+	for _, size := range []int{1, store.ContactCrawlFirstImportMaxTargets} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			ctx := b.Context()
+			pool := dbtest.SetupSchemaPool(b, ctx, dbtest.DatabaseURL(b, "contact crawl benchmark"), "crawl_bench")
+			if err := store.Migrate(ctx, pool, "crawl-benchmark"); err != nil {
+				b.Fatal(err)
+			}
+			st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
+			tags := make([][]string, 0, size)
+			for i := range size {
+				tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+1_000_000)})
+			}
+			var walBefore string
+			if err := pool.QueryRow(ctx, `SELECT pg_current_wal_insert_lsn()::text`).Scan(&walBefore); err != nil {
+				b.Fatal(err)
+			}
+			var seed uint64
+			for b.Loop() {
+				seed++
+				event := signedCrawlEvent(b, seed, 200, tags)
+				if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)`, event.Pubkey); err != nil {
+					b.Fatal(err)
+				}
+				authors, err := st.ClaimContactListFirstImport(ctx, 1, time.Minute)
+				if err != nil || len(authors) != 1 || authors[0].Pubkey != event.Pubkey {
+					b.Fatalf("claim author = %+v, %v", authors, err)
+				}
+				now := time.Now().UTC()
+				if err := queue.EnqueueContactCrawlImport(ctx, jobs.ContactCrawlImportPayload{
+					Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: now, ValidUntil: now.Add(10 * time.Second),
+					Author: event.Pubkey, ClaimToken: authors[0].Token, Cooldown: time.Hour,
+				}); err != nil {
+					b.Fatal(err)
+				}
+				work, err := queue.ClaimAvailableForPool(ctx, "benchmark", jobs.WorkerPoolBackfill, 1)
+				if err != nil || len(work) != 1 {
+					b.Fatalf("claim staged job = %+v, %v", work, err)
+				}
+				if err := processContactCrawlImport(ctx, st, handlers, work[0]); err != nil {
+					b.Fatal(err)
+				}
+				if err := queue.CompleteJob(ctx, work[0].ID, "benchmark"); err != nil {
+					b.Fatal(err)
+				}
+				var succeeded bool
+				err = pool.QueryRow(ctx, `SELECT found_list FROM contact_list_crawl WHERE pubkey = $1`, event.Pubkey).Scan(&succeeded)
+				if err != nil || !succeeded {
+					b.Fatalf("first import failed = %v, %v", succeeded, err)
+				}
+			}
+			var walBytes int64
+			if err := pool.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, walBefore).Scan(&walBytes); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportMetric(float64(walBytes)/float64(b.N), "wal_bytes/op")
+		})
+	}
 }

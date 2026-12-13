@@ -828,6 +828,14 @@ A finite permit and an explicit `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` are man
 
 The raw event, bounded auxiliaries, edges, profile writes, queue transitions, aborted transactions and their indexes contribute to WAL. Use isolated PostgreSQL runs to size per-attempt WAL, lock time, profile rebuild cost and drain across observed hub distributions. Confirm the operator-managed observer and permit together at the intended pace before approval. The limits above are implementation bounds. Approved disk, WAL and load limits require measured values. Report `admission_projected`, `admission_deferred`, `admission_failed`, `admission_expired`, `admission_queued` and `admission_not_queued` separately. Use completed imports rather than queued jobs or reserved authors to estimate useful throughput.
 
+With `TEST_DATABASE_URL` pointed at an idle disposable PostgreSQL 18 instance, measure the signed-event lifecycle with:
+
+```sh
+go test ./internal/worker/runtime -run '^$' -bench '^BenchmarkContactCrawlFirstImport$' -benchtime=4x
+```
+
+The benchmark uses a disposable schema and reports elapsed time and total WAL interval bytes per attempt for 1 and 64 targets. Other connections can generate WAL in the same interval. Keep the instance idle for attribution. Repeat with representative high-degree and mixed workloads before sizing a production permit.
+
 Start isolated verification with `INGESTOR_CONTACT_CRAWL_BATCH_SIZE=1` to validate the single-slot admission path. Broader relay traffic, general replacements, neighbor expansion and automated steady state require distinct authorization. Roll back by removing the healthy heartbeat or disabling the ingestor crawler, allow reserved work to expire or finish, then verify the slot is terminal and no freshness update was recorded for rolled-back jobs. Preserve accepted canonical events.
 
 Metrics:
