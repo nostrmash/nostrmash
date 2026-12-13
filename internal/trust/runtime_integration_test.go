@@ -68,6 +68,65 @@ func TestRuntime_RecoversRunAfterComputeJobDeadLetters(t *testing.T) {
 	}
 }
 
+func TestRuntimeSchedulesOnlyOneOverdueRunAcrossRestarts(t *testing.T) {
+	ctx := t.Context()
+	pool := setupTrustRuntimePool(t, ctx)
+	runtime := NewRuntime(pool, false, true)
+	prior, err := runtime.TriggerGlobalRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE trust_runs SET status = $1 WHERE id = $2", RunStatusFailed, prior.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewRuntime(pool, false, true)
+	if run, err := restarted.TriggerDueGlobalRun(ctx, time.Hour); err != nil || run.ID != 0 {
+		t.Fatalf("recent failed attempt should still consume the interval: %+v %v", run, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE trust_runs SET created_at = now() - make_interval(hours => 2) WHERE id = $1", prior.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	const contenders = 8
+	type attempt struct {
+		run Run
+		err error
+	}
+	start := make(chan struct{})
+	done := make(chan attempt, contenders)
+	for range contenders {
+		go func() {
+			<-start
+			run, err := NewRuntime(pool, false, true).TriggerDueGlobalRun(ctx, time.Hour)
+			done <- attempt{run, err}
+		}()
+	}
+	close(start)
+	var scheduled Run
+	for range contenders {
+		result := <-done
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		if result.run.ID == 0 {
+			continue
+		}
+		if scheduled.ID != 0 {
+			t.Fatal("two restarted workers scheduled work for the same interval")
+		}
+		scheduled = result.run
+	}
+	if scheduled.ID == 0 || scheduled.JobID == nil {
+		t.Fatalf("overdue interval did not durably enqueue work: %+v", scheduled)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE trust_runs SET created_at = now() - make_interval(hours => 2) WHERE id = $1", scheduled.ID); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := restarted.TriggerDueGlobalRun(ctx, time.Hour); err != nil || run.ID != 0 {
+		t.Fatalf("an active run should block a new overdue attempt: %+v %v", run, err)
+	}
+}
+
 func TestRuntime_TriggerGlobalRunAndProcessLifecycleWithoutRedis(t *testing.T) {
 	for _, mode := range []struct {
 		name    string
