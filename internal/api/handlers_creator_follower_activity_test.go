@@ -20,7 +20,7 @@ func TestCreatorFollowerActivityAcceptsIanaTimezone(t *testing.T) {
 }
 
 func TestFollowerActivityUsesHourlyProjectionOnlyWhenAligned(t *testing.T) {
-	windowStart := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC).Unix()
+	windowStart := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC).Unix()
 	for _, tt := range []struct {
 		zone string
 		want bool
