@@ -47,6 +47,9 @@ func runContactListCrawlLoop(
 	}
 	metrics.SetContactListCrawlRunning(true)
 	defer metrics.SetContactListCrawlRunning(false)
+	relayBackoff := &crawlBackoff{
+		fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState),
+	}
 	var pilot *crawlPilot
 	if cfg.PilotFile != "" {
 		pilot = newCrawlPilot(cfg.PilotFile, log)
@@ -62,9 +65,10 @@ func runContactListCrawlLoop(
 			}
 			defer cancel()
 			cycleCtx = approved
+			relayBackoff.perRelayCap = pilot.perRelayCap
 			go pilot.monitor(cycleCtx)
 		}
-		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, fetcher, onMessage)
+		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, onMessage)
 		metrics.RecordContactListCrawlCycle()
 	}
 	run()

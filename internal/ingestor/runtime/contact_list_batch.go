@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -98,9 +99,21 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 	complete := page.err == nil && page.data.EOSESeen
 	state := "complete"
 	if !complete {
-		state = "partial"
-		if len(page.data.Events) == 0 && page.err != nil {
+		switch {
+		case errors.Is(page.err, backfill.ErrRelayRateLimited):
+			state = "throttled"
+		case errors.Is(page.err, backfill.ErrRelayPageClosed):
+			state = "closed"
+		case errors.Is(page.err, backfill.ErrRelayPageCapped):
+			state = "capped"
+		case errors.Is(page.err, errCrawlRelayCoolingDown):
+			state = "cooldown"
+		case errors.Is(page.err, errCrawlRelayBudget):
+			state = "budget"
+		case len(page.data.Events) == 0 && page.err != nil:
 			state = "failed"
+		default:
+			state = "partial"
 		}
 	}
 	metrics.ObserveContactListCrawlRelayPage(state, page.data.BytesRead)

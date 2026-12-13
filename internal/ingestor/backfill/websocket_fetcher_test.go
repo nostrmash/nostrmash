@@ -282,3 +282,17 @@ func TestFetchBoundedPageClosedNeverActsLikeEOSE(t *testing.T) {
 		t.Fatalf("page=%+v err=%v", page, err)
 	}
 }
+
+func TestFetchBoundedPageReturnsHTTPThrottleWithRetryAfter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "42")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	page, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), []PageRequest{
+		{Kinds: []int{3}, Authors: []string{"a"}, Limit: 1},
+	}, PageLimits{Timeout: time.Second, FrameBytes: 512, TotalBytes: 1024, Frames: 4})
+	if !errors.Is(err, ErrRelayRateLimited) || page.EOSESeen || page.RetryAfter != 42*time.Second {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
