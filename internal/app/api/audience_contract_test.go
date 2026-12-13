@@ -16,6 +16,8 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
+const audienceFixtureHubDegree = 42000
+
 func TestVersionedAudienceContract(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "audience"), "audience")
@@ -47,8 +49,8 @@ func TestVersionedAudienceContract(t *testing.T) {
 			contact_list_created_at, derivation_version)
 		SELECT $1, follower, 'test-list', 100, 1 FROM unnest($2::text[]) follower
 		UNION ALL
-		SELECT $3, lpad(to_hex(n), 64, '0'), 'test-list', 100, 1 FROM generate_series(1, 6000) n
-	`, target, []string{target, follower, "malformed"}, hub)
+		SELECT $3, lpad(to_hex(n), 64, '0'), 'test-list', 100, 1 FROM generate_series(1, $4::integer) n
+	`, target, []string{target, follower, "malformed"}, hub, audienceFixtureHubDegree)
 	exec(`
 		WITH publication AS (
 			INSERT INTO trust_runs (derivation_name, target_version, status, finished_at)
@@ -167,7 +169,8 @@ func TestVersionedAudienceContract(t *testing.T) {
 	}
 	exec(`
 		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
-		SELECT 'hub-list-' || follower_pubkey, follower_pubkey, 100, 3, '', '', '{"tags":[]}'
+		SELECT 'hub-list-' || follower_pubkey, follower_pubkey, 100, 3, '', '',
+			jsonb_build_object('tags', jsonb_build_array(jsonb_build_array('p', $1::text)))
 		FROM follower_edges WHERE followed_pubkey = $1
 	`, hub)
 	exec(`
@@ -180,14 +183,21 @@ func TestVersionedAudienceContract(t *testing.T) {
 	`, hub)
 	exec("UPDATE follower_edges SET source_event_id='hub-list-' || follower_pubkey WHERE followed_pubkey=$1", hub)
 	var certification string
-	if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1, 10000)", hub).
+	if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1, 4096)", hub).
+		Scan(&certification); err != nil || certification != "edge_budget" {
+		t.Fatalf("restricted hub certification = %q, %v", certification, err)
+	}
+	if count := oreStats(enabled, hub).Followers; count != nil {
+		t.Fatal("provider exposed a count after certification exhausted its edge budget")
+	}
+	if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1, $2)", hub, audienceFixtureHubDegree).
 		Scan(&certification); err != nil || certification != "ready" {
 		t.Fatalf("hub certification = %q, %v", certification, err)
 	}
-	if result := native(enabled, hub, http.StatusOK); result.Observed.Count == nil || *result.Observed.Count != 6000 {
+	if result := native(enabled, hub, http.StatusOK); result.Observed.Count == nil || *result.Observed.Count != audienceFixtureHubDegree {
 		t.Fatalf("native certified hub: %+v", result.Observed)
 	}
-	if count := oreStats(enabled, hub).Followers; count == nil || *count != 6000 {
+	if count := oreStats(enabled, hub).Followers; count == nil || *count != audienceFixtureHubDegree {
 		t.Fatalf("provider did not return the certified hub total: %v", count)
 	}
 	qualifiedEnabled := server(true, true)
@@ -212,10 +222,10 @@ func TestVersionedAudienceContract(t *testing.T) {
 	}
 	smokeNpubWorldClient(t, qualifiedEnabled, hub, "audience-hub")
 	smokeNpubWorldClient(t, qualifiedEnabled, zero, "audience-zero")
-	exec("UPDATE qualified_audience_counts SET follower_count=6001 WHERE pubkey=$1", hub)
+	exec("UPDATE qualified_audience_counts SET follower_count=$2 WHERE pubkey=$1", hub, audienceFixtureHubDegree+1)
 	got = native(qualifiedEnabled, hub, http.StatusOK)
 	if got.Qualified.Status != readmodel.AudienceUnavailable || got.Qualified.Count != nil ||
-		got.Observed.Count == nil || *got.Observed.Count != 6000 {
+		got.Observed.Count == nil || *got.Observed.Count != audienceFixtureHubDegree {
 		t.Fatalf("inconsistent qualified generation affected observed: %+v", got)
 	}
 	exec("UPDATE qualified_audience_publication SET phase='draining'")
