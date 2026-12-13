@@ -838,6 +838,14 @@ go test ./internal/worker/runtime -run '^$' -bench '^BenchmarkContactCrawlFirstI
 
 The benchmark uses a disposable schema and reports elapsed time and total WAL interval bytes per attempt for 1 and 64 targets. Other connections can generate WAL in the same interval. Keep the instance idle for attribution. Repeat with representative high-degree and mixed workloads before sizing a production permit.
 
+The established-profile fixture includes 10,000 authored events, targets with 10,000 and 42,000 incoming edges, and a new target. It measures transaction abort and terminal settlement, checks that the original grant stays stopped, then measures a successful retry under a fresh grant. Run it on an idle disposable PostgreSQL cluster using:
+
+```sh
+go test ./internal/worker/runtime -run 'TestContactCrawlImportCommitsOnlyBoundedFirstLists/large_histories' -count=5 -v
+```
+
+On local PostgreSQL 18.7, median abort and failure settlement took 35.27 ms and generated 27,032 bytes of cluster WAL. Median retry and successful settlement took 19.72 ms and generated 22,976 bytes. The abort trials ranged from 26,912 to 758,416 cluster WAL bytes. These measurements are isolated fixture observations. The upper observation shows why a figure for successful writes alone cannot set a production budget.
+
 Start isolated verification with `INGESTOR_CONTACT_CRAWL_BATCH_SIZE=1` to validate the single-slot admission path. Broader relay traffic, general replacements, neighbor expansion and automated steady state require distinct authorization. Roll back by removing the healthy heartbeat or disabling the ingestor crawler, allow reserved work to expire or finish, then verify the slot is terminal and no freshness update was recorded for rolled-back jobs. Preserve accepted canonical events.
 
 Metrics:
