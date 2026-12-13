@@ -31,7 +31,8 @@ func TestObservedFollowerCertificates(t *testing.T) {
 	}
 	assertAudience := func(key string, status readmodel.AudienceStatus, count int64) {
 		t.Helper()
-		observed, _, err := store.GetLocalAudience(ctx, key)
+		audience, err := store.GetLocalAudience(ctx, key, false)
+		observed := audience.Observed
 		if err != nil {
 			t.Fatal(err)
 		}

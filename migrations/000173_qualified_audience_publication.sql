@@ -121,10 +121,10 @@ CREATE TRIGGER qualified_audience_edges_truncate AFTER TRUNCATE ON follower_edge
 
 CREATE FUNCTION read_qualified_follower_count(p_pubkey text, p_observed_verified boolean)
 RETURNS TABLE(status text, follower_count bigint, generation bigint,
-              electorate_as_of timestamptz, published_at timestamptz, policy text)
+              electorate_as_of timestamptz, published_at timestamptz, expires_at timestamptz, policy text)
 LANGUAGE sql STABLE AS $$
     SELECT status, CASE WHEN status = 'ready' THEN COALESCE(c.follower_count, 0) END,
-           NULLIF(p.generation, 0), p.electorate_at, p.published_at, p.policy
+           NULLIF(p.generation, 0), p.electorate_at, p.published_at, p.expires_at, p.policy
     FROM qualified_audience_publication p
     LEFT JOIN qualified_audience_count_seal s ON s.generation = p.generation
     LEFT JOIN qualified_audience_counts c ON c.pubkey = p_pubkey

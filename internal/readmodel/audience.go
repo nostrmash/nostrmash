@@ -20,6 +20,7 @@ type AudienceCount struct {
 	Count      *int64         `json:"count,omitempty"`
 	ObservedAt *time.Time     `json:"observed_at,omitempty"`
 	ComputedAt *time.Time     `json:"computed_at,omitempty"`
+	ExpiresAt  *time.Time     `json:"expires_at,omitempty"`
 	Policy     string         `json:"policy,omitempty"`
 	Generation *int64         `json:"generation,omitempty"`
 	Reason     string         `json:"reason,omitempty"`

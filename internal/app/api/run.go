@@ -269,6 +269,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		OpenRankingMaxScoreAge: cfg.OpenRanking.MaxScoreAge,
 		OpenRankingExtensions:  extensions,
 		AudienceEnabled:        cfg.AudienceEnabled,
+		AudienceQualified:      cfg.AudienceQualified,
 		RankedFollowersEnabled: cfg.HTTP.RankedFollowersEnabled,
 		RelayIntel:             cfg.RelayIntel,
 		DiscoveryCache: &api.DiscoveryCacheOptions{
