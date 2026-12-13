@@ -209,6 +209,8 @@ func TestVersionedAudienceContract(t *testing.T) {
 	if stats := oreStats(enabled, hub); stats.QualifiedFollowers != nil {
 		t.Fatalf("shadow generation exposed by default: %+v", stats)
 	}
+	smokeNpubWorldClient(t, qualifiedEnabled, hub, "audience-hub")
+	smokeNpubWorldClient(t, qualifiedEnabled, zero, "audience-zero")
 	exec("UPDATE qualified_audience_counts SET follower_count=6001 WHERE pubkey=$1", hub)
 	got = native(qualifiedEnabled, hub, http.StatusOK)
 	if got.Qualified.Status != readmodel.AudienceUnavailable || got.Qualified.Count != nil ||
