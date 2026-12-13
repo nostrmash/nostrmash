@@ -109,6 +109,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/accounts", true, handlers.CreatorAccountsHandler()),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/follower-activity", true, http.HandlerFunc(handlers.GetCreatorFollowerActivity)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/shares/{id}", true, http.HandlerFunc(handlers.GetCreatorShares)),
+		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/shares/{id}/participation/{quote}", true, http.HandlerFunc(handlers.GetCreatorQuoteParticipation)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/resurfaced-conversations", true, http.HandlerFunc(handlers.GetCreatorResurfaced)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/series-participation", true, http.HandlerFunc(handlers.GetCreatorSeries)),
 		newPublicRoute("GET /api/v1/authors/{pubkey}/analytics/weekly", true, http.HandlerFunc(handlers.GetWeeklyAnalytics)),
