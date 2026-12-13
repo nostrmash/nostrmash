@@ -12,11 +12,13 @@ import (
 var (
 	errCrawlRelayCoolingDown = errors.New("crawl relay cooldown")
 	errCrawlRelayBudget      = errors.New("crawl relay pilot request budget exhausted")
+	errCrawlRelayBusy        = errors.New("crawl relay request already in flight")
 )
 
 type crawlRelayState struct {
 	retryAfter time.Time
 	requests   int64
+	inFlight   bool
 }
 
 // A contact-crawl relay can have only one subscription in flight. Backoff and
@@ -33,6 +35,9 @@ func (b *crawlBackoff) FetchBoundedPage(ctx context.Context, relay string, reque
 	b.mu.Lock()
 	state := b.relays[relay]
 	switch {
+	case state.inFlight:
+		b.mu.Unlock()
+		return backfill.PageResult{}, errCrawlRelayBusy
 	case b.perRelayCap > 0 && state.requests >= b.perRelayCap:
 		b.mu.Unlock()
 		return backfill.PageResult{}, errCrawlRelayBudget
@@ -41,16 +46,17 @@ func (b *crawlBackoff) FetchBoundedPage(ctx context.Context, relay string, reque
 		return backfill.PageResult{}, errCrawlRelayCoolingDown
 	}
 	state.requests++
+	state.inFlight = true
 	b.relays[relay] = state
 	b.mu.Unlock()
 	page, err := b.fetcher.FetchBoundedPage(ctx, relay, requests, limits)
 	// Cancelling the overall cycle is independent of the relay's health.
+	b.mu.Lock()
+	state.inFlight = false
 	if ctx.Err() == nil && (err != nil || !page.EOSESeen) {
-		b.mu.Lock()
-		state = b.relays[relay]
 		state.retryAfter = time.Now().Add(max(time.Second, b.failureDelay, page.RetryAfter))
-		b.relays[relay] = state
-		b.mu.Unlock()
 	}
+	b.relays[relay] = state
+	b.mu.Unlock()
 	return page, err
 }

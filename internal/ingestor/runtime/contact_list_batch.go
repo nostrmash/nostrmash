@@ -111,6 +111,8 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 			state = "capped"
 		case errors.Is(page.err, errCrawlRelayCoolingDown):
 			state = "cooldown"
+		case errors.Is(page.err, errCrawlRelayBusy):
+			state = "concurrency"
 		case errors.Is(page.err, errCrawlRelayBudget):
 			state = "budget"
 		case len(page.data.Events) == 0 && page.err != nil:

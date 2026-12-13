@@ -7,24 +7,30 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"math"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/ingestor/crawlbudget"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
 type crawlPilotFile struct {
 	Lease               crawlbudget.Lease    `json:"lease"`
 	Pressure            crawlbudget.Pressure `json:"pressure"`
+	Relays              []string             `json:"relays"`
 	MaxRequestsPerRelay int64                `json:"max_requests_per_relay"`
 }
 
 type crawlPilot struct {
-	path, process string
-	lease         crawlbudget.Lease
-	perRelayCap   int64
-	guard         *crawlbudget.Guard
+	path, process  string
+	lease          crawlbudget.Lease
+	perRelayCap    int64
+	approvedRelays []string
+	guard          *crawlbudget.Guard
 }
 
 func newCrawlPilot(path string, log *slog.Logger, entropy io.Reader) (*crawlPilot, error) {
@@ -73,7 +79,7 @@ func readCrawlPilot(path string) (crawlPilotFile, error) {
 	return state, nil
 }
 
-func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactCrawlConfig) (context.Context, context.CancelFunc, error) {
+func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor int64) (context.Context, context.CancelFunc, error) {
 	state, err := readCrawlPilot(p.path)
 	now := time.Now()
 	if err != nil {
@@ -82,7 +88,14 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		}
 		return nil, nil, err
 	}
+	if maxEdgeWritesPerAuthor <= 0 || maxEdgeWritesPerAuthor > math.MaxInt64/crawlMaxBatch {
+		return nil, nil, fmt.Errorf("crawl pilot requires a bound on accepted edge writes")
+	}
 	if p.guard == nil {
+		approved := slices.Sorted(maps.Keys(normalizedRelaySet(cfg.RelayAllowlist, relayurl.NormalizeOptions{})))
+		if len(approved) == 0 || !slices.Equal(state.Relays, approved) {
+			return nil, nil, fmt.Errorf("crawl pilot permit differs from the effective relay allowlist")
+		}
 		if state.MaxRequestsPerRelay <= 0 || state.MaxRequestsPerRelay > state.Lease.Maximum.Requests {
 			return nil, nil, fmt.Errorf("crawl pilot requires a per-relay request cap within the global grant")
 		}
@@ -93,16 +106,16 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		if err != nil {
 			return nil, nil, err
 		}
-		p.guard, p.lease, p.perRelayCap = guard, state.Lease, state.MaxRequestsPerRelay
-	} else if p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay {
+		p.guard, p.lease, p.perRelayCap, p.approvedRelays = guard, state.Lease, state.MaxRequestsPerRelay, approved
+	} else if p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) {
 		p.guard.Observe(crawlbudget.Pressure{}, now)
 		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
 	}
-	return p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg), now)
+	return p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg, maxEdgeWritesPerAuthor), now)
 }
 
 func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
-	if state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
+	if state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || !slices.Equal(p.approvedRelays, state.Relays) || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
 		return crawlbudget.Pressure{}
 	}
 	return state.Pressure
@@ -131,15 +144,12 @@ func (p *crawlPilot) monitor(ctx context.Context) {
 
 // Reserve one request per author and route even if author filters are grouped.
 // Socket limits include frames, control traffic, TLS and the HTTP upgrade.
-func worstCrawlCycle(cfg config.IngestorContactCrawlConfig) crawlbudget.Resources {
+func worstCrawlCycle(cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor int64) crawlbudget.Resources {
 	authors := int64(min(crawlMaxBatch, cfg.BatchSize))
 	requests := authors*int64(min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes)) + min(authors, crawlFilterAuthors)
 	return crawlbudget.Resources{
 		Authors: authors, Requests: requests,
 		Bytes: requests * (crawlWireReadBytes + crawlWireWriteBytes),
-		// This estimate is for offline cycle tests. The production loop
-		// has no durable admission handler until the predecessor and
-		// async bundle work can be bounded.
-		Edges: authors * 4096,
+		Edges: authors * maxEdgeWritesPerAuthor,
 	}
 }
