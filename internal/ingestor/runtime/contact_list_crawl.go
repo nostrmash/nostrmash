@@ -18,6 +18,8 @@ import (
 type contactListCrawlStore interface {
 	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error)
 	ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
+	ClaimContactListCrawlWithReputation(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, store.ContactCrawlPriorityShadow, error)
+	CompareContactCrawlDiscovery(ctx context.Context, slots int) (store.ContactCrawlPriorityShadow, error)
 	MarkContactListCrawlFetched(ctx context.Context, entry store.ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error
 	MarkContactListCrawlFailed(ctx context.Context, entry store.ContactListCrawlEntry, retryAfter time.Duration, cause error) error
 	AdvanceContactListExpansion(ctx context.Context, maxHops, cap int) (int, error)
@@ -143,8 +145,28 @@ func runContactListCrawlCycle(
 	if err != nil {
 		log.Warn("contact_list_crawl_seed_failed", "error", err)
 	}
+	limit := min(cfg.BatchSize, crawlMaxBatch)
+	if cfg.ReputationShadow && !cfg.ReputationOrdering {
+		shadow, err := st.CompareContactCrawlDiscovery(ctx, max(1, limit/3))
+		if err != nil {
+			log.Warn("contact_list_crawl_reputation_shadow_unavailable", "error", err)
+		} else {
+			log.Info("contact_list_crawl_reputation_shadow",
+				"published_at", shadow.PublishedAt, "candidates", shadow.Candidates,
+				"oldest_slots", shadow.OldestSlots, "priority_slots", shadow.PrioritySlots, "changed", shadow.Changed)
+		}
+	}
 	claimLease := max(cfg.RetryDelay, time.Minute)
-	claimed, err := st.ClaimContactListCrawl(ctx, min(cfg.BatchSize, crawlMaxBatch), claimLease)
+	var claimed []store.ContactListCrawlEntry
+	if cfg.ReputationOrdering {
+		var decision store.ContactCrawlPriorityShadow
+		claimed, decision, err = st.ClaimContactListCrawlWithReputation(ctx, limit, claimLease)
+		log.Info("contact_list_crawl_reputation_ordering",
+			"published_at", decision.PublishedAt, "candidates", decision.Candidates,
+			"priority_slots", decision.PrioritySlots, "applied", decision.Applied, "fallback", decision.Fallback)
+	} else {
+		claimed, err = st.ClaimContactListCrawl(ctx, limit, claimLease)
+	}
 	if err != nil {
 		metrics.IncContactListCrawlCycle("claim_error")
 		log.Warn("contact_list_crawl_claim_failed", "error", err)

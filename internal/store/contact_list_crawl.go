@@ -345,6 +345,10 @@ func advanceContactListSeedCursor(ctx context.Context, tx pgx.Tx, rows []contact
 // ClaimContactListCrawl rotates discovery, refresh and retry preference. A
 // live lease never hides the real scheduled due time on the queue row.
 func (s *PostgresStore) ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	return s.claimContactListCrawl(ctx, limit, lease, nil)
+}
+
+func (s *PostgresStore) claimContactListCrawl(ctx context.Context, limit int, lease time.Duration, priority *discoveryPriorityPlan) ([]ContactListCrawlEntry, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("store is not initialized")
 	}
@@ -379,7 +383,14 @@ func (s *PostgresStore) ClaimContactListCrawl(ctx context.Context, limit int, le
 			break
 		}
 		lane := (nextLane + i) % len(lanes)
-		entries, err := claimCrawlLane(ctx, tx, predicates[lane], lanes[lane], min(max(1, limit/3), limit-len(out)), lease)
+		quota := min(max(1, limit/3), limit-len(out))
+		var entries []ContactListCrawlEntry
+		var err error
+		if lane == 0 && priority != nil && quota > 1 {
+			entries, err = claimPriorityDiscoveryLane(ctx, tx, predicates[lane], quota, lease, priority)
+		} else {
+			entries, err = claimCrawlLane(ctx, tx, predicates[lane], lanes[lane], quota, lease)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -419,6 +430,10 @@ func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limi
 	if err != nil {
 		return nil, fmt.Errorf("claim %s contact-list crawl lane: %w", lane, err)
 	}
+	return readContactCrawlClaims(rows, lane)
+}
+
+func readContactCrawlClaims(rows pgx.Rows, lane string) ([]ContactListCrawlEntry, error) {
 	defer rows.Close()
 	var out []ContactListCrawlEntry
 	for rows.Next() {

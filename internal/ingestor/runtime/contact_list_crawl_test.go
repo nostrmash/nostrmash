@@ -69,17 +69,31 @@ func TestSelectContactCrawlRelays(t *testing.T) {
 }
 
 type fakeContactCrawlStore struct {
-	claimed []store.ContactListCrawlEntry
-	state   string
-	found   *bool
-	failed  error
+	claimed       []store.ContactListCrawlEntry
+	state         string
+	found         *bool
+	failed        error
+	shadowReads   int
+	orderedClaims int
+	plainClaims   int
 }
 
 func (f *fakeContactCrawlStore) SeedContactListCrawl(context.Context, int, time.Duration, int) (int, error) {
 	return 0, nil
 }
 
+func (f *fakeContactCrawlStore) CompareContactCrawlDiscovery(context.Context, int) (store.ContactCrawlPriorityShadow, error) {
+	f.shadowReads++
+	return store.ContactCrawlPriorityShadow{}, nil
+}
+
+func (f *fakeContactCrawlStore) ClaimContactListCrawlWithReputation(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, store.ContactCrawlPriorityShadow, error) {
+	f.orderedClaims++
+	return f.claimed, store.ContactCrawlPriorityShadow{}, nil
+}
+
 func (f *fakeContactCrawlStore) ClaimContactListCrawl(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, error) {
+	f.plainClaims++
 	return f.claimed, nil
 }
 
@@ -108,6 +122,33 @@ func (f *fakeContactCrawlStore) LatestKind10002Raw(context.Context, string) ([]b
 
 func (f *fakeContactCrawlStore) CheckContactListCrawl(context.Context, string, string) (string, error) {
 	return f.state, nil
+}
+
+func TestContactListCrawlReputationOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		shadow      bool
+		ordering    bool
+		wantShadow  int
+		wantPlain   int
+		wantOrdered int
+	}{
+		{name: "default", wantPlain: 1},
+		{name: "shadow", shadow: true, wantShadow: 1, wantPlain: 1},
+		{name: "ordering", ordering: true, wantOrdered: 1},
+		{name: "ordering subsumes shadow", ordering: true, shadow: true, wantOrdered: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := &fakeContactCrawlStore{}
+			runContactListCrawlCycle(t.Context(), nil, st, config.IngestorContactCrawlConfig{
+				BatchSize: 6, ReputationShadow: tc.shadow, ReputationOrdering: tc.ordering,
+			}, nil, nil, nil, true, nil, nil)
+			if st.shadowReads != tc.wantShadow || st.plainClaims != tc.wantPlain || st.orderedClaims != tc.wantOrdered {
+				t.Fatalf("shadow/plain/ordered calls = %d/%d/%d; want %d/%d/%d",
+					st.shadowReads, st.plainClaims, st.orderedClaims, tc.wantShadow, tc.wantPlain, tc.wantOrdered)
+			}
+		})
+	}
 }
 
 type fakeCrawlFetcher func(context.Context, string, []backfill.PageRequest, backfill.PageLimits) (backfill.PageResult, error)

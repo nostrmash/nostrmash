@@ -95,6 +95,8 @@ type IngestorContactCrawlConfig struct {
 	MaxPending         int
 	MaxRelaysPerPubkey int
 	RefetchInterval    time.Duration
+	ReputationOrdering bool
+	ReputationShadow   bool
 	RetryDelay         time.Duration
 	RelayAllowlist     []string
 	PilotFile          string
@@ -208,6 +210,8 @@ func LoadIngestor() (IngestorConfig, error) {
 			MaxPending:         getEnvInt("INGESTOR_CONTACT_CRAWL_MAX_PENDING", 100000),
 			MaxRelaysPerPubkey: getEnvInt("INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY", 3),
 			RefetchInterval:    getEnvDuration("INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL", 168*time.Hour),
+			ReputationOrdering: getEnvBool("INGESTOR_CONTACT_CRAWL_REPUTATION_ORDERING", false),
+			ReputationShadow:   getEnvBool("INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW", false),
 			RetryDelay:         getEnvDuration("INGESTOR_CONTACT_CRAWL_RETRY_DELAY", 10*time.Minute),
 			RelayAllowlist:     parseCSVEnv("INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST"),
 			PilotFile:          strings.TrimSpace(getEnv("INGESTOR_CONTACT_CRAWL_PILOT_FILE", "")),
