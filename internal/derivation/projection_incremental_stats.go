@@ -24,6 +24,8 @@ const (
 	statDeltaAuthorHashtagDaily   = "author_hashtag_daily"
 	statDeltaAuthorMediaDaily     = "author_media_daily"
 	statDeltaAuthorHourlyActivity = "author_hourly_activity"
+	statDeltaFollowerCounts       = "profile_public_stats_followers"
+	statDeltaFollowerGainEvents   = "follower_gain_events"
 )
 
 // ApplyIncrementalAuthorStats applies O(1) counter deltas for the
@@ -621,11 +623,16 @@ func (h *Handlers) RefreshProfileTimeJoinedTx(ctx context.Context, tx pgx.Tx, pu
 func (h *Handlers) applyFollowerCountDeltasTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	authorPubkey string,
+	eventID, authorPubkey string,
 	previousFollowed, contacts []string,
+	versionOverride *int,
 ) error {
 	if !h.incrementalProfilePublicStats {
 		return nil
+	}
+	claimed, err := claimStatDeltaTx(ctx, tx, eventID, statDeltaFollowerCounts)
+	if err != nil || !claimed {
+		return err
 	}
 	writeVersion, err := resolveDerivationWriteVersion(
 		ctx,
@@ -633,7 +640,7 @@ func (h *Handlers) applyFollowerCountDeltasTx(
 		DerivationProfilePublicStats,
 		ProfilePublicStatsVersion,
 		"Project public profile counters and recent activity",
-		nil,
+		versionOverride,
 	)
 	if err != nil {
 		return err
@@ -658,8 +665,8 @@ func (h *Handlers) applyFollowerCountDeltasTx(
 
 	authorPubkey = strings.TrimSpace(authorPubkey)
 	// One lookup per contact-list rewrite. The author is the follower on
-	// every edge this rewrite adds or removes. Legacy self-edges may still
-	// be removed, but they never contributed to the trusted count.
+	// every edge this rewrite adds or removes. Self-follows stay in the raw
+	// counts and out of the trusted count, matching follower_gain_events.
 	inAudience, err := followerInTrustedAudience(ctx, tx, authorPubkey, h.engagementWeighting)
 	if err != nil {
 		return err
@@ -721,29 +728,34 @@ func (h *Handlers) applyFollowerCountDeltasTx(
 		pubkeys = append(pubkeys, pubkey)
 	}
 	sort.Strings(pubkeys)
-	missing := make([]string, 0)
 	for _, pubkey := range pubkeys {
 		d := deltas[pubkey]
 		if d.followerDelta == 0 && d.followingDelta == 0 && d.trustedFollowerDelta == 0 {
 			continue
 		}
-		tag, err := tx.Exec(ctx, `
-			UPDATE profile_public_stats
-			SET follower_count = GREATEST(follower_count + $2, 0),
-			    following_count = GREATEST(following_count + $3, 0),
-			    trusted_follower_count = GREATEST(trusted_follower_count + $4, 0),
-			    derivation_version = $5,
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO profile_public_stats (
+				pubkey,
+				follower_count,
+				following_count,
+				trusted_follower_count,
+				note_count,
+				reply_count,
+				recent_activity_at,
+				derivation_version
+			)
+			VALUES ($1, GREATEST($2, 0), GREATEST($3, 0), GREATEST($4, 0), 0, 0, NULL, $5)
+			ON CONFLICT (pubkey) DO UPDATE
+			SET follower_count = GREATEST(profile_public_stats.follower_count + $2, 0),
+			    following_count = GREATEST(profile_public_stats.following_count + $3, 0),
+			    trusted_follower_count = GREATEST(profile_public_stats.trusted_follower_count + $4, 0),
+			    derivation_version = EXCLUDED.derivation_version,
 			    updated_at = now()
-			WHERE pubkey = $1
-		`, pubkey, d.followerDelta, d.followingDelta, d.trustedFollowerDelta, writeVersion)
-		if err != nil {
-			return fmt.Errorf("apply follower count delta for %s: %w", pubkey, err)
-		}
-		if tag.RowsAffected() == 0 {
-			missing = append(missing, pubkey)
+		`, d.pubkey, d.followerDelta, d.followingDelta, d.trustedFollowerDelta, writeVersion); err != nil {
+			return fmt.Errorf("apply follower count delta for %s: %w", d.pubkey, err)
 		}
 	}
-	return markFollowerStatsForRepair(ctx, tx, missing)
+	return nil
 }
 
 // followerInTrustedAudience reports whether follower's follows count toward

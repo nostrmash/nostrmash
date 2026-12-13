@@ -113,7 +113,6 @@ func (s *Read) GetFollowersByPubkeyPage(
 	if cursor != nil && strings.TrimSpace(cursor.FollowerPubkey) != "" && strings.TrimSpace(cursor.SourceEventID) != "" {
 		args = append(args, cursor.ContactListCreatedAt, strings.TrimSpace(cursor.SourceEventID), strings.TrimSpace(cursor.FollowerPubkey))
 		query += `
-		  AND (contact_list_created_at, source_event_id) <= ($2, $3)
 		  AND (
 		    contact_list_created_at < $2
 		    OR (contact_list_created_at = $2 AND source_event_id < $3)

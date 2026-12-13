@@ -22,10 +22,10 @@ func TestProjectProfilePublicStats_TracksCountsAndFollowerChanges(t *testing.T) 
 	baseTime := time.Date(2026, 4, 8, 10, 0, 0, 0, time.UTC)
 
 	target := newEventForTest("target_evt", "bob", 1000, 1, nil, "{}", baseTime)
-	aliceNote := newEventForTest("alice_note", contactTestKey("alice"), 1001, 1, nil, `{"content":"note"}`, baseTime.Add(1*time.Second))
+	aliceNote := newEventForTest("alice_note", "alice", 1001, 1, nil, `{"content":"note"}`, baseTime.Add(1*time.Second))
 	aliceReply := newEventForTest(
 		"alice_reply",
-		contactTestKey("alice"),
+		"alice",
 		1002,
 		1,
 		[][]string{{"e", "target_evt", "", "reply"}},
@@ -37,7 +37,7 @@ func TestProjectProfilePublicStats_TracksCountsAndFollowerChanges(t *testing.T) 
 		"bob",
 		1003,
 		3,
-		[][]string{{"p", contactTestKey("alice")}},
+		[][]string{{"p", "alice"}},
 		"",
 		baseTime.Add(3*time.Second),
 	)
@@ -46,7 +46,7 @@ func TestProjectProfilePublicStats_TracksCountsAndFollowerChanges(t *testing.T) 
 		"carol",
 		1004,
 		3,
-		[][]string{{"p", contactTestKey("alice")}, {"p", contactTestKey("dave")}},
+		[][]string{{"p", "alice"}, {"p", "dave"}},
 		"",
 		baseTime.Add(4*time.Second),
 	)
@@ -55,7 +55,7 @@ func TestProjectProfilePublicStats_TracksCountsAndFollowerChanges(t *testing.T) 
 		"carol",
 		1005,
 		3,
-		[][]string{{"p", contactTestKey("dave")}},
+		[][]string{{"p", "dave"}},
 		"",
 		baseTime.Add(5*time.Second),
 	)
@@ -72,7 +72,7 @@ func TestProjectProfilePublicStats_TracksCountsAndFollowerChanges(t *testing.T) 
 	}
 	drainPendingProfileStatsForTest(t, ctx, handlers)
 
-	aliceStats := mustReadProfilePublicStats(t, ctx, pgStore, contactTestKey("alice"))
+	aliceStats := mustReadProfilePublicStats(t, ctx, pgStore, "alice")
 	if aliceStats.FollowerCount != 1 || aliceStats.FollowingCount != 0 {
 		t.Fatalf("unexpected alice follow stats: %#v", aliceStats)
 	}
@@ -99,8 +99,8 @@ func TestProjectionRebuildScopes_ProfilePublicStatsFull(t *testing.T) {
 	pgStore := store.NewPostgresStore(pool)
 	baseTime := time.Date(2026, 4, 8, 11, 0, 0, 0, time.UTC)
 
-	aliceNote := newEventForTest("rebuild_alice_note", contactTestKey("alice"), 2001, 1, nil, `{"content":"note"}`, baseTime)
-	bobFollowsAlice := newEventForTest("rebuild_bob_contacts", "bob", 2002, 3, [][]string{{"p", contactTestKey("alice")}}, "", baseTime.Add(1*time.Second))
+	aliceNote := newEventForTest("rebuild_alice_note", "alice", 2001, 1, nil, `{"content":"note"}`, baseTime)
+	bobFollowsAlice := newEventForTest("rebuild_bob_contacts", "bob", 2002, 3, [][]string{{"p", "alice"}}, "", baseTime.Add(1*time.Second))
 	for _, event := range []model.Event{aliceNote, bobFollowsAlice} {
 		tags := extractTagsFromRaw(t, event.RawJSON)
 		if err := pgStore.InsertCanonicalEvent(ctx, event, tags, "wss://relay.one", event.FirstSeenAt); err != nil {
@@ -131,7 +131,7 @@ func TestProjectionRebuildScopes_ProfilePublicStatsFull(t *testing.T) {
 	if err := pool.QueryRow(ctx, `
 		SELECT derivation_version
 		FROM profile_public_stats
-		WHERE pubkey = '`+contactTestKey("alice")+`'
+		WHERE pubkey = 'alice'
 	`).Scan(&version); err != nil {
 		t.Fatalf("query alice profile_public_stats version: %v", err)
 	}
@@ -244,7 +244,6 @@ func TestTrustedFollowerCount_RecountsWhenGraphMembershipChanges(t *testing.T) {
 		if err := handlers.DeriveEventBundle(ctx, event.ID); err != nil {
 			t.Fatalf("derive event bundle %s: %v", event.ID, err)
 		}
-		drainPendingProfileStatsForTest(t, ctx, handlers)
 	}
 	readTrusted := func(pubkey string) int64 {
 		t.Helper()
@@ -260,29 +259,29 @@ func TestTrustedFollowerCount_RecountsWhenGraphMembershipChanges(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds (pubkey, is_active) VALUES ('tf_seed', true)`); err != nil {
 		t.Fatalf("insert seed: %v", err)
 	}
-	derive(newEventForTest("tf_seed_contacts", "tf_seed", at.Unix(), 3, [][]string{{"p", contactTestKey("tf_alice")}}, "contacts", at))
-	derive(newEventForTest("tf_alice_contacts", contactTestKey("tf_alice"), at.Unix(), 3, [][]string{{"p", contactTestKey("tf_bob")}, {"p", contactTestKey("tf_alice")}}, "contacts", at))
-	if readTrusted(contactTestKey("tf_alice")) != 0 || readTrusted(contactTestKey("tf_bob")) != 0 {
+	derive(newEventForTest("tf_seed_contacts", "tf_seed", at.Unix(), 3, [][]string{{"p", "tf_alice"}}, "contacts", at))
+	derive(newEventForTest("tf_alice_contacts", "tf_alice", at.Unix(), 3, [][]string{{"p", "tf_bob"}, {"p", "tf_alice"}}, "contacts", at))
+	if readTrusted("tf_alice") != 0 || readTrusted("tf_bob") != 0 {
 		t.Fatal("follows from outside trust_pubkeys_latest must not count before the recount")
 	}
 
 	if _, err := pgStore.RefreshTrustGraphSnapshot(ctx, 3); err != nil {
 		t.Fatalf("refresh snapshot: %v", err)
 	}
-	if got := readTrusted(contactTestKey("tf_alice")); got != 1 {
+	if got := readTrusted("tf_alice"); got != 1 {
 		t.Fatalf("alice trusted followers = %d, want 1 (the seed, not the self-follow)", got)
 	}
-	if got := readTrusted(contactTestKey("tf_bob")); got != 1 {
+	if got := readTrusted("tf_bob"); got != 1 {
 		t.Fatalf("bob trusted followers = %d, want 1 after alice entered the graph", got)
 	}
 	var aliceFollowers int64
 	if err := pool.QueryRow(ctx, `
-		SELECT follower_count FROM profile_public_stats WHERE pubkey = '`+contactTestKey("tf_alice")+`'
+		SELECT follower_count FROM profile_public_stats WHERE pubkey = 'tf_alice'
 	`).Scan(&aliceFollowers); err != nil {
 		t.Fatalf("read alice raw followers: %v", err)
 	}
-	if aliceFollowers != 1 {
-		t.Fatalf("alice raw follower_count = %d, want 1 (seed only)", aliceFollowers)
+	if aliceFollowers != 2 {
+		t.Fatalf("alice raw follower_count = %d, want 2 (seed and self)", aliceFollowers)
 	}
 
 	if _, err := pool.Exec(ctx, `UPDATE trust_seeds SET is_active = false WHERE pubkey = 'tf_seed'`); err != nil {
@@ -291,7 +290,7 @@ func TestTrustedFollowerCount_RecountsWhenGraphMembershipChanges(t *testing.T) {
 	if _, err := pgStore.RefreshTrustGraphSnapshot(ctx, 3); err != nil {
 		t.Fatalf("refresh after the seed left: %v", err)
 	}
-	if readTrusted(contactTestKey("tf_alice")) != 0 || readTrusted(contactTestKey("tf_bob")) != 0 {
+	if readTrusted("tf_alice") != 0 || readTrusted("tf_bob") != 0 {
 		t.Fatal("leaving the published graph must clear trusted follower counts")
 	}
 
@@ -301,12 +300,12 @@ func TestTrustedFollowerCount_RecountsWhenGraphMembershipChanges(t *testing.T) {
 	if _, err := pgStore.RefreshTrustGraphSnapshot(ctx, 3); err != nil {
 		t.Fatalf("refresh after the seed returned: %v", err)
 	}
-	derive(newEventForTest("tf_alice_contacts_2", contactTestKey("tf_alice"), at.Add(time.Minute).Unix(), 3, [][]string{{"p", contactTestKey("tf_bob")}, {"p", contactTestKey("tf_alice")}, {"p", contactTestKey("tf_carol")}}, "contacts", at.Add(time.Minute)))
-	if got := readTrusted(contactTestKey("tf_carol")); got != 1 {
+	derive(newEventForTest("tf_alice_contacts_2", "tf_alice", at.Add(time.Minute).Unix(), 3, [][]string{{"p", "tf_bob"}, {"p", "tf_alice"}, {"p", "tf_carol"}}, "contacts", at.Add(time.Minute)))
+	if got := readTrusted("tf_carol"); got != 1 {
 		t.Fatalf("carol trusted followers = %d, want 1 from the edge delta after alice was already in the graph", got)
 	}
-	if readTrusted(contactTestKey("tf_bob")) != 1 || readTrusted(contactTestKey("tf_alice")) != 1 {
-		t.Fatalf("bob=%d alice=%d, want both to stay 1", readTrusted(contactTestKey("tf_bob")), readTrusted(contactTestKey("tf_alice")))
+	if readTrusted("tf_bob") != 1 || readTrusted("tf_alice") != 1 {
+		t.Fatalf("bob=%d alice=%d, want both to stay 1", readTrusted("tf_bob"), readTrusted("tf_alice"))
 	}
 }
 

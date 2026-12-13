@@ -239,7 +239,7 @@ func TestMarkProfileStatsDirty_SkipsKind3(t *testing.T) {
 		"alice",
 		1000,
 		3,
-		[][]string{{"p", contactTestKey("bob")}, {"p", contactTestKey("carol")}},
+		[][]string{{"p", "bob"}, {"p", "carol"}},
 		"",
 		baseTime,
 	)
@@ -292,7 +292,7 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 		for _, followed := range follows {
 			tags = append(tags, []string{"p", followed})
 		}
-		event := newEventForTest(id, contactTestKey("alice"), createdAt, 3, tags, "", baseTime)
+		event := newEventForTest(id, "alice", createdAt, 3, tags, "", baseTime)
 		if err := pgStore.InsertCanonicalEvent(ctx, event, extractTagsFromRaw(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
 			t.Fatalf("insert contact list %s: %v", id, err)
 		}
@@ -313,8 +313,8 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 		return pubkeys
 	}
 
-	project("contacts_v1", 1000, contactTestKey("bob"), contactTestKey("carol"), contactTestKey("erin"))
-	if got := pending(); !slices.Equal(got, []string{contactTestKey("alice"), contactTestKey("bob"), contactTestKey("carol"), contactTestKey("erin")}) {
+	project("contacts_v1", 1000, "bob", "carol", "erin")
+	if got := pending(); !slices.Equal(got, []string{"alice", "bob", "carol", "erin"}) {
 		t.Fatalf("first list marked %v, want the author and every follow", got)
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes`); err != nil {
@@ -322,12 +322,12 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 	}
 
 	// Drops bob, keeps carol and erin, adds dave.
-	project("contacts_v2", 2000, contactTestKey("carol"), contactTestKey("erin"), contactTestKey("dave"))
-	if got := pending(); !slices.Equal(got, []string{contactTestKey("alice"), contactTestKey("bob"), contactTestKey("dave")}) {
+	project("contacts_v2", 2000, "carol", "erin", "dave")
+	if got := pending(); !slices.Equal(got, []string{"alice", "bob", "dave"}) {
 		t.Fatalf("rewrite marked %v, want [alice bob dave]", got)
 	}
 	var edges int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM follower_edges WHERE follower_pubkey = '`+contactTestKey("alice")+`'`).Scan(&edges); err != nil || edges != 3 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM follower_edges WHERE follower_pubkey = 'alice'`).Scan(&edges); err != nil || edges != 3 {
 		t.Fatalf("alice has %d follower edges after the rewrite, want 3 (error %v)", edges, err)
 	}
 }
@@ -344,10 +344,10 @@ func TestDeriveEventBundle_Kind3MarksProfileStatsViaContactListsOnly(t *testing.
 
 	contactList := newEventForTest(
 		"bundle_kind3_contacts",
-		contactTestKey("alice"),
+		"alice",
 		1100,
 		3,
-		[][]string{{"p", contactTestKey("bob")}},
+		[][]string{{"p", "bob"}},
 		"",
 		baseTime,
 	)
@@ -377,7 +377,7 @@ func TestDeriveEventBundle_Kind3MarksProfileStatsViaContactListsOnly(t *testing.
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read pending pubkeys: %v", err)
 	}
-	if len(pubkeys) != 2 || pubkeys[0] != contactTestKey("alice") || pubkeys[1] != contactTestKey("bob") {
+	if len(pubkeys) != 2 || pubkeys[0] != "alice" || pubkeys[1] != "bob" {
 		t.Fatalf("unexpected pending pubkeys after kind=3 bundle: %v", pubkeys)
 	}
 }

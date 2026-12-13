@@ -2,9 +2,7 @@ package derivation_test
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -229,11 +227,4 @@ func setupSchemaPool(t *testing.T, ctx context.Context, dbURL string) *pgxpool.P
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	return dbtest.DatabaseURL(t, "derivation")
-}
-
-// contactTestKey gives readable fixture identities valid projected pubkeys
-// without conflating an integration fixture with a signed Nostr event.
-func contactTestKey(alias string) string {
-	key := hex.EncodeToString([]byte(alias))
-	return key + strings.Repeat("0", 64-len(key))
 }

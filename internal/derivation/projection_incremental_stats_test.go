@@ -30,7 +30,7 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 	target := newEventForTest("inc_target", "bob", now.Add(-2*time.Hour).Unix(), 1, nil, `{"content":"seed"}`, now)
 	aliceNote := newEventForTest(
 		"inc_alice_note",
-		contactTestKey("alice"),
+		"alice",
 		now.Add(-1*time.Hour).Unix(),
 		1,
 		[][]string{{"t", "ai"}},
@@ -39,7 +39,7 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 	)
 	aliceReply := newEventForTest(
 		"inc_alice_reply",
-		contactTestKey("alice"),
+		"alice",
 		now.Add(-50*time.Minute).Unix(),
 		1,
 		[][]string{{"e", "inc_target", "", "reply"}},
@@ -60,7 +60,7 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 		"bob",
 		now.Add(-30*time.Minute).Unix(),
 		3,
-		[][]string{{"p", contactTestKey("alice")}},
+		[][]string{{"p", "alice"}},
 		"",
 		now,
 	)
@@ -75,7 +75,7 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 		}
 	}
 
-	aliceStats := mustReadProfilePublicStats(t, ctx, pgStore, contactTestKey("alice"))
+	aliceStats := mustReadProfilePublicStats(t, ctx, pgStore, "alice")
 	if aliceStats.NoteCount != 1 || aliceStats.ReplyCount != 1 {
 		t.Fatalf("unexpected alice note/reply stats: %#v", aliceStats)
 	}
@@ -88,7 +88,7 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 		SELECT COALESCE(SUM(post_count),0), COALESCE(SUM(note_count),0), COALESCE(SUM(reply_count),0),
 		       COALESCE(SUM(engagement_received),0), COALESCE(SUM(engagement_given),0)
 		FROM author_activity_daily
-		WHERE pubkey = '`+contactTestKey("alice")+`'
+		WHERE pubkey = 'alice'
 	`).Scan(&postCount, &noteCount, &replyCount, &received, &given); err != nil {
 		t.Fatalf("query author_activity_daily: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 
 	var hashtagUsage int64
 	if err := pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(usage_count),0) FROM author_hashtag_daily WHERE pubkey = '`+contactTestKey("alice")+`' AND hashtag = 'ai'
+		SELECT COALESCE(SUM(usage_count),0) FROM author_hashtag_daily WHERE pubkey = 'alice' AND hashtag = 'ai'
 	`).Scan(&hashtagUsage); err != nil {
 		t.Fatalf("query author_hashtag_daily: %v", err)
 	}
@@ -116,12 +116,12 @@ func TestApplyIncrementalAuthorStats_ProfileAndActivityDaily(t *testing.T) {
 	if err := handlers.DeriveEventBundle(ctx, aliceNote.ID); err != nil {
 		t.Fatalf("re-derive alice note: %v", err)
 	}
-	aliceStats = mustReadProfilePublicStats(t, ctx, pgStore, contactTestKey("alice"))
+	aliceStats = mustReadProfilePublicStats(t, ctx, pgStore, "alice")
 	if aliceStats.NoteCount != 1 || aliceStats.ReplyCount != 1 {
 		t.Fatalf("idempotency failed for profile stats: %#v", aliceStats)
 	}
 	if err := pool.QueryRow(ctx, `
-		SELECT COALESCE(SUM(post_count),0) FROM author_activity_daily WHERE pubkey = '`+contactTestKey("alice")+`'
+		SELECT COALESCE(SUM(post_count),0) FROM author_activity_daily WHERE pubkey = 'alice'
 	`).Scan(&postCount); err != nil {
 		t.Fatalf("query author_activity_daily after retry: %v", err)
 	}

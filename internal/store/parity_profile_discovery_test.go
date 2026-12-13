@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -451,13 +450,12 @@ func TestTrendingVsRisingProfiles_EngagementVsFollowerGrowth(t *testing.T) {
 	pgStore := NewPostgresStore(pool)
 	handlers := derivation.NewHandlers(pool)
 	now := time.Now().UTC()
-	growthPubkey := strings.Repeat("a", 64)
 
 	events := []model.Event{
 		newDiscoveryEvent("meta_engaged", "engaged_author", now.Add(-5*time.Hour), 0, nil, `{"name":"engaged"}`),
-		newDiscoveryEvent("meta_growth", growthPubkey, now.Add(-5*time.Hour), 0, nil, `{"name":"growth"}`),
+		newDiscoveryEvent("meta_growth", "growth_author", now.Add(-5*time.Hour), 0, nil, `{"name":"growth"}`),
 		newDiscoveryEvent("engaged_note", "engaged_author", now.Add(-2*time.Hour), 1, nil, "engaged note"),
-		newDiscoveryEvent("growth_note", growthPubkey, now.Add(-2*time.Hour), 1, nil, "growth note"),
+		newDiscoveryEvent("growth_note", "growth_author", now.Add(-2*time.Hour), 1, nil, "growth note"),
 	}
 	for i := 0; i < 8; i++ {
 		events = append(events, newDiscoveryEvent(
@@ -470,17 +468,12 @@ func TestTrendingVsRisingProfiles_EngagementVsFollowerGrowth(t *testing.T) {
 		))
 	}
 	for i := 0; i < 14; i++ {
-		suffix := string(rune('a' + i))
-		follower := "growth_follower_" + suffix
-		// A real observed transition has a previously known list.
 		events = append(events, newDiscoveryEvent(
-			"previous_growth_list_"+suffix, follower, now.Add(-6*time.Hour), 3, nil, "",
-		), newDiscoveryEvent(
-			"growth_follow_"+suffix,
-			follower,
+			"growth_follow_"+string(rune('a'+i)),
+			"growth_follower_"+string(rune('a'+i)),
 			now.Add(time.Duration(-200+i)*time.Minute),
 			3,
-			[][]string{{"p", growthPubkey}},
+			[][]string{{"p", "growth_author"}},
 			"contacts",
 		))
 	}
@@ -517,7 +510,7 @@ func TestTrendingVsRisingProfiles_EngagementVsFollowerGrowth(t *testing.T) {
 	// 14 new followers clears the credit minimum. The eight likes on
 	// engaged_author have no reply or zap, so they sit on the cheap floor
 	// and stay under the rising noise floor. Follower growth is the list.
-	if len(rising) != 1 || rising[0].Pubkey != growthPubkey {
+	if len(rising) != 1 || rising[0].Pubkey != "growth_author" {
 		t.Fatalf("expected only growth_author in rising, got %#v", rising)
 	}
 }

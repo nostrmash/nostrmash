@@ -94,55 +94,76 @@ func recountTrustedFollowerCountsOnce(ctx context.Context, pool *pgxpool.Pool, p
 		return err
 	}
 
-	// Compute count and row witness in the same statement snapshot. An
-	// intervening stats writer changes xmin. PostgreSQL rechecks the UPDATE
-	// predicate after any row-lock wait, so a stale absolute count cannot
-	// overwrite a newer edge delta. Queue those targets for a fresh repair.
+	// Keep this predicate aligned with trustedFollowerCountSQL in
+	// internal/derivation/projection_profile_public_stats.go and with
+	// followerInTrustedAudience. Placeholders here are $1 weight, $2 hops.
 	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE trusted_follower_changes (
+		CREATE TEMP TABLE trusted_follower_counted (
 			pubkey text PRIMARY KEY,
-			n bigint NOT NULL,
-			stats_xmin xid
+			n bigint NOT NULL
 		) ON COMMIT DROP
 	`); err != nil {
 		return fmt.Errorf("create trusted follower recount table: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		WITH counted AS (
-			SELECT fe.followed_pubkey AS pubkey, COUNT(*) AS n
-			FROM follower_edges fe
-			LEFT JOIN trust_pubkeys_latest t ON t.pubkey = fe.follower_pubkey
-			WHERE fe.follower_pubkey <> fe.followed_pubkey
-			  AND fe.follower_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
-			  AND ($1::double precision > 0 OR t.min_hops <= $2::int)
-			GROUP BY fe.followed_pubkey
-		)
-		INSERT INTO trusted_follower_changes (pubkey, n, stats_xmin)
-		SELECT COALESCE(c.pubkey, pps.pubkey), COALESCE(c.n, 0), pps.xmin
-		FROM counted c
-		FULL JOIN profile_public_stats pps USING (pubkey)
-		WHERE pps.trusted_follower_count IS DISTINCT FROM COALESCE(c.n, 0)
+		INSERT INTO trusted_follower_counted (pubkey, n)
+		SELECT fe.followed_pubkey, COUNT(*)::bigint
+		FROM follower_edges fe
+		LEFT JOIN trust_pubkeys_latest t ON t.pubkey = fe.follower_pubkey
+		WHERE fe.follower_pubkey <> fe.followed_pubkey
+		  AND fe.follower_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
+		  AND (
+		    $1::double precision > 0
+		    OR (t.min_hops IS NOT NULL AND t.min_hops <= $2::int)
+		  )
+		GROUP BY fe.followed_pubkey
 	`, policy.UntrustedWeight, policy.MaxHops); err != nil {
 		return fmt.Errorf("count trusted followers: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		WITH updated AS (
-			UPDATE profile_public_stats pps
-			SET trusted_follower_count = c.n, updated_at = clock_timestamp()
-			FROM trusted_follower_changes c
-			WHERE pps.pubkey = c.pubkey AND pps.xmin = c.stats_xmin
-			  AND c.n <= pps.follower_count
-			RETURNING pps.pubkey
-		)
-		INSERT INTO pending_profile_stats_recomputes (pubkey, requires_public_stats)
-		SELECT c.pubkey, true FROM trusted_follower_changes c
-		WHERE NOT EXISTS (SELECT 1 FROM updated u WHERE u.pubkey = c.pubkey)
-		ORDER BY c.pubkey
-		ON CONFLICT (pubkey) DO UPDATE SET
-		    requires_public_stats = true,
-		    marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+		UPDATE profile_public_stats pps
+		SET trusted_follower_count = 0,
+		    updated_at = now()
+		WHERE pps.trusted_follower_count <> 0
+		  AND NOT EXISTS (
+		    SELECT 1 FROM trusted_follower_counted c WHERE c.pubkey = pps.pubkey
+		  )
 	`); err != nil {
-		return fmt.Errorf("apply witnessed trusted follower counts: %w", err)
+		return fmt.Errorf("clear trusted followers absent from the recount: %w", err)
+	}
+	// New rows take the active profile_public_stats version. Existing rows
+	// keep theirs: this recount does not mean the other counters were rebuilt.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO profile_public_stats (
+			pubkey,
+			follower_count,
+			following_count,
+			note_count,
+			reply_count,
+			trusted_follower_count,
+			derivation_version
+		)
+		SELECT
+			c.pubkey,
+			0,
+			0,
+			0,
+			0,
+			c.n,
+			COALESCE(
+				(SELECT active_version
+				 FROM derivation_active_versions
+				 WHERE derivation_name = 'profile_public_stats'),
+				1
+			)
+		FROM trusted_follower_counted c
+		ORDER BY c.pubkey
+		ON CONFLICT (pubkey) DO UPDATE
+		SET trusted_follower_count = EXCLUDED.trusted_follower_count,
+		    updated_at = now()
+		WHERE profile_public_stats.trusted_follower_count IS DISTINCT FROM EXCLUDED.trusted_follower_count
+	`); err != nil {
+		return fmt.Errorf("upsert trusted follower counts: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit trusted follower recount: %w", err)

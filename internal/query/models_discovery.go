@@ -12,7 +12,6 @@ import (
 type Profile = readmodel.Profile
 
 type ProfilePublicStats struct {
-	Availability      string
 	Pubkey            string
 	FollowerCount     int64
 	FollowingCount    int64

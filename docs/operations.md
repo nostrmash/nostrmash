@@ -802,26 +802,7 @@ The current crawler uses these paths.
 - Persist events through the normal ingest path. Derivation updates `follower_edges` and `follower_count`.
 - Enqueue `p` tags at the next hop, up to `INGESTOR_CONTACT_CRAWL_MAX_HOPS` (default 2), while due queue rows are under `INGESTOR_CONTACT_CRAWL_MAX_PENDING`.
 
-A first local observation updates the contact graph without creating follower growth or notifications. A forward replacement of a previously known undeleted list records observed additions and removals, including changes from a valid empty list. The list timestamps bound the observation interval. The event does not encode the instant each relationship changed. Gains carry the winning event ID for notification deduplication, and notifications for new-format gains have a seven-day publication-age limit. Existing history retains its original semantics.
-
-For follower-counter integrity, run `scripts/ops/follower-stats-repair.sql`
-in psql with `-v after=<last-returned-key>`. It takes one read-only page of
-up to 25 targets from the existing edge and stats indexes. It caps incoming
-and outgoing count probes separately at 10,001 rows and reports exhausted
-probes without returning a count. The check compares observed totals and
-the invariant that trusted totals cannot exceed observed totals. The query
-covers incoming-only targets without a stats header and does not depend on
-authored-note volume.
-
-Resume at `next_after` only after a successful transaction. A blank cursor
-means the window is exhausted. For an approved bounded repair, supply
-`-v enqueue=true` to queue only the confirmed mismatches in that page under
-the same timeouts. The existing sweeper recomputes absolute counts from
-current inputs. Monitor pending age, actionable mismatch count and worker
-errors between pages. Stop dispatching pages on a resource gate breach.
-Treat large-degree `budget_exceeded` targets separately using a bounded
-offline or operator-approved plan. This tool performs no edge rebuild and
-does not reconstruct historical transitions.
+A first import of a list older than 7 days does not count as new followers and does not emit new-follower notifications. A later edit still does.
 
 The crawl stays a lower bound. Lists that are not on an allowlisted write relay or on `INGESTOR_RELAY_URLS`, and followers more than `MAX_HOPS` away from a queued author, are still missing. Widen `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` with common write relays without adding those relays to the live subscription set.
 

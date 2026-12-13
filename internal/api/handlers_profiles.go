@@ -27,7 +27,6 @@ type profileResponse struct {
 }
 
 type profileSummaryStatsResponse struct {
-	Availability      string `json:"availability,omitempty"`
 	FollowerCount     int64  `json:"follower_count"`
 	FollowingCount    int64  `json:"following_count"`
 	NoteCount         int64  `json:"note_count"`
@@ -43,7 +42,6 @@ type profileSummaryStatsResponse struct {
 
 func profileSummaryStatsFrom(stats query.ProfilePublicStats) profileSummaryStatsResponse {
 	return profileSummaryStatsResponse{
-		Availability:      stats.Availability,
 		FollowerCount:     stats.FollowerCount,
 		FollowingCount:    stats.FollowingCount,
 		NoteCount:         stats.NoteCount,

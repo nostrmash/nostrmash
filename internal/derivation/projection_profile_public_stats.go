@@ -63,9 +63,6 @@ func (h *Handlers) projectProfilePublicStatsForPubkeysTx(
 		return err
 	}
 
-	if err := lockFollowerStatsTargets(ctx, tx, pubkeys); err != nil {
-		return err
-	}
 	// normalizeUniqueIDs returns the pubkeys in sorted order, so concurrent
 	// transactions that touch overlapping pubkey sets always acquire the
 	// per-pubkey advisory locks in the same order and cannot deadlock.

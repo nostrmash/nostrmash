@@ -116,15 +116,15 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 	}
 
 	events := []model.Event{
-		newEventForTest("pw_note_farmed", contactTestKey("pw_farmed_author"), at.Unix(), 1, nil, "farmed", at),
+		newEventForTest("pw_note_farmed", "pw_farmed_author", at.Unix(), 1, nil, "farmed", at),
 		newEventForTest("pw_note_baseline", "pw_baseline_author", at.Unix(), 1, nil, "baseline", at),
 		newEventForTest("pw_note_engaged", "pw_engaged_author", at.Unix(), 1, nil, "engaged", at),
 		// Bot ring engagement on the farmed profile: reactions, a zap, and a
 		// self-reaction from the author. All untrusted or self => weight 0.
 		newEventForTest("pw_bot_react_1", "pw_bot_1", at.Unix(), 7, [][]string{{"e", "pw_note_farmed"}}, "+", at),
 		newEventForTest("pw_bot_react_2", "pw_bot_2", at.Unix(), 7, [][]string{{"e", "pw_note_farmed"}}, "+", at),
-		newEventForTest("pw_self_react", contactTestKey("pw_farmed_author"), at.Unix(), 7, [][]string{{"e", "pw_note_farmed"}}, "+", at),
-		newEventForTest("pw_bot_zap", "pw_bot_3", at.Unix(), 9735, [][]string{{"e", "pw_note_farmed"}, {"p", contactTestKey("pw_farmed_author")}, {"amount", "900000000"}}, "", at),
+		newEventForTest("pw_self_react", "pw_farmed_author", at.Unix(), 7, [][]string{{"e", "pw_note_farmed"}}, "+", at),
+		newEventForTest("pw_bot_zap", "pw_bot_3", at.Unix(), 9735, [][]string{{"e", "pw_note_farmed"}, {"p", "pw_farmed_author"}, {"amount", "900000000"}}, "", at),
 		// Trusted engagement on the engaged profile: two reactions from the
 		// same hop-1 pubkey on the same note dedupe to one weighted vote.
 		newEventForTest("pw_hop1_react_1", "pw_hop1", at.Unix(), 7, [][]string{{"e", "pw_note_engaged"}}, "+", at),
@@ -137,7 +137,7 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 			fmt.Sprintf("pw_bot_follower_%d", i),
 			at.Unix(),
 			3,
-			[][]string{{"p", contactTestKey("pw_farmed_author")}},
+			[][]string{{"p", "pw_farmed_author"}},
 			"contacts",
 			at,
 		))
@@ -165,7 +165,7 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 		return score24h, rising24h, engagementDisplay, scoredEngagement, scoredFollowers
 	}
 
-	farmedScore, farmedRising, farmedDisplay, farmedScoredEngagement, farmedScoredFollowers := readStats(contactTestKey("pw_farmed_author"))
+	farmedScore, farmedRising, farmedDisplay, farmedScoredEngagement, farmedScoredFollowers := readStats("pw_farmed_author")
 	baselineScore, baselineRising, _, baselineScoredEngagement, _ := readStats("pw_baseline_author")
 	engagedScore, _, engagedDisplay, engagedScoredEngagement, _ := readStats("pw_engaged_author")
 
@@ -209,7 +209,6 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 		if err := handlers.DeriveEventBundle(ctx, event.ID); err != nil {
 			t.Fatalf("derive event bundle %s: %v", event.ID, err)
 		}
-		drainPendingProfileStatsForTest(t, ctx, handlers)
 	}
 	readCounts := func(pubkey string) (trusted, followers int64) {
 		t.Helper()
@@ -233,8 +232,8 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 		}
 	}
 
-	derive(newEventForTest("pw_farmed_meta", contactTestKey("pw_farmed_author"), at.Unix(), 0, nil, `{"name":"Farmed"}`, at))
-	trusted, followers := readCounts(contactTestKey("pw_farmed_author"))
+	derive(newEventForTest("pw_farmed_meta", "pw_farmed_author", at.Unix(), 0, nil, `{"name":"Farmed"}`, at))
+	trusted, followers := readCounts("pw_farmed_author")
 	if trusted != 0 || followers != 6 {
 		t.Fatalf("untrusted ring trusted=%d follower_count=%d, want 0 and 6", trusted, followers)
 	}
@@ -243,44 +242,44 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 		t.Fatalf("GetMostFollowedProfiles: %v", err)
 	}
 	for _, profile := range followed {
-		if profile.Pubkey == contactTestKey("pw_farmed_author") {
+		if profile.Pubkey == "pw_farmed_author" {
 			t.Fatalf("untrusted ring must not lead most followed: %#v", followed)
 		}
 	}
 
 	seedTrust("pw_hop4", 4)
-	derive(newEventForTest("pw_hop4_follow", "pw_hop4", at.Unix(), 3, [][]string{{"p", contactTestKey("pw_farmed_author")}}, "contacts", at))
-	trusted, followers = readCounts(contactTestKey("pw_farmed_author"))
+	derive(newEventForTest("pw_hop4_follow", "pw_hop4", at.Unix(), 3, [][]string{{"p", "pw_farmed_author"}}, "contacts", at))
+	trusted, followers = readCounts("pw_farmed_author")
 	if trusted != 0 || followers != 7 {
 		t.Fatalf("hop past the limit trusted=%d follower_count=%d, want 0 and 7", trusted, followers)
 	}
 
-	seedTrust(contactTestKey("pw_farmed_author"), 1)
-	derive(newEventForTest("pw_farmed_self", contactTestKey("pw_farmed_author"), at.Unix(), 3, [][]string{{"p", contactTestKey("pw_farmed_author")}}, "contacts", at))
-	trusted, followers = readCounts(contactTestKey("pw_farmed_author"))
-	if trusted != 0 || followers != 7 {
-		t.Fatalf("self-follow trusted=%d follower_count=%d, want 0 and 7", trusted, followers)
+	seedTrust("pw_farmed_author", 1)
+	derive(newEventForTest("pw_farmed_self", "pw_farmed_author", at.Unix(), 3, [][]string{{"p", "pw_farmed_author"}}, "contacts", at))
+	trusted, followers = readCounts("pw_farmed_author")
+	if trusted != 0 || followers != 8 {
+		t.Fatalf("self-follow trusted=%d follower_count=%d, want 0 and 8", trusted, followers)
 	}
 
-	derive(newEventForTest("pw_hop1_follow", "pw_hop1", at.Unix(), 3, [][]string{{"p", contactTestKey("pw_farmed_author")}}, "contacts", at))
-	trusted, followers = readCounts(contactTestKey("pw_farmed_author"))
-	if trusted != 1 || followers != 8 {
-		t.Fatalf("one in-graph follower trusted=%d follower_count=%d, want 1 and 8", trusted, followers)
+	derive(newEventForTest("pw_hop1_follow", "pw_hop1", at.Unix(), 3, [][]string{{"p", "pw_farmed_author"}}, "contacts", at))
+	trusted, followers = readCounts("pw_farmed_author")
+	if trusted != 1 || followers != 9 {
+		t.Fatalf("one in-graph follower trusted=%d follower_count=%d, want 1 and 9", trusted, followers)
 	}
 
 	seedTrust("pw_rival_fan_a", 1)
 	seedTrust("pw_rival_fan_b", 1)
-	derive(newEventForTest("pw_rival_meta", contactTestKey("pw_rival_author"), at.Unix(), 0, nil, `{"name":"Rival"}`, at))
-	derive(newEventForTest("pw_rival_follow_a", "pw_rival_fan_a", at.Unix(), 3, [][]string{{"p", contactTestKey("pw_rival_author")}}, "contacts", at))
-	derive(newEventForTest("pw_rival_follow_b", "pw_rival_fan_b", at.Unix(), 3, [][]string{{"p", contactTestKey("pw_rival_author")}}, "contacts", at))
+	derive(newEventForTest("pw_rival_meta", "pw_rival_author", at.Unix(), 0, nil, `{"name":"Rival"}`, at))
+	derive(newEventForTest("pw_rival_follow_a", "pw_rival_fan_a", at.Unix(), 3, [][]string{{"p", "pw_rival_author"}}, "contacts", at))
+	derive(newEventForTest("pw_rival_follow_b", "pw_rival_fan_b", at.Unix(), 3, [][]string{{"p", "pw_rival_author"}}, "contacts", at))
 	followed, err = pgStore.GetMostFollowedProfiles(ctx, 10, 0)
 	if err != nil {
 		t.Fatalf("GetMostFollowedProfiles after rival: %v", err)
 	}
-	if len(followed) < 2 || followed[0].Pubkey != contactTestKey("pw_rival_author") || followed[0].Score != 2 || followed[0].FollowerCount != 2 || followed[0].TrustedFollowerCount != 2 {
+	if len(followed) < 2 || followed[0].Pubkey != "pw_rival_author" || followed[0].Score != 2 || followed[0].FollowerCount != 2 || followed[0].TrustedFollowerCount != 2 {
 		t.Fatalf("rival should rank by two trusted followers, got %#v", followed)
 	}
-	if followed[1].Pubkey != contactTestKey("pw_farmed_author") || followed[1].Score != 1 || followed[1].TrustedFollowerCount != 1 || followed[1].FollowerCount != 8 {
+	if followed[1].Pubkey != "pw_farmed_author" || followed[1].Score != 1 || followed[1].TrustedFollowerCount != 1 || followed[1].FollowerCount != 9 {
 		t.Fatalf("farm should rank by the one in-graph follower while keeping the raw ring, got %#v", followed[1])
 	}
 
@@ -288,7 +287,7 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 		UPDATE profile_public_stats
 		SET follower_count = 67860,
 		    trusted_follower_count = 0
-		WHERE pubkey = '`+contactTestKey("pw_farmed_author")+`'
+		WHERE pubkey = 'pw_farmed_author'
 	`); err != nil {
 		t.Fatalf("inflate raw follower count: %v", err)
 	}
@@ -297,7 +296,7 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 		t.Fatalf("list frontier before a trusted audience: %v", err)
 	}
 	for _, candidate := range candidates {
-		if candidate.Pubkey == contactTestKey("pw_farmed_author") {
+		if candidate.Pubkey == "pw_farmed_author" {
 			t.Fatalf("raw count above 1000 with trusted count 0 is not a frontier candidate: %#v", candidates)
 		}
 	}
@@ -314,7 +313,7 @@ func TestProjectProfileDiscoveryStats_TrustWeightedEngagement(t *testing.T) {
 	}
 	foundPopular := false
 	for _, candidate := range candidates {
-		if candidate.Pubkey == contactTestKey("pw_farmed_author") {
+		if candidate.Pubkey == "pw_farmed_author" {
 			t.Fatalf("farm stayed off the frontier only while trusted count stayed under the floor: %#v", candidates)
 		}
 		if candidate.Pubkey == "pw_popular" {
