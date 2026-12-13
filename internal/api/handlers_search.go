@@ -503,6 +503,7 @@ func (h Handlers) SearchSuggest(w http.ResponseWriter, r *http.Request) {
 		"window": windowLabel,
 		"lang":   language,
 	})
+	cachePolicy.noStore = h.service.UsesProfileSuggestionReputation(queryText, sort)
 	if err := h.servePublicCached(ctx, w, cachePolicy, func(ctx context.Context) (map[string]any, error) {
 		result, resultErr := h.service.SearchSuggestionsPrepared(ctx, query.SuggestionParams{
 			Query:    queryText,

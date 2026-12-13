@@ -228,6 +228,7 @@ func (s Service) SearchSuggestionsPrepared(ctx context.Context, params Suggestio
 			Notes:    []json.RawMessage{},
 		}, nil
 	}
+	useSuggestionReputation := s.UsesProfileSuggestionReputation(normalized.Query, normalized.Sort)
 	profileQuery := normalizeProfileSearchQuery(normalized.Query)
 	normalized.Query = profileQuery.NormalizedQuery
 	if profileQuery.CanonicalIdentifier != "" {
@@ -257,11 +258,12 @@ func (s Service) SearchSuggestionsPrepared(ctx context.Context, params Suggestio
 			return
 		}
 		profiles, profilesErr = s.SearchProfiles(ctx, ProfileSearchParams{
-			Query:    normalized.Query,
-			Limit:    normalized.Limit,
-			Sort:     normalized.Sort,
-			Language: normalized.Language,
-			Window:   normalized.Window,
+			Query:                        normalized.Query,
+			Limit:                        normalized.Limit,
+			Sort:                         normalized.Sort,
+			Language:                     normalized.Language,
+			Window:                       normalized.Window,
+			useSuggestionReputationRanks: useSuggestionReputation,
 		})
 	}()
 	go func() {
@@ -866,7 +868,11 @@ func (s Service) rankProfileRows(ctx context.Context, params ProfileSearchParams
 	if !profilesHaveFeatures(inputs) {
 		return profiles
 	}
-	ranked := RankProfiles(params.Query, inputs, RankOptions{Sort: params.Sort, Window: params.Window})
+	opts := RankOptions{Sort: params.Sort, Window: params.Window}
+	if params.useSuggestionReputationRanks && params.Offset == 0 && s.UsesProfileSuggestionReputation(params.Query, params.Sort) {
+		opts.profileReputationRanks = s.loadProfileSuggestionRanks(ctx, inputs)
+	}
+	ranked := RankProfiles(params.Query, inputs, opts)
 	return reorderProfiles(profiles, ranked)
 }
 

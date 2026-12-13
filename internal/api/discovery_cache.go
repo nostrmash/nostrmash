@@ -189,6 +189,7 @@ type publicResponseCachePolicy struct {
 	family   publicCacheFamily
 	endpoint string
 	key      string
+	noStore  bool
 }
 
 func newDiscoveryResponseCache(maxEntries int) *discoveryResponseCache {
@@ -283,6 +284,9 @@ func (c *discoveryResponseCache) evictOldestLocked() {
 // served immediately (stale-while-revalidate) while a background rebuild is
 // kicked off asynchronously; see refreshStaleAsync.
 func (h Handlers) responseCache(policy publicResponseCachePolicy) *discoveryResponseCache {
+	if policy.noStore {
+		return nil
+	}
 	if policy.family == publicCacheFamilyStats && policy.endpoint == "account_stats" {
 		return h.accountStatsCache
 	}
@@ -298,6 +302,13 @@ func (h Handlers) servePublicCached(ctx context.Context, w http.ResponseWriter, 
 		payload, err := build(ctx)
 		if err != nil {
 			return err
+		}
+		if policy.noStore {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("CDN-Cache-Control", "no-store")
+			w.Header().Set("Surrogate-Control", "no-store")
+			writeJSON(w, http.StatusOK, payload)
+			return nil
 		}
 		if policy.family == publicCacheFamilyPersonalized {
 			encoded, marshalErr := json.Marshal(payload)
