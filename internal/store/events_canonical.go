@@ -87,11 +87,19 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		}
 	}
 
+	// Expansion checks the newest accepted list under the same lock. The
+	// materialized CTE takes it before event, provenance and job writes
+	// without adding a database round trip to kind-3 acceptance.
 	err = tx.QueryRow(ctx, `
+		WITH contact_list_coordinate AS MATERIALIZED (
+			SELECT CASE WHEN $4::integer = 3 THEN relay_intel_lock_coordinate($2, 3, '') END
+		)
 		INSERT INTO events (
 			id, pubkey, created_at, kind, sig, content, raw_json, first_seen_at, inserted_at, compact_reply
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		SELECT $1::text, $2::text, $3::bigint, $4::integer, $5::text, $6::text, $7::jsonb,
+		       $8::timestamptz, $9::timestamptz, $10::boolean
+		FROM contact_list_coordinate
 		ON CONFLICT (id) DO UPDATE
 		SET first_seen_at = LEAST(events.first_seen_at, EXCLUDED.first_seen_at)
 		WHERE NOT EXCLUDED.compact_reply AND NOT events.compact_reply
