@@ -78,6 +78,7 @@ type Handlers struct {
 	openRankingExtensions  OpenRankingExtensions
 	audienceEnabled        bool
 	audienceQualified      bool
+	rankedFollowersEnabled bool
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
 
@@ -100,6 +101,7 @@ type HandlersOptions struct {
 	OpenRankingExtensions  OpenRankingExtensions
 	AudienceEnabled        bool
 	AudienceQualified      bool
+	RankedFollowersEnabled bool
 	RelayIntel             config.RelayIntelConfig
 
 	RelationshipWitnessToken string
@@ -173,6 +175,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		openRankingExtensions:  options.OpenRankingExtensions,
 		audienceEnabled:        options.AudienceEnabled,
 		audienceQualified:      options.AudienceQualified,
+		rankedFollowersEnabled: options.RankedFollowersEnabled,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
 

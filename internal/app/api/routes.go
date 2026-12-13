@@ -239,6 +239,7 @@ func buildRouteDefinitions(
 		newPublicRoute("POST /api/v1/relationships/witnesses/revalidate", true, handlers.RelationshipWitnessHandler()),
 		newPublicRoute("POST /api/v1/relationships/mutual-candidates", true, handlers.MutualCandidateHandler()),
 		newPublicRoute("GET /api/v1/users/{pubkey}/followers", true, http.HandlerFunc(handlers.GetFollowers)),
+		newPublicRoute("GET /api/v1/users/{pubkey}/ranked-followers", true, http.HandlerFunc(handlers.GetRankedFollowers)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/mutual-follows", true, http.HandlerFunc(handlers.GetMutualFollows)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/notifications", true, http.HandlerFunc(handlers.GetNotifications)),
 		newPublicRoute("GET /api/v1/users/{pubkey}/mute-list", true, http.HandlerFunc(handlers.GetMuteList)),

@@ -61,6 +61,7 @@ type APIHTTPConfig struct {
 	RateLimitRPM                int
 	RateLimitBurst              int
 	SearchRateLimitRPM          int
+	RankedFollowersEnabled      bool
 	BatchRateLimitRPM           int
 	DiscoveryRateLimitRPM       int
 	SuggestRateLimitRPM         int
@@ -299,6 +300,7 @@ func LoadAPI() (APIConfig, error) {
 			RateLimitRPM:                httpRateLimitRPM,
 			RateLimitBurst:              httpRateLimitBurst,
 			SearchRateLimitRPM:          httpSearchRateLimitRPM,
+			RankedFollowersEnabled:      getEnvBool("API_RANKED_FOLLOWERS_ENABLED", false),
 			BatchRateLimitRPM:           httpBatchRateLimitRPM,
 			DiscoveryRateLimitRPM:       httpDiscoveryRateLimitRPM,
 			SuggestRateLimitRPM:         httpSuggestRateLimitRPM,
