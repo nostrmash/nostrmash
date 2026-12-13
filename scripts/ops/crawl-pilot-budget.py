@@ -9,22 +9,25 @@ from pathlib import Path
 def calculate(measured):
     """Treat traffic and storage caps independently. All byte counts are decimal bytes."""
 
-    def amount(name, *, zero=False):
-        value = measured[name]
+    def amount(name, *, zero=False, default=None):
+        value = measured[name] if default is None else measured.get(name, default)
         if type(value) is not int or value < int(not zero):
             raise ValueError(f"{name} must be an integer {'>= 0' if zero else '> 0'}")
         return value
 
     disk_floor = max(100_000_000_000, amount("disk_recovery_reserve_bytes"))
     runway = max(7, amount("minimum_runway_days"))
-    disk_headroom = max(
-        0,
-        amount("available_disk_bytes")
-        - disk_floor
-        - amount("projected_other_growth_per_day_bytes", zero=True) * runway
-        - amount("additional_retained_wal_peak_bytes", zero=True)
-        - amount("inflight_drain_bytes", zero=True),
-    )
+    disk_holds = {
+        "recovery_reserve": disk_floor,
+        "other_growth_over_runway": amount("projected_other_growth_per_day_bytes", zero=True) * runway,
+        "additional_retained_wal_peak": amount("additional_retained_wal_peak_bytes", zero=True),
+        "additional_temporary_maintenance_peak": amount(
+            "additional_temporary_maintenance_peak_bytes", zero=True, default=0
+        ),
+        "inflight_drain": amount("inflight_drain_bytes", zero=True),
+    }
+    disk_remainder = amount("available_disk_bytes") - sum(disk_holds.values())
+    disk_headroom = max(0, disk_remainder)
     disk_author_budget = disk_headroom // amount("worst_permanent_bytes_per_author")
     trust_headroom = max(0, amount("safe_total_edges") - amount("current_edges", zero=True))
     trust_author_budget = trust_headroom // amount("worst_new_edges_per_author")
@@ -57,7 +60,9 @@ def calculate(measured):
     return {
         "disk_floor_bytes": disk_floor,
         "minimum_runway_days": runway,
+        "disk_holds_bytes": disk_holds,
         "available_growth_bytes": disk_headroom,
+        "disk_shortfall_bytes": max(0, -disk_remainder),
         "disk_author_budget": disk_author_budget,
         "trust_author_budget": trust_author_budget,
         "total_author_budget": total_author_budget,
