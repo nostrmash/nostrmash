@@ -18,6 +18,7 @@ import (
 type contactListCrawlStore interface {
 	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error)
 	ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
+	CompareContactCrawlDiscovery(ctx context.Context, slots int) (store.ContactCrawlPriorityShadow, error)
 	MarkContactListCrawlFetched(ctx context.Context, entry store.ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error
 	MarkContactListCrawlFailed(ctx context.Context, entry store.ContactListCrawlEntry, retryAfter time.Duration, cause error) error
 	AdvanceContactListExpansion(ctx context.Context, maxHops, cap int) (int, error)
@@ -142,6 +143,16 @@ func runContactListCrawlCycle(
 	seeded, err := st.SeedContactListCrawl(ctx, min(200, cfg.SeedBatch), cfg.SeedRescanInterval, cfg.MaxPending)
 	if err != nil {
 		log.Warn("contact_list_crawl_seed_failed", "error", err)
+	}
+	if cfg.ReputationShadow {
+		shadow, err := st.CompareContactCrawlDiscovery(ctx, min(max(1, cfg.BatchSize/3), crawlMaxBatch))
+		if err != nil {
+			log.Warn("contact_list_crawl_reputation_shadow_unavailable", "error", err)
+		} else {
+			log.Info("contact_list_crawl_reputation_shadow",
+				"published_at", shadow.PublishedAt, "candidates", shadow.Candidates,
+				"oldest_slots", shadow.OldestSlots, "priority_slots", shadow.PrioritySlots, "changed", shadow.Changed)
+		}
 	}
 	claimLease := max(cfg.RetryDelay, time.Minute)
 	claimed, err := st.ClaimContactListCrawl(ctx, min(cfg.BatchSize, crawlMaxBatch), claimLease)

@@ -122,6 +122,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Description:  "Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents pilot work.",
 		},
 		{
+			Name:         "INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW",
+			Runtimes:     []string{"ingestor"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Compare bounded oldest-due and reputation-prioritized discovery samples without changing crawler claims.",
+		},
+		{
 			Name:         "INGESTOR_CONTACT_CRAWL_RETRY_DELAY",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
