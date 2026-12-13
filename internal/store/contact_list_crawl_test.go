@@ -329,6 +329,17 @@ func TestCrawlFrontierResumesAtCapacityAndFencesOldLease(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT expansion_done FROM contact_list_crawl WHERE pubkey=$1`, source).Scan(&done); err != nil || done {
 		t.Fatalf("full queue lost the deferred suffix: done=%t err=%v", done, err)
 	}
+	// An unrelated scoped miss must not erase a resumable local winner.
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl SET next_eligible_at = now() WHERE pubkey = $1`, source); err != nil {
+		t.Fatal(err)
+	}
+	miss, err := s.ClaimContactListCrawl(ctx, 1, time.Hour)
+	if err != nil || len(miss) != 1 || miss[0].Pubkey != source {
+		t.Fatalf("miss claim=%v error=%v", miss, err)
+	}
+	if err := s.MarkContactListCrawlFetched(ctx, miss[0], "", 2, time.Hour); err != nil {
+		t.Fatal(err)
+	}
 	for range 4 {
 		if _, err := s.AdvanceContactListExpansion(ctx, 2, 3); err != nil {
 			t.Fatal(err)
