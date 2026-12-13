@@ -32,8 +32,8 @@ func TestOpenRankingProviderContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(handlers, false))
-	server := api.WithOpenRankingHTTP(api.WithDBAcquireBudget(pool, mux), false)
+	registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(handlers, api.OpenRankingExtensions{}))
+	server := api.WithOpenRankingHTTP(api.WithDBAcquireBudget(pool, mux), api.OpenRankingExtensions{})
 	doc := openapitest.Document(t)
 	request := func(method, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -179,7 +179,7 @@ func TestOpenRankingProviderContract(t *testing.T) {
 		t.Fatalf("unexpected maximum-size batch, length %d", len(results))
 	}
 
-	smokeNpubWorldClient(t, server, scoreKey, false)
+	smokeNpubWorldClient(t, server, scoreKey, "scores")
 
 	exec(`UPDATE trust_runs SET finished_at = now() - interval '3 hours' + interval '30 seconds' WHERE id = $1`, runID)
 	assertTTL(request(http.MethodPost, api.OpenRankingStatsPath, statsBody, http.StatusOK), 30)

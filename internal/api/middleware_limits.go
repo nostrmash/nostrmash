@@ -220,7 +220,7 @@ func classifyPublicRequest(r *http.Request) publicEndpointClass {
 		switch r.URL.Path {
 		case OpenRankingRankPath, OpenRankingStatsPath:
 			return publicEndpointClassOpenRanking
-		case OpenRankingSearchPath:
+		case OpenRankingSearchPath, OpenRankingFollowersPath:
 			return publicEndpointClassSearch
 		}
 	}

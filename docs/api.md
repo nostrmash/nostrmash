@@ -233,6 +233,7 @@ Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. T
 | `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
 | `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
 | `POST /search/pubkeys` | Optional indexed profile search. Takes `query` (1–512 characters) and `limit` (1–100, default 20). Uses the same profile order as native search. It returns ordinal relevance within the result. Scores from different queries or the trust algorithm have different meanings. |
+| `POST /followers` | Optional exact ranked page of local incoming relationships. Takes `pubkey` and `limit` (1–100, default 20). Sorts by published trust score, then pubkey. Unknown targets return `404`. |
 
 Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for its global algorithms. Search additionally accepts `nostrmash-profile-relevance-v1` on its own route. Unknown keys in batch results and known keys without a score receive `0`.
 
@@ -248,6 +249,8 @@ curl -fsS "$origin/rank/pubkeys" -H 'Content-Type: application/json' --data \
 Successful score responses include a positive `ttl` application-cache hint. It is at most 60 seconds and is rounded down to the remaining publication freshness. With less than one whole second of freshness the provider returns `503`. HTTP responses retain `Cache-Control: no-store`. A new generation can publish before the hint expires.
 
 The search extension requires `API_OPEN_RANKING_SEARCH_ENABLED=true` as well as an enabled provider. Search reads the local projection and optional search index. A missing exact identity does not cause a network lookup. The route shares native search rate limits and uses a two-second request budget to leave time within the client deadline. Search has no trust-snapshot TTL because its index refresh is independent.
+
+Enable exact ranking with `API_OPEN_RANKING_FOLLOWERS_ENABLED=true`. These pages exclude self-edges and score unranked followers zero. `total` is present when the read verified the complete local degree. A large audience may return an exact top page without `total`, or `503` if the capped candidate search cannot prove the requested order. A smaller requested page can fit where a larger page reached the cap. The route shares the native search request bucket and returns a freshness-bounded score TTL.
 
 An initial build in progress returns `202` with `Retry-After`. Subsequent refreshes serve the last successful publication while it is within the configured maximum age. Retry the identical request after the delay given on `202`, `429`, or `503`. See [the Open Ranking runbook](operations.md#open-ranking-provider) for self-hosting and monitoring.
 

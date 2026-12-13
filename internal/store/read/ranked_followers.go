@@ -57,6 +57,18 @@ func (s *Read) GetRankedFollowers(ctx context.Context, target string, limit int,
 		`, target, rankedFollowerEdgeBudget+1).Scan(&degree); err != nil {
 			return fmt.Errorf("size ranked follower neighborhood: %w", err)
 		}
+		out.Known = degree > 0
+		if degree == 0 {
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (SELECT FROM profiles_latest WHERE pubkey=$1)
+				    OR EXISTS (SELECT FROM contact_lists_latest WHERE pubkey=$1)
+				    OR EXISTS (SELECT FROM trust_pubkeys_latest WHERE pubkey=$1)
+			`, target).Scan(&out.Known); err != nil {
+				return fmt.Errorf("read empty ranked follower target: %w", err)
+			}
+			out.Total = &degree
+			return nil
+		}
 		var (
 			rows pgx.Rows
 			err  error
