@@ -17,8 +17,9 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1}
 	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "test"}
 	state := crawlPilotFile{
-		Lease:    crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg)},
-		Pressure: crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(time.Minute)},
+		MaxRequestsPerRelay: 1,
+		Lease:               crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg)},
+		Pressure:            crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(time.Minute)},
 	}
 	write := func() {
 		t.Helper()

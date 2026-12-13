@@ -16,13 +16,15 @@ import (
 )
 
 type crawlPilotFile struct {
-	Lease    crawlbudget.Lease    `json:"lease"`
-	Pressure crawlbudget.Pressure `json:"pressure"`
+	Lease               crawlbudget.Lease    `json:"lease"`
+	Pressure            crawlbudget.Pressure `json:"pressure"`
+	MaxRequestsPerRelay int64                `json:"max_requests_per_relay"`
 }
 
 type crawlPilot struct {
 	path, process string
 	lease         crawlbudget.Lease
+	perRelayCap   int64
 	guard         *crawlbudget.Guard
 }
 
@@ -77,6 +79,9 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		return nil, nil, err
 	}
 	if p.guard == nil {
+		if state.MaxRequestsPerRelay <= 0 || state.MaxRequestsPerRelay > state.Lease.Maximum.Requests {
+			return nil, nil, fmt.Errorf("crawl pilot requires a per-relay request cap within the global grant")
+		}
 		if state.Lease.ExpiresAt.After(now.Add(time.Hour)) {
 			return nil, nil, fmt.Errorf("crawl pilot cannot exceed one hour")
 		}
@@ -84,8 +89,8 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		if err != nil {
 			return nil, nil, err
 		}
-		p.guard, p.lease = guard, state.Lease
-	} else if p.lease != state.Lease {
+		p.guard, p.lease, p.perRelayCap = guard, state.Lease, state.MaxRequestsPerRelay
+	} else if p.lease != state.Lease || p.perRelayCap != state.MaxRequestsPerRelay {
 		p.guard.Observe(crawlbudget.Pressure{}, now)
 		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
 	}
@@ -93,7 +98,7 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 }
 
 func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
-	if state.Lease != p.lease || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
+	if state.Lease != p.lease || p.perRelayCap != state.MaxRequestsPerRelay || state.Pressure.HealthyUntil.After(now.Add(2*time.Minute)) {
 		return crawlbudget.Pressure{}
 	}
 	return state.Pressure
