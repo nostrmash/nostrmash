@@ -83,6 +83,10 @@ func (f *fakeContactCrawlStore) ClaimContactListFirstImport(context.Context, int
 	return f.claimed, nil
 }
 
+func (f *fakeContactCrawlStore) CompareContactCrawlDiscovery(context.Context, int) (store.ContactCrawlPriorityShadow, error) {
+	return store.ContactCrawlPriorityShadow{}, nil
+}
+
 func (f *fakeContactCrawlStore) ClaimContactListCrawl(context.Context, int, time.Duration) ([]store.ContactListCrawlEntry, error) {
 	return f.claimed, nil
 }
