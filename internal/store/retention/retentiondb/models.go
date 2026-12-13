@@ -697,12 +697,14 @@ type FollowerEdge struct {
 }
 
 type FollowerGainEvent struct {
-	FollowedPubkey    string
-	FollowerPubkey    string
-	GainedAt          int64
-	DerivationVersion int32
-	CreatedAt         pgtype.Timestamptz
-	SourceEventID     pgtype.Text
+	FollowedPubkey     string
+	FollowerPubkey     string
+	GainedAt           int64
+	DerivationVersion  int32
+	CreatedAt          pgtype.Timestamptz
+	SourceEventID      pgtype.Text
+	PriorListEventID   pgtype.Text
+	PriorListCreatedAt pgtype.Int8
 }
 
 type FollowerGainsDaily struct {

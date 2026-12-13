@@ -73,12 +73,13 @@ func (h *Handlers) recordFollowerListTransitionTx(
 	if len(gained) > 0 {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO follower_gain_events (
-				followed_pubkey, follower_pubkey, gained_at, derivation_version, source_event_id
+				followed_pubkey, follower_pubkey, gained_at, derivation_version, source_event_id,
+				prior_list_event_id, prior_list_created_at
 			)
-			SELECT followed, $2::text, $3::bigint, $4::integer, $5::text
+			SELECT followed, $2::text, $3::bigint, $4::integer, $5::text, $6::text, $7::bigint
 			FROM unnest($1::text[]) AS followed
 			ON CONFLICT (followed_pubkey, follower_pubkey) DO NOTHING
-		`, gained, author, winnerCreatedAt, writeVersion, winnerID); err != nil {
+		`, gained, author, winnerCreatedAt, writeVersion, winnerID, previousID, previousCreatedAt); err != nil {
 			return fmt.Errorf("record follower gain events for %s: %w", author, err)
 		}
 	}
