@@ -123,3 +123,41 @@ tests:
       - expr: 'count(ALERTS{alertname="NostrMashProfileStatsBacklog"}) by (instance, alertstate)'
         eval_time: 100m
         exp_samples: [{labels: '{instance="stalled", alertstate="firing"}', value: 1}]
+  - interval: 1m
+    input_series:
+      - series: 'nostrmash:contact_crawl:expected_running'
+        values: '1x24'
+      - series: 'nostrmash:contact_crawl:pause_until_seconds'
+        values: '0x6 720x17'
+      - series: 'nostrmash_contact_list_crawl_config{job="nostrmash-ingestor",instance="ingestor",setting="enabled"}'
+        values: '0x12 1x4 stale'
+      - series: 'nostrmash_contact_list_crawl_running{job="nostrmash-ingestor",instance="ingestor"}'
+        values: '0x12 1x4 stale'
+      - series: 'up{job="nostrmash-ingestor",instance="ingestor"}'
+        values: '1x17 0x6'
+      - series: 'nostrmash_contact_list_crawl_config{job="nostrmash-api",instance="api",setting="enabled"}'
+        values: '1x24'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="NostrMashContactCrawlUnexpectedlyStopped",alertstate="firing"})'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashContactCrawlUnexpectedlyStopped",alertstate="firing"})'
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertname="NostrMashContactCrawlPauseExpired",alertstate="firing"})'
+        eval_time: 12m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashContactCrawlUnexpectedlyStopped",alertstate="firing"})'
+        eval_time: 17m
+        exp_samples: []
+      - expr: 'count(ALERTS{alertname="NostrMashContactCrawlUnexpectedlyStopped",alertstate="firing"})'
+        eval_time: 23m
+        exp_samples: [{labels: '{}', value: 1}]
+  - interval: 1m
+    input_series:
+      - series: 'nostrmash:contact_crawl:expected_running'
+        values: '0x8'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="NostrMashContactCrawlUnexpectedlyStopped",alertstate="firing"})'
+        eval_time: 8m
+        exp_samples: []
