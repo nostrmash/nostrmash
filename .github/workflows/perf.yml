@@ -114,7 +114,7 @@ jobs:
           mkdir "$client"
           npm --prefix "$client" install --no-audit --no-fund --save-exact open-ranking@0.1.1 lru-cache@11.5.1
           curl --retry 2 --max-time 15 -fsSL             https://raw.githubusercontent.com/vertex-lab/npub.world/e9ea7ba5fbb2da07b5f5274f619fa7130024e10e/src/lib/open-ranking.js             -o "$client/open-ranking.mjs"
-          echo "e460c735c7a02402d59e08939187c3c540c65d94c42ae2f4c6c0973ed08d6807  $client/open-ranking.mjs" | sha256sum --check
+          echo "905f0a6ed56cbda0db045217b22fbfafd7bd6b2da2cc4746c5a30b6b81c91c7a  $client/open-ranking.mjs" | sha256sum --check
           NOSTRMASH_NPUB_WORLD_RANKER="$client/open-ranking.mjs" go test ./internal/app/api             -run '^(TestVersionedAudienceContract|TestOpenRanking.*)$' -count=1 -v
 
   baseline:
