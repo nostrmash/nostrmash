@@ -8,6 +8,7 @@ const local = vi.hoisted(() => ({
   missing: process.env["SGI_SFS_WIRE_MISSING"] ?? "",
   token: process.env["SGI_SFS_WIRE_TOKEN"] ?? "",
   large: (process.env["SGI_SFS_WIRE_LARGE"] ?? "").split(","),
+  expectedFollowers: Number(process.env["SGI_SFS_WIRE_FOLLOWERS"] ?? 0),
 }));
 
 vi.mock(import("~/lib/env.server"), async (original) => {
@@ -97,7 +98,8 @@ it("revalidates signed SFS witnesses before and after canonical changes", async 
 });
 
 it("continues a durable giveaway without automatically previewing or locking", async () => {
-  expect(local.large).toHaveLength(201);
+  const step = 200;
+  expect(local.large).toHaveLength(2001);
   const known = await checkAudienceMembership(
     local.owner,
     local.large.slice(0, 2),
@@ -123,7 +125,7 @@ it("continues a durable giveaway without automatically previewing or locking", a
         background: true,
       }),
     ).rejects.toMatchObject({
-      unknownCount: 201,
+      unknownCount: local.large.length,
       issue: { reason: "checkpoint_background" },
     });
     await processOneGiveawayRelationshipJob();
@@ -138,17 +140,19 @@ it("continues a durable giveaway without automatically previewing or locking", a
         background: true,
       }),
     ).rejects.toMatchObject({
-      unknownCount: 1,
+      unknownCount: local.large.length - step,
       issue: { reason: "checkpoint_background" },
     });
 
-    // Make the scheduled step due in the fixture; the normal worker still
-    // acquires its own lease and reads the saved cursor from PostgreSQL.
-    await prisma.outboxEvent.update({
-      where: { id: inProgress.id },
-      data: { nextAttemptAt: new Date(0) },
-    });
-    await processOneGiveawayRelationshipJob();
+    for (let processed = step; processed < local.large.length; processed += step) {
+      // Make each scheduled step due in the fixture. The worker still acquires
+      // its own lease and resumes from the saved cursor in PostgreSQL.
+      await prisma.outboxEvent.update({
+        where: { id: inProgress.id },
+        data: { nextAttemptAt: new Date(0) },
+      });
+      await processOneGiveawayRelationshipJob();
+    }
     await expect(
       prisma.outboxEvent.findUnique({ where: { idempotencyKey } }),
     ).resolves.toBeNull();
@@ -166,7 +170,7 @@ it("continues a durable giveaway without automatically previewing or locking", a
       local.large,
       { background: true },
     );
-    expect(decision.followers.size).toBe(41);
+    expect(decision.followers.size).toBe(local.expectedFollowers);
     expect(decision.followers.has(known.present[0]!)).toBe(true);
     expect(decision.asOf).toEqual(expect.any(String));
   } finally {

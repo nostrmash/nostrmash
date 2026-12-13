@@ -2,12 +2,14 @@ package api
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,13 +63,16 @@ func TestSignedRelationshipWireWithSmartFlowSocial(t *testing.T) {
 		signSFSWireEvent(t, 103, oldTime, [][]string{}),
 	}
 	large := []string{present, absent}
-	for seed := byte(1); seed <= 203; seed++ {
+	const candidateCount = 2001
+	followers := 1 // The first case changes exactly one of present/absent.
+	for seed := uint16(1); len(large) < candidateCount; seed++ {
 		if seed >= 101 && seed <= 104 {
 			continue
 		}
 		tags := [][]string{}
 		if seed%5 == 0 {
 			tags = [][]string{{"p", owner}}
+			followers++
 		}
 		large = append(large, sfsWirePubkey(seed))
 		old = append(old, signSFSWireEvent(t, seed, oldTime, tags))
@@ -124,6 +129,7 @@ func TestSignedRelationshipWireWithSmartFlowSocial(t *testing.T) {
 		"SGI_SFS_WIRE_MISSING="+missing,
 		"SGI_SFS_WIRE_TOKEN="+token,
 		"SGI_SFS_WIRE_LARGE="+strings.Join(large, ","),
+		"SGI_SFS_WIRE_FOLLOWERS="+strconv.Itoa(followers),
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -136,14 +142,21 @@ type sfsSignedWireEvent struct {
 	raw []byte
 }
 
-func sfsWirePubkey(seed byte) string {
-	key, _ := btcec.PrivKeyFromBytes([]byte{seed})
+func sfsWireKey(seed uint16) *btcec.PrivateKey {
+	var input [2]byte
+	binary.BigEndian.PutUint16(input[:], seed)
+	key, _ := btcec.PrivKeyFromBytes(input[:])
+	return key
+}
+
+func sfsWirePubkey(seed uint16) string {
+	key := sfsWireKey(seed)
 	return hex.EncodeToString(schnorr.SerializePubKey(key.PubKey()))
 }
 
-func signSFSWireEvent(t *testing.T, seed byte, timestamp int64, tags [][]string) sfsSignedWireEvent {
+func signSFSWireEvent(t *testing.T, seed uint16, timestamp int64, tags [][]string) sfsSignedWireEvent {
 	t.Helper()
-	key, _ := btcec.PrivKeyFromBytes([]byte{seed})
+	key := sfsWireKey(seed)
 	pubkey := sfsWirePubkey(seed)
 	event := relationshipSignedFixture{
 		Pubkey: pubkey, CreatedAt: timestamp, Kind: 3, Tags: tags,

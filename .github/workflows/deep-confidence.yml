@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: smartflowsocial/smartflowsocial
-          ref: 366941e49c5528e816266cf82d602ab651b6b2e0
+          ref: 290fefea18d2bae67bd095664999cce64ebae9d7
           fetch-depth: 0
           path: sfs
           persist-credentials: false
@@ -66,7 +66,7 @@ jobs:
       - name: Upgrade current analytics schema and test durable evidence
         timeout-minutes: 4
         run: |
-          git -C sfs worktree add --detach "$GITHUB_WORKSPACE/sfs-prior" eb1f60a87eaef51d927d7ac66ba3c3ba321ae2ec
+          git -C sfs worktree add --detach "$GITHUB_WORKSPACE/sfs-prior" 2cb522a2a9e614e73e1bf0d61ac30c4147836de3
           ln -s "$GITHUB_WORKSPACE/sfs/node_modules" sfs-prior/node_modules
           (cd sfs-prior && pnpm exec prisma migrate deploy)
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -78,6 +78,8 @@ jobs:
               VALUES ('sgi-upgrade-user',repeat('a',64),DATE '2026-01-05',DATE '2026-01-12',false,'UTC',now(),'{"existing":true}');
           INSERT INTO "AnalyticsQueuePublication" ("userId","eventId",kind,"queueId","queueName","publishedAt",recycled)
               VALUES ('sgi-upgrade-user',repeat('b',64),1,'sgi-queue','Synthetic queue',now(),false);
+          INSERT INTO "AnalyticsOpportunityPreference" ("userId",pubkey,"sourcePostId","changedAt")
+              VALUES ('sgi-upgrade-user',repeat('c',64),'sgi-source',now());
           SQL
           (cd sfs && pnpm exec prisma migrate deploy)
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
@@ -86,6 +88,7 @@ jobs:
             IF NOT EXISTS (SELECT 1 FROM "Giveaway" WHERE id='sgi-upgrade-giveaway' AND "relationshipCheckpoint" IS NULL)
                  OR NOT EXISTS (SELECT 1 FROM "AnalyticsPerformanceWeek" WHERE "userId"='sgi-upgrade-user' AND projection='{"existing":true}')
                  OR NOT EXISTS (SELECT 1 FROM "AnalyticsQueuePublication" WHERE "userId"='sgi-upgrade-user' AND "queueId"='sgi-queue')
+                 OR NOT EXISTS (SELECT 1 FROM "AnalyticsOpportunityPreference" WHERE "userId"='sgi-upgrade-user' AND "sourcePostId"='sgi-source')
             THEN
               RAISE EXCEPTION 'Legacy giveaway or Analytics evidence was not preserved';
             END IF;
@@ -99,7 +102,7 @@ jobs:
           cp scripts/fixtures/sgi-witness-wire/sgi-witness-signed-loopback.test.ts ../sfs/tests/integration/
           export SGI_SFS_LOOPBACK_CHECKOUT="$(realpath ../sfs)"
           backend_base=afd24bd3f57de9240bba965679ca2a777ae82162
-          sfs_head=366941e49c5528e816266cf82d602ab651b6b2e0
+          sfs_head=290fefea18d2bae67bd095664999cce64ebae9d7
           git merge-base --is-ancestor "$backend_base" HEAD
           test "$(git -C ../sfs rev-parse HEAD)" = "$sfs_head"
           printf '%s\n' "Backend #117 baseline: $backend_base" "SmartFlowSocial #200: $sfs_head"
