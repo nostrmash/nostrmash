@@ -43,7 +43,11 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	}
 
 	permitProcess := strings.Repeat("a", 32)
-	const fixtureWAL = 8 << 20
+	// Other schemas share this server's WAL position during the race suite.
+	// Keep the graph/canonical tests independent of their writes. The explicit
+	// WAL brake case sets a tiny budget, and the isolated benchmark retains
+	// the finite per-attempt workload budget.
+	const fixtureWAL = (1 << 63) - 1
 	stageWithBudget := func(t *testing.T, event model.Event, maxWAL int64) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)
