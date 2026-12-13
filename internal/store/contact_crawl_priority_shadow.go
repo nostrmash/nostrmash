@@ -62,14 +62,17 @@ func (s *PostgresStore) planContactCrawlDiscovery(ctx context.Context, slots int
 			FROM (SELECT run_id FROM trust_scores_global ORDER BY rank LIMIT 1) head
 			JOIN trust_runs r ON r.id = head.run_id
 			WHERE r.status = 'succeeded' AND r.finished_at >= now() - interval '3 hours'
-		), due AS MATERIALIZED (
-			SELECT pubkey, next_eligible_at, hop
+		), queue_window AS MATERIALIZED (
+			SELECT pubkey, next_eligible_at, hop, lease_until, last_fetched_at, last_error, lease_token
 			FROM contact_list_crawl
-			WHERE next_eligible_at <= now() AND (lease_until IS NULL OR lease_until <= now())
-			  AND last_fetched_at IS NULL
-			  AND last_error IS NULL AND lease_token IS NULL
+			WHERE next_eligible_at <= now()
 			ORDER BY next_eligible_at, hop, pubkey
 			LIMIT $1
+		), due AS (
+			SELECT pubkey, next_eligible_at, hop
+			FROM queue_window
+			WHERE (lease_until IS NULL OR lease_until <= now())
+			  AND last_fetched_at IS NULL AND last_error IS NULL AND lease_token IS NULL
 		)
 		SELECT d.pubkey, p.id, p.finished_at, score.rank, snapshot.genuine_min_hops,
 		       EXISTS (SELECT 1 FROM spam_accounts WHERE pubkey = d.pubkey),
@@ -221,7 +224,7 @@ func claimCurrentCrawlReputation(ctx context.Context, tx pgx.Tx, slots int, leas
 			SELECT r.id
 			FROM (SELECT run_id FROM trust_scores_global ORDER BY rank LIMIT 1) head
 			JOIN trust_runs r ON r.id=head.run_id
-			WHERE r.id=$2 AND r.status='succeeded' AND r.finished_at>=now()-interval '3 hours'
+			WHERE r.id=$2 AND r.status='succeeded' AND r.finished_at>=statement_timestamp()-interval '3 hours'
 		), picked AS MATERIALIZED (
 			SELECT q.pubkey, candidate.ordinality
 			FROM unnest($1::text[]) WITH ORDINALITY AS candidate(pubkey, ordinality)

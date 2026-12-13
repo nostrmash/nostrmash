@@ -118,6 +118,17 @@ func TestClaimContactCrawlReputationOnlyChangesDiscovery(t *testing.T) {
 			exec(change.revert, genuine)
 		}
 	}
+	resetQueue()
+	exec(`
+		INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at,last_fetched_at)
+		SELECT 'older-refresh-' || i,0,now()-interval '2 hours',now()-interval '1 day'
+		FROM generate_series(1,16) i
+	`)
+	claims, result, err = st.ClaimContactListCrawlWithReputation(ctx, 6, time.Minute)
+	if err != nil || len(claims) != 6 || claims[0].Pubkey != "isolated" || claims[1].Pubkey != "passive" ||
+		result.Candidates != 0 || !result.Fallback || result.Applied != 0 {
+		t.Fatalf("crowded due window must fall back: claims=%+v priority=%+v err=%v", claims, result, err)
+	}
 
 	resetQueue()
 	exec(`UPDATE trust_runs SET finished_at=now()-interval '4 hours' WHERE id=$1`, runID)
