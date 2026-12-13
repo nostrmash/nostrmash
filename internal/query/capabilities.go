@@ -101,6 +101,7 @@ type socialCapabilities struct {
 	mutualFollowSnapshot mutualFollowSnapshotCapability
 	followersPage        followersPageCapability
 	observedAudience     observedAudienceCapability
+	rankedFollowers      rankedFollowersCapability
 }
 
 type eventCapabilities struct {
