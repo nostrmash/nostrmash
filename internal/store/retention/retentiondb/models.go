@@ -702,6 +702,7 @@ type FollowerGainEvent struct {
 	GainedAt          int64
 	DerivationVersion int32
 	CreatedAt         pgtype.Timestamptz
+	SourceEventID     pgtype.Text
 }
 
 type FollowerGainsDaily struct {
@@ -1063,10 +1064,11 @@ type PendingMeilisearchSync struct {
 }
 
 type PendingProfileStatsRecompute struct {
-	Pubkey     string
-	MarkedAt   pgtype.Timestamptz
-	ClaimedAt  pgtype.Timestamptz
-	ClaimToken pgtype.UUID
+	Pubkey              string
+	MarkedAt            pgtype.Timestamptz
+	ClaimedAt           pgtype.Timestamptz
+	ClaimToken          pgtype.UUID
+	RequiresPublicStats bool
 }
 
 type Poll struct {

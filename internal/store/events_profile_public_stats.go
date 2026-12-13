@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // GetProfilePublicStatsByPubkey fetches projected public profile counters.
@@ -22,24 +21,20 @@ func (s *PostgresStore) GetProfilePublicStatsByPubkey(ctx context.Context, pubke
 
 	var recentActivityAt *int64
 	var timeJoined *int64
+	var exists, pending bool
 	err := s.pool.QueryRow(ctx, `
-		SELECT
-			pubkey,
-			follower_count,
-			following_count,
-			note_count,
-			reply_count,
-			recent_activity_at,
-			long_form_note_count,
-			media_count,
-			zap_received_count,
-			sats_zapped,
-			content_zap_count,
-			time_joined
-		FROM profile_public_stats
-		WHERE pubkey = $1
+		SELECT k.pubkey, pps.pubkey IS NOT NULL, COALESCE(pending.requires_public_stats, false),
+		       COALESCE(pps.follower_count, 0), COALESCE(pps.following_count, 0),
+		       COALESCE(pps.note_count, 0), COALESCE(pps.reply_count, 0),
+		       pps.recent_activity_at, COALESCE(pps.long_form_note_count, 0),
+		       COALESCE(pps.media_count, 0), COALESCE(pps.zap_received_count, 0),
+		       COALESCE(pps.sats_zapped, 0), COALESCE(pps.content_zap_count, 0),
+		       pps.time_joined
+		FROM (VALUES ($1::text)) k(pubkey)
+		LEFT JOIN profile_public_stats pps USING (pubkey)
+		LEFT JOIN pending_profile_stats_recomputes pending USING (pubkey)
 	`, pubkey).Scan(
-		&out.Pubkey,
+		&out.Pubkey, &exists, &pending,
 		&out.FollowerCount,
 		&out.FollowingCount,
 		&out.NoteCount,
@@ -53,12 +48,15 @@ func (s *PostgresStore) GetProfilePublicStatsByPubkey(ctx context.Context, pubke
 		&timeJoined,
 	)
 	if err != nil {
-		// Missing stats are allowed while projections catch up.
-		if errors.Is(err, pgx.ErrNoRows) {
-			out.Pubkey = pubkey
-			return out, nil
-		}
 		return out, fmt.Errorf("get profile public stats by pubkey: %w", err)
+	}
+	switch {
+	case pending:
+		out.Availability = readmodel.ProfileStatsPending
+	case exists:
+		out.Availability = readmodel.ProfileStatsReady
+	default:
+		out.Availability = readmodel.ProfileStatsUnknown
 	}
 	out.RecentActivityAt = recentActivityAt
 	out.TimeJoined = timeJoined

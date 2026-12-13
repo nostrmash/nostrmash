@@ -2,119 +2,85 @@ package derivation
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
 )
 
-// historicalContactListGainSkipAge is the widest new-follower read window
-// (7d). The first time an author's contact list is stored, every follow
-// looks like a new edge. Lists older than this window are backlog from the
-// contact-list crawl (or any other late fetch), not a burst of new follows.
-const historicalContactListGainSkipAge = 168 * time.Hour
-
-// recordFollowerGainEventsTx persists one follower_gain_events row per true
-// edge-diff gain in a kind=3 contact-list rewrite: pubkeys on the new list
-// that were absent from the author's previous follower_edges set. This is
-// the source every "new followers" reader uses (the discovery payload's
-// recent_new_followers and both the raw and trust-weighted rising-score
-// inputs), replacing the old follower_edges.contact_list_created_at window
-// scan under which every list rewrite re-counted all of the author's
-// existing follows as "new followers".
-//
-// Unlike the profile_public_stats follower deltas (gated behind
-// WORKER_INCREMENTAL_PROFILE_PUBLIC_STATS), gains are recorded regardless
-// of the incremental-stats flags. The one exception is the first list stored
-// for an author when that list is older than historicalContactListGainSkipAge:
-// those follows update follower_edges only. The applied_stat_deltas claim
-// keys writes per event, making
-// re-projection of the same contact list exactly-once; the (followed,
-// follower) primary key with DO NOTHING dedupes unfollow/refollow churn
-// inside the retention horizon (the original gained_at is kept). Self
-// follows never count, matching every other discovery signal.
-func (h *Handlers) recordFollowerGainEventsTx(
+// recordFollowerListTransitionTx compares two known authoritative lists. A
+// kind-3 publication bounds a transition in time but does not establish when
+// a particular follow occurred. Compare signed lists so repairing an edge
+// projection cannot look like audience growth.
+func (h *Handlers) recordFollowerListTransitionTx(
 	ctx context.Context,
 	tx pgx.Tx,
-	eventID, authorPubkey string,
-	previousFollowed, contacts []string,
-	contactListCreatedAt int64,
+	author, previousID, winnerID string,
+	contacts []string,
+	previousCreatedAt, winnerCreatedAt int64,
 	writeVersion int,
 ) error {
-	claimed, err := claimStatDeltaTx(ctx, tx, eventID, statDeltaFollowerGainEvents)
-	if err != nil || !claimed {
+	var deleted bool
+	if err := tx.QueryRow(ctx, `SELECT relay_intel_deleted($1, 3, '', $2, $3)`, author, previousID, previousCreatedAt).Scan(&deleted); err != nil {
 		return err
 	}
-
-	prev := make(map[string]struct{}, len(previousFollowed))
-	for _, pubkey := range previousFollowed {
-		pubkey = strings.TrimSpace(pubkey)
-		if pubkey == "" {
-			continue
-		}
-		prev[pubkey] = struct{}{}
-	}
-	// Edges for this list are already written. Skip the gain rows when this
-	// is the first list we have ever stored for the author and it is older
-	// than the discovery window. A later edit still diffs against those edges.
-	// New-follower notices read this table, so they stay quiet too.
-	if len(prev) == 0 && contactListCreatedAt < time.Now().UTC().Unix()-int64(historicalContactListGainSkipAge/time.Second) {
+	if deleted {
 		return nil
 	}
+	var raw json.RawMessage
+	if err := tx.QueryRow(ctx, `SELECT raw_json FROM events WHERE id = $1`, previousID).Scan(&raw); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("read prior contact-list observation: %w", err)
+	}
+	var payload struct {
+		Tags [][]string `json:"tags"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return fmt.Errorf("decode prior contact-list observation: %w", err)
+	}
+	previous := contactlist.Targets(author, payload.Tags)
+	old := make(map[string]bool, len(previous))
+	for _, p := range previous {
+		old[p] = true
+	}
 	gained := make([]string, 0)
-	for _, followed := range contacts {
-		followed = strings.TrimSpace(followed)
-		if followed == "" || followed == authorPubkey {
-			continue
+	for _, p := range contacts {
+		if !old[p] {
+			gained = append(gained, p)
 		}
-		if _, ok := prev[followed]; ok {
-			continue
-		}
-		gained = append(gained, followed)
+		delete(old, p)
 	}
-	lost := make([]string, 0)
-	next := make(map[string]struct{}, len(contacts))
-	for _, followed := range contacts {
-		followed = strings.TrimSpace(followed)
-		if followed != "" {
-			next[followed] = struct{}{}
+	lost := make([]string, 0, len(old))
+	for _, p := range previous {
+		if old[p] {
+			lost = append(lost, p)
 		}
-	}
-	for followed := range prev {
-		if followed == authorPubkey {
-			continue
-		}
-		if _, ok := next[followed]; ok {
-			continue
-		}
-		lost = append(lost, followed)
 	}
 	if len(lost) > 0 {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO follower_loss_events (followed_pubkey, follower_pubkey, lost_at)
-			SELECT DISTINCT followed, $2::text, $3::bigint
-			FROM unnest($1::text[]) AS followed
+			SELECT followed, $2::text, $3::bigint FROM unnest($1::text[]) AS followed
 			ON CONFLICT (followed_pubkey, follower_pubkey) DO UPDATE
-			SET lost_at = EXCLUDED.lost_at
-		`, lost, authorPubkey, contactListCreatedAt); err != nil {
-			return fmt.Errorf("record follower loss events for %s: %w", authorPubkey, err)
+			SET lost_at = GREATEST(follower_loss_events.lost_at, EXCLUDED.lost_at)
+		`, lost, author, winnerCreatedAt); err != nil {
+			return fmt.Errorf("record follower loss events for %s: %w", author, err)
 		}
 	}
-	if len(gained) == 0 {
-		return nil
-	}
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO follower_gain_events (
-			followed_pubkey, follower_pubkey, gained_at, derivation_version
-		)
-		SELECT DISTINCT followed, $2::text, $3::bigint, $4::integer
-		FROM unnest($1::text[]) AS followed
-		WHERE followed <> $2::text
-		ON CONFLICT (followed_pubkey, follower_pubkey) DO NOTHING
-	`, gained, authorPubkey, contactListCreatedAt, writeVersion); err != nil {
-		return fmt.Errorf("record follower gain events for %s: %w", authorPubkey, err)
+	if len(gained) > 0 {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO follower_gain_events (
+				followed_pubkey, follower_pubkey, gained_at, derivation_version, source_event_id
+			)
+			SELECT followed, $2::text, $3::bigint, $4::integer, $5::text
+			FROM unnest($1::text[]) AS followed
+			ON CONFLICT (followed_pubkey, follower_pubkey) DO NOTHING
+		`, gained, author, winnerCreatedAt, writeVersion, winnerID); err != nil {
+			return fmt.Errorf("record follower gain events for %s: %w", author, err)
+		}
 	}
 	return nil
 }
