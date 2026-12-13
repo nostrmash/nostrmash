@@ -85,6 +85,11 @@ func TestQualifiedAudienceShadowPublication(t *testing.T) {
 	assertRead(zero, true, "ready", 0, 1)
 	assertRead(seed, true, "ready", 0, 1)
 	assertRead(target, false, "unknown", 0, 1)
+	var unknownStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM read_qualified_follower_count($1,NULL)`, target).
+		Scan(&unknownStatus); err != nil || unknownStatus != "unknown" {
+		t.Fatalf("missing observed baseline = %s/%v", unknownStatus, err)
+	}
 
 	// A provenance-only update changes neither voting support nor readiness.
 	exec(`UPDATE follower_edges SET contact_list_created_at=101 WHERE follower_pubkey=$1`, seed)
