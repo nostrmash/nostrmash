@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"runtime/metrics"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,6 +15,10 @@ var (
 	trustScoreRowsPublishedTotal   prometheus.Counter
 	trustNeighborhoodMembers       *prometheus.GaugeVec
 	trustPhaseDuration             *prometheus.HistogramVec
+	trustComputeStageDuration      *prometheus.HistogramVec
+	trustComputeStageHeapBytes     *prometheus.GaugeVec
+	trustRankIterations            *prometheus.GaugeVec
+	trustRankResidual              *prometheus.GaugeVec
 	trustFetchFrontierCount        *prometheus.GaugeVec
 	trustFetchCyclesTotal          *prometheus.CounterVec
 	trustFetchPubkeysTotal         *prometheus.CounterVec
@@ -66,6 +71,35 @@ func registerTrustMetrics() {
 		},
 		[]string{"phase", "outcome"},
 	)
+	trustComputeStageDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "nostrmash_trust_compute_stage_duration_seconds",
+			Help:    "Duration of a global ranking compute or publication stage.",
+			Buckets: []float64{0.01, 0.1, 0.5, 1, 5, 10, 30, 60, 120, 300, 600, 1200, 3600},
+		},
+		[]string{"stage", "outcome"},
+	)
+	trustComputeStageHeapBytes = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "nostrmash_trust_compute_stage_heap_bytes",
+			Help: "Process-wide Go heap object bytes sampled at the last end of each trust stage. This is not a peak.",
+		},
+		[]string{"stage"},
+	)
+	trustRankIterations = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "nostrmash_trust_rank_iterations",
+			Help: "Iteration count in the last successful global ranking computation.",
+		},
+		[]string{"implementation"},
+	)
+	trustRankResidual = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "nostrmash_trust_rank_residual",
+			Help: "L1 score delta in the final iteration of the last successful global ranking computation.",
+		},
+		[]string{"implementation"},
+	)
 	trustFetchFrontierCount = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "nostrmash_trust_fetch_frontier_count",
@@ -102,6 +136,10 @@ func registerTrustMetrics() {
 		trustScoreRowsPublishedTotal,
 		trustNeighborhoodMembers,
 		trustPhaseDuration,
+		trustComputeStageDuration,
+		trustComputeStageHeapBytes,
+		trustRankIterations,
+		trustRankResidual,
 		trustFetchFrontierCount,
 		trustFetchCyclesTotal,
 		trustFetchPubkeysTotal,
@@ -160,6 +198,28 @@ func SetTrustNeighborhoodMembers(seed string, count float64) {
 func ObserveTrustPhaseDuration(phase, outcome string, d time.Duration) {
 	ensureRegistered()
 	trustPhaseDuration.WithLabelValues(phase, outcome).Observe(d.Seconds())
+}
+
+// ObserveTrustComputeStage samples process heap at the invocation boundary.
+// Stage names are application constants and remain independent of run IDs.
+func ObserveTrustComputeStage(stage string, d time.Duration, err error) {
+	ensureRegistered()
+	outcome := "success"
+	if err != nil {
+		outcome = "error"
+	}
+	trustComputeStageDuration.WithLabelValues(stage, outcome).Observe(d.Seconds())
+	samples := [1]metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(samples[:])
+	trustComputeStageHeapBytes.WithLabelValues(stage).Set(float64(samples[0].Value.Uint64()))
+}
+
+func ObserveTrustRankIterations(implementation string, iterations int, residual float64, iterationTime, sortTime time.Duration) {
+	ensureRegistered()
+	trustRankIterations.WithLabelValues(implementation).Set(float64(iterations))
+	trustRankResidual.WithLabelValues(implementation).Set(residual)
+	trustComputeStageDuration.WithLabelValues(implementation+"_iteration", "success").Observe(iterationTime.Seconds())
+	trustComputeStageDuration.WithLabelValues(implementation+"_ordering", "success").Observe(sortTime.Seconds())
 }
 
 func SetTrustFetchFrontierCount(state string, count float64) {

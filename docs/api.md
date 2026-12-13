@@ -80,6 +80,22 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Directed follow evidence
+
+`POST /api/v1/relationships/batch` reads up to 50 pairs, subject to the deployment's public batch cap. Each input has distinct lowercase hexadecimal `follower_pubkey` and `followed_pubkey`. The first identifies the author of the signed kind-3 contact list. The response deduplicates pairs in request order and reports `present`, `absent` or `unknown` in one PostgreSQL statement snapshot with `coverage: locally_indexed`.
+
+For either a positive or negative answer, the newest undeleted accepted kind-3 event must agree with the replaceable coordinate and contact-list projection. Its signed tags, projected list and directed edge must agree on membership. A known valid empty list yields `absent`. An older publication remains usable when it is the locally supported winner.
+
+An `unknown` result includes a reason such as `missing_contact_list`, `accepted_winner_ahead`, `projection_pending`, `winner_conflict`, `deleted_winner`, `raw_contact_list_missing`, `projection_inconsistent` or `verification_over_budget`. Equal timestamps favor the lowest event ID. The bounded history lookup can withhold an answer when it cannot resolve a large tie or find an undeleted event within its read budget. A 503 or incomplete response leaves all unreturned pairs unresolved. The response includes the accepted candidate's event ID, publication and first-indexed time when available. `as_of` is the server read time. These dates describe local evidence and cannot establish relay freshness or the network-wide state of the relationship. Existing Primal boolean checks and native cursor reads keep their original response shapes.
+
+The native followers and same-account mutual-follows routes support `snapshot=true` without a cursor and label their response with `coverage: locally_indexed` and `consistency: snapshot`.
+
+- Followers return up to 1,000 indexed candidates with `evidence: projected_edges`. `complete: true` means the current edge projection fit within the cap. A signed list pending derivation can change that roster. Treat it as projected candidate discovery and verify actionable directed relationships separately.
+- Same-account mutuals start with the owner's verified accepted list and check the reciprocal lists in the same read-only snapshot. An owner with up to 1,000 outgoing candidates can return `evidence: verified_relationships` and `complete: true` only when all candidates were resolved. An incomplete result can include the subset verified as mutual.
+- `incomplete_reason: roster_limit` identifies a roster or candidate set beyond the endpoint budget. Retries with unchanged data will hit the same limit. `relationship_evidence_pending` identifies missing or inconsistent evidence in a mutual snapshot. A 503 signals a failed read, including the 1.5-second snapshot deadline.
+
+Ordinary requests use their existing `limit` and keyset cursor. Subsequent requests can observe different evidence. Local snapshots do not establish completeness across Nostr relays.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.
@@ -233,6 +249,7 @@ Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. T
 | `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
 | `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
 | `POST /search/pubkeys` | Optional indexed profile search. Takes `query` (1–512 characters) and `limit` (1–100, default 20). Uses the same profile order as native search. It returns ordinal relevance within the result. Scores from different queries or the trust algorithm have different meanings. |
+| `POST /followers` | Optional exact ranked page of local incoming relationships. Takes `pubkey` and `limit` (1–100, default 20). Sorts by published trust score, then pubkey. Unknown targets return `404`. |
 
 Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for its global algorithms. Search additionally accepts `nostrmash-profile-relevance-v1` on its own route. Unknown keys in batch results and known keys without a score receive `0`.
 
@@ -248,6 +265,8 @@ curl -fsS "$origin/rank/pubkeys" -H 'Content-Type: application/json' --data \
 Successful score responses include a positive `ttl` application-cache hint. It is at most 60 seconds and is rounded down to the remaining publication freshness. With less than one whole second of freshness the provider returns `503`. HTTP responses retain `Cache-Control: no-store`. A new generation can publish before the hint expires.
 
 The search extension requires `API_OPEN_RANKING_SEARCH_ENABLED=true` as well as an enabled provider. Search reads the local projection and optional search index. A missing exact identity does not cause a network lookup. The route shares native search rate limits and uses a two-second request budget to leave time within the client deadline. Search has no trust-snapshot TTL because its index refresh is independent.
+
+Enable exact ranking with `API_OPEN_RANKING_FOLLOWERS_ENABLED=true`. These pages exclude self-edges and score unranked followers zero. `total` is present when the read verified the complete local degree. A large audience may return an exact top page without `total`, or `503` if the capped candidate search cannot prove the requested order. A smaller requested page can fit where a larger page reached the cap. The route shares the native search request bucket and returns a freshness-bounded score TTL.
 
 An initial build in progress returns `202` with `Retry-After`. Subsequent refreshes serve the last successful publication while it is within the configured maximum age. Retry the identical request after the delay given on `202`, `429`, or `503`. See [the Open Ranking runbook](operations.md#open-ranking-provider) for self-hosting and monitoring.
 

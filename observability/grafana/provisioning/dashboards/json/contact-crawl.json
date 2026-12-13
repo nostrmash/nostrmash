@@ -1,0 +1,85 @@
+{
+  "uid": "nostrmash-contact-crawl",
+  "title": "Contact-list crawl",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Ingestor and expected crawl state",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "nostrmash:contact_crawl:expected_running",
+          "legendFormat": "Expected"
+        },
+        {
+          "refId": "B",
+          "expr": "nostrmash_contact_list_crawl_config{job=\"nostrmash-ingestor\",setting=\"enabled\"}",
+          "legendFormat": "Effective"
+        },
+        {
+          "refId": "C",
+          "expr": "nostrmash_contact_list_crawl_running{job=\"nostrmash-ingestor\"}",
+          "legendFormat": "Loop running"
+        },
+        {
+          "refId": "D",
+          "expr": "up{job=\"nostrmash-ingestor\"}",
+          "legendFormat": "Scrape healthy"
+        },
+        {
+          "refId": "E",
+          "expr": "nostrmash:contact_crawl:pause_until_seconds > bool time()",
+          "legendFormat": "Intentional pause"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "title": "Time since crawl activity",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - (nostrmash_contact_list_crawl_last_cycle_timestamp_seconds{job=\"nostrmash-ingestor\"} > 0)",
+          "legendFormat": "Last returned cycle"
+        },
+        {
+          "refId": "B",
+          "expr": "time() - (nostrmash_contact_list_crawl_last_recorded_check_timestamp_seconds{job=\"nostrmash-ingestor\"} > 0)",
+          "legendFormat": "Last persisted legacy outcome"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

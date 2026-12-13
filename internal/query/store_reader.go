@@ -111,10 +111,12 @@ type ReplaceableReads interface {
 
 // SocialReads bundles the follow-graph capability surface.
 type SocialReads interface {
+	followEvidenceCapability
 	isUserFollowingCapability
 	mutualFollowsCapability
 	mutualFollowsPageCapability
 	followersPageCapability
+	rankedFollowersCapability
 }
 
 // EventReads bundles the event-centric zap/highlight/reaction capability surface.
