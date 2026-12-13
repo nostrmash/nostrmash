@@ -194,6 +194,7 @@ func TestVersionedAudienceContract(t *testing.T) {
 	exec(`
 		UPDATE qualified_audience_publication
 		SET phase='ready', generation=71, policy='test-policy', electorate_at=now(),
+			moderation_revision=(SELECT revision FROM qualified_audience_moderation WHERE singleton),
 			published_at=now(), expires_at=now() + interval '30 seconds';
 		INSERT INTO qualified_audience_count_seal (generation) VALUES (71);
 	`)
@@ -225,6 +226,17 @@ func TestVersionedAudienceContract(t *testing.T) {
 	exec("UPDATE qualified_audience_publication SET expires_at=now()")
 	if got := native(qualifiedEnabled, hub, http.StatusOK); got.Qualified.Status != readmodel.AudienceStale || got.Qualified.Count != nil {
 		t.Fatalf("expired qualified generation was reported as ready: %+v", got)
+	}
+	exec(`UPDATE qualified_audience_publication SET phase=$1, expires_at=now() + make_interval(secs => 30)`, "ready")
+	exec("UPDATE qualified_audience_counts SET follower_count=2000 WHERE pubkey=$1", hub)
+	exec("INSERT INTO spam_accounts(pubkey) VALUES ($1)", follower)
+	got = native(qualifiedEnabled, hub, http.StatusOK)
+	if got.Qualified.Status != readmodel.AudiencePending || got.Qualified.Count != nil ||
+		got.Observed.Count == nil || *got.Observed.Count != 6000 {
+		t.Fatalf("moderation revision exposed an obsolete qualified count: %+v", got)
+	}
+	if stats := oreStats(qualifiedEnabled, hub); stats.QualifiedFollowers != nil || stats.Followers == nil || *stats.Followers != 6000 {
+		t.Fatalf("provider changed observed stats or exposed expired moderation: %+v", stats)
 	}
 	native(enabled, "bad", http.StatusBadRequest)
 }
