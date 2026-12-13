@@ -1156,6 +1156,9 @@ paths:
         reactions and native reposts from other accounts. Quotes and zap receipts are
         separate. Posts counts authored top-level notes, including quote notes.
         Dates outside retention and unconfirmed empty buckets have null measurements.
+        With work_days enabled, the response includes sparse daily counts for public work IDs.
+        The work list is null for expired dates or dates with more than 256 contributing works.
+        An absent work means zero recorded activity only on a covered date.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - in: query
@@ -1165,9 +1168,10 @@ paths:
           explode: true
           schema: { type: array, minItems: 8, maxItems: 8, items: { type: integer, format: int64 } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 20, default: 3 } }
+        - { in: query, name: work_days, schema: { type: boolean, default: false } }
       responses:
         '200':
-          description: Weekly daily values, coverage, relay scope and ranked public work IDs
+          description: Weekly daily values, coverage, relay scope, ranked public work IDs and optional per-work day counts
         '400':
           $ref: '#/components/responses/Error'
         '503':
