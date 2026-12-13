@@ -40,19 +40,20 @@ type seriesInstallment struct {
 
 type creatorSeries struct {
 	seriesWindow
-	Pubkey           string              `json:"pubkey"`
-	Topic            string              `json:"topic"`
-	Definition       string              `json:"definition"`
-	CapturedAt       time.Time           `json:"captured_at"`
-	Status           string              `json:"status"`
-	LookbackStatus   string              `json:"lookback_status"`
-	Suppressed       bool                `json:"suppressed"`
-	Accounts         *int64              `json:"accounts"`
-	MultipleNotes    *int64              `json:"multiple_notes"`
-	Returning        *int64              `json:"returning"`
-	FirstObserved    *int64              `json:"first_observed"`
-	InstallmentCount *int64              `json:"installment_count"`
-	Installments     []seriesInstallment `json:"installments"`
+	Pubkey           string               `json:"pubkey"`
+	Topic            string               `json:"topic"`
+	Definition       string               `json:"definition"`
+	CapturedAt       time.Time            `json:"captured_at"`
+	Status           string               `json:"status"`
+	LookbackStatus   string               `json:"lookback_status"`
+	Suppressed       bool                 `json:"suppressed"`
+	Accounts         *int64               `json:"accounts"`
+	MultipleNotes    *int64               `json:"multiple_notes"`
+	Returning        *int64               `json:"returning"`
+	FirstObserved    *int64               `json:"first_observed"`
+	InstallmentCount *int64               `json:"installment_count"`
+	Installments     []seriesInstallment  `json:"installments"`
+	Across           *acrossCreatorSeries `json:"across_series,omitempty"`
 }
 
 func parseSeriesWindow(query url.Values, now int64) (seriesWindow, bool) {
@@ -69,10 +70,12 @@ func parseSeriesWindow(query url.Values, now int64) (seriesWindow, bool) {
 func (h Handlers) GetCreatorSeries(w http.ResponseWriter, r *http.Request) {
 	pubkey := r.PathValue("pubkey")
 	query := r.URL.Query()
-	topic := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query.Get("topic")), "#")))
+	topic := normalizedSeriesTopic(query.Get("topic"))
+	prior := normalizedSeriesTopic(query.Get("prior_topic"))
 	now := time.Now().UTC().Truncate(time.Second)
 	period, valid := parseSeriesWindow(query, now.Unix())
-	if !creatorKey(pubkey) || !valid || !seriesTopicPattern.MatchString(topic) || strings.Trim(topic, "0123456789") == "" {
+	if !creatorKey(pubkey) || !valid || !validSeriesTopic(topic) ||
+		(query.Has("prior_topic") && (!validSeriesTopic(prior) || prior == topic)) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected a creator, hashtag, completed seven-day interval and preceding 14-day lookback")
 		return
 	}
@@ -93,8 +96,19 @@ func (h Handlers) GetCreatorSeries(w http.ResponseWriter, r *http.Request) {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "series participation could not be read")
 		return
 	}
+	if prior != "" {
+		out.Across = h.readAcrossCreatorSeries(ctx, pubkey, topic, prior, period, retained, now.Add(-20*time.Minute).Unix(), windows)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)
+}
+
+func normalizedSeriesTopic(input string) string {
+	return strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(input), "#")))
+}
+
+func validSeriesTopic(value string) bool {
+	return seriesTopicPattern.MatchString(value) && strings.Trim(value, "0123456789") != ""
 }
 
 func (h Handlers) readCreatorSeries(ctx context.Context, pubkey, topic string, period seriesWindow, now time.Time, retained, covered int64, limit int, windows ...string) (creatorSeries, error) {

@@ -27,9 +27,10 @@ func (h Handlers) GetCreatorShares(w http.ResponseWriter, r *http.Request) {
 	start, startErr := strconv.ParseInt(q.Get("start"), 10, 64)
 	end, endErr := strconv.ParseInt(q.Get("end"), 10, 64)
 	hours, validHours := shareWindowHours(q.Get("hours"))
-	compare := q.Get("compare")
+	compare, follow := q.Get("compare"), q.Get("follow")
 	now := time.Now().UTC().Truncate(time.Second)
 	if !creatorKey(pubkey) || !creatorKey(id) || startErr != nil || endErr != nil || !validHours || (compare != "" && (hours != 24 || !creatorKey(compare))) ||
+		(follow != "" && (hours != 24 || !creatorKey(follow))) ||
 		start < now.Unix()-33*86400 || end <= start || end > now.Unix() || end-start > 8*86400 {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "expected an authored event, up to eight recent days and a 1, 6, or 24 hour observation window")
 		return
@@ -56,11 +57,15 @@ func (h Handlers) GetCreatorShares(w http.ResponseWriter, r *http.Request) {
 	if compare != "" {
 		baseline = h.readShareBaseline(ctx, pubkey, id, compare, retained, now, items)
 	}
+	var sequence *shareFollowSequence
+	if follow != "" {
+		sequence = h.readShareFollowSequence(ctx, pubkey, follow, retained, now, items)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pubkey": pubkey, "id": id, "start": start, "end": end,
 		"outside_retention": start < retained, "limited": limited, "hours": hours,
-		"measured_at": now, "items": items, "baseline": baseline,
+		"measured_at": now, "items": items, "baseline": baseline, "follow_sequence": sequence,
 	})
 }
 

@@ -3,10 +3,12 @@ package derivation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
 )
 
 func (h *Handlers) ProjectContactListsLatest(ctx context.Context, eventID string) error {
@@ -22,29 +24,19 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 		ContactListsLatestVersion,
 		"Project contact_lists_latest from kind=3 replaceables",
 		versionOverride,
-		func(tags [][]string) json.RawMessage {
-			contacts := make([]string, 0)
-			for _, tag := range tags {
-				if len(tag) < 2 || tag[0] != "p" {
-					continue
-				}
-				value := strings.TrimSpace(tag[1])
-				if value == "" {
-					continue
-				}
-				contacts = append(contacts, value)
-			}
-			contacts = normalizeUniqueIDs(contacts)
-			if len(contacts) == 0 {
-				return json.RawMessage(`[]`)
-			}
-			encoded, err := json.Marshal(contacts)
-			if err != nil {
-				return json.RawMessage(`[]`)
-			}
+		func(pubkey string, tags [][]string) json.RawMessage {
+			encoded, _ := json.Marshal(contactlist.Targets(pubkey, tags))
 			return encoded
 		},
 		func(tx pgx.Tx, pubkey, winnerID string, winnerCreatedAt int64, payload json.RawMessage, writeVersion int) error {
+			var previousID string
+			var previousCreatedAt int64
+			err := tx.QueryRow(ctx, `
+				SELECT event_id, created_at FROM contact_lists_latest WHERE pubkey = $1
+			`, pubkey).Scan(&previousID, &previousCreatedAt)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("load previous contact list: %w", err)
+			}
 			tag, err := tx.Exec(ctx, `
 				INSERT INTO contact_lists_latest (
 					pubkey, event_id, created_at, contacts_json, derivation_version
@@ -69,28 +61,23 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 				return nil
 			}
 
-			previousFollowed := make([]string, 0)
-			rows, err := tx.Query(ctx, `
-				SELECT followed_pubkey
-				FROM follower_edges
-				WHERE follower_pubkey = $1
+			previousFollowed, err := queryStringColumnTx(ctx, tx, `
+				SELECT followed_pubkey FROM follower_edges WHERE follower_pubkey = $1
 			`, pubkey)
 			if err != nil {
 				return fmt.Errorf("load prior follower edges for author: %w", err)
 			}
-			for rows.Next() {
-				var followedPubkey string
-				if err := rows.Scan(&followedPubkey); err != nil {
-					rows.Close()
-					return fmt.Errorf("scan prior follower edge row: %w", err)
-				}
-				previousFollowed = append(previousFollowed, followedPubkey)
+			var contacts []string
+			if err := json.Unmarshal(payload, &contacts); err != nil {
+				return fmt.Errorf("decode contact list payload: %w", err)
 			}
-			if err := rows.Err(); err != nil {
-				rows.Close()
-				return fmt.Errorf("read prior follower edge rows: %w", err)
+			impactedPubkeys := contactListImpactedPubkeys(pubkey, previousFollowed, contacts)
+			if versionOverride != nil {
+				impactedPubkeys = normalizeUniqueIDs(append(impactedPubkeys, contacts...))
 			}
-			rows.Close()
+			if err := lockFollowerStatsTargets(ctx, tx, impactedPubkeys); err != nil {
+				return err
+			}
 
 			followerWriteVersion, err := resolveDerivationWriteVersion(
 				ctx,
@@ -110,15 +97,7 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 				return fmt.Errorf("delete follower edges for author: %w", err)
 			}
 
-			var contacts []string
-			if err := json.Unmarshal(payload, &contacts); err != nil {
-				return fmt.Errorf("decode contact list payload: %w", err)
-			}
 			for _, followedPubkey := range contacts {
-				followedPubkey = strings.TrimSpace(followedPubkey)
-				if followedPubkey == "" {
-					continue
-				}
 				if _, err := tx.Exec(ctx, `
 					INSERT INTO follower_edges (
 						followed_pubkey,
@@ -137,34 +116,32 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 					return fmt.Errorf("upsert follower edge: %w", err)
 				}
 			}
-			// A kind=3 contact list rewrite changes the follow graph for
-			// the author and for every pubkey it starts or stops
-			// following. True edge-diff gains are always
-			// recorded to follower_gain_events (every "new followers"
-			// reader uses them). When incremental profile stats are
-			// enabled we additionally apply ±1 follower/following deltas
-			// directly from the edge diff, and ±1 trusted_follower_count
-			// when the author is in the published trust graph. Otherwise (and always for
-			// discovery-stats) we enqueue dirty markers for out-of-band
-			// recompute.
-			//
-			// Dirty markers are written inside the same transaction as
-			// the contact_lists_latest / follower_edges writes so that a
-			// rollback of the bundle step also rolls back the markers.
-			if err := h.recordFollowerGainEventsTx(ctx, tx, winnerID, pubkey, previousFollowed, contacts, winnerCreatedAt, followerWriteVersion); err != nil {
+			// A coordinate lock plus atomic projection and deltas make a
+			// repeated winner a no-op for counters, including when a previously
+			// applied winner returns after deletion of a newer event.
+			if versionOverride == nil && previousID != "" && previousCreatedAt < winnerCreatedAt {
+				if err := h.recordFollowerListTransitionTx(ctx, tx, pubkey, previousID, winnerID, contacts, previousCreatedAt, winnerCreatedAt, followerWriteVersion); err != nil {
+					return err
+				}
+			}
+			if versionOverride != nil || (previousID == winnerID && len(impactedPubkeys) > 1) {
+				// Explicit repair/replay can restore missing edges and drifted
+				// counters without generating follower transitions.
+				if err := markFollowerStatsForRepair(ctx, tx, impactedPubkeys); err != nil {
+					return err
+				}
+			} else if err := h.applyFollowerCountDeltasTx(ctx, tx, pubkey, previousFollowed, contacts); err != nil {
 				return err
 			}
-			if err := h.applyFollowerCountDeltasTx(ctx, tx, winnerID, pubkey, previousFollowed, contacts, versionOverride); err != nil {
-				return err
-			}
-			impactedPubkeys := contactListImpactedPubkeys(pubkey, previousFollowed, contacts)
-			if len(impactedPubkeys) == 0 {
-				return nil
+			if previousID == "" && len(contacts) == 0 && h.incrementalProfilePublicStats {
+				if err := markFollowerStatsForRepair(ctx, tx, []string{pubkey}); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO pending_profile_stats_recomputes (pubkey)
-				SELECT unnest($1::text[])
-				ON CONFLICT (pubkey) DO UPDATE SET marked_at = now()
+				SELECT pubkey FROM unnest($1::text[]) pubkey ORDER BY pubkey COLLATE "C"
+				ON CONFLICT (pubkey) DO UPDATE SET marked_at = clock_timestamp()
 			`, impactedPubkeys); err != nil {
 				return fmt.Errorf("mark profile stats dirty for contact-list impacted pubkeys: %w", err)
 			}
@@ -222,7 +199,7 @@ func (h *Handlers) projectRelayListsLatestWithVersion(ctx context.Context, event
 		RelayListsLatestVersion,
 		"Project relay_lists_latest from kind=10002 replaceables",
 		versionOverride,
-		func(tags [][]string) json.RawMessage {
+		func(_ string, tags [][]string) json.RawMessage {
 			relays := make([]string, 0)
 			for _, tag := range tags {
 				if len(tag) < 2 || tag[0] != "r" {
@@ -275,7 +252,7 @@ func (h *Handlers) projectRelayListsLatestWithVersion(ctx context.Context, event
 	return h.projectRelayIntelEvent(ctx, eventID)
 }
 
-type replaceableListPayloadBuilder func(tags [][]string) json.RawMessage
+type replaceableListPayloadBuilder func(pubkey string, tags [][]string) json.RawMessage
 type replaceableListUpserter func(tx pgx.Tx, pubkey, winnerID string, winnerCreatedAt int64, payload json.RawMessage, writeVersion int) error
 
 func (h *Handlers) projectReplaceableListLatest(
@@ -327,7 +304,7 @@ func (h *Handlers) projectReplaceableListLatest(
 	if err != nil {
 		return err
 	}
-	payload := buildPayload(tags)
+	payload := buildPayload(pubkey, tags)
 
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
