@@ -297,7 +297,8 @@ Still deferred from the original Phase 3 wording: viewer-personalized feed order
 
 Implemented (default-inert):
 
-- personalized PageRank core (`ComputePersonalizedRank`) and opt-in query capability `GetPersonalizedTrustRanking` (no default product surface); the API attaches a Redis result cache when `TRUST_REDIS_URL` is set, and without it every cache miss loads the full follow-graph adjacency, so set it before exposing any personalized route
+- personalized PageRank core (`ComputePersonalizedRank`) and internal capability `GetPersonalizedTrustRanking`. Current native and Primal routes do not call it. Full-graph cache misses are expensive even with Redis available. A public use requires a bounded computation or explicitly unavailable result. Existing viewer discovery uses follow-list cohorts with separate candidate, cache and request budgets.
+- optional compact iterative global ranking in PostgreSQL follow-only mode via `TRUST_ENABLE_COMPACT_RANKING`. A single follower-edge scan interns keys and builds contiguous adjacency with run-local integer IDs. It retains seed teleport, convergence and deterministic ordering, with the same staged publication as the reference.
 - optional seed-anchored global rank via `TRUST_ENABLE_SEED_TELEPORT` (see algorithm progression above)
 - optional interaction-graph merge via `TRUST_ENABLE_INTERACTION_GRAPH` plus admin comparison at `GET /admin/v1/trust/interaction-rank-comparison`
 

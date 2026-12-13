@@ -191,6 +191,31 @@ If a change touches thread assembly or reply pagination:
 3. Check API route latency or WS request timing if the change affects transport shaping.
 4. Use traces to separate store time from query assembly time before concluding where the regression lives.
 
+## Compact iterative trust ranking
+
+The optional PostgreSQL follow-only worker path replaces string adjacency and its duplicate weighted map with run-local integer IDs and contiguous adjacency. Score staging and promotion are shared. Use the same input and host to compare the two paths.
+
+```bash
+NOSTRMASH_RANK_BENCH_FULL=1 go test ./internal/trust -run '^TestCompactRankingDegreeSkewedParity$' -v -count=1
+NOSTRMASH_RANK_BENCH_FULL=1 go test ./internal/trust -run '^$' -bench '^BenchmarkTrustDegreeSkewedRanking$' -benchmem -benchtime=1x -count=3
+NOSTRMASH_RANK_BENCH_POSTGRES=1 go test ./internal/trust -run '^TestRuntime_DegreeSkewedRankingPostgres$' -v -count=1
+```
+
+The PostgreSQL measurement uses `TEST_DATABASE_URL` and creates a disposable schema in a local or isolated staging database. The full in-memory fixture generates 667,840 nodes and 34,730,656 follow edges, with ten communities, cross-community hubs, dangling nodes and twenty seeds. Benchmarks include adjacency construction and iteration. The reference models text decoding by allocating the follower and followed strings per row. The compact path copies a pubkey at its first occurrence. The benchmark excludes transport from PostgreSQL, stage writes and concurrent service traffic.
+
+| Apple M4 Pro, Go 1.26.12 | Reference | Compact |
+| --- | ---: | ---: |
+| Median of three full-size iterations with graph construction | 79.50 s | 2.15 s |
+| Allocated bytes per operation | 8.90 GB | 0.622 GB |
+| Allocation count per operation | 72.5 million | 0.673 million |
+| Maximum process RSS in separate single-mode runs | 5.03 GB | 0.619 GB |
+| Compute and stage on local PostgreSQL 18, one warmed pair | 1.017 s | 0.376 s |
+| Compute through publication and recount, same PostgreSQL pair | 1.220 s | 0.568 s |
+
+All full-size ranks and scores matched exactly, with zero measured L1 and maximum score delta and total mass 1.000000000000068. The scaled PostgreSQL case published 10,000 identical ordered scores from 425,600 edges. The isolated lifecycle tests also verify that a failed compact publish leaves the last complete generation readable.
+
+Before considering a worker canary, compare complete graph scan, stage, publish and recount under representative concurrent load and collect actual worker RSS, heap, GC, cgroup memory pressure, and DB resource use (see [Trust runs](operations.md#trust-runs)). The synthetic CPU and memory figures do not price database traffic or establish a production-safe expansion budget.
+
 ## Repeatable load-test suite
 
 The repo now includes a small repeatable load-test suite in [`../loadtest`](../loadtest) with scenario wrappers in `make`:

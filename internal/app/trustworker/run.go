@@ -84,6 +84,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 		"trust_worker_startup_mode",
 		"redis_sync_enabled", cfg.EnableRedisSync,
 		"score_compute_enabled", cfg.EnableScoreCompute,
+		"compact_ranking_enabled", cfg.EnableCompactRanking,
 		"neighborhoods_enabled", cfg.EnableNeighborhoods,
 		"seed_teleport_enabled", cfg.EnableSeedTeleport,
 		"mode", trustWorkerModeLabel(cfg.EnableRedisSync, cfg.EnableScoreCompute),
@@ -109,7 +110,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 		cfg.EnableNeighborhoods,
 		cfg.NeighborhoodMaxMembers,
 		cfg.Shared.TrustPolicy.MaxHops,
-	).WithInteractionGraph(cfg.EnableInteractionGraph).WithSeedTeleport(cfg.EnableSeedTeleport).WithTrustedFollowerUntrustedWeight(cfg.DiscoveryEngagement.UntrustedWeight)
+	).WithCompactRanking(cfg.EnableCompactRanking).WithInteractionGraph(cfg.EnableInteractionGraph).WithSeedTeleport(cfg.EnableSeedTeleport).WithTrustedFollowerUntrustedWeight(cfg.DiscoveryEngagement.UntrustedWeight)
 	workerID := resolveWorkerID()
 
 	runtimebootstrap.StartMetricsEndpoint(ctx, log, cfg.Shared.Observability.MetricsAddr)
