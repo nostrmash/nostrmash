@@ -426,7 +426,7 @@ func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, author 
 		return nil, fmt.Errorf("set first-import claim timeouts: %w", err)
 	}
 	entries, err := claimCrawlLane(ctx, tx, `
-		pubkey = $3 AND attempts = 0 AND found_list IS NOT TRUE AND NOT EXISTS (
+		pubkey = $3 AND found_list IS NOT TRUE AND NOT EXISTS (
 		    SELECT 1 FROM contact_lists_latest WHERE pubkey = $3
 		) AND NOT EXISTS (
 		    SELECT 1 FROM events WHERE events.pubkey = $3 AND events.kind = 3
