@@ -260,6 +260,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		Hydration:              cfg.Hydration,
 		RelayCatalogFreshness:  cfg.RelayCatalogFreshness,
 		OpenRankingMaxScoreAge: cfg.OpenRanking.MaxScoreAge,
+		RankedFollowersEnabled: cfg.HTTP.RankedFollowersEnabled,
 		RelayIntel:             cfg.RelayIntel,
 		DiscoveryCache: &api.DiscoveryCacheOptions{
 			Enabled:         &discoveryCacheEnabled,
