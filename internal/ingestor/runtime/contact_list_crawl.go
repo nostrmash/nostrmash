@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"log/slog"
 	"math/rand/v2"
 	"strconv"
@@ -39,34 +40,53 @@ func runContactListCrawlLoop(
 	fetcher crawlPageFetcher,
 	onMessage backfill.MessageHandler,
 ) {
-	if st == nil || fetcher == nil || onMessage == nil || !cfg.Enabled {
+	if st == nil || fetcher == nil || !cfg.Enabled {
 		return
 	}
 	if log == nil {
 		log = slog.Default()
 	}
-	metrics.SetContactListCrawlRunning(true)
+	pilot, err := newCrawlPilot(cfg.PilotFile, log, cryptorand.Reader)
+	if err != nil {
+		metrics.IncContactListCrawlCycle("pilot_hold")
+		log.Warn("contact_list_crawl_pilot_held", "error", err)
+		return
+	}
+	if len(cfg.RelayAllowlist) == 0 {
+		metrics.IncContactListCrawlCycle("pilot_hold")
+		log.Warn("contact_list_crawl_pilot_requires_relay_allowlist")
+		return
+	}
+	if onMessage == nil {
+		metrics.IncContactListCrawlCycle("durable_admission_unavailable")
+		log.Warn("contact_list_crawl_pilot_durable_admission_unavailable")
+		return
+	}
+	ctx, shutdown := context.WithCancel(ctx)
+	defer shutdown()
 	defer metrics.SetContactListCrawlRunning(false)
 	relayBackoff := &crawlBackoff{
 		fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState),
 	}
-	var pilot *crawlPilot
-	if cfg.PilotFile != "" {
-		pilot = newCrawlPilot(cfg.PilotFile, log)
-	}
+	monitorStarted := false
 	run := func() {
-		cycleCtx := ctx
-		if pilot != nil {
-			approved, cancel, err := pilot.reserve(ctx, cfg)
-			if err != nil {
-				metrics.IncContactListCrawlCycle("pilot_hold")
-				log.Info("contact_list_crawl_pilot_held", "error", err)
-				return
-			}
-			defer cancel()
-			cycleCtx = approved
+		cycleCtx, cancel, err := pilot.reserve(ctx, cfg)
+		if err != nil {
+			metrics.SetContactListCrawlRunning(false)
+			metrics.IncContactListCrawlCycle("pilot_hold")
+			log.Info("contact_list_crawl_pilot_held", "error", err)
+			return
+		}
+		defer cancel()
+		metrics.SetContactListCrawlRunning(true)
+		if !monitorStarted {
 			relayBackoff.perRelayCap = pilot.perRelayCap
-			go pilot.monitor(cycleCtx)
+			// A hard stop is latched even between dispatched cycles.
+			go func() {
+				pilot.monitor(ctx)
+				metrics.SetContactListCrawlRunning(false)
+			}()
+			monitorStarted = true
 		}
 		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, onMessage)
 		metrics.RecordContactListCrawlCycle()
@@ -243,5 +263,5 @@ func crawlRetryDelay(base time.Duration) time.Duration {
 	if base <= 0 {
 		return 0
 	}
-	return base/2 + time.Duration(rand.Int64N(int64(base-base/2)))
+	return base/2 + time.Duration(rand.Int64N(int64(base-base/2))) //nolint:gosec // G404: retry jitter only spreads load.
 }

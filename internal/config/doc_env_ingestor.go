@@ -70,7 +70,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "false",
-			Description:  "Enable the paced contact-list crawl. When on, the ingestor fetches current kind-3 follow lists with no time filter and walks their p-tags so follower counts include lists published before this server started.",
+			Description:  "Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_INTERVAL",
@@ -105,7 +105,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "Read-only path to a finite process-bound crawler pilot lease and pressure heartbeat. A configured pilot stops when its lease or healthy telemetry expires.",
+			Description:  "Read-only path to the required finite process-bound crawler pilot permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL",
@@ -119,7 +119,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS fill any remaining route slots.",
+			Description:  "Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents pilot work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_RETRY_DELAY",
