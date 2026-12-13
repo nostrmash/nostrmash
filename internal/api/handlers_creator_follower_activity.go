@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
+	_ "time/tzdata" // Production images may omit the system timezone database.
 )
 
 func (h Handlers) GetCreatorFollowerActivity(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +38,7 @@ func (h Handlers) GetCreatorFollowerActivity(w http.ResponseWriter, r *http.Requ
 		pubkey, bounds, zone, retained, verified, now.Add(-20*time.Minute).Unix(),
 	).Scan(&followers, &buckets)
 	if err != nil {
+		slog.WarnContext(ctx, "creator follower activity read failed", "error", err)
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "follower activity could not be read")
 		return
 	}
@@ -57,11 +60,16 @@ WITH followers AS MATERIALIZED (
   SELECT count(*) AS total FROM followers
 ), activity AS (
   SELECT DISTINCT f.follower_pubkey,local.at::date AS day,(extract(hour FROM local.at)::int/3)*3 AS hour
-  FROM followers f JOIN events e ON e.pubkey=f.follower_pubkey
-  CROSS JOIN LATERAL (SELECT to_timestamp(e.created_at) AT TIME ZONE $3::text AS at) local
+  FROM followers f
+  CROSS JOIN (VALUES (1),(6),(7),(16),(30023)) AS public_kind(kind)
+  CROSS JOIN LATERAL (
+    SELECT to_timestamp(e.created_at) AT TIME ZONE $3::text AS at
+    FROM events e
+    WHERE e.pubkey=f.follower_pubkey AND e.kind=public_kind.kind AND NOT e.compact_reply
+      AND e.created_at>=greatest(($2::bigint[])[1],$4::bigint) AND e.created_at<($2::bigint[])[29]
+    OFFSET 0
+  ) local
   WHERE (SELECT total FROM size) BETWEEN 5 AND 10000
-    AND e.kind IN (1,6,7,16,30023) AND NOT e.compact_reply
-    AND e.created_at>=greatest(($2::bigint[])[1],$4::bigint) AND e.created_at<($2::bigint[])[29]
 ), daily AS (
   SELECT day,hour,count(*) AS active FROM activity GROUP BY day,hour
 ), dates AS (
