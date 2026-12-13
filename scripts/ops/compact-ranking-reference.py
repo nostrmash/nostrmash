@@ -5,7 +5,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
-from math import isfinite
+from math import ceil, isfinite
 from statistics import median
 import time
 from urllib.parse import urlencode
@@ -15,13 +15,16 @@ from urllib.request import urlopen
 STEP = 30
 MAX_PROMOTE_DELAY = 1200
 PHASE = "nostrmash_trust_phase_duration_seconds"
-RECOUNT = "nostrmash_trust_compute_stage_duration_seconds_count"
+STAGE = "nostrmash_trust_compute_stage_duration_seconds"
+RECOUNT = STAGE + "_count"
+RSS = "process_resident_memory_bytes"
+CPU = "process_cpu_seconds_total"
 BUILD = "nostrmash_build_info"
 PROCESS_START = "process_start_time_seconds"
 SELECTOR = (
     '{binary_role="trust_worker",'
-    f'__name__=~"{PHASE}_(count|sum)|{RECOUNT}|{BUILD}|{PROCESS_START}",'
-    'phase=~"compute|promote|^$",stage=~"recount_after_publication|^$",'
+    f'__name__=~"{PHASE}_(count|sum)|{STAGE}_(count|sum)|{BUILD}|{PROCESS_START}|{RSS}|{CPU}",'
+    'phase=~"compute|promote|^$",'
     'outcome=~"success|^$"}'
 )
 
@@ -32,7 +35,7 @@ def execution_samples(series):
         values = {int(stamp): float(value) for stamp, value in row["values"]}
         labels = row["metric"]
         target = labels["job"], labels["instance"]
-        key = labels["__name__"], labels.get("phase", ""), labels.get("commit", "")
+        key = labels["__name__"], labels.get("stage", labels.get("phase", "")), labels.get("commit", "")
         if key in targets[target]:
             raise ValueError(f"ambiguous metric series for {target}, {key}")
         targets[target][key] = values
@@ -53,9 +56,9 @@ def execution_samples(series):
             if len(commits) == 1 and 0 < starts.get(stamp, 0) <= stamp
         }
 
-        def completed(phase):
-            counts = metrics.get((PHASE + "_count", phase, ""), {})
-            seconds = metrics.get((PHASE + "_sum", phase, ""), {})
+        def completed(family, label):
+            counts = metrics.get((family + "_count", label, ""), {})
+            seconds = metrics.get((family + "_sum", label, ""), {})
             for stamp, count in sorted(counts.items()):
                 before = stamp - STEP
                 epoch = epochs.get(stamp)
@@ -74,10 +77,17 @@ def execution_samples(series):
                 if isfinite(duration) and duration > 0:
                     yield stamp, duration, epoch
 
-        recount = metrics.get((RECOUNT, "", ""), {})
-        compute = list(completed("compute"))
+        recount = metrics.get((RECOUNT, "recount_after_publication", ""), {})
+        compute = list(completed(PHASE, "compute"))
+        stages = {
+            name: list(completed(STAGE, name))
+            for family, name, _ in metrics if family == RECOUNT
+        }
+        rss = metrics.get((RSS, "", ""), {})
+        cpu = metrics.get((CPU, "", ""), {})
         previous_promotion = 0
-        for stamp, promote_seconds, epoch in completed("promote"):
+        for stamp, promote_seconds, epoch in completed(PHASE, "promote"):
+            lower_bound = previous_promotion
             eligible = [
                 (start, seconds) for start, seconds, process in compute
                 if previous_promotion < start <= stamp and stamp - start < MAX_PROMOTE_DELAY and process == epoch
@@ -85,8 +95,20 @@ def execution_samples(series):
             previous_promotion = stamp
             if len(eligible) != 1 or recount.get(stamp, 0) - recount.get(stamp - STEP, 0) != 1:
                 continue
-            _, compute_seconds = eligible[0]
+            compute_end, compute_seconds = eligible[0]
             commit, process_start = epoch
+            # A change in the first scrape after completion can be up to one
+            # step late. Keep optional observations inside that enclosing
+            # window and on the same worker. They never qualify a run.
+            start = max(lower_bound, compute_end - (ceil(compute_seconds / STEP) + 1) * STEP)
+            stage_seconds = {}
+            for name, changes in sorted(stages.items()):
+                matched = [duration for when, duration, observed in changes if start < when <= stamp and observed == epoch]
+                if len(matched) == 1:
+                    stage_seconds[name] = round(matched[0], 3)
+            rss_values = [value for when, value in rss.items()
+                          if start <= when <= stamp and epochs.get(when) == epoch and isfinite(value)]
+            cpu_seconds = cpu.get(stamp, float("nan")) - cpu.get(start, float("nan"))
             samples.append({
                 "completed_at": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                 "target": target,
@@ -95,6 +117,10 @@ def execution_samples(series):
                 "compute_seconds": round(compute_seconds, 3),
                 "promote_through_recount_seconds": round(promote_seconds, 3),
                 "complete_seconds": round(compute_seconds + promote_seconds, 3),
+                "stage_seconds": stage_seconds,
+                "sampled_rss_max_bytes": int(max(rss_values)) if rss_values else None,
+                "sampled_process_cpu_seconds": round(cpu_seconds, 3) if
+                    epochs.get(start) == epoch and isfinite(cpu_seconds) and cpu_seconds >= 0 else None,
             })
     return sorted(samples, key=lambda row: row["completed_at"])
 

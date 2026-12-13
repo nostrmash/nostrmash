@@ -56,6 +56,22 @@ class ExecutionSamplesTest(unittest.TestCase):
         rows[6]["values"] = [(180, 8), (210, 9)]
         self.assertEqual(reference.execution_samples(rows)[0]["complete_seconds"], 17)
 
+    def test_includes_unambiguous_substage_and_process_resource_samples(self):
+        rows = fixture(starts={90: 80, 120: 80, 150: 80, 180: 80, 210: 80})
+        rows.extend([
+            metric(reference.STAGE + "_count", {120: 1}, stage="legacy_adjacency"),
+            metric(reference.STAGE + "_sum", {120: 6}, stage="legacy_adjacency"),
+            metric(reference.STAGE + "_count", {150: 2}, stage="ambiguous"),
+            metric(reference.STAGE + "_sum", {150: 8}, stage="ambiguous"),
+            metric(reference.STAGE + "_sum", {210: 3}, stage="recount_after_publication"),
+            metric(reference.RSS, {60: 600, 120: 100, 150: 210, 210: 80}),
+            metric(reference.CPU, {90: 4, 210: 13}),
+        ])
+        sample = reference.execution_samples(rows)[0]
+        self.assertEqual(sample["stage_seconds"], {"legacy_adjacency": 6, "recount_after_publication": 3})
+        self.assertEqual(sample["sampled_rss_max_bytes"], 210)
+        self.assertEqual(sample["sampled_process_cpu_seconds"], 9)
+
     def test_rejects_restarted_process_with_the_same_build(self):
         rows = fixture(starts={120: 100, 150: 100, 180: 175, 210: 175})
         self.assertEqual(reference.execution_samples(rows), [])
