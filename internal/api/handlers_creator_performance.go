@@ -9,6 +9,7 @@ import (
 )
 
 const creatorPerformanceDefinition = "creator-performance-v1"
+const creatorWorkDayLimit = 256
 
 type creatorPerformance struct {
 	Pubkey       string          `json:"pubkey"`
@@ -18,6 +19,7 @@ type creatorPerformance struct {
 	Relays       []string        `json:"relays"`
 	Days         json.RawMessage `json:"days"`
 	Leaders      json.RawMessage `json:"leaders"`
+	WorkDays     json.RawMessage `json:"work_days,omitempty"`
 }
 
 func (h Handlers) GetCreatorPerformance(w http.ResponseWriter, r *http.Request) {
@@ -54,7 +56,11 @@ func (h Handlers) GetCreatorPerformance(w http.ResponseWriter, r *http.Request) 
 		Pubkey: pubkey, Definition: creatorPerformanceDefinition, MeasuredAt: now,
 		RetainedFrom: retained, Relays: relays,
 	}
-	out.Days, out.Leaders, err = h.readCreatorPerformance(ctx, pubkey, bounds, retained, verified, now.Add(-20*time.Minute).Unix(), limit)
+	workDayLimit := 0
+	if query.Get("work_days") == "true" {
+		workDayLimit = creatorWorkDayLimit
+	}
+	out.Days, out.Leaders, out.WorkDays, err = h.readCreatorPerformance(ctx, pubkey, bounds, retained, verified, now.Add(-20*time.Minute).Unix(), limit, workDayLimit)
 	if err != nil {
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "performance could not be read")
 		return
@@ -63,8 +69,8 @@ func (h Handlers) GetCreatorPerformance(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (h Handlers) readCreatorPerformance(ctx context.Context, pubkey string, bounds []int64, retained int64, verified string, settled int64, limit int) (days, leaders json.RawMessage, err error) {
-	err = h.pool.QueryRow(ctx, creatorPerformanceSQL, pubkey, bounds, retained, verified, settled, limit).Scan(&days, &leaders)
+func (h Handlers) readCreatorPerformance(ctx context.Context, pubkey string, bounds []int64, retained int64, verified string, settled int64, limit, workDayLimit int) (days, leaders, workDays json.RawMessage, err error) {
+	err = h.pool.QueryRow(ctx, creatorPerformanceSQL, pubkey, bounds, retained, verified, settled, limit, workDayLimit).Scan(&days, &leaders, &workDays)
 	return
 }
 
@@ -111,7 +117,7 @@ WITH windows AS (
     AND NOT EXISTS (SELECT 1 FROM thread_edges t WHERE t.child_event_id=e.id)
   GROUP BY 1
 ), measured AS (
-  SELECT w.start_at,w.end_at,d.replies,d.reactions,d.reposts,p.posts,
+  SELECT w.day,w.start_at,w.end_at,d.replies,d.reactions,d.reposts,p.posts,
     w.start_at >= $3::bigint AS retained,
     ($4::int8multirange @> int8range(w.start_at,w.end_at,'[)') AND w.end_at <= $5::bigint
       AND NOT EXISTS (
@@ -141,6 +147,19 @@ WITH windows AS (
     SELECT r.*, row_number() OVER (PARTITION BY metric ORDER BY value DESC,id) AS position
     FROM ranked r
   ) s WHERE position<=$6
+), daily_work AS (
+  SELECT width_bucket(at,$2::bigint[]) AS day,id,
+    count(*) FILTER (WHERE metric='replies') AS replies,
+    count(*) FILTER (WHERE metric='reactions') AS reactions,
+    count(*) FILTER (WHERE metric='reposts') AS reposts
+  FROM contributions WHERE $7::int>0 GROUP BY 1,2
+), work_days AS (
+  SELECT d.day,count(*) AS targets,
+    jsonb_agg(jsonb_build_object('id',d.id,'kind',e.kind,'published_at',e.created_at,
+      'replies',d.replies,'reactions',d.reactions,'reposts',d.reposts) ORDER BY d.id)
+      FILTER (WHERE d.position<=$7::int) AS works
+  FROM (SELECT *,row_number() OVER (PARTITION BY day ORDER BY id) AS position FROM daily_work) d
+  JOIN events e ON e.id=d.id GROUP BY d.day
 )
 SELECT (
   SELECT jsonb_agg(jsonb_build_object('start',start_at,'end',end_at,
@@ -157,4 +176,11 @@ SELECT (
     'metric',t.metric,'rank',t.rank,'value',t.value,'interactions',t.interactions,'replies',t.replies,
     'reactions',t.reactions,'reposts',t.reposts) ORDER BY t.metric,t.position), '[]'::jsonb)
   FROM top t JOIN events e ON e.id=t.id
-)`
+), CASE WHEN $7::int>0 THEN (
+  SELECT jsonb_agg(jsonb_build_object('start',m.start_at,'end',m.end_at,
+    'coverage',CASE WHEN NOT m.retained THEN 'unavailable' WHEN w.targets>$7::int THEN 'limited'
+      WHEN m.covered THEN 'covered' ELSE 'unconfirmed' END,
+    'targets',CASE WHEN m.retained THEN coalesce(w.targets,0) END,
+    'works',CASE WHEN m.retained AND coalesce(w.targets,0)<=$7::int THEN coalesce(w.works,'[]'::jsonb) END
+  ) ORDER BY m.start_at) FROM measured m LEFT JOIN work_days w USING(day)
+) END`
