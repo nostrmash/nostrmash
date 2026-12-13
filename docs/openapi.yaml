@@ -1102,6 +1102,24 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/shares/{id}/participation/{quote}:
+    get:
+      tags: [public]
+      summary: Subsequent public participation after a quote
+      description: Counts accounts that directly replied in the first 24 hours of the specified quote and interacted with another work by the original creator within seven days of their first reply. Requires verified coverage for the full envelope. Small groups and their complements are withheld.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: quote, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Coverage state and eligible and subsequently engaged aggregate account counts
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/resurfaced-conversations:
     get:
       tags: [public]
