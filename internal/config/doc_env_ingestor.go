@@ -77,7 +77,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "1m",
-			Description:  "How often the contact-list crawl seeds and fetches a batch.",
+			Description:  "How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_MAX_HOPS",
@@ -105,7 +105,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "Read-only path to the required finite process-bound crawler pilot permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
+			Description:  "Read-only path to the required finite process-bound `first_import_v1` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL",

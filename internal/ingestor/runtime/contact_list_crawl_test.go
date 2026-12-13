@@ -222,3 +222,38 @@ func TestRunContactListCrawlCycleRecordsProjectedWinnerOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestCrawlFirstImportOnlyStagesCompleteKind3(t *testing.T) {
+	fixture := loadContactCrawlEvidence(t)
+	signed := nostr.ParseAndValidate(fixture.Synthetic.Prior, nostr.Options{})
+	if !signed.Valid() {
+		t.Fatal(signed.Err)
+	}
+	for _, complete := range []bool{false, true} {
+		st := &fakeContactCrawlStore{
+			claimed: []store.ContactListCrawlEntry{{Pubkey: signed.Event.Pubkey, Token: "lease"}},
+			state:   "projection_pending",
+		}
+		called := 0
+		fetch := fakeCrawlFetcher(func(_ context.Context, _ string, filters []backfill.PageRequest, _ backfill.PageLimits) (backfill.PageResult, error) {
+			if len(filters) != 1 || filters[0].Kinds[0] != 3 {
+				t.Errorf("first-import request used metadata or other filters: %+v", filters)
+			}
+			return backfill.PageResult{Events: [][]byte{fixture.Synthetic.Prior}, EOSESeen: complete}, nil
+		})
+		runContactListCrawlCycle(t.Context(), nil, st, config.IngestorContactCrawlConfig{
+			BatchSize: 1, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour,
+		}, []string{"wss://approved.example"}, []string{"wss://approved.example"}, nil, true, fetch, nil, &crawlRecoveryAdmission{
+			handle: func(_ context.Context, entry store.ContactListCrawlEntry, candidate crawlCandidate, cooldown time.Duration) error {
+				called++
+				if entry.Token != "lease" || candidate.event.ID != signed.Event.ID || cooldown != time.Hour {
+					t.Fatalf("queued candidate = %+v from %+v with cooldown %v", candidate.event, entry, cooldown)
+				}
+				return nil
+			},
+		})
+		if complete && (called != 1 || st.found != nil || st.failed != nil) || !complete && (called != 0 || st.failed == nil) {
+			t.Fatalf("complete=%v staged=%d marked=%v failure=%v", complete, called, st.found, st.failed)
+		}
+	}
+}
