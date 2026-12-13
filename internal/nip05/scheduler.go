@@ -86,7 +86,7 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, batch int) ([]dueRow, err
 	rows, err := pool.Query(ctx, `
 		UPDATE nip05_verifications AS v
 		SET next_check_at = now() + interval '2 minutes',
-		    updated_at = now()
+		    updated_at = GREATEST(clock_timestamp(), v.updated_at + interval '1 microsecond')
 		WHERE v.pubkey IN (
 			SELECT pubkey
 			FROM nip05_verifications
@@ -157,7 +157,7 @@ func storeResult(ctx context.Context, pool *pgxpool.Pool, row dueRow, result Res
 		    next_check_at = $3,
 		    failure_count = $4,
 		    last_error_code = $5,
-		    updated_at = now()
+		    updated_at = GREATEST(clock_timestamp(), v.updated_at + interval '1 microsecond')
 		FROM active WHERE v.pubkey=active.pubkey
 		RETURNING active.status
 	`, row.Pubkey, status, next, failures, result.ErrorCode, row.NIP05, row.ClaimedAt).Scan(&previous)
@@ -212,7 +212,7 @@ func SchedulePending(ctx context.Context, pool *pgxpool.Pool, pubkey, identifier
 		    next_check_at = now(),
 		    failure_count = 0,
 		    last_error_code = '',
-		    updated_at = now()
+		    updated_at = GREATEST(clock_timestamp(), nip05_verifications.updated_at + interval '1 microsecond')
 		WHERE nip05_verifications.nip05 IS DISTINCT FROM EXCLUDED.nip05
 	`, pubkey, strings.ToLower(strings.TrimSpace(identifier)), domain)
 	if err != nil || tag.RowsAffected() == 0 {
