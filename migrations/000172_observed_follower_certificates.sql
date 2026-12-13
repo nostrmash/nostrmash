@@ -44,35 +44,50 @@ BEGIN
         RETURN 'not_enrolled';
     END IF;
 
-    -- This statement takes its snapshot after obtaining the certificate row
-    -- lock. A writer blocked by the same lock will apply its delta after us.
+    -- The edge sentinel is cheap and must run before any source proof.
+    -- The certificate lock fences all cardinality changes to this target.
+    SELECT count(*) INTO v_candidates FROM (
+        SELECT 1 FROM follower_edges
+        WHERE followed_pubkey = p_pubkey
+        ORDER BY follower_pubkey
+        LIMIT p_edge_limit + 1
+    ) candidates;
+    IF v_candidates > p_edge_limit THEN
+        UPDATE observed_follower_certificates SET follower_count = NULL, certified_at = NULL
+        WHERE pubkey = p_pubkey;
+        RETURN 'edge_budget';
+    END IF;
+
     WITH incoming AS MATERIALIZED (
         SELECT follower_pubkey, source_event_id, contact_list_created_at
         FROM follower_edges
         WHERE followed_pubkey = p_pubkey
         ORDER BY follower_pubkey
         LIMIT p_edge_limit + 1
-    ), valid AS MATERIALIZED (
-        SELECT * FROM incoming
-        WHERE follower_pubkey <> p_pubkey
-          AND follower_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
     )
-    SELECT (SELECT count(*) FROM incoming), count(*),
-        count(*) FILTER (WHERE c.pubkey IS NULL OR r.pubkey IS NULL OR e.id IS NULL)
-    INTO v_candidates, v_valid, v_conflicts
-    FROM valid i
-    LEFT JOIN contact_lists_latest c ON c.pubkey = i.follower_pubkey
-        AND c.event_id = i.source_event_id AND c.created_at = i.contact_list_created_at
-        AND jsonb_typeof(c.contacts_json) = 'array' AND c.contacts_json ? p_pubkey
-    LEFT JOIN replaceable_state r ON r.pubkey = c.pubkey AND r.kind = 3 AND r.d_tag = ''
-        AND r.event_id = c.event_id AND r.created_at = c.created_at
-    LEFT JOIN events e ON e.id = c.event_id AND e.pubkey = c.pubkey
-        AND e.kind = 3 AND e.created_at = c.created_at;
+    SELECT count(*), count(*) FILTER (WHERE proof.pubkey IS NULL)
+    INTO v_valid, v_conflicts
+    FROM incoming i
+    -- Limit the proof to parameterized source lookups, including for large
+    -- targets. A cross-graph scan is outside the operator repair budget.
+    LEFT JOIN LATERAL (
+        SELECT c.pubkey
+        FROM contact_lists_latest c
+        JOIN replaceable_state r ON r.pubkey = c.pubkey AND r.kind = 3 AND r.d_tag = ''
+            AND r.event_id = c.event_id AND r.created_at = c.created_at
+        JOIN events e ON e.id = c.event_id AND e.pubkey = c.pubkey
+            AND e.kind = 3 AND e.created_at = c.created_at
+        WHERE c.pubkey = i.follower_pubkey
+            AND c.event_id = i.source_event_id AND c.created_at = i.contact_list_created_at
+            AND jsonb_typeof(c.contacts_json) = 'array' AND c.contacts_json ? p_pubkey
+        LIMIT 1
+    ) proof ON true
+    WHERE i.follower_pubkey <> p_pubkey AND i.follower_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$';
 
-    IF v_candidates > p_edge_limit OR v_conflicts > 0 THEN
+    IF v_conflicts > 0 THEN
         UPDATE observed_follower_certificates SET follower_count = NULL, certified_at = NULL
         WHERE pubkey = p_pubkey;
-        RETURN CASE WHEN v_candidates > p_edge_limit THEN 'edge_budget' ELSE 'projection_conflict' END;
+        RETURN 'projection_conflict';
     END IF;
     IF v_valid = 0 AND NOT EXISTS (
         SELECT FROM observed_follower_certificates WHERE pubkey = p_pubkey AND follower_count IS NOT NULL
