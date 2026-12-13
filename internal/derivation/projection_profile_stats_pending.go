@@ -350,7 +350,14 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	// profile_discovery_stats until its multi-pubkey transaction commits.
 	// Try-lock fails immediately; the caller keeps the claim leased.
 	if forcePublicStats || !h.incrementalProfilePublicStats {
-		locked, err := tryLockPubkeyForWriteTx(ctx, tx, pubkey, pubkeyLockNamespaceProfilePublicStats)
+		locked, err := tryLockFollowerStatsTarget(ctx, tx, pubkey)
+		if err != nil {
+			return err
+		}
+		if !locked {
+			return errProfileStatsLockBusy
+		}
+		locked, err = tryLockPubkeyForWriteTx(ctx, tx, pubkey, pubkeyLockNamespaceProfilePublicStats)
 		if err != nil {
 			return err
 		}

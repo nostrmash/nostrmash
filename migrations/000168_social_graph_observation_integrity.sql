@@ -5,6 +5,12 @@ ALTER TABLE follower_gain_events ADD COLUMN IF NOT EXISTS source_event_id TEXT;
 ALTER TABLE pending_profile_stats_recomputes
     ADD COLUMN IF NOT EXISTS requires_public_stats BOOLEAN NOT NULL DEFAULT false;
 
+-- Use the same bounded lock stripes in normal and retention paths.
+CREATE OR REPLACE FUNCTION profile_follower_lock_stripe(p_pubkey TEXT)
+RETURNS INTEGER LANGUAGE sql IMMUTABLE STRICT AS $$
+    SELECT hashtext(p_pubkey) & 1023
+$$;
+
 CREATE OR REPLACE FUNCTION relay_intel_remove_contact_projection(p_pubkey TEXT, p_event_id TEXT)
 RETURNS void
 LANGUAGE plpgsql
@@ -28,10 +34,11 @@ BEGIN
 
     -- The caller holds the author coordinate. Serialize audience writes
     -- with the regular contact-list projection and per-target repairs.
-    PERFORM pg_advisory_xact_lock(
-        hashtextextended(pubkey, 0) # hashtextextended('profile_public_stats', 1)
-    )
-    FROM (SELECT pubkey FROM unnest(v_affected) pubkey ORDER BY pubkey COLLATE "C") sorted_targets;
+    PERFORM pg_advisory_xact_lock(15702, stripe)
+    FROM (
+        SELECT DISTINCT profile_follower_lock_stripe(pubkey) AS stripe
+        FROM unnest(v_affected) pubkey ORDER BY stripe
+    ) targets;
 
     DELETE FROM contact_lists_latest
     WHERE pubkey = p_pubkey AND event_id = p_event_id;
