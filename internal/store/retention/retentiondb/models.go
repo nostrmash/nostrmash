@@ -287,21 +287,22 @@ type ConfirmedReplyPattern struct {
 }
 
 type ContactListCrawl struct {
-	Pubkey           string
-	Hop              int32
-	NextEligibleAt   pgtype.Timestamptz
-	Attempts         int32
-	LastFetchedAt    pgtype.Timestamptz
-	FoundList        pgtype.Bool
-	LastError        pgtype.Text
-	UpdatedAt        pgtype.Timestamptz
-	LeaseToken       pgtype.UUID
-	LeaseUntil       pgtype.Timestamptz
-	ExpansionEventID pgtype.Text
-	ExpansionAfter   string
-	ExpansionDone    bool
-	ExpansionMaxHops pgtype.Int4
-	LastCompleteAt   pgtype.Timestamptz
+	Pubkey              string
+	Hop                 int32
+	NextEligibleAt      pgtype.Timestamptz
+	Attempts            int32
+	LastFetchedAt       pgtype.Timestamptz
+	FoundList           pgtype.Bool
+	LastError           pgtype.Text
+	UpdatedAt           pgtype.Timestamptz
+	LeaseToken          pgtype.UUID
+	LeaseUntil          pgtype.Timestamptz
+	ExpansionEventID    pgtype.Text
+	ExpansionAfter      string
+	ExpansionDone       bool
+	ExpansionMaxHops    pgtype.Int4
+	LastCompleteAt      pgtype.Timestamptz
+	ConsecutiveFailures int16
 }
 
 type ContactListCrawlCursor struct {

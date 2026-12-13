@@ -439,7 +439,11 @@ func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry C
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_fetched_at = now(), last_complete_at = now(), found_list = $2, last_error = NULL,
-		    next_eligible_at = now() + make_interval(secs => $3), updated_at = now(),
+		    consecutive_failures = 0,
+		    next_eligible_at = now() + make_interval(secs => CASE
+		        WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $3 * 0.75
+		        ELSE $3 END),
+		    updated_at = now(),
 		    lease_token = NULL, lease_until = NULL,
 		    expansion_after = CASE
 		        WHEN NOT $2 OR (expansion_event_id = $5 AND expansion_max_hops = $6) THEN expansion_after
@@ -466,7 +470,10 @@ func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry C
 func (s *PostgresStore) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE contact_list_crawl
-		SET last_error = $3, next_eligible_at = now() + make_interval(secs => $2),
+		SET last_error = $3,
+		    next_eligible_at = now() + make_interval(secs =>
+		        LEAST(GREATEST($2, 3600), $2 * (1 << LEAST(consecutive_failures, 3)))),
+		    consecutive_failures = LEAST(consecutive_failures + 1, 4),
 		    updated_at = now(), lease_token = NULL, lease_until = NULL
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
 	`, entry.Pubkey, max(0, retryAfter.Seconds()), trimContactCrawlError(cause), entry.Token)
