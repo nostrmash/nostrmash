@@ -441,11 +441,15 @@ func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry C
 		SET last_fetched_at = now(), last_complete_at = now(), found_list = $2, last_error = NULL,
 		    next_eligible_at = now() + make_interval(secs => $3), updated_at = now(),
 		    lease_token = NULL, lease_until = NULL,
-		    expansion_after = CASE WHEN expansion_event_id = $5 AND expansion_max_hops = $6 THEN expansion_after ELSE '' END,
-		    expansion_done = CASE WHEN NOT $2 OR hop >= $6 THEN TRUE
+		    expansion_after = CASE
+		        WHEN NOT $2 OR (expansion_event_id = $5 AND expansion_max_hops = $6) THEN expansion_after
+		        ELSE '' END,
+		    expansion_done = CASE WHEN NOT $2 THEN expansion_done
+		                          WHEN hop >= $6 THEN TRUE
 		                          WHEN expansion_event_id = $5 AND expansion_max_hops = $6 THEN expansion_done
 		                          ELSE FALSE END,
-		    expansion_event_id = NULLIF($5, ''), expansion_max_hops = $6
+		    expansion_event_id = CASE WHEN $2 THEN $5 ELSE expansion_event_id END,
+		    expansion_max_hops = CASE WHEN $2 THEN $6 ELSE expansion_max_hops END
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
 	`, entry.Pubkey, found, max(0, cooldown.Seconds()), entry.Token, winner, maxHops)
 	if err != nil {
