@@ -7,6 +7,7 @@ const local = vi.hoisted(() => ({
   absent: process.env["SGI_SFS_WIRE_ABSENT"] ?? "",
   missing: process.env["SGI_SFS_WIRE_MISSING"] ?? "",
   token: process.env["SGI_SFS_WIRE_TOKEN"] ?? "",
+  large: (process.env["SGI_SFS_WIRE_LARGE"] ?? "").split(","),
 }));
 
 vi.mock(import("~/lib/env.server"), async (original) => {
@@ -19,6 +20,10 @@ vi.mock(import("~/lib/env.server"), async (original) => {
     },
   };
 });
+
+import { verifyGiveawayParticipants } from "~/features/giveaway/giveaway-relationship-checkpoint.server";
+import { processOneGiveawayRelationshipJob } from "~/features/giveaway/giveaway-relationship-work.server";
+import { prisma } from "~/lib/prisma.server";
 
 import {
   checkAudienceMembership,
@@ -34,13 +39,18 @@ it("revalidates signed SFS witnesses before and after canonical changes", async 
     followed_pubkey: local.owner,
   }));
   const deadline = () => performance.now() + 8000;
-  await expect(checkAudienceMembership(local.owner, authors, "incoming")).resolves.toEqual({
+  await expect(
+    checkAudienceMembership(local.owner, authors, "incoming"),
+  ).resolves.toEqual({
     present: [local.present],
     absent: [local.absent],
     unknown: [local.missing],
   });
   const first = await readFollowWitnessStep(pairs, deadline());
-  expect(first.witnesses.map(({ status }) => status)).toEqual(["present", "absent"]);
+  expect(first.witnesses.map(({ status }) => status)).toEqual([
+    "present",
+    "absent",
+  ]);
   const initial = await revalidateFollowWitnesses(first.witnesses, deadline());
   expect(Number.isFinite(Date.parse(initial.asOf))).toBe(true);
   expect(initial.invalidIndices).toEqual([]);
@@ -52,7 +62,9 @@ it("revalidates signed SFS witnesses before and after canonical changes", async 
   expect(accept.status).toBe(204);
   const ahead = await revalidateFollowWitnesses(first.witnesses, deadline());
   expect(ahead.invalidIndices).toEqual([0, 1]);
-  await expect(checkAudienceMembership(local.owner, authors, "incoming")).resolves.toEqual({
+  await expect(
+    checkAudienceMembership(local.owner, authors, "incoming"),
+  ).resolves.toEqual({
     present: [],
     absent: [],
     unknown: authors,
@@ -63,14 +75,102 @@ it("revalidates signed SFS witnesses before and after canonical changes", async 
     signal: AbortSignal.timeout(2000),
   });
   expect(derive.status).toBe(204);
-  await expect(checkAudienceMembership(local.owner, authors, "incoming")).resolves.toEqual({
+  await expect(
+    checkAudienceMembership(local.owner, authors, "incoming"),
+  ).resolves.toEqual({
     present: [local.absent],
     absent: [local.present],
     unknown: [local.missing],
   });
   const refreshed = await readFollowWitnessStep(pairs, deadline());
-  expect(refreshed.witnesses.map(({ status }) => status)).toEqual(["absent", "present"]);
-  expect(refreshed.witnesses.map(({ source_event_id }) => source_event_id))
-    .not.toEqual(first.witnesses.map(({ source_event_id }) => source_event_id));
-  expect((await revalidateFollowWitnesses(refreshed.witnesses, deadline())).invalidIndices).toEqual([]);
+  expect(refreshed.witnesses.map(({ status }) => status)).toEqual([
+    "absent",
+    "present",
+  ]);
+  expect(
+    refreshed.witnesses.map(({ source_event_id }) => source_event_id),
+  ).not.toEqual(first.witnesses.map(({ source_event_id }) => source_event_id));
+  expect(
+    (await revalidateFollowWitnesses(refreshed.witnesses, deadline()))
+      .invalidIndices,
+  ).toEqual([]);
+});
+
+it("continues a durable giveaway without automatically previewing or locking", async () => {
+  expect(local.large).toHaveLength(201);
+  const known = await checkAudienceMembership(
+    local.owner,
+    local.large.slice(0, 2),
+    "incoming",
+  );
+  expect(known.present).toHaveLength(1);
+  const user = await prisma.user.create({
+    data: { npub: `wire-giveaway-${crypto.randomUUID()}` },
+  });
+  const giveaway = await prisma.giveaway.create({
+    data: {
+      userId: user.id,
+      scopeType: "SINGLE_POST",
+      scopeReference: {},
+      engagementTypes: ["REACTION"],
+      winnerCount: 1,
+    },
+  });
+  const idempotencyKey = `giveaway-relationship-${giveaway.id}`;
+  try {
+    await expect(
+      verifyGiveawayParticipants(giveaway, local.owner, local.large, {
+        background: true,
+      }),
+    ).rejects.toMatchObject({
+      unknownCount: 201,
+      issue: { reason: "checkpoint_background" },
+    });
+    await processOneGiveawayRelationshipJob();
+
+    const inProgress = await prisma.outboxEvent.findUniqueOrThrow({
+      where: { idempotencyKey },
+    });
+    expect(inProgress.processingLockId).toBeNull();
+    expect(inProgress.nextAttemptAt).toBeInstanceOf(Date);
+    await expect(
+      verifyGiveawayParticipants(giveaway, local.owner, local.large, {
+        background: true,
+      }),
+    ).rejects.toMatchObject({
+      unknownCount: 1,
+      issue: { reason: "checkpoint_background" },
+    });
+
+    // Make the scheduled step due in the fixture; the normal worker still
+    // acquires its own lease and reads the saved cursor from PostgreSQL.
+    await prisma.outboxEvent.update({
+      where: { id: inProgress.id },
+      data: { nextAttemptAt: new Date(0) },
+    });
+    await processOneGiveawayRelationshipJob();
+    await expect(
+      prisma.outboxEvent.findUnique({ where: { idempotencyKey } }),
+    ).resolves.toBeNull();
+    await expect(
+      prisma.giveaway.findUnique({ where: { id: giveaway.id } }),
+    ).resolves.toMatchObject({
+      status: "DRAFT",
+      winnerSnapshot: null,
+      lockedAt: null,
+    });
+
+    const decision = await verifyGiveawayParticipants(
+      giveaway,
+      local.owner,
+      local.large,
+      { background: true },
+    );
+    expect(decision.followers.size).toBe(41);
+    expect(decision.followers.has(known.present[0]!)).toBe(true);
+    expect(decision.asOf).toEqual(expect.any(String));
+  } finally {
+    await prisma.outboxEvent.deleteMany({ where: { idempotencyKey } });
+    await prisma.user.delete({ where: { id: user.id } });
+  }
 });

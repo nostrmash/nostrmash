@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,18 @@ func TestSignedRelationshipWireWithSmartFlowSocial(t *testing.T) {
 	old := []sfsSignedWireEvent{
 		signSFSWireEvent(t, 102, oldTime, [][]string{{"p", owner}}),
 		signSFSWireEvent(t, 103, oldTime, [][]string{}),
+	}
+	large := []string{present, absent}
+	for seed := byte(1); seed <= 203; seed++ {
+		if seed >= 101 && seed <= 104 {
+			continue
+		}
+		tags := [][]string{}
+		if seed%5 == 0 {
+			tags = [][]string{{"p", owner}}
+		}
+		large = append(large, sfsWirePubkey(seed))
+		old = append(old, signSFSWireEvent(t, seed, oldTime, tags))
 	}
 	next := []sfsSignedWireEvent{
 		signSFSWireEvent(t, 102, oldTime+1, [][]string{}),
@@ -110,6 +123,7 @@ func TestSignedRelationshipWireWithSmartFlowSocial(t *testing.T) {
 		"SGI_SFS_WIRE_ABSENT="+absent,
 		"SGI_SFS_WIRE_MISSING="+missing,
 		"SGI_SFS_WIRE_TOKEN="+token,
+		"SGI_SFS_WIRE_LARGE="+strings.Join(large, ","),
 	)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
