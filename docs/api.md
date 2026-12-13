@@ -80,6 +80,12 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Exact verified NIP-05 search
+
+With `SEARCH_VERIFIED_NIP05_ENABLED` enabled, a full address on a relevance-sorted profile search can resolve directly to its unique locally verified current identity. The result has no continuation. The lookup checks the verified address against current profile metadata and detects an accepted metadata winner awaiting projection. If no current verification exists it falls back to ordinary lexical search. Conflicting proof, an oversized claim set or an unavailable proof read produces a degraded response. Prefixes and other approximate queries retain their existing ranking.
+
+The option defaults to disabled. Exact hexadecimal and npub lookups retain their existing behavior.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.

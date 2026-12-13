@@ -57,6 +57,7 @@ type APIHTTPConfig struct {
 	RateLimitRPM                int
 	RateLimitBurst              int
 	SearchRateLimitRPM          int
+	SearchVerifiedNIP05Enabled  bool
 	BatchRateLimitRPM           int
 	DiscoveryRateLimitRPM       int
 	SuggestRateLimitRPM         int
@@ -291,6 +292,7 @@ func LoadAPI() (APIConfig, error) {
 			RateLimitRPM:                httpRateLimitRPM,
 			RateLimitBurst:              httpRateLimitBurst,
 			SearchRateLimitRPM:          httpSearchRateLimitRPM,
+			SearchVerifiedNIP05Enabled:  getEnvBool("SEARCH_VERIFIED_NIP05_ENABLED", false),
 			BatchRateLimitRPM:           httpBatchRateLimitRPM,
 			DiscoveryRateLimitRPM:       httpDiscoveryRateLimitRPM,
 			SuggestRateLimitRPM:         httpSuggestRateLimitRPM,
