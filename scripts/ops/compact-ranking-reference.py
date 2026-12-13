@@ -5,6 +5,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
 import json
+from math import isfinite
 from statistics import median
 import time
 from urllib.parse import urlencode
@@ -16,9 +17,10 @@ MAX_PROMOTE_DELAY = 1200
 PHASE = "nostrmash_trust_phase_duration_seconds"
 RECOUNT = "nostrmash_trust_compute_stage_duration_seconds_count"
 BUILD = "nostrmash_build_info"
+PROCESS_START = "process_start_time_seconds"
 SELECTOR = (
     '{binary_role="trust_worker",'
-    f'__name__=~"{PHASE}_(count|sum)|{RECOUNT}|{BUILD}",'
+    f'__name__=~"{PHASE}_(count|sum)|{RECOUNT}|{BUILD}|{PROCESS_START}",'
     'phase=~"compute|promote|^$",stage=~"recount_after_publication|^$",'
     'outcome=~"success|^$"}'
 )
@@ -44,37 +46,52 @@ def execution_samples(series):
                     if valid == 1:
                         builds[stamp].add(commit)
 
+        starts = metrics.get((PROCESS_START, "", ""), {})
+        epochs = {
+            stamp: (next(iter(commits)), starts[stamp])
+            for stamp, commits in builds.items()
+            if len(commits) == 1 and 0 < starts.get(stamp, 0) <= stamp
+        }
+
         def completed(phase):
             counts = metrics.get((PHASE + "_count", phase, ""), {})
             seconds = metrics.get((PHASE + "_sum", phase, ""), {})
             for stamp, count in sorted(counts.items()):
                 before = stamp - STEP
-                if len(builds[stamp]) != 1 or builds[stamp] != builds[before]:
+                epoch = epochs.get(stamp)
+                if epoch is None or epoch != epochs.get(before):
                     continue
-                if before not in counts or count - counts[before] != 1:
+                if count - counts.get(before, 0) != 1:
                     continue
-                if stamp not in seconds or before not in seconds or seconds[stamp] <= seconds[before]:
+                # The labelled histogram is created on its first observation.
+                # A continuous process sample at both timestamps lets us use
+                # its initial zero without crossing a build or process restart.
+                previous_seconds = seconds.get(before) if before in counts else 0
+                current_seconds = seconds.get(stamp)
+                if previous_seconds is None or current_seconds is None:
                     continue
-                yield stamp, seconds[stamp] - seconds[before], next(iter(builds[stamp]))
+                duration = current_seconds - previous_seconds
+                if isfinite(duration) and duration > 0:
+                    yield stamp, duration, epoch
 
         recount = metrics.get((RECOUNT, "", ""), {})
         compute = list(completed("compute"))
         previous_promotion = 0
-        for stamp, promote_seconds, commit in completed("promote"):
+        for stamp, promote_seconds, epoch in completed("promote"):
             eligible = [
-                (start, seconds) for start, seconds, build in compute
-                if previous_promotion < start <= stamp and stamp - start < MAX_PROMOTE_DELAY and build == commit
+                (start, seconds) for start, seconds, process in compute
+                if previous_promotion < start <= stamp and stamp - start < MAX_PROMOTE_DELAY and process == epoch
             ]
             previous_promotion = stamp
-            if len(eligible) != 1 or stamp - STEP not in recount or stamp not in recount:
-                continue
-            if recount[stamp] - recount[stamp - STEP] != 1:
+            if len(eligible) != 1 or recount.get(stamp, 0) - recount.get(stamp - STEP, 0) != 1:
                 continue
             _, compute_seconds = eligible[0]
+            commit, process_start = epoch
             samples.append({
                 "completed_at": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                 "target": target,
                 "commit": commit,
+                "process_started_at": datetime.fromtimestamp(process_start, timezone.utc).isoformat(),
                 "compute_seconds": round(compute_seconds, 3),
                 "promote_through_recount_seconds": round(promote_seconds, 3),
                 "complete_seconds": round(compute_seconds + promote_seconds, 3),
