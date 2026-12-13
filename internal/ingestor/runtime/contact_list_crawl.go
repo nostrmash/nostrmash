@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
+	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
@@ -33,6 +35,7 @@ var _ contactListCrawlStore = (*store.PostgresStore)(nil)
 // crawlRecoveryAdmission must enforce the writer bound through canonical
 // persistence and asynchronous derivation, including predecessor edge writes.
 type crawlRecoveryAdmission struct {
+	checkSlot              func(context.Context, string) error
 	handle                 func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error
 	maxEdgeWritesPerAuthor int64
 }
@@ -55,7 +58,7 @@ func runContactListCrawlLoop(
 	if log == nil {
 		log = slog.Default()
 	}
-	if admission == nil || admission.handle == nil || admission.maxEdgeWritesPerAuthor <= 0 {
+	if admission == nil || admission.handle == nil || admission.checkSlot == nil || admission.maxEdgeWritesPerAuthor <= 0 {
 		metrics.IncContactListCrawlCycle("durable_admission_unavailable")
 		log.Warn("contact_list_crawl_pilot_durable_admission_unavailable")
 		return
@@ -96,6 +99,17 @@ func runContactListCrawlLoop(
 				metrics.SetContactListCrawlRunning(false)
 			}()
 			monitorStarted = true
+		}
+		if err := admission.checkSlot(cycleCtx, pilot.process); err != nil {
+			if errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				metrics.IncContactListCrawlCycle("pilot_admission_busy")
+			} else {
+				pilot.guard.Close()
+				metrics.SetContactListCrawlRunning(false)
+				metrics.IncContactListCrawlCycle("pilot_admission_stop")
+				log.Warn("contact_list_crawl_pilot_admission_stop", "error", err)
+			}
+			return
 		}
 		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, nil, admission)
 		metrics.RecordContactListCrawlCycle()

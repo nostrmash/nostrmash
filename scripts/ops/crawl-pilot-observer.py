@@ -79,12 +79,15 @@ def load_configuration(path):
     now = datetime.datetime.now(datetime.timezone.utc)
     if not expires.tzinfo or not now < expires <= now + datetime.timedelta(hours=1):
         raise ValueError("the operator lease requires an expiry within one hour")
-    if data["mode"] != "first_import_v1":
+    if data["mode"] != "first_import_v2":
         raise ValueError("the operator lease requires explicit first-import authorization")
     totals = lease["maximum"]
-    for field in ("authors", "requests", "bytes", "edges", "first_import_attempts"):
+    for field in ("authors", "requests", "bytes", "edges", "first_import_attempts", "wal_bytes"):
         if type(totals[field]) is not int or totals[field] <= 0:
             raise ValueError(f"the operator lease requires a positive integer {field} budget")
+    cap = data["max_wal_bytes_per_attempt"]
+    if type(cap) is not int or not 0 < cap <= totals["wal_bytes"]:
+        raise ValueError("the operator lease requires a per-attempt WAL charge within the global grant")
     relays = data["relays"]
     if not isinstance(relays, list) or not relays or not all(isinstance(url, str) for url in relays):
         raise ValueError("supply the sorted, canonicalized crawler relay allowlist")
@@ -100,12 +103,13 @@ def load_configuration(path):
     return data, expires
 
 
-def publish(path, data, healthy_until, safe):
+def publish(path, data, healthy_until, safe, reader_gid=None):
     state = {
         "mode": data["mode"],
         "lease": data["lease"],
         "relays": data["relays"],
         "max_requests_per_relay": data["max_requests_per_relay"],
+        "max_wal_bytes_per_attempt": data["max_wal_bytes_per_attempt"],
         "pressure": {"safe": safe, "healthy_until": healthy_until.isoformat()},
     }
     # The observer writes in the mounted directory and the ingestor reads a
@@ -115,6 +119,11 @@ def publish(path, data, healthy_until, safe):
         try:
             json.dump(state, file)
             file.flush()
+            if reader_gid is not None:
+                # The ingestor only needs to read the new inode. Keep
+                # write authority with the host observer after replacement.
+                os.fchown(file.fileno(), -1, reader_gid)
+                os.fchmod(file.fileno(), 0o640)
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
@@ -124,8 +133,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="reviewed JSON with lease and aggregate pressure checks")
     parser.add_argument("output", type=Path, help="operator-owned pressure file path")
+    parser.add_argument("--reader-gid", type=int, help="numeric group that can read the atomically replaced file")
     parser.add_argument("--once", action="store_true", help="evaluate and write one heartbeat")
     args = parser.parse_args()
+    if args.reader_gid is not None and not 0 <= args.reader_gid < 2**32 - 1:
+        parser.error("reader group must be a valid numeric gid")
     try:
         data, expiry = load_configuration(args.config)
     except (OSError, KeyError, TypeError, ValueError) as err:
@@ -133,13 +145,13 @@ def main():
     while True:
         started = datetime.datetime.now(datetime.timezone.utc)
         if started >= expiry:
-            publish(args.output, data, expiry, False)
+            publish(args.output, data, expiry, False, args.reader_gid)
             return 0
         failures = evaluate(data["checks"], lambda expr: query_value(data["prometheus"], expr))
         observed = datetime.datetime.now(datetime.timezone.utc)
         # A slow check cannot carry its oldest observation forward indefinitely.
         safe = not failures and observed < min(expiry, started + datetime.timedelta(seconds=45))
-        publish(args.output, data, min(expiry, started + datetime.timedelta(seconds=45)), safe)
+        publish(args.output, data, min(expiry, started + datetime.timedelta(seconds=45)), safe, args.reader_gid)
         if not safe:
             print("Pilot stopped. Unverified controls: " + (", ".join(failures) or "heartbeat deadline"))
             return 1

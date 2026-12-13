@@ -15,10 +15,12 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue) *cr
 		return nil
 	}
 	return &crawlRecoveryAdmission{
+		checkSlot:              queue.CheckContactCrawlImportSlot,
 		maxEdgeWritesPerAuthor: store.ContactCrawlFirstImportMaxTargets * jobs.ContactCrawlImportAttempts,
 		handle: func(ctx context.Context, entry store.ContactListCrawlEntry, candidate crawlCandidate, cooldown time.Duration) error {
 			deadline, ok := ctx.Deadline()
-			if !ok || ctx.Err() != nil {
+			grant, granted := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+			if !ok || !granted || ctx.Err() != nil {
 				return fmt.Errorf("crawl first import requires an active finite reservation")
 			}
 			if len(candidate.payload) > jobs.ContactCrawlImportMaxBytes {
@@ -39,6 +41,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue) *cr
 			return queue.EnqueueContactCrawlImport(ctx, jobs.ContactCrawlImportPayload{
 				Event: verified.RawJSON, Relay: candidate.relay, ObservedAt: observedAt,
 				ValidUntil: deadline, Author: entry.Pubkey, ClaimToken: entry.Token, Cooldown: cooldown,
+				PermitProcess: grant.process, MaxWALBytes: grant.maxWALBytes,
 			})
 		},
 	}

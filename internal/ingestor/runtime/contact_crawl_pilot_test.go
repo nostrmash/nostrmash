@@ -22,11 +22,12 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
 	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "test"}
 	state := crawlPilotFile{
-		Mode:                firstImportPermitMode,
-		MaxRequestsPerRelay: 1,
-		Relays:              []string{"wss://approved.example"},
-		Lease:               crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg, 20)},
-		Pressure:            crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(time.Minute)},
+		Mode:                  firstImportPermitMode,
+		MaxWALBytesPerAttempt: 1 << 20,
+		MaxRequestsPerRelay:   1,
+		Relays:                []string{"wss://approved.example"},
+		Lease:                 crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg, 20, 1<<20)},
+		Pressure:              crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(time.Minute)},
 	}
 	write := func() {
 		t.Helper()
@@ -93,7 +94,7 @@ func TestCrawlLoopRequiresPermitAndExplicitRelayAllowlist(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
 				[]string{"wss://implicit.example"}, []string{"wss://implicit.example"}, nil, true, noRequestsCrawlFetcher{},
-				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
+				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, checkSlot: func(context.Context, string) error { return nil }, handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
 					t.Fatal("an unapproved pilot dispatched event ingestion")
 					return nil
 				}})

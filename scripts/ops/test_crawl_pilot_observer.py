@@ -41,10 +41,11 @@ class PilotObserverTest(unittest.TestCase):
     def test_publish_is_process_bound_and_reflects_hard_pressure(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         data = {
-            "mode": "first_import_v1",
+            "mode": "first_import_v2",
             "lease": {"process": "example"},
             "relays": ["wss://approved.example"],
             "max_requests_per_relay": 12,
+            "max_wal_bytes_per_attempt": 1024,
         }
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "permit"
@@ -57,22 +58,24 @@ class PilotObserverTest(unittest.TestCase):
             self.assertEqual(result["lease"]["process"], "example")
             self.assertEqual(result["max_requests_per_relay"], 12)
             self.assertEqual(result["relays"], data["relays"])
-            self.assertEqual(result["mode"], "first_import_v1")
+            self.assertEqual(result["mode"], "first_import_v2")
+            self.assertEqual(result["max_wal_bytes_per_attempt"], 1024)
             self.assertEqual(list(Path(directory).iterdir()), [output])
 
     def test_operator_configuration_requires_the_exact_permit_shape(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         valid = {
-            "mode": "first_import_v1",
+            "mode": "first_import_v2",
             "prometheus": "https://prometheus.example",
             "checks": [check],
             "max_requests_per_relay": 1,
+            "max_wal_bytes_per_attempt": 1024,
             "relays": ["wss://approved.example"],
             "lease": {
                 "process": "test",
                 "expires_at": (now + datetime.timedelta(minutes=5)).isoformat(),
                 "maximum": {
-                    "authors": 1, "requests": 1, "bytes": 3211264, "edges": 128, "first_import_attempts": 2,
+                    "authors": 1, "requests": 1, "bytes": 3211264, "edges": 64, "first_import_attempts": 1, "wal_bytes": 1024,
                 },
             },
         }
@@ -83,6 +86,7 @@ class PilotObserverTest(unittest.TestCase):
             self.assertEqual(loaded, valid)
             invalid = (
                 ("mode", "full_refresh"),
+                ("max_wal_bytes_per_attempt", 1025),
                 ("relays", []),
                 ("relays", ["wss://later.example", "wss://earlier.example"]),
                 ("relays", ["wss://user:password@relay.example"]),
