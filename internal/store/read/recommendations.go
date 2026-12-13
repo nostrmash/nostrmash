@@ -7,8 +7,8 @@ import (
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
-// The current scores have a (score DESC, pubkey ASC) index. Bound the
-// candidate prefix before doing per-key profile and moderation lookups.
+// The published rank index represents the deterministic score/pubkey order.
+// Select a hard prefix before filtering and doing per-key profile and moderation lookups.
 const globalRecommendationCandidates = 1000
 
 func (s *Read) GetGlobalRecommendations(ctx context.Context, limit int) (readmodel.Recommendations, error) {
@@ -23,8 +23,7 @@ func (s *Read) GetGlobalRecommendations(ctx context.Context, limit int) (readmod
 			JOIN trust_runs r ON r.id=s.run_id AND r.status='succeeded'
 		), candidates AS MATERIALIZED (
 			SELECT s.pubkey, s.score, s.run_id FROM trust_scores_global s
-			WHERE s.score > 0
-			ORDER BY s.score DESC, s.pubkey ASC
+			ORDER BY s.rank
 			LIMIT $1
 		)
 		SELECT p.id, p.finished_at,
@@ -34,7 +33,7 @@ func (s *Read) GetGlobalRecommendations(ctx context.Context, limit int) (readmod
 		LEFT JOIN publication p ON true
 		LEFT JOIN LATERAL (
 			SELECT c.pubkey, c.score FROM candidates c
-			WHERE c.run_id=p.id AND c.score < 'Infinity'::double precision
+			WHERE c.run_id=p.id AND c.score > 0 AND c.score < 'Infinity'::double precision
 				AND c.pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
 				AND (SELECT true FROM profiles_latest WHERE pubkey=c.pubkey LIMIT 1)
 				AND (SELECT true FROM spam_accounts WHERE pubkey=c.pubkey LIMIT 1) IS NULL
