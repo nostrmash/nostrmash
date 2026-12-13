@@ -119,15 +119,20 @@ func (s Service) GetFollowersPage(
 	pubkey string,
 	limit int,
 	cursor *FollowerCursor,
+	snapshot bool,
 ) ([]json.RawMessage, *FollowerCursor, error) {
 	pubkey = strings.TrimSpace(pubkey)
 	if pubkey == "" {
 		return nil, nil, fmt.Errorf("pubkey is required")
 	}
-	limit = normalizeAuthorEventsLimit(limit)
+	if snapshot {
+		limit = readmodel.MaxFollowRosterSnapshot
+	} else {
+		limit = normalizeAuthorEventsLimit(limit)
+	}
 	reader := s.capabilities.social.followersPage
 	if reader == nil {
-		if cursor != nil {
+		if cursor != nil || snapshot {
 			return nil, nil, unsupportedCapabilityError("follower pagination")
 		}
 		items, err := s.GetFollowers(ctx, pubkey, limit)
@@ -153,6 +158,7 @@ func (s Service) GetMutualFollowsPage(
 	userPubkey string,
 	limit int,
 	afterPubkey string,
+	snapshot bool,
 ) (pubkeys []string, next string, err error) {
 	pubkey = strings.TrimSpace(pubkey)
 	userPubkey = strings.TrimSpace(userPubkey)
@@ -160,7 +166,11 @@ func (s Service) GetMutualFollowsPage(
 	if pubkey == "" || userPubkey == "" {
 		return nil, "", fmt.Errorf("pubkey is required")
 	}
-	limit = normalizeAuthorEventsLimit(limit)
+	if snapshot {
+		limit = readmodel.MaxFollowRosterSnapshot
+	} else {
+		limit = normalizeAuthorEventsLimit(limit)
+	}
 	reader := s.capabilities.social.mutualFollowsPage
 	if reader == nil {
 		return nil, "", unsupportedCapabilityError("mutual follows")

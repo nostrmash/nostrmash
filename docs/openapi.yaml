@@ -3423,6 +3423,60 @@ paths:
       responses:
         '200':
           description: Referencing events
+  /api/v1/relationships/batch:
+    post:
+      tags: [public]
+      summary: Read directed follow evidence from the local contact graph
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pairs]
+              properties:
+                pairs:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [follower_pubkey, followed_pubkey]
+                    properties:
+                      follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200':
+          description: One result per distinct pair, in first occurrence order, from one local index snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [coverage, as_of, items]
+                properties:
+                  coverage: { type: string, enum: [locally_indexed] }
+                  as_of: { type: string, format: date-time }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [follower_pubkey, followed_pubkey, status]
+                      properties:
+                        follower_pubkey: { type: string }
+                        followed_pubkey: { type: string }
+                        status: { type: string, enum: [present, absent, unknown] }
+                        reason: { type: string, enum: [missing_contact_list, projection_pending, projection_inconsistent, winner_conflict, deleted_winner] }
+                        source_event_id: { type: string }
+                        published_at: { type: integer, format: int64, description: Signed list publication time in Unix seconds. }
+                        first_indexed_at: { type: string, format: date-time }
+        '400':
+          description: Invalid pair or application batch cap exceeded.
+        '413':
+          description: Request body too large.
+        '429':
+          description: Rate limit exceeded.
+        '503':
+          description: Local evidence unavailable within the read budget. Every supplied pair is unresolved for this request.
   /api/v1/users/{pubkey}/followers:
     get:
       tags: [public]
@@ -3441,6 +3495,13 @@ paths:
           description: >
             Opaque keyset token. Order is contact_list_created_at DESC,
             source_event_id DESC, follower_pubkey ASC.
+        - in: query
+          name: snapshot
+          schema: { type: boolean, default: false }
+          description: >
+            true requests one bounded statement for up to 1000 locally indexed candidates.
+            Do not use a cursor or a different mutual-follows account with this mode.
+            A complete false response is a sample. The usual pagination remains available separately.
       responses:
         '200':
           description: Follower edge rows, with next_cursor when another page exists.
@@ -3463,6 +3524,13 @@ paths:
         - in: query
           name: cursor
           schema: { type: string }
+        - in: query
+          name: snapshot
+          schema: { type: boolean, default: false }
+          description: >
+            true requests one bounded statement for up to 1000 locally indexed candidates.
+            Do not use a cursor or a different mutual-follows account with this mode.
+            A complete false response is a sample. The usual pagination remains available separately.
       responses:
         '200':
           description: Pubkeys ordered ascending, with next_cursor when another page exists.

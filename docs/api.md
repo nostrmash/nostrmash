@@ -80,6 +80,14 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Directed follow evidence
+
+`POST /api/v1/relationships/batch` reads up to 50 pairs, subject to the deployment's public batch cap. Each input has distinct lowercase hexadecimal `follower_pubkey` and `followed_pubkey`. The first identifies the author of the signed kind-3 contact list. The response deduplicates pairs in request order and reports `present`, `absent` or `unknown` in one PostgreSQL statement snapshot with `coverage: locally_indexed`.
+
+A known valid empty current list yields `absent`. A missing contact list, a pending or mismatched projection, a newer known winner conflicting with the projection or a deleted winner yields `unknown` with a reason. The response includes the winner ID, publication and first-indexed time when available. `as_of` is the server read time. These dates describe local evidence and cannot establish relay freshness or the network-wide state of the relationship. A 503 or incomplete response leaves all unreturned pairs unresolved. Existing Primal boolean checks and native cursor reads keep their original response shapes.
+
+For local roster enumeration, the native followers and same-account mutual-follows routes support `snapshot=true` without a cursor. In this mode a single statement returns up to 1,000 indexed candidates with `coverage: locally_indexed`, `consistency: snapshot` and an explicit `complete` flag. The default `limit` and cursor apply to ordinary pagination. Snapshot reads have a 1.5-second database deadline. A roster can be complete for the projection at that read even while some authors' contact lists are absent locally. Transactions on later requests may observe a different roster. Consumers making irreversible decisions should recheck individual directions where applicable.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.
