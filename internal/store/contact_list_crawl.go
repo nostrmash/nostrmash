@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 // ContactListCrawlEntry is one pubkey claimed for a contact-list fetch.
@@ -648,26 +649,20 @@ type crawlWinnerReader interface {
 func checkContactCrawlWinner(ctx context.Context, db crawlWinnerReader, author, eventID string) (string, error) {
 	var outcome string
 	err := db.QueryRow(ctx, `
-		WITH newest AS (
-			SELECT e.id
-			FROM events e
-			WHERE e.pubkey = $1 AND e.kind = 3
-			  AND NOT relay_intel_deleted($1, 3, '', e.id, e.created_at)
-			ORDER BY e.created_at DESC, e.id ASC LIMIT 1
-		)
 		SELECT CASE
-			WHEN $2 = '' AND newest.id IS NULL AND rs.event_id IS NULL AND c.event_id IS NULL THEN 'missing'
+			WHEN winner.verification_over_budget THEN 'verification_over_budget'
+			WHEN $2 = '' AND NOT winner.has_history AND rs.event_id IS NULL AND c.event_id IS NULL THEN 'missing'
 			WHEN $2 = '' THEN 'unconfirmed'
-			WHEN newest.id IS NULL THEN 'not_accepted'
-			WHEN newest.id <> $2 THEN
+			WHEN winner.id IS NULL THEN 'not_accepted'
+			WHEN winner.id <> $2 THEN
 				CASE WHEN EXISTS (SELECT 1 FROM events WHERE id = $2 AND pubkey = $1 AND kind = 3
 					AND NOT relay_intel_deleted($1, 3, '', id, created_at))
 					THEN 'superseded' ELSE 'not_accepted' END
 			WHEN rs.event_id IS DISTINCT FROM $2 OR c.event_id IS DISTINCT FROM $2 THEN 'projection_pending'
 			ELSE 'current'
 		END
-		FROM (VALUES (1)) AS anchor(n)
-		LEFT JOIN newest ON true
+		FROM (VALUES ($1::text)) AS source(pubkey)
+	`+nostr.NewestAcceptedContactListSQL+`
 		LEFT JOIN replaceable_state rs ON rs.pubkey = $1 AND rs.kind = 3 AND rs.d_tag = ''
 		LEFT JOIN contact_lists_latest c ON c.pubkey = $1
 	`, author, eventID).Scan(&outcome)
