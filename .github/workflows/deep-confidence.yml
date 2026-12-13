@@ -5,7 +5,7 @@ on:
 
 jobs:
   advisory:
-    name: Isolated migration 168 upgrade
+    name: Isolated follower cursor index experiment
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -16,23 +16,25 @@ jobs:
         env:
           POSTGRES_USER: nostrmash
           POSTGRES_PASSWORD: nostrmash
-          POSTGRES_DB: nostrmash
+          POSTGRES_DB: social_graph_pagination_bench
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-cmd "pg_isready -U nostrmash -d social_graph_pagination_bench"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
 
-    env:
-      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable
-
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - name: Compare exact seek parity and indexed buffer reads
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        shell: bash
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U nostrmash -d social_graph_pagination_bench             < benchmarks/social-graph/edge-pagination.sql 2>&1 | tee "$RUNNER_TEMP/seek-results.log"
+      - uses: actions/upload-artifact@v7
         with:
-          go-version: "1.26.12"
-          cache: true
-      - name: Test transactional migration 168 from the deployed schema
-        run: go test ./internal/dbmigrate -run '^TestObservationIntegrityMigrationRollsBackOnLegacyReader$' -count=1 -v
+          name: follower-seek-results
+          path: ${{ runner.temp }}/seek-results.log
+          retention-days: 7
