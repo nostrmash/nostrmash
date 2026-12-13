@@ -28,6 +28,13 @@ type contactListCrawlStore interface {
 
 var _ contactListCrawlStore = (*store.PostgresStore)(nil)
 
+// crawlRecoveryAdmission must enforce the writer bound through canonical
+// persistence and asynchronous derivation, including predecessor edge writes.
+type crawlRecoveryAdmission struct {
+	handle                 backfill.MessageHandler
+	maxEdgeWritesPerAuthor int64
+}
+
 func runContactListCrawlLoop(
 	ctx context.Context,
 	log *slog.Logger,
@@ -38,13 +45,18 @@ func runContactListCrawlLoop(
 	disabledRelays []string,
 	requireTLS bool,
 	fetcher crawlPageFetcher,
-	onMessage backfill.MessageHandler,
+	admission *crawlRecoveryAdmission,
 ) {
 	if st == nil || fetcher == nil || !cfg.Enabled {
 		return
 	}
 	if log == nil {
 		log = slog.Default()
+	}
+	if admission == nil || admission.handle == nil || admission.maxEdgeWritesPerAuthor <= 0 {
+		metrics.IncContactListCrawlCycle("durable_admission_unavailable")
+		log.Warn("contact_list_crawl_pilot_durable_admission_unavailable")
+		return
 	}
 	pilot, err := newCrawlPilot(cfg.PilotFile, log, cryptorand.Reader)
 	if err != nil {
@@ -57,11 +69,6 @@ func runContactListCrawlLoop(
 		log.Warn("contact_list_crawl_pilot_requires_relay_allowlist")
 		return
 	}
-	if onMessage == nil {
-		metrics.IncContactListCrawlCycle("durable_admission_unavailable")
-		log.Warn("contact_list_crawl_pilot_durable_admission_unavailable")
-		return
-	}
 	ctx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 	defer metrics.SetContactListCrawlRunning(false)
@@ -70,7 +77,7 @@ func runContactListCrawlLoop(
 	}
 	monitorStarted := false
 	run := func() {
-		cycleCtx, cancel, err := pilot.reserve(ctx, cfg)
+		cycleCtx, cancel, err := pilot.reserve(ctx, cfg, admission.maxEdgeWritesPerAuthor)
 		if err != nil {
 			metrics.SetContactListCrawlRunning(false)
 			metrics.IncContactListCrawlCycle("pilot_hold")
@@ -88,7 +95,7 @@ func runContactListCrawlLoop(
 			}()
 			monitorStarted = true
 		}
-		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, onMessage)
+		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, admission.handle)
 		metrics.RecordContactListCrawlCycle()
 	}
 	run()

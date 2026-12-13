@@ -18,11 +18,12 @@ import (
 
 func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 	now := time.Now()
-	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1}
+	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
 	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "test"}
 	state := crawlPilotFile{
 		MaxRequestsPerRelay: 1,
-		Lease:               crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg)},
+		Relays:              []string{"wss://approved.example"},
+		Lease:               crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(30 * time.Minute), Maximum: worstCrawlCycle(cfg, 20)},
 		Pressure:            crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(time.Minute)},
 	}
 	write := func() {
@@ -35,24 +36,30 @@ func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	state.Relays[0] = "wss://unapproved.example"
 	write()
-	ctx, cancel, err := pilot.reserve(t.Context(), cfg)
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
+		t.Fatal("a permit for a different relay authorized work")
+	}
+	state.Relays[0] = "wss://approved.example"
+	write()
+	ctx, cancel, err := pilot.reserve(t.Context(), cfg, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cancel()
 	state.Pressure.Safe = false
 	write()
-	if _, _, err := pilot.reserve(t.Context(), cfg); !errors.Is(err, crawlbudget.ErrStopped) || ctx.Err() == nil {
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) || ctx.Err() == nil {
 		t.Fatalf("unhealthy pilot did not stop in-flight work: err=%v ctx=%v", err, ctx.Err())
 	}
 	state.Pressure.Safe = true
 	write()
-	if _, _, err := pilot.reserve(t.Context(), cfg); !errors.Is(err, crawlbudget.ErrStopped) {
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
 		t.Fatalf("a new heartbeat resumed a stopped lease: %v", err)
 	}
 	restarted := &crawlPilot{path: pilot.path, process: "new-process"}
-	if _, _, err := restarted.reserve(t.Context(), cfg); !errors.Is(err, crawlbudget.ErrStopped) {
+	if _, _, err := restarted.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
 		t.Fatalf("old file authorized a restart: %v", err)
 	}
 }
@@ -84,10 +91,10 @@ func TestCrawlLoopRequiresPermitAndExplicitRelayAllowlist(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
 				[]string{"wss://implicit.example"}, []string{"wss://implicit.example"}, nil, true, noRequestsCrawlFetcher{},
-				func(context.Context, string, []byte) error {
+				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, handle: func(context.Context, string, []byte) error {
 					t.Fatal("an unapproved pilot dispatched event ingestion")
 					return nil
-				})
+				}})
 		})
 	}
 }
@@ -100,4 +107,23 @@ func TestCrawlLoopDoesNotUseUnbudgetedCanonicalIngestion(t *testing.T) {
 	// work this crawler can enqueue has an enforceable bound.
 	runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
 		[]string{"wss://approved.example"}, nil, nil, true, noRequestsCrawlFetcher{}, nil)
+}
+
+func TestCrawlPilotRejectsMalformedPermitFiles(t *testing.T) {
+	for name, payload := range map[string]string{
+		"incomplete": "{",
+		"unknown":    `{"unexpected": true}`,
+		"trailing":   "{} {}",
+		"oversized":  strings.Repeat(" ", 4097),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "permit.json")
+			if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readCrawlPilot(path); err == nil {
+				t.Fatal("invalid permit file was read")
+			}
+		})
+	}
 }
