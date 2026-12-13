@@ -286,6 +286,13 @@ func (s Service) ReadFollowEvidence(ctx context.Context, pairs []readmodel.Follo
 	return nil, unsupportedCapabilityError("relationship evidence")
 }
 
+func (s Service) RevalidateFollowWitnesses(ctx context.Context, witnesses []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error) {
+	if r := s.capabilities.social.followWitness; r != nil {
+		return r.RevalidateFollowWitnesses(ctx, witnesses)
+	}
+	return readmodel.FollowWitnessValidation{}, unsupportedCapabilityError("relationship witness revalidation")
+}
+
 func (s Service) IsUserFollowing(ctx context.Context, followerPubkey string, followedPubkey string) (bool, error) {
 	if r := s.capabilities.social.userFollowing; r != nil {
 		return r.IsUserFollowing(ctx, followerPubkey, followedPubkey)
