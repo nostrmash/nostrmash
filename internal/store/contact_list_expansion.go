@@ -24,25 +24,18 @@ func (s *PostgresStore) AdvanceContactListExpansion(ctx context.Context, maxHops
 	if err != nil {
 		return 0, err
 	}
-	if resident >= cap {
-		freed, err := pruneCrawlMisses(ctx, tx)
-		if err != nil {
-			return 0, err
-		}
-		resident -= freed
-	}
 	source, err := selectExpansionCandidate(ctx, tx, maxHops)
 	if err != nil {
 		return 0, err
 	}
-	inserted := 0
+	inserted, removed := 0, 0
 	if source.pubkey != "" {
-		inserted, err = expandCrawlSource(ctx, tx, source, maxHops, max(0, cap-resident))
+		inserted, removed, err = expandCrawlSource(ctx, tx, source, maxHops, max(0, cap-resident))
 		if err != nil {
 			return 0, err
 		}
 	}
-	if err := setCrawlResidentCount(ctx, tx, resident+inserted); err != nil {
+	if err := setCrawlResidentCount(ctx, tx, resident+inserted-removed); err != nil {
 		return 0, err
 	}
 	return inserted, tx.Commit(ctx)
@@ -80,11 +73,11 @@ func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int) (craw
 	return source, err
 }
 
-func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSource, maxHops, room int) (int, error) {
+func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSource, maxHops, room int) (int, int, error) {
 	// Lock order is scheduler cursor, kind-3 coordinate, then queue rows.
 	// The canonical and projection writers share the coordinate lock.
 	if _, err := tx.Exec(ctx, `SELECT relay_intel_lock_coordinate($1, 3, '')`, source.pubkey); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var expected, after string
 	var policy int
@@ -95,21 +88,21 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 		FOR UPDATE
 	`, source.pubkey, maxHops).Scan(&expected, &after, &policy, &hop)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return 0, 0, nil
 	}
 	if err != nil || maxHops <= hop {
-		return 0, err
+		return 0, 0, err
 	}
 	if policy != maxHops {
 		after = ""
 	}
 	disposition, err := checkContactCrawlWinner(ctx, tx, source.pubkey, expected)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if disposition != "current" {
 		if disposition == "projection_pending" {
-			return 0, nil
+			return 0, 0, nil
 		}
 		// A later checked winner opens a new pass.
 		_, err = tx.Exec(ctx, `
@@ -117,7 +110,7 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 			SET expansion_done = TRUE, expansion_event_id = NULL, next_eligible_at = LEAST(next_eligible_at, now())
 			WHERE pubkey = $1 AND expansion_event_id = $2
 		`, source.pubkey, expected)
-		return 0, err
+		return 0, 0, err
 	}
 	const sliceSize = 16
 	rows, err := tx.Query(ctx, `
@@ -127,17 +120,32 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 		ORDER BY followed_pubkey LIMIT $4
 	`, source.pubkey, after, expected, sliceSize+1)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	hasMore := len(keys) > sliceSize
 	keys = keys[:min(len(keys), sliceSize)]
 	inserted, considered, err := enqueueCrawlTargets(ctx, tx, keys, hop+1, room)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
+	}
+	removed := 0
+	if considered < len(keys) && room <= inserted {
+		removed, err = recycleCrawlResidents(ctx, tx, source.pubkey, keys, min(4, len(keys)-considered))
+		if err != nil {
+			return 0, 0, err
+		}
+		if removed > 0 {
+			more, moved, err := enqueueCrawlTargets(ctx, tx, keys[considered:], hop+1, removed)
+			if err != nil {
+				return 0, 0, err
+			}
+			inserted += more
+			considered += moved
+		}
 	}
 	if considered > 0 {
 		after = keys[considered-1]
@@ -147,29 +155,27 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 		SET expansion_after = $3, expansion_done = $4, expansion_max_hops = $5
 		WHERE pubkey = $1 AND expansion_event_id = $2
 	`, source.pubkey, expected, after, !hasMore && considered == len(keys), maxHops)
-	return inserted, err
+	return inserted, removed, err
 }
 
-// Recycle only unleased older complete misses with no local contact list.
-// Deferred expansions, existing lists and active seeds retain their place.
-func pruneCrawlMisses(ctx context.Context, tx pgx.Tx) (int, error) {
+// Cold completed residents can yield an admission slot to an expanding
+// parent. A locally known list remains intact and its author can re-enter
+// through the bounded refresh seed window. Protect recent work and deferred
+// expansions. Recycling occurs only when an actual suffix is blocked.
+func recycleCrawlResidents(ctx context.Context, tx pgx.Tx, source string, candidates []string, limit int) (int, error) {
 	tag, err := tx.Exec(ctx, `
-		WITH candidate_window AS MATERIALIZED (
-			SELECT pubkey, found_list, last_complete_at, expansion_done, lease_until
-			FROM contact_list_crawl WHERE next_eligible_at <= now()
-			ORDER BY next_eligible_at, hop, pubkey LIMIT 256
-		), cold AS (
-			SELECT w.pubkey FROM candidate_window w
-			WHERE w.found_list = FALSE AND w.last_complete_at < now() - interval '7 days'
-			  AND w.expansion_done AND (w.lease_until IS NULL OR w.lease_until <= now())
-			  AND NOT EXISTS (SELECT 1 FROM trust_seeds ts WHERE ts.pubkey = w.pubkey AND ts.is_active)
-			  AND NOT EXISTS (SELECT 1 FROM contact_lists_latest cl WHERE cl.pubkey = w.pubkey)
-			LIMIT 16
+		WITH cold AS (
+			SELECT pubkey FROM contact_list_crawl q
+			WHERE q.last_complete_at < now() - interval '1 day'
+			  AND q.expansion_done
+			  AND (q.lease_until IS NULL OR q.lease_until <= now())
+			  AND q.pubkey <> $1 AND q.pubkey <> ALL($2::text[])
+			  AND NOT EXISTS (SELECT 1 FROM trust_seeds ts WHERE ts.pubkey = q.pubkey AND ts.is_active)
+			ORDER BY q.next_eligible_at, q.hop DESC, q.pubkey
+			LIMIT $3 FOR UPDATE SKIP LOCKED
 		)
-		DELETE FROM contact_list_crawl q USING cold c
-		WHERE q.pubkey = c.pubkey AND q.expansion_done
-		  AND (q.lease_until IS NULL OR q.lease_until <= now())
-	`)
+		DELETE FROM contact_list_crawl q USING cold c WHERE q.pubkey = c.pubkey
+	`, source, candidates, limit)
 	if err != nil {
 		return 0, err
 	}
