@@ -1,0 +1,12 @@
+groups:
+  - name: nostrmash-contact-crawl-expectation
+    rules:
+      # Owned by the deployment operator. Change to 1 after crawler activation
+      # is approved. Keep the desired state independent of ingestor settings.
+      - record: nostrmash:contact_crawl:expected_running
+        expr: vector(0)
+      # A pause retains expected_running=1. Use the approved expiry as a Unix
+      # timestamp and record owner and reason in the deployment change record.
+      # Use 0 when there is no intentional pause.
+      - record: nostrmash:contact_crawl:pause_until_seconds
+        expr: vector(0)

@@ -732,6 +732,13 @@ func TestLoadTrustWorker_DefaultsAndValidation(t *testing.T) {
 	if cfg.EnableSeedTeleport {
 		t.Fatalf("expected TRUST_ENABLE_SEED_TELEPORT default false")
 	}
+	if cfg.EnableCompactRanking {
+		t.Fatal("expected TRUST_ENABLE_COMPACT_RANKING default false")
+	}
+	t.Setenv("TRUST_ENABLE_COMPACT_RANKING", "true")
+	if enabled, err := LoadTrustWorker(); err != nil || !enabled.EnableCompactRanking {
+		t.Fatalf("compact ranking opt-in failed: %v", err)
+	}
 
 	t.Setenv("TRUST_WORKER_CONCURRENCY", "0")
 	if _, err := LoadTrustWorker(); err == nil || !strings.Contains(err.Error(), "TRUST_WORKER_CONCURRENCY") {

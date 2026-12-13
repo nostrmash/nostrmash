@@ -80,6 +80,22 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Directed follow evidence
+
+`POST /api/v1/relationships/batch` reads up to 50 pairs, subject to the deployment's public batch cap. Each input has distinct lowercase hexadecimal `follower_pubkey` and `followed_pubkey`. The first identifies the author of the signed kind-3 contact list. The response deduplicates pairs in request order and reports `present`, `absent` or `unknown` in one PostgreSQL statement snapshot with `coverage: locally_indexed`.
+
+For either a positive or negative answer, the newest undeleted accepted kind-3 event must agree with the replaceable coordinate and contact-list projection. Its signed tags, projected list and directed edge must agree on membership. A known valid empty list yields `absent`. An older publication remains usable when it is the locally supported winner.
+
+An `unknown` result includes a reason such as `missing_contact_list`, `accepted_winner_ahead`, `projection_pending`, `winner_conflict`, `deleted_winner`, `raw_contact_list_missing`, `projection_inconsistent` or `verification_over_budget`. Equal timestamps favor the lowest event ID. The bounded history lookup can withhold an answer when it cannot resolve a large tie or find an undeleted event within its read budget. A 503 or incomplete response leaves all unreturned pairs unresolved. The response includes the accepted candidate's event ID, publication and first-indexed time when available. `as_of` is the server read time. These dates describe local evidence and cannot establish relay freshness or the network-wide state of the relationship. Existing Primal boolean checks and native cursor reads keep their original response shapes.
+
+The native followers and same-account mutual-follows routes support `snapshot=true` without a cursor and label their response with `coverage: locally_indexed` and `consistency: snapshot`.
+
+- Followers return up to 1,000 indexed candidates with `evidence: projected_edges`. `complete: true` means the current edge projection fit within the cap. A signed list pending derivation can change that roster. Treat it as projected candidate discovery and verify actionable directed relationships separately.
+- Same-account mutuals start with the owner's verified accepted list and check the reciprocal lists in the same read-only snapshot. An owner with up to 1,000 outgoing candidates can return `evidence: verified_relationships` and `complete: true` only when all candidates were resolved. An incomplete result can include the subset verified as mutual.
+- `incomplete_reason: roster_limit` identifies a roster or candidate set beyond the endpoint budget. Retries with unchanged data will hit the same limit. `relationship_evidence_pending` identifies missing or inconsistent evidence in a mutual snapshot. A 503 signals a failed read, including the 1.5-second snapshot deadline.
+
+Ordinary requests use their existing `limit` and keyset cursor. Subsequent requests can observe different evidence. Local snapshots do not establish completeness across Nostr relays.
+
 ### Ranked followers
 
 `GET /api/v1/users/{pubkey}/ranked-followers` returns the exact first top-K page from the local follower projection and a single fresh score generation. The limit is 1–100. Scores descend and pubkeys break ties. Unranked local followers carry `ranked: false` and score zero. The response includes the publication time and run ID. A total is optional and appears only when the edge probe establishes it.

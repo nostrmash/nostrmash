@@ -31,6 +31,13 @@ func configEnvDocsTrustWorker() []EnvVarDoc {
 			Description:  "Maximum members retained per seed neighborhood, including the seed itself.",
 		},
 		{
+			Name:         "TRUST_ENABLE_COMPACT_RANKING",
+			Runtimes:     []string{"trust_worker"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Opt in to compact iterative global ranking in Postgres follow-only mode. Redis snapshots and weighted interaction graphs retain the reference path.",
+		},
+		{
 			Name:         "TRUST_ENABLE_INTERACTION_GRAPH",
 			Runtimes:     []string{"trust_worker"},
 			Required:     false,
