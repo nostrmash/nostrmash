@@ -20,15 +20,16 @@ type Resources struct {
 	Bytes               int64 `json:"bytes"`
 	Edges               int64 `json:"edges"`
 	FirstImportAttempts int64 `json:"first_import_attempts"`
+	WALBytes            int64 `json:"wal_bytes"`
 }
 
 func (r Resources) nonnegative() bool {
-	return r.Authors >= 0 && r.Requests >= 0 && r.Bytes >= 0 && r.Edges >= 0 && r.FirstImportAttempts >= 0
+	return r.Authors >= 0 && r.Requests >= 0 && r.Bytes >= 0 && r.Edges >= 0 && r.FirstImportAttempts >= 0 && r.WALBytes >= 0
 }
 
 func (r Resources) within(remaining Resources) bool {
 	return r.Authors <= remaining.Authors && r.Requests <= remaining.Requests &&
-		r.Bytes <= remaining.Bytes && r.Edges <= remaining.Edges && r.FirstImportAttempts <= remaining.FirstImportAttempts
+		r.Bytes <= remaining.Bytes && r.Edges <= remaining.Edges && r.FirstImportAttempts <= remaining.FirstImportAttempts && r.WALBytes <= remaining.WALBytes
 }
 
 func (r Resources) subtract(used Resources) Resources {
@@ -36,6 +37,7 @@ func (r Resources) subtract(used Resources) Resources {
 		Authors: r.Authors - used.Authors, Requests: r.Requests - used.Requests,
 		Bytes: r.Bytes - used.Bytes, Edges: r.Edges - used.Edges,
 		FirstImportAttempts: r.FirstImportAttempts - used.FirstImportAttempts,
+		WALBytes:            r.WALBytes - used.WALBytes,
 	}
 }
 

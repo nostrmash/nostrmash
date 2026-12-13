@@ -42,7 +42,9 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
+	permitProcess := strings.Repeat("a", 32)
+	const fixtureWAL = 8 << 20
+	stageWithBudget := func(t *testing.T, event model.Event, maxWAL int64) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)
 			ON CONFLICT (pubkey) DO UPDATE SET next_eligible_at = now(), found_list = false, lease_token = NULL, lease_until = NULL`, event.Pubkey); err != nil {
@@ -55,7 +57,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		input := jobs.ContactCrawlImportPayload{
 			Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: time.Now().UTC(),
 			ValidUntil: time.Now().UTC().Add(10 * time.Second), Author: claimed[0].Pubkey,
-			ClaimToken: claimed[0].Token, Cooldown: time.Hour,
+			ClaimToken: claimed[0].Token, Cooldown: time.Hour, PermitProcess: permitProcess, MaxWALBytes: maxWAL,
 		}
 		if err := queue.EnqueueContactCrawlImport(ctx, input); err != nil {
 			t.Fatal(err)
@@ -76,6 +78,10 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			}
 		})
 		return input, work[0]
+	}
+	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
+		t.Helper()
+		return stageWithBudget(t, event, fixtureWAL)
 	}
 	checkCanonical := func(t *testing.T, event model.Event, want bool, wantEdges int) {
 		t.Helper()
@@ -214,23 +220,44 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		checkCanonical(t, deleted, false, 0)
 		finish(t, work)
 	})
-	t.Run("rollback and replacement worker claim", func(t *testing.T) {
+	t.Run("rollback burns the attempt before a new permit", func(t *testing.T) {
 		tags := [][]string{{"p", strings.Repeat("e", 64)}}
 		event := signedCrawlEvent(t, 8, 159, tags)
-		_, claim := stage(t, event)
+		input, claim := stage(t, event)
+		var stageWAL jobs.ContactCrawlImportPayload
+		if err := json.Unmarshal(claim.Payload, &stageWAL); err != nil {
+			t.Fatal(err)
+		}
 		simulated := errors.New("stop after projection")
 		persisted, err := st.InsertCrawledContactList(ctx, claim, event, tags, "wss://sample.example",
-			func(ctx context.Context, tx pgx.Tx, _ string) error {
-				if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags); err != nil {
-					return err
-				}
-				return simulated
+			store.ContactCrawlImportWork{
+				MaxWALBytes: fixtureWAL,
+				WALStartLSN: stageWAL.WALStartLSN,
+				Preflight: func(ctx context.Context, tx pgx.Tx) error {
+					return handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
+				},
+				Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
+					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags); err != nil {
+						return err
+					}
+					return simulated
+				},
 			})
 		if persisted || !errors.Is(err, simulated) {
 			t.Fatalf("rolled-back publication returned %v, %v", persisted, err)
 		}
 		checkCanonical(t, event, false, 0)
 		if _, err := queue.RecoverStaleRunningJobs(ctx, jobs.WorkerPoolBackfill, time.Now().Add(time.Second), 1); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.CheckContactCrawlImportSlot(ctx, input.PermitProcess); !errors.Is(err, jobs.ErrContactCrawlImportHalted) {
+			t.Fatalf("old permit was not stopped: %v", err)
+		}
+		if err := queue.EnqueueContactCrawlImport(ctx, input); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+			t.Fatalf("old permit reserved another attempt: %v", err)
+		}
+		input.PermitProcess = strings.Repeat("b", 32)
+		if err := queue.EnqueueContactCrawlImport(ctx, input); err != nil {
 			t.Fatal(err)
 		}
 		work, err := queue.ClaimAvailableForPool(ctx, "restarted-worker", jobs.WorkerPoolBackfill, 1)
@@ -247,6 +274,39 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		checkCanonical(t, event, true, 1)
 		if err := queue.CompleteJob(ctx, work[0].ID, "restarted-worker"); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("rejects a hub with retained gain history", func(t *testing.T) {
+		target := strings.Repeat("f", 64)
+		event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
+		_, work := stage(t, event)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
+			SELECT $1, format('seed-%s', n), 10 FROM generate_series(1, 257) n
+		`, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, false, 0)
+		finish(t, work)
+	})
+
+	t.Run("WAL brake rolls back and holds further work", func(t *testing.T) {
+		event := signedCrawlEvent(t, 10, 161, [][]string{{"p", strings.Repeat("a", 64)}})
+		input, work := stageWithBudget(t, event, 1)
+		err := processContactCrawlImport(ctx, st, handlers, work)
+		if !errors.Is(err, store.ErrContactCrawlWALBudget) {
+			t.Fatalf("WAL brake returned %v", err)
+		}
+		checkCanonical(t, event, false, 0)
+		if _, err := queue.FailJob(ctx, work.ID, "crawl-worker", err.Error(), 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.CheckContactCrawlImportSlot(ctx, input.PermitProcess); !errors.Is(err, jobs.ErrContactCrawlImportHalted) {
+			t.Fatalf("first-import WAL failure did not stop the permit: %v", err)
 		}
 	})
 
@@ -354,6 +414,7 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 				if err := queue.EnqueueContactCrawlImport(ctx, jobs.ContactCrawlImportPayload{
 					Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: now, ValidUntil: now.Add(10 * time.Second),
 					Author: event.Pubkey, ClaimToken: authors[0].Token, Cooldown: time.Hour,
+					PermitProcess: strings.Repeat("a", 32), MaxWALBytes: 8 << 20,
 				}); err != nil {
 					b.Fatal(err)
 				}
