@@ -1,4 +1,4 @@
-package trustworker
+package apptrustworker
 
 import (
 	"context"
