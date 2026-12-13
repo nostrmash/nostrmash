@@ -14,23 +14,24 @@ import (
 // bounded first-import envelope. Ordinary ingestion remains unrestricted.
 var ErrContactCrawlImportDeferred = errors.New("contact list exceeds the first-import derivation envelope")
 
-// DeriveContactCrawlFirstImportTx uses the normal worker's projection and
+// DeriveContactCrawlImportTx uses the normal worker's projection and
 // policy settings. Any nested transaction is a savepoint. There is no
 // partially committed canonical or graph state and no eventual graph bundle
 // behind a stopped crawl permit.
-func (h *Handlers) DeriveContactCrawlFirstImportTx(
+func (h *Handlers) DeriveContactCrawlImportTx(
 	ctx context.Context,
 	tx pgx.Tx,
 	event model.Event,
 	tags [][]string,
+	previous []string,
 ) error {
 	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
 		return fmt.Errorf("contact crawl derivation is unavailable")
 	}
 	importer := *h
-	importer.pool, importer.firstImport = tx, true
+	importer.pool, importer.crawlAdmission, importer.firstImport = tx, true, previous == nil
 	targets := contactlist.Targets(event.Pubkey, tags)
-	impacted := contactListImpactedPubkeys(event.Pubkey, nil, targets)
+	impacted := contactListImpactedPubkeys(event.Pubkey, previous, targets)
 
 	if err := importer.DeriveEventBundle(ctx, event.ID); err != nil {
 		return err

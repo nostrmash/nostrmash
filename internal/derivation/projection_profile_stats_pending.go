@@ -317,7 +317,7 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if !h.firstImport {
+	if !h.crawlAdmission {
 		if err := setSweeperStatementTimeout(ctx, tx); err != nil {
 			return err
 		}

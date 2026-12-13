@@ -19,10 +19,10 @@ const (
 
 var ErrContactCrawlHistoryBudget = errors.New("profile history exceeds the contact crawl recovery budget")
 
-// CheckContactCrawlFirstImportTx acquires graph stripes and checks profile
+// CheckContactCrawlImportTx acquires graph stripes and checks profile
 // inputs before canonical writes. The worker repeats the probes around its
 // profile rebuilds because ordinary history can grow at READ COMMITTED.
-func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string) error {
+func (h *Handlers) CheckContactCrawlImportTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string, previous []string) error {
 	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
 		return fmt.Errorf("contact crawl derivation is unavailable")
 	}
@@ -30,14 +30,30 @@ func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx
 		return fmt.Errorf("contact crawl recovery requires incremental worker projections")
 	}
 	targets := contactlist.Targets(event.Pubkey, tags)
-	impacted := contactListImpactedPubkeys(event.Pubkey, nil, targets)
+	impacted := contactListImpactedPubkeys(event.Pubkey, previous, targets)
 	if err := lockFollowerStatsTargets(ctx, tx, impacted); err != nil {
 		return err
 	}
 	importer := *h
-	importer.pool, importer.firstImport = tx, true
+	importer.pool, importer.crawlAdmission = tx, true
 	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
 		return err
+	}
+	if previous != nil {
+		// A legacy gain without event provenance can be picked up by
+		// the Primal path. Defer that timestamp instead of expanding
+		// the signed refresh's bounded notification work.
+		var oldGains bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM follower_gain_events
+				WHERE follower_pubkey = $1 AND gained_at = $2)
+		`, event.Pubkey, event.CreatedAt).Scan(&oldGains)
+		if err != nil {
+			return fmt.Errorf("check crawl refresh notification inputs: %w", err)
+		}
+		if oldGains {
+			return ErrContactCrawlHistoryBudget
+		}
 	}
 	remaining := crawlImportMaxTotalInputRows - len(targets)*2 - 1
 	for _, pubkey := range impacted {

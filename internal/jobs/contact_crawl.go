@@ -36,6 +36,7 @@ type ContactCrawlImportPayload struct {
 	PermitProcess string          `json:"permit_process"`
 	MaxWALBytes   int64           `json:"max_wal_bytes"`
 	WALStartLSN   string          `json:"wal_start_lsn"`
+	Refresh       bool            `json:"refresh,omitempty"`
 }
 
 // EnqueueContactCrawlImport reserves the existing queue's unique admission

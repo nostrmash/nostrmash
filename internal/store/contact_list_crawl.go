@@ -430,6 +430,33 @@ func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, limit i
 	return entries, nil
 }
 
+// ClaimContactListRefresh reserves due authors with an existing projection.
+// The recovery ingestor does not dispatch refresh claims yet. The worker
+// independently verifies the predecessor and the combined write budget.
+func (s *PostgresStore) ClaimContactListRefresh(ctx context.Context, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || limit <= 0 || lease <= 0 {
+		return nil, fmt.Errorf("contact crawl refresh claim is unavailable")
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+		return nil, fmt.Errorf("set contact crawl refresh claim timeouts: %w", err)
+	}
+	entries, err := claimCrawlLane(ctx, tx, `
+		EXISTS (SELECT 1 FROM contact_lists_latest WHERE pubkey = contact_list_crawl.pubkey)
+	`, "bounded_refresh", limit, lease)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
 	// predicate is a fixed caller-owned expression, never request data.
 	rows, err := tx.Query(ctx, `

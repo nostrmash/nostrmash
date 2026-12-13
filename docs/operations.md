@@ -844,6 +844,8 @@ go test ./internal/worker/runtime -run '^$' -bench '^BenchmarkContactCrawlFirstI
 
 The benchmark uses a disposable schema and reports elapsed time and total WAL interval bytes per attempt for 1 and 64 targets. Other connections can generate WAL in the same interval. Keep the instance idle for attribution. Repeat with representative high-degree and mixed workloads before sizing a production permit.
 
+The separate offline bounded-refresh worker path verifies the previous raw signed list, canonical winner and each projected edge before updating it. It bounds deletes plus inserts to 64 combined relationship writes, including retained edges whose provenance changes. It records follow transitions through the ordinary derivations and declines a corrupt or superseded predecessor. A consistent unchanged winner can complete a scoped check without mutating graph edges. The ingestor issues first-import reservations only. Refresh scheduling remains gated on representative capacity and the budget for later superseded-event retention, including relay-provenance and tag cascades.
+
 Start isolated verification with `INGESTOR_CONTACT_CRAWL_BATCH_SIZE=1` to validate the single-slot admission path. Broader relay traffic, general replacements, neighbor expansion and automated steady state require distinct authorization. Roll back by removing the healthy heartbeat or disabling the ingestor crawler, allow reserved work to expire or finish, then verify the slot is terminal and no freshness update was recorded for rolled-back jobs. Preserve accepted canonical events.
 
 Metrics:
