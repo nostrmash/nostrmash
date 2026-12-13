@@ -41,7 +41,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: smartflowsocial/smartflowsocial
-          ref: 25783fba110be41f66f12d14307415fd6db93d76
+          ref: 366941e49c5528e816266cf82d602ab651b6b2e0
           fetch-depth: 0
           path: sfs
           persist-credentials: false
@@ -99,7 +99,7 @@ jobs:
           cp scripts/fixtures/sgi-witness-wire/sgi-witness-signed-loopback.test.ts ../sfs/tests/integration/
           export SGI_SFS_LOOPBACK_CHECKOUT="$(realpath ../sfs)"
           backend_base=afd24bd3f57de9240bba965679ca2a777ae82162
-          sfs_head=25783fba110be41f66f12d14307415fd6db93d76
+          sfs_head=366941e49c5528e816266cf82d602ab651b6b2e0
           git merge-base --is-ancestor "$backend_base" HEAD
           test "$(git -C ../sfs rev-parse HEAD)" = "$sfs_head"
           printf '%s\n' "Backend #117 baseline: $backend_base" "SmartFlowSocial #200: $sfs_head"
