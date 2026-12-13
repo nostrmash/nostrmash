@@ -159,5 +159,32 @@ func TestVersionedAudienceContract(t *testing.T) {
 	if count := oreStats(enabled, hub).Followers; count != nil {
 		t.Fatal("provider returned a truncated hub count")
 	}
+	exec("SELECT enroll_observed_follower_certificate($1)", hub)
+	if result := native(enabled, hub, http.StatusOK); result.Observed.Status != readmodel.AudiencePending {
+		t.Fatalf("enrolled hub status: %+v", result.Observed)
+	}
+	exec(`
+		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
+		SELECT 'hub-list-' || follower_pubkey, follower_pubkey, 100, 3, '', '', '{"tags":[]}'
+		FROM follower_edges WHERE followed_pubkey = $1
+	`, hub)
+	exec(`
+		INSERT INTO replaceable_state (pubkey, kind, event_id, created_at, derivation_version)
+		SELECT pubkey, kind, id, created_at, 1 FROM events WHERE id LIKE 'hub-list-%';
+		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, derivation_version)
+		SELECT pubkey, id, created_at, 1 FROM events WHERE id LIKE 'hub-list-%';
+	`)
+	exec("UPDATE follower_edges SET source_event_id='hub-list-' || follower_pubkey WHERE followed_pubkey=$1", hub)
+	var certification string
+	if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1, 10000)", hub).
+		Scan(&certification); err != nil || certification != "ready" {
+		t.Fatalf("hub certification = %q, %v", certification, err)
+	}
+	if result := native(enabled, hub, http.StatusOK); result.Observed.Count == nil || *result.Observed.Count != 6000 {
+		t.Fatalf("native certified hub: %+v", result.Observed)
+	}
+	if count := oreStats(enabled, hub).Followers; count == nil || *count != 6000 {
+		t.Fatalf("provider did not return the certified hub total: %v", count)
+	}
 	native(enabled, "bad", http.StatusBadRequest)
 }

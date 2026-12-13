@@ -1,0 +1,161 @@
+package read
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
+)
+
+func TestObservedFollowerCertificates(t *testing.T) {
+	ctx, cancelTest := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancelTest()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "audience_certificate"), "audience_certificate")
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+
+	const degree = 42000
+	hub := strings.Repeat("a", 64)
+	late := strings.Repeat("b", 64)
+	store := &Read{pool: pool}
+
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAudience := func(key string, status readmodel.AudienceStatus, count int64) {
+		t.Helper()
+		observed, _, err := store.GetLocalAudience(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if observed.Status != status ||
+			(status == readmodel.AudienceReady && (observed.Count == nil || *observed.Count != count || observed.ComputedAt == nil)) ||
+			(status != readmodel.AudienceReady && observed.Count != nil) {
+			t.Fatalf("observed %s: %+v, want %s count %d", key, observed, status, count)
+		}
+	}
+	certify := func(key string, limit int, want string) {
+		t.Helper()
+		var result string
+		if err := pool.QueryRow(ctx, "SELECT certify_observed_follower_count($1,$2)", key, limit).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		if result != want {
+			t.Fatalf("certification status = %q, want %q", result, want)
+		}
+	}
+	exec(`
+		INSERT INTO events (id, pubkey, created_at, kind, sig, content, raw_json)
+		SELECT 'list-' || n, lpad(to_hex(n), 64, '0'), 100, 3, '', '', '{}'::jsonb
+		FROM generate_series(1, $1::integer) n
+		UNION ALL SELECT 'late-list', $2, 101, 3, '', '', '{}'::jsonb
+	`, degree, late)
+	exec(`
+		INSERT INTO contact_lists_latest (pubkey, event_id, created_at, derivation_version)
+		SELECT pubkey, id, created_at, 1 FROM events;
+		INSERT INTO replaceable_state (pubkey, kind, event_id, created_at, derivation_version)
+		SELECT pubkey, kind, id, created_at, 1 FROM events
+	`)
+	exec(`
+		INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id,
+			contact_list_created_at, derivation_version)
+		SELECT $1, pubkey, id, created_at, 1 FROM events WHERE id <> 'late-list'
+		UNION ALL SELECT $1, $1, 'list-1', 100, 1
+		UNION ALL SELECT $1, 'malformed', 'list-1', 100, 1
+	`, hub)
+
+	assertAudience(hub, readmodel.AudienceUnavailable, 0)
+	certify(hub, 50000, "not_enrolled")
+	exec("SELECT enroll_observed_follower_certificate($1)", hub)
+	assertAudience(hub, readmodel.AudiencePending, 0)
+	certify(hub, degree, "edge_budget")
+
+	exec("UPDATE follower_edges SET contact_list_created_at=99 WHERE source_event_id='list-2'")
+	certify(hub, 50000, "projection_conflict")
+	assertAudience(hub, readmodel.AudiencePending, 0)
+	exec("UPDATE follower_edges SET contact_list_created_at=100 WHERE source_event_id='list-2'")
+	certify(hub, 50000, "ready")
+	assertAudience(hub, readmodel.AudienceReady, degree)
+
+	exec(`DELETE FROM events WHERE id='list-1'`)
+	assertAudience(hub, readmodel.AudienceReady, degree-1)
+	exec("UPDATE follower_edges SET contact_list_created_at=99 WHERE source_event_id='list-2'")
+	assertAudience(hub, readmodel.AudiencePending, 0)
+	exec("UPDATE follower_edges SET contact_list_created_at=100 WHERE source_event_id='list-2'")
+
+	// Insert an edge while a certification transaction holds the target row.
+	// Its snapshot excludes the uncommitted edge, then the writer must apply
+	// the delta to the freshly promoted count before it can commit.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	execCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if _, err := tx.Exec(execCtx, "SELECT 1 FROM observed_follower_certificates WHERE pubkey=$1 FOR UPDATE", hub); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pool.Acquire(execCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Release()
+	writerPID := writer.Conn().PgConn().PID()
+	done := make(chan error, 1)
+	go func() {
+		_, err := writer.Exec(execCtx, `
+			INSERT INTO follower_edges (followed_pubkey, follower_pubkey, source_event_id,
+				contact_list_created_at, derivation_version) VALUES ($1,$2,'late-list',101,1)
+		`, hub, late)
+		done <- err
+	}()
+	defer func() {
+		cancel()
+		if done != nil {
+			<-done
+		}
+	}()
+	for {
+		var blocked bool
+		err := tx.QueryRow(execCtx, "SELECT EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND NOT granted)", writerPID).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-done:
+			done = nil
+			t.Fatalf("writer reached completion before certification: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	var result string
+	if err := tx.QueryRow(execCtx, "SELECT certify_observed_follower_count($1, 50000)", hub).Scan(&result); err != nil || result != "ready" {
+		t.Fatalf("concurrent certification = %q, %v", result, err)
+	}
+	if err := tx.Commit(execCtx); err != nil {
+		t.Fatal(err)
+	}
+	err = <-done
+	done = nil
+	if err != nil {
+		t.Fatal(fmt.Errorf("concurrent edge writer: %w", err))
+	}
+	assertAudience(hub, readmodel.AudienceReady, degree)
+
+	exec("SELECT enroll_observed_follower_certificate($1)", late)
+	certify(late, 100, "ready")
+	assertAudience(late, readmodel.AudienceReady, 0)
+	exec("TRUNCATE follower_edges")
+	assertAudience(hub, readmodel.AudienceUnknown, 0)
+}
