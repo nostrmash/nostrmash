@@ -57,6 +57,26 @@ var heldoutProfiles = []heldoutProfile{
 	{alias: "unverified", name: "Saturn Giveaway", nip05: "saturn@fixture.invalid", about: "Unrelated claiming account", raw: 400000, qualified: 2400, rank: 3},
 	{alias: "hasnip", name: "Polder", nip05: "polder@fixture.invalid", about: "Low Countries publishing", raw: 31, qualified: 22, verified: true},
 	{alias: "pg-only", name: "Coro Ígneo", about: "Recent metadata awaiting the search index", raw: 6, qualified: 4, postgresOnly: true},
+	{alias: "wave", name: "Ранкова Хвиля", about: "Місцеві радіопередачі", raw: 184, qualified: 83, rank: 20},
+	{alias: "wave-volume", name: "Ранкова Хвиля", about: "Automated prize announcements", raw: 97000, qualified: 2},
+	{alias: "wave-archive", name: "Ранкова Хвиля Архів", about: "Записи передач", raw: 430, qualified: 165, rank: 21},
+	{alias: "alley", name: "골목 지도", about: "동네 산책 지도", raw: 215, qualified: 68, rank: 22},
+	{alias: "alley-volume", name: "골목 지도", about: "Daily promotion reposts", raw: 88000, qualified: 1},
+	{alias: "alley-archive", name: "골목 지도 기록실", about: "서울 지도 기록", raw: 950, qualified: 530, rank: 23},
+	{alias: "anemi", name: "Ανέμη", about: "Ραδιοφωνικές ιστορίες", raw: 77, qualified: 34, rank: 24},
+	{alias: "anemi-studio", name: "Ανέμη Εργαστήριο", about: "Ψηφιακή ύφανση", raw: 9350, qualified: 4100, rank: 25},
+	{alias: "lodz", name: "Łódź Dźwięki", about: "New field recordings from Łódź"},
+	{alias: "lodz-archive", name: "Łódź Dźwięki Archiwum", about: "Regional recording archive", raw: 20400, qualified: 14400, rank: 26},
+	{alias: "cairn-poetry", name: "Cairn", about: "Independent poetry group", raw: 850, qualified: 128, rank: 27},
+	{alias: "cairn-trails", name: "Cairn", about: "Hiking notes for coastal trails", raw: 290, qualified: 126, rank: 28},
+	{alias: "cairn-maps", name: "Cairn Maps", about: "Trail survey maps", raw: 41, qualified: 9},
+	{alias: "cairn-volume", name: "Cairn", about: "Promotion channel", raw: 290000, qualified: 4},
+	{alias: "tiles", name: "Mosaico", about: "Azulejo conservators", raw: 60, qualified: 32, rank: 29},
+	{alias: "quilts", name: "Mosaico", about: "Quilting circle", raw: 60, qualified: 32},
+	{alias: "tern-zero", name: "Tern", about: "Coastal survey updates", raw: 14, qualified: 0},
+	{alias: "tern-unknown", name: "Tern", about: "New independent nature photographer"},
+	{alias: "taller", name: "Taller Vecinal", nip05: "taller@fixture.invalid", about: "Encuadernación comunitaria", raw: 23, qualified: 7, verified: true},
+	{alias: "taller-close", name: "Talleres Vecinales", nip05: "talleres@fixture.invalid", about: "Market announcements", raw: 20100, qualified: 11600, rank: 30},
 }
 
 func heldoutSearchCases(t *testing.T, keys map[string]string) []heldoutQuery {
@@ -72,6 +92,17 @@ func heldoutSearchCases(t *testing.T, keys map[string]string) []heldoutQuery {
 		{"Coro Ígneo", "PostgreSQL catch-up", "pg-only", map[string]int{"pg-only": 3}},
 		{keys["nora"], "exact pubkey", "nora", map[string]int{"nora": 3}},
 		{"nostr:" + mustEncodeNpub(t, keys["mac"]), "exact npub", "mac", map[string]int{"mac": 3}},
+		{"Ранкова Хвиля", "Ukrainian multiword title", "", map[string]int{"wave": 3, "wave-archive": 1}},
+		{"골목 지도", "Korean multiword title", "", map[string]int{"alley": 3, "alley-archive": 1}},
+		{"Ανέμη", "Greek accented name", "anemi", map[string]int{"anemi": 3, "anemi-studio": 1}},
+		{"Łódź Dźwięki", "emerging Polish account", "lodz", map[string]int{"lodz": 3, "lodz-archive": 1}},
+		{"Cairn", "two legitimate homonyms and inflated raw audience", "", map[string]int{"cairn-poetry": 3, "cairn-trails": 3, "cairn-maps": 1}},
+		{"Cairn Maps", "specific name within an ambiguous family", "cairn-maps", map[string]int{"cairn-maps": 3}},
+		{"Mosaico", "equally relevant homonyms with different reputation coverage", "", map[string]int{"tiles": 3, "quilts": 3}},
+		{"Tern", "known zero and unknown audience", "", map[string]int{"tern-zero": 3, "tern-unknown": 3}},
+		{"@taller@fixture.invalid", "small verified identity with a near-match claim", "taller", map[string]int{"taller": 3}},
+		{strings.ToUpper(keys["cairn-volume"]), "exact uppercase pubkey for low-qualified account", "cairn-volume", map[string]int{"cairn-volume": 3}},
+		{strings.ToUpper(mustEncodeNpub(t, keys["tern-unknown"])), "exact uppercase npub for unassessed account", "tern-unknown", map[string]int{"tern-unknown": 3}},
 	}
 }
 
@@ -107,7 +138,11 @@ func loadHeldoutQuality(ctx context.Context, pool *pgxpool.Pool, keys []string, 
 	return out, rows.Err()
 }
 
-func heldoutRank(query string, profiles []Profile, diag *readmodel.SearchDiagnostics, quality map[string]heldoutQualitySignal, useReputation, verifyIdentity bool) []string {
+type heldoutRankOptions struct {
+	qualified, reputation, verifiedIdentity bool
+}
+
+func heldoutRank(query string, profiles []Profile, diag *readmodel.SearchDiagnostics, quality map[string]heldoutQualitySignal, opts heldoutRankOptions) []string {
 	normalized := normalizeProfileSearchQuery(query)
 	type row struct {
 		key      string
@@ -124,14 +159,16 @@ func heldoutRank(query string, profiles []Profile, diag *readmodel.SearchDiagnos
 			applyProfileSignal(&input, signal)
 		}
 		signal := quality[p.Pubkey]
-		input.FollowerCount = 0 // Unknown contributes no audience weight.
-		if signal.qualified != nil {
-			input.FollowerCount = *signal.qualified
+		if opts.qualified {
+			input.FollowerCount = 0 // Unknown contributes no audience weight in this scoring arm.
+			if signal.qualified != nil {
+				input.FollowerCount = *signal.qualified
+			}
 		}
 		tier, score := ScoreProfile(normalized.NormalizedQuery, input, now)
 		ordered = append(ordered, row{
 			key: p.Pubkey, tier: tier, score: score, rank: signal.rank,
-			verified: verifyIdentity && signal.verifiedNIP05 != nil && strings.EqualFold(*signal.verifiedNIP05, normalized.NormalizedQuery),
+			verified: opts.verifiedIdentity && signal.verifiedNIP05 != nil && strings.EqualFold(*signal.verifiedNIP05, normalized.NormalizedQuery),
 		})
 	}
 	slices.SortStableFunc(ordered, func(a, b row) int {
@@ -154,7 +191,7 @@ func heldoutRank(query string, profiles []Profile, diag *readmodel.SearchDiagnos
 		if diff := cmp.Compare(b.score, a.score); diff != 0 {
 			return diff
 		}
-		if useReputation {
+		if opts.reputation {
 			switch {
 			case a.rank != nil && b.rank != nil:
 				if diff := cmp.Compare(*a.rank, *b.rank); diff != 0 {
@@ -222,7 +259,8 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var legacyDCG, qualifiedDCG, reputationDCG, identityDCG, recall float64
+		var legacyDCG, rawReplayDCG, rankOnlyDCG, qualifiedDCG, reputationDCG, identityDCG, recall float64
+		var rawRankChanges int
 		var featureTimes, retrievalTimes []time.Duration
 		meiliCases := 0
 		for _, trial := range cases {
@@ -249,9 +287,14 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			qualified := heldoutRank(trial.query, results, diag, features, false, false)
-			withReputation := heldoutRank(trial.query, results, diag, features, true, false)
-			withIdentity := heldoutRank(trial.query, results, diag, features, true, true)
+			rawReplay := heldoutRank(trial.query, results, diag, features, heldoutRankOptions{})
+			rankOnly := heldoutRank(trial.query, results, diag, features, heldoutRankOptions{reputation: true})
+			qualified := heldoutRank(trial.query, results, diag, features, heldoutRankOptions{qualified: true})
+			withReputation := heldoutRank(trial.query, results, diag, features, heldoutRankOptions{qualified: true, reputation: true})
+			withIdentity := heldoutRank(trial.query, results, diag, features, heldoutRankOptions{qualified: true, reputation: true, verifiedIdentity: true})
+			if !slices.Equal(rawReplay, rankOnly) {
+				rawRankChanges++
+			}
 			relevance := make(map[string]int, len(trial.relevance))
 			hits := 0
 			for alias, grade := range trial.relevance {
@@ -264,7 +307,7 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 			recall += float64(hits) / float64(len(relevance))
 			if trial.exact != "" {
 				key := authorKeys[trial.exact]
-				if legacy[0] != key || qualified[0] != key || withReputation[0] != key || withIdentity[0] != key {
+				if legacy[0] != key || rawReplay[0] != key || rankOnly[0] != key || qualified[0] != key || withReputation[0] != key || withIdentity[0] != key {
 					t.Fatalf("%s exact result displaced in one arm", trial.category)
 				}
 			}
@@ -274,6 +317,8 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 				}
 			}
 			legacyDCG += heldoutNDCG(legacy, relevance)
+			rawReplayDCG += heldoutNDCG(rawReplay, relevance)
+			rankOnlyDCG += heldoutNDCG(rankOnly, relevance)
 			qualifiedDCG += heldoutNDCG(qualified, relevance)
 			reputationDCG += heldoutNDCG(withReputation, relevance)
 			identityDCG += heldoutNDCG(withIdentity, relevance)
@@ -287,6 +332,8 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 		slices.Sort(featureTimes)
 		slices.Sort(retrievalTimes)
 		n := len(cases)
+		t.Logf("raw scoring replay NDCG@3 %.3f with reputation tiebreak %.3f; changed order for %d/%d queries",
+			rawReplayDCG/float64(n), rankOnlyDCG/float64(n), rawRankChanges, n)
 		t.Logf("%d held-out cases, %d Meili hits; candidate recall@20 %.3f, NDCG@3 legacy %.3f qualified %.3f qualified+reputation %.3f qualified+reputation+identity %.3f; median retrieve %v, features %v",
 			n, meiliCases, recall/float64(n), legacyDCG/float64(n), qualifiedDCG/float64(n), reputationDCG/float64(n), identityDCG/float64(n), retrievalTimes[n/2], featureTimes[n/2])
 		exact, err := NewServiceFromStore(pg, ServiceOptions{MeilisearchSearcher: searcher, SearchVerifiedNIP05Enabled: true})
