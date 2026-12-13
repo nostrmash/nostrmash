@@ -5,12 +5,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 )
 
 func (r *Runtime) TriggerGlobalRun(ctx context.Context) (Run, error) {
+	return r.triggerGlobalRun(ctx, 0)
+}
+
+// TriggerDueGlobalRun uses durable run creation time to carry the cadence
+// across process replacements. A zero Run means another run owns the slot.
+func (r *Runtime) TriggerDueGlobalRun(ctx context.Context, interval time.Duration) (Run, error) {
+	if interval <= 0 {
+		return Run{}, fmt.Errorf("trust run interval must be positive")
+	}
+	return r.triggerGlobalRun(ctx, interval)
+}
+
+func (r *Runtime) triggerGlobalRun(ctx context.Context, interval time.Duration) (Run, error) {
 	if r == nil || r.pool == nil {
 		return Run{}, fmt.Errorf("trust runtime is not initialized")
 	}
@@ -19,6 +33,37 @@ func (r *Runtime) TriggerGlobalRun(ctx context.Context) (Run, error) {
 		return Run{}, fmt.Errorf("begin trust run tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if interval > 0 {
+		// When two scheduled workers overlap in a deployment, only one
+		// may inspect and claim this interval. Read the due state in a
+		// separate statement after acquiring the transaction lock.
+		var locked bool
+		err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(
+			hashtextextended('trust_schedule_global_run:' || current_schema(), 0)
+		)`).Scan(&locked)
+		if err != nil {
+			return Run{}, fmt.Errorf("lock trust schedule: %w", err)
+		}
+		if !locked {
+			return Run{}, nil
+		}
+		var due bool
+		err = tx.QueryRow(ctx, `
+			SELECT NOT EXISTS (
+				SELECT FROM trust_runs WHERE status IN ('pending', 'running')
+			) AND NOT EXISTS (
+				SELECT FROM trust_runs
+				WHERE created_at > now() - $1::bigint * interval '1 microsecond'
+			)
+		`, interval.Microseconds()).Scan(&due)
+		if err != nil {
+			return Run{}, fmt.Errorf("check trust schedule: %w", err)
+		}
+		if !due {
+			return Run{}, nil
+		}
+	}
 
 	var runID int64
 	err = tx.QueryRow(ctx, `
