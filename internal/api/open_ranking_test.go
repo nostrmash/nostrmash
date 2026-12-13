@@ -14,7 +14,8 @@ func TestOpenRankingValidatesRequestsBeforeReadingScores(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+OpenRankingStatsPath, handlers.PostOpenRankingStats)
 	mux.HandleFunc("POST "+OpenRankingRankPath, handlers.PostOpenRankingRank)
-	server := WithOpenRankingHTTP(mux)
+	mux.HandleFunc("POST "+OpenRankingSearchPath, handlers.PostOpenRankingSearch)
+	server := WithOpenRankingHTTP(mux, true)
 	key := strings.Repeat("a", 64)
 	for _, test := range []struct {
 		name   string
@@ -34,6 +35,12 @@ func TestOpenRankingValidatesRequestsBeforeReadingScores(t *testing.T) {
 		{"null limit", OpenRankingRankPath, `{"pubkeys":["` + key + `"],"limit":null}`, 422},
 		{"batch too large", OpenRankingRankPath, `{"pubkeys":[` + strings.Repeat(`"`+key+`",`, 1000) + `"` + key + `"]}`, 413},
 		{"body too large", OpenRankingRankPath, strings.Repeat(" ", openRankingBodyLimit+1) + `{}`, 413},
+		{"missing search query", OpenRankingSearchPath, `{"limit":1}`, 422},
+		{"blank search query", OpenRankingSearchPath, `{"query":"   "}`, 422},
+		{"long search query", OpenRankingSearchPath, `{"query":"` + strings.Repeat("α", 513) + `"}`, 422},
+		{"search algorithm limited to search", OpenRankingStatsPath, `{"pubkey":"` + key + `","algorithm":"nostrmash-profile-relevance-v1"}`, 422},
+		{"search cannot accept a personalized variant", OpenRankingSearchPath, `{"query":"nostr","algorithm":"personalized","pov":"` + key + `"}`, 422},
+		{"large search limit", OpenRankingSearchPath, `{"query":"nostr","limit":101}`, 422},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
@@ -55,7 +62,7 @@ func TestOpenRankingCORSIncludesEarlyMiddlewareResponses(t *testing.T) {
 	server := WithOpenRankingHTTP(WithHTTPRateLimit(
 		HTTPRateLimitOptions{BatchRPM: 1, DefaultBurst: 1},
 		withDBAcquireBudget(acquirer, time.Second, mux),
-	))
+	), false)
 
 	for _, test := range []struct {
 		method string
@@ -80,5 +87,27 @@ func TestOpenRankingCORSIncludesEarlyMiddlewareResponses(t *testing.T) {
 	}
 	if acquirer.calls != 1 {
 		t.Fatalf("unexpected database admission checks: %d", acquirer.calls)
+	}
+}
+
+func TestOpenRankingTTLAtFreshnessBoundary(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	const maxAge = 3 * time.Hour
+	for _, test := range []struct {
+		name    string
+		age     time.Duration
+		seconds int
+	}{
+		{name: "fresh", seconds: 60},
+		{name: "rounded down before expiry", age: maxAge - 1500*time.Millisecond, seconds: 1},
+		{name: "under one cacheable second", age: maxAge - 999*time.Millisecond},
+		{name: "at expiry", age: maxAge},
+		{name: "stale", age: maxAge + time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := openRankingTTL(now.Add(-test.age), now, maxAge); got != test.seconds {
+				t.Fatalf("TTL = %d, want %d", got, test.seconds)
+			}
+		})
 	}
 }

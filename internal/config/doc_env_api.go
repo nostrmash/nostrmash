@@ -23,6 +23,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable the public, anonymous Open Ranking provider endpoints.",
 		},
 		{
+			Name:         "API_OPEN_RANKING_SEARCH_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable and advertise the indexed profile search extension when the Open Ranking provider is enabled.",
+		},
+		{
 			Name:         "API_OPEN_RANKING_MAX_SCORE_AGE",
 			Runtimes:     []string{"api"},
 			DefaultValue: "3h",
