@@ -9,6 +9,7 @@ Do not hand-edit this file.
 | Env var | Runtime(s) | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `ADMIN_BEARER_TOKEN` | `api` | optional | `-` | Optional bearer token for admin HTTP endpoints. |
+| `API_CREATOR_ANALYTICS_TOKEN` | `api` | optional | `-` | Dedicated service token for owner-authorized creator account rankings. Unset keeps the route unavailable. |
 | `API_DISCOVERY_CACHE_BUNDLE_TTL` | `api` | optional | `5m0s` | TTL for cached homepage/public bundle responses. The API also refreshes the default homepage variants on a timer so a request usually hits a warm entry. |
 | `API_DISCOVERY_CACHE_DISCOVERY_TTL` | `api` | optional | `60s` | TTL for cached public discovery responses (trending and discovery detail endpoints). |
 | `API_DISCOVERY_CACHE_ENABLED` | `api` | optional | `true` | Enable short-TTL response caching for public discovery trending and stats endpoints. |
@@ -20,7 +21,6 @@ Do not hand-edit this file.
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
 | `API_OPEN_RANKING_MAX_SCORE_AGE` | `api` | optional | `3h` | Maximum age since successful trust score publication before Open Ranking serves 503. |
-| `API_CREATOR_ANALYTICS_TOKEN` | `api` | optional | `-` | Dedicated service token for owner-authorized creator account rankings. Unset keeps the route unavailable. |
 | `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
