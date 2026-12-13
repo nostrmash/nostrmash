@@ -242,10 +242,10 @@ func TestVersionedAudienceContract(t *testing.T) {
 	exec("INSERT INTO spam_accounts(pubkey) VALUES ($1)", follower)
 	got = native(qualifiedEnabled, hub, http.StatusOK)
 	if got.Qualified.Status != readmodel.AudiencePending || got.Qualified.Count != nil ||
-		got.Observed.Count == nil || *got.Observed.Count != 6000 {
+		got.Observed.Count == nil || *got.Observed.Count != audienceFixtureHubDegree {
 		t.Fatalf("moderation revision exposed an obsolete qualified count: %+v", got)
 	}
-	if stats := oreStats(qualifiedEnabled, hub); stats.QualifiedFollowers != nil || stats.Followers == nil || *stats.Followers != 6000 {
+	if stats := oreStats(qualifiedEnabled, hub); stats.QualifiedFollowers != nil || stats.Followers == nil || *stats.Followers != audienceFixtureHubDegree {
 		t.Fatalf("provider changed observed stats or exposed expired moderation: %+v", stats)
 	}
 	native(enabled, "bad", http.StatusBadRequest)
