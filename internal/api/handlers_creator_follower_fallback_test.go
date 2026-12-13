@@ -55,4 +55,28 @@ func TestFollowerPostingFallbackKeepsCohortAndDeduplicatesActors(t *testing.T) {
 			t.Fatalf("unexpected scope (interactions=%t): %s", tc.interactions, raw)
 		}
 	}
+
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO follower_edges SELECT 'creator','zzz-reader-'||lpad(i::text,3,'0') FROM generate_series(1,300) i;
+		INSERT INTO author_hourly_activity
+			SELECT 'zzz-reader-'||lpad(i::text,3,'0'),'2026-11-23'::date + (d*7),7,1
+			FROM generate_series(280,300) i CROSS JOIN generate_series(0,3) d;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	followers, raw, scope, err := (Handlers{pool: pool}).measureFollowerActivity(
+		ctx, "creator", bounds, "UTC", start, verified, bounds[28]+1000, true, true, true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups []struct{ Active int }
+	if err := json.Unmarshal(raw, &groups); err != nil {
+		t.Fatal(err)
+	}
+	size := followerActivitySample(scope, followers)
+	if followers != 312 || scope != "posting_sample" || size == nil || *size != 256 ||
+		len(groups) != 56 || groups[2].Active != 5 {
+		t.Fatalf("posting sample should show the measured subset of the full cohort: %s", raw)
+	}
 }
