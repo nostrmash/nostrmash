@@ -31,13 +31,25 @@ func (h Handlers) GetCreatorFollowerActivity(w http.ResponseWriter, r *http.Requ
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	verified, _ := h.analyticsVerifiedWindows(ctx, retained)
-	var followers int64
-	var buckets json.RawMessage
-	err = h.pool.QueryRow(ctx, creatorFollowerActivitySQL,
-		pubkey, bounds, zone, retained, verified, now.Add(-20*time.Minute).Unix(),
-		wholeHourTimezone(location, bounds[0], bounds[28]),
-	).Scan(&followers, &buckets)
+	coverageCtx, cancelCoverage := context.WithTimeout(ctx, 650*time.Millisecond)
+	verified, _ := h.analyticsVerifiedWindows(coverageCtx, retained)
+	cancelCoverage()
+	aligned := wholeHourTimezone(location, bounds[0], bounds[28])
+	settled := now.Add(-20 * time.Minute).Unix()
+
+	allowFallback := r.URL.Query().Get("activity_scope") == "auto"
+	activityCtx := ctx
+	cancelActivity := func() {}
+	if allowFallback {
+		activityCtx, cancelActivity = context.WithTimeout(ctx, 1500*time.Millisecond)
+	}
+	followers, buckets, err := h.readFollowerActivity(activityCtx, pubkey, bounds, zone, retained, verified, settled, aligned, true)
+	cancelActivity()
+	mode := "public_activity"
+	if allowFallback && err != nil && ctx.Err() == nil {
+		mode = "posting"
+		followers, buckets, err = h.readFollowerActivity(ctx, pubkey, bounds, zone, retained, verified, settled, aligned, false)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "creator follower activity read failed", "error", err)
 		writeError(ctx, w, http.StatusServiceUnavailable, "feature_unavailable", "follower activity could not be read")
@@ -47,8 +59,17 @@ func (h Handlers) GetCreatorFollowerActivity(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{
 		"pubkey": pubkey, "timezone": zone, "measured_at": now,
 		"start": bounds[0], "end": bounds[28], "followers": followers,
-		"limited": followers > 10000, "buckets": buckets,
+		"limited": followers > 10000, "buckets": buckets, "activity_scope": mode,
 	})
+}
+
+func (h Handlers) readFollowerActivity(ctx context.Context, pubkey string, bounds []int64, zone string,
+	retained int64, verified string, settled int64, aligned, includeInteractions bool,
+) (followers int64, buckets json.RawMessage, err error) {
+	err = h.pool.QueryRow(ctx, creatorFollowerActivitySQL,
+		pubkey, bounds, zone, retained, verified, settled, aligned, includeInteractions,
+	).Scan(&followers, &buckets)
+	return
 }
 
 // A materialized UTC hour maps to a single local three-hour bucket only
@@ -89,13 +110,13 @@ WITH followers AS MATERIALIZED (
       AND h.activity_date <= (to_timestamp(i.last_at) AT TIME ZONE 'UTC')::date
     UNION ALL
     SELECT r.created_at FROM reaction_events r
-    WHERE r.reactor_pubkey=f.follower_pubkey AND r.created_at>=i.first_at AND r.created_at<i.last_at
+    WHERE $8::boolean AND r.reactor_pubkey=f.follower_pubkey AND r.created_at>=i.first_at AND r.created_at<i.last_at
     UNION ALL
     SELECT r.created_at FROM repost_events r
-    WHERE r.reposter_pubkey=f.follower_pubkey AND r.created_at>=i.first_at AND r.created_at<i.last_at
+    WHERE $8::boolean AND r.reposter_pubkey=f.follower_pubkey AND r.created_at>=i.first_at AND r.created_at<i.last_at
     UNION ALL
     SELECT e.created_at FROM events e
-    WHERE e.pubkey=f.follower_pubkey AND e.kind IN (16,30023) AND NOT e.compact_reply
+    WHERE $8::boolean AND e.pubkey=f.follower_pubkey AND e.kind IN (16,30023) AND NOT e.compact_reply
       AND e.created_at>=i.first_at AND e.created_at<i.last_at
     UNION ALL
     SELECT e.created_at FROM events e
