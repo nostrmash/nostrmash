@@ -133,6 +133,19 @@ func TestQualifiedAudienceShadowPublication(t *testing.T) {
 
 	exec(`UPDATE qualified_audience_publication SET expires_at=$1`, time.Now().Add(-time.Minute))
 	assertRead(target, true, "stale", 0, 2)
+	// An unchanged electorate still requires a rebuild after capture expires.
+	// The expiry fast path does not record this edge mutation in the dirty queue.
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$2,'qualification-a',100,1)
+	`, target, seed)
+	var dirty int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM qualified_audience_dirty_targets`).Scan(&dirty); err != nil || dirty != 0 {
+		t.Fatalf("expired capture left dirty revisions: %d/%v", dirty, err)
+	}
+	exec(`UPDATE trust_graph_snapshot SET refreshed_at=statement_timestamp()`)
+	advance(3)
+	assertRead(target, true, "ready", 1, 3)
 }
 
 func TestQualifiedAudienceResumesDirtyDrain(t *testing.T) {
@@ -333,6 +346,123 @@ func TestQualifiedAudienceModerationSupersedesPinnedElectorate(t *testing.T) {
 	check("pending", 0, 2, 1)
 	advance(3)
 	check("ready", 1, 3, 2)
+}
+
+func TestQualifiedAudienceHoldsPublicationDuringModerationAndLiveDrain(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	seed, neighbor := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	onlySeed, onlyNeighbor, hub := strings.Repeat("c", 64), strings.Repeat("d", 64), strings.Repeat("e", 64)
+	firstBulk, secondBulk := strings.Repeat("0", 63)+"1", strings.Repeat("0", 63)+"2"
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES ($1)`, seed)
+	exec(`
+		INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops)
+		VALUES ($1,0,true,0),($2,1,false,1)
+	`, seed, neighbor)
+	exec(`
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+		VALUES ('race-qualification-seed',$1,10,3,'sig','','{}'),
+		       ('race-qualification-neighbor',$2,11,3,'sig','','{}')
+	`, seed, neighbor)
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$4,'race-qualification-seed',10,1),($2,$5,'race-qualification-neighbor',11,1),
+		       ($3,$4,'race-qualification-seed',10,1),($3,$5,'race-qualification-neighbor',11,1)
+	`, onlySeed, onlyNeighbor, hub, seed, neighbor)
+	check := func(key, wantStatus string, wantCount, wantRevision int64) {
+		t.Helper()
+		var status string
+		var revision int64
+		var count *int64
+		if err := pool.QueryRow(ctx, `
+			SELECT status, follower_count, moderation_revision
+			FROM read_qualified_follower_count($1,true)
+		`, key).Scan(&status, &count, &revision); err != nil {
+			t.Fatal(err)
+		}
+		if status != wantStatus || revision != wantRevision ||
+			(status == "ready" && (count == nil || *count != wantCount)) ||
+			(status != "ready" && count != nil) {
+			t.Fatalf("read %s: %s/%v moderation %d, want %s/%d moderation %d",
+				key, status, count, revision, wantStatus, wantCount, wantRevision)
+		}
+	}
+	advance := func(wantGeneration int64, wantPhase string, wantReconciled int) {
+		t.Helper()
+		progress, err := s.AdvanceQualifiedAudience(ctx)
+		if err != nil || progress.Generation != wantGeneration || progress.Phase != wantPhase || progress.Reconciled != wantReconciled {
+			t.Fatalf("advance = %#v/%v, want generation %d %s with %d reconciled",
+				progress, err, wantGeneration, wantPhase, wantReconciled)
+		}
+	}
+	moderator, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = moderator.Rollback(ctx) }()
+	if _, err := moderator.Exec(ctx, `INSERT INTO spam_accounts(pubkey) VALUES ($1)`, seed); err != nil {
+		t.Fatal(err)
+	}
+	// The old moderation revision is still visible to pinning. Final
+	// publication must defer while the moderator owns the revision lock.
+	advance(1, "draining", 0)
+	check(hub, "pending", 0, 0)
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		SELECT lpad(to_hex(i),64,'0'), $1, 'race-qualification-neighbor',11,1 FROM generate_series(1,600) i
+	`, neighbor)
+	advance(1, "draining", 512)
+	check(firstBulk, "pending", 0, 0)
+	// Replace a target already settled in the first batch. Its new dirty
+	// revision must join the remaining suffix before the drain completes.
+	exec(`DELETE FROM follower_edges WHERE followed_pubkey=$1 AND follower_pubkey=$2`, firstBulk, neighbor)
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$2,'race-qualification-seed',10,1)
+	`, firstBulk, seed)
+	advance(1, "draining", 89)
+	check(hub, "pending", 0, 0)
+	if err := moderator.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(hub, "pending", 0, 0)
+	advance(2, "ready", 0)
+	check(onlySeed, "ready", 0, 1)
+	check(onlyNeighbor, "ready", 1, 1)
+	check(hub, "ready", 1, 1)
+	check(firstBulk, "ready", 0, 1)
+	check(secondBulk, "ready", 1, 1)
+
+	// The next assessment has the same voter cardinality and hub count.
+	// The exchanged voter changes independent targets and must be applied.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `DELETE FROM spam_accounts WHERE pubkey=$1`, seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO spam_accounts(pubkey) VALUES ($1)`, neighbor); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check(hub, "pending", 0, 1)
+	advance(3, "ready", 0)
+	check(onlySeed, "ready", 1, 3)
+	check(onlyNeighbor, "ready", 0, 3)
+	check(hub, "ready", 1, 3)
+	check(firstBulk, "ready", 1, 3)
+	check(secondBulk, "ready", 0, 3)
 }
 
 func TestQualifiedAudienceDisabledWritersFenceFirstActivation(t *testing.T) {
