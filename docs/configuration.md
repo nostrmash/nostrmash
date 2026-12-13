@@ -91,6 +91,7 @@ Do not hand-edit this file.
 | `INGESTOR_CONTACT_CRAWL_PILOT_FILE` | `ingestor` | optional | `-` | Read-only path to the required finite process-bound `first_import_v2` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work. |
 | `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` | `ingestor` | optional | `168h` | Wait after a finished contact-list fetch (list found or confirmed absent) before fetching that pubkey again. |
 | `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents pilot work. |
+| `INGESTOR_CONTACT_CRAWL_REPUTATION_ORDERING` | `ingestor` | optional | `false` | Apply bounded reputation priority within an authorized discovery lane. Reserve at least half the lane for oldest-due exploration and use the ordinary scheduler when fresh evidence is unavailable. |
 | `INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW` | `ingestor` | optional | `false` | Compare bounded oldest-due and reputation-prioritized discovery samples without changing crawler claims. |
 | `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Wait after every relay fails before retrying that pubkey. Also how long a claimed row stays leased if the process stops mid-fetch. |
 | `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Hop-0 pubkeys queued per contact-list crawl cycle. Active trust seeds are queued first, then note authors who have no contact list yet. |

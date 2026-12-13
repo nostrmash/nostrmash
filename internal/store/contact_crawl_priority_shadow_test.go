@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -19,13 +20,119 @@ func TestContactCrawlDiscoveryPriorityPreservesExploration(t *testing.T) {
 		{Rank: &rank, GenuineHops: &hops, Support: 2},      // genuine corroborating accounts
 		{Rank: &rank, GenuineHops: &hops, Support: 8},      // abundant distinct pubkey evidence
 	}
-	got := compareCrawlPriority(input, 5)
+	got, _ := compareCrawlPriority(input, 5)
 	if got.Candidates != 8 || got.OldestSlots != 3 || got.PrioritySlots != 2 || got.Changed != 2 {
 		t.Fatalf("unexpected 5-slot shadow %+v", got)
 	}
-	got = compareCrawlPriority(input, 1)
+	got, _ = compareCrawlPriority(input, 1)
 	if got.OldestSlots != 1 || got.PrioritySlots != 0 || got.Changed != 0 {
 		t.Fatalf("a one-slot lane displaced exploration: %+v", got)
+	}
+}
+
+func TestClaimContactCrawlReputationOnlyChangesDiscovery(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "contact crawl priority"), "crawl_priority")
+	if err := Migrate(ctx, pool, "crawl-priority"); err != nil {
+		t.Fatal(err)
+	}
+	st := NewPostgresStore(pool)
+	genuine := strings.Repeat("a", 64)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var runID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO trust_runs(derivation_name,target_version,status,finished_at)
+		VALUES ('frontier-priority',1,'succeeded',now()) RETURNING id
+	`).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	exec(`
+		INSERT INTO trust_scores_global(pubkey,score,rank,run_id,derivation_name,target_version) VALUES
+			('synthetic',0.9,1,$1,'frontier-priority',1),
+			($2,0.1,2,$1,'frontier-priority',1)
+	`, runID, genuine)
+	exec(`
+		INSERT INTO trust_graph_snapshot(pubkey,min_hops,genuine_min_hops,source_run_id) VALUES
+			('synthetic',1,NULL,$1),($2,2,2,$1)
+	`, runID, genuine)
+	resetQueue := func() {
+		t.Helper()
+		exec(`DELETE FROM contact_list_crawl; UPDATE contact_list_crawl_cursor SET next_lane=0`)
+		exec(`
+			INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at,last_fetched_at,last_error) VALUES
+				('isolated',0,now()-interval '100 seconds',NULL,NULL),
+				('passive',1,now()-interval '90 seconds',NULL,NULL),
+				('synthetic',1,now()-interval '80 seconds',NULL,NULL),
+				($1,2,now()-interval '70 seconds',NULL,NULL),
+				('refresh-a',0,now()-interval '45 seconds',now()-interval '1 hour',NULL),
+				('refresh-b',1,now()-interval '40 seconds',now()-interval '1 hour',NULL),
+				('retry-a',0,now()-interval '35 seconds',NULL,'relay error'),
+				('retry-b',1,now()-interval '30 seconds',NULL,'relay error')
+		`, genuine)
+	}
+	assertClaims := func(claims []ContactListCrawlEntry, err error, discovery string) {
+		t.Helper()
+		if err != nil || len(claims) != 6 {
+			t.Fatalf("claims = %+v/%v", claims, err)
+		}
+		want := []string{"isolated", discovery, "refresh-a", "refresh-b", "retry-a", "retry-b"}
+		for i, claim := range claims {
+			if claim.Pubkey != want[i] || claim.Token == "" {
+				t.Fatalf("claim[%d] = %+v, want pubkey %q and lease", i, claim, want[i])
+			}
+		}
+	}
+
+	resetQueue()
+	claims, err := st.ClaimContactListCrawl(ctx, 6, time.Minute)
+	assertClaims(claims, err, "passive")
+
+	resetQueue()
+	claims, result, err := st.ClaimContactListCrawlWithReputation(ctx, 6, time.Minute)
+	assertClaims(claims, err, genuine)
+	if result.Applied != 1 || result.OldestSlots != 1 || result.Changed != 1 || result.Fallback {
+		t.Fatalf("priority result = %+v, want one applied boost", result)
+	}
+
+	for _, change := range []struct{ apply, revert string }{
+		{`INSERT INTO spam_accounts(pubkey) VALUES ($1)`, `DELETE FROM spam_accounts WHERE pubkey=$1`},
+		{`UPDATE contact_list_crawl SET next_eligible_at=now()+interval '10 minutes' WHERE pubkey=$1`, ""},
+	} {
+		resetQueue()
+		plan, err := st.planContactCrawlDiscovery(ctx, 2)
+		if err != nil || len(plan.authors) != 1 || plan.authors[0] != genuine {
+			t.Fatalf("proposal = %+v/%v", plan, err)
+		}
+		exec(change.apply, genuine)
+		claims, err = st.claimContactListCrawl(ctx, 6, time.Minute, &plan)
+		assertClaims(claims, err, "passive")
+		if plan.summary.Applied != 0 {
+			t.Fatalf("obsolete candidate received a boost: %+v", plan.summary)
+		}
+		if change.revert != "" {
+			exec(change.revert, genuine)
+		}
+	}
+
+	resetQueue()
+	exec(`UPDATE trust_runs SET finished_at=now()-interval '4 hours' WHERE id=$1`, runID)
+	claims, result, err = st.ClaimContactListCrawlWithReputation(ctx, 6, time.Minute)
+	assertClaims(claims, err, "passive")
+	if result.PublishedAt != nil || result.Applied != 0 {
+		t.Fatalf("expired publication affected claims: %+v", result)
+	}
+
+	resetQueue()
+	exec(`ALTER TABLE trust_scores_global RENAME TO unavailable_trust_scores_global`)
+	claims, result, err = st.ClaimContactListCrawlWithReputation(ctx, 6, time.Minute)
+	assertClaims(claims, err, "passive")
+	if !result.Fallback || result.Applied != 0 {
+		t.Fatalf("unavailable priority read did not fall back: %+v", result)
 	}
 }
 
