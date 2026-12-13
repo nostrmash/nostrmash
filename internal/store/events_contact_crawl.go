@@ -51,7 +51,9 @@ func (s *PostgresStore) InsertCrawledContactList(
 	// lock waits and discovery rebuilds whose read cost depends on history.
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	tx, err := s.pool.Begin(ctx)
+	// Read predecessor state in a new statement snapshot after waiting
+	// for any ordinary author's prior transaction to commit.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, fmt.Errorf("begin crawl admission: %w", err)
 	}
