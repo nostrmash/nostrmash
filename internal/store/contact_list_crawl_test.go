@@ -340,17 +340,24 @@ func TestCrawlFrontierResumesAtCapacityAndFencesOldLease(t *testing.T) {
 	if err := s.MarkContactListCrawlFetched(ctx, miss[0], "", 2, time.Hour); err != nil {
 		t.Fatal(err)
 	}
+	// The resident cap can stay fixed even when no old miss can be retired.
+	if _, err := pool.Exec(ctx, `
+		UPDATE contact_list_crawl SET found_list = TRUE, last_complete_at = now() - interval '2 days'
+		WHERE pubkey = $1
+	`, first); err != nil {
+		t.Fatal(err)
+	}
 	for range 4 {
-		if _, err := s.AdvanceContactListExpansion(ctx, 2, 3); err != nil {
+		if _, err := s.AdvanceContactListExpansion(ctx, 2, 2); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var count, resident int
-	if err := pool.QueryRow(ctx, `SELECT count(*), (SELECT resident_count FROM contact_list_crawl_cursor) FROM contact_list_crawl`).Scan(&count, &resident); err != nil || count != 3 || resident != count {
+	if err := pool.QueryRow(ctx, `SELECT count(*), (SELECT resident_count FROM contact_list_crawl_cursor) FROM contact_list_crawl`).Scan(&count, &resident); err != nil || count != 2 || resident != count {
 		t.Fatalf("resumed resident=%d actual=%d err=%v", resident, count, err)
 	}
-	if !crawlExists(t, ctx, pool, second) {
-		t.Fatal("deferred child did not resume")
+	if !crawlExists(t, ctx, pool, second) || crawlExists(t, ctx, pool, first) {
+		t.Fatal("resumption did not exchange a cold completed resident for the deferred child")
 	}
 }
 
