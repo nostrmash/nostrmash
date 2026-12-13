@@ -38,6 +38,13 @@ func configEnvDocsTrustWorker() []EnvVarDoc {
 			Description:  "Opt in to compact iterative global ranking in Postgres follow-only mode. Redis snapshots and weighted interaction graphs retain the reference path.",
 		},
 		{
+			Name:         "TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW",
+			Runtimes:     []string{"trust_worker"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Run the staged local audience qualification shadow publisher. Requires migration 173 and a snapshot of at least three genuine hops. Leaves legacy trust, audience, ingest and retention behavior unchanged.",
+		},
+		{
 			Name:         "TRUST_ENABLE_INTERACTION_GRAPH",
 			Runtimes:     []string{"trust_worker"},
 			Required:     false,

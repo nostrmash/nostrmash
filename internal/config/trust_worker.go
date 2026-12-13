@@ -12,24 +12,25 @@ type RedisConfig struct {
 }
 
 type TrustWorkerConfig struct {
-	Shared                       SharedConfig
-	Redis                        RedisConfig
-	Concurrency                  int
-	ClaimBatchSize               int
-	PollInterval                 time.Duration
-	RetryDelay                   time.Duration
-	JobRecovery                  WorkerJobRecoveryConfig
-	JobRetention                 WorkerJobRetentionConfig
-	EnableRedisSync              bool
-	EnableScoreCompute           bool
-	EnableCompactRanking         bool
-	EnableNeighborhoods          bool
-	NeighborhoodMaxMembers       int
-	EnableInteractionGraph       bool
-	EnableSeedTeleport           bool
-	DiscoveryEngagement          WorkerDiscoveryEngagementConfig
-	GraphSnapshotRefreshInterval time.Duration
-	RunSchedulerInterval         time.Duration
+	Shared                        SharedConfig
+	Redis                         RedisConfig
+	Concurrency                   int
+	ClaimBatchSize                int
+	PollInterval                  time.Duration
+	RetryDelay                    time.Duration
+	JobRecovery                   WorkerJobRecoveryConfig
+	JobRetention                  WorkerJobRetentionConfig
+	EnableRedisSync               bool
+	EnableScoreCompute            bool
+	EnableCompactRanking          bool
+	EnableQualifiedAudienceShadow bool
+	EnableNeighborhoods           bool
+	NeighborhoodMaxMembers        int
+	EnableInteractionGraph        bool
+	EnableSeedTeleport            bool
+	DiscoveryEngagement           WorkerDiscoveryEngagementConfig
+	GraphSnapshotRefreshInterval  time.Duration
+	RunSchedulerInterval          time.Duration
 }
 
 func LoadTrustWorker() (TrustWorkerConfig, error) {
@@ -84,22 +85,23 @@ func LoadTrustWorker() (TrustWorkerConfig, error) {
 			URL:       strings.TrimSpace(getEnv("TRUST_REDIS_URL", "")),
 			KeyPrefix: strings.TrimSpace(getEnv("TRUST_REDIS_KEY_PREFIX", "nostrmash")),
 		},
-		Concurrency:                  concurrency,
-		ClaimBatchSize:               claimBatchSize,
-		PollInterval:                 pollInterval,
-		RetryDelay:                   retryDelay,
-		JobRecovery:                  jobRecovery,
-		JobRetention:                 jobRetention,
-		EnableRedisSync:              getEnvBool("TRUST_ENABLE_REDIS_SYNC", false),
-		EnableScoreCompute:           getEnvBool("TRUST_ENABLE_SCORE_COMPUTE", true),
-		EnableCompactRanking:         getEnvBool("TRUST_ENABLE_COMPACT_RANKING", false),
-		EnableNeighborhoods:          getEnvBool("TRUST_ENABLE_NEIGHBORHOODS", false),
-		NeighborhoodMaxMembers:       neighborhoodMaxMembers,
-		EnableInteractionGraph:       getEnvBool("TRUST_ENABLE_INTERACTION_GRAPH", false),
-		EnableSeedTeleport:           getEnvBool("TRUST_ENABLE_SEED_TELEPORT", false),
-		DiscoveryEngagement:          discoveryEngagement,
-		GraphSnapshotRefreshInterval: graphSnapshotRefreshInterval,
-		RunSchedulerInterval:         runSchedulerInterval,
+		Concurrency:                   concurrency,
+		ClaimBatchSize:                claimBatchSize,
+		PollInterval:                  pollInterval,
+		RetryDelay:                    retryDelay,
+		JobRecovery:                   jobRecovery,
+		JobRetention:                  jobRetention,
+		EnableRedisSync:               getEnvBool("TRUST_ENABLE_REDIS_SYNC", false),
+		EnableScoreCompute:            getEnvBool("TRUST_ENABLE_SCORE_COMPUTE", true),
+		EnableCompactRanking:          getEnvBool("TRUST_ENABLE_COMPACT_RANKING", false),
+		EnableQualifiedAudienceShadow: getEnvBool("TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW", false),
+		EnableNeighborhoods:           getEnvBool("TRUST_ENABLE_NEIGHBORHOODS", false),
+		NeighborhoodMaxMembers:        neighborhoodMaxMembers,
+		EnableInteractionGraph:        getEnvBool("TRUST_ENABLE_INTERACTION_GRAPH", false),
+		EnableSeedTeleport:            getEnvBool("TRUST_ENABLE_SEED_TELEPORT", false),
+		DiscoveryEngagement:           discoveryEngagement,
+		GraphSnapshotRefreshInterval:  graphSnapshotRefreshInterval,
+		RunSchedulerInterval:          runSchedulerInterval,
 	}
 	if err := validateTrustWorkerConfig(cfg); err != nil {
 		return TrustWorkerConfig{}, err
@@ -108,6 +110,9 @@ func LoadTrustWorker() (TrustWorkerConfig, error) {
 }
 
 func validateTrustWorkerConfig(cfg TrustWorkerConfig) error {
+	if cfg.EnableQualifiedAudienceShadow && cfg.Shared.TrustPolicy.MaxHops < 3 {
+		return fmt.Errorf("TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW requires a trust graph snapshot with at least three hops")
+	}
 	if cfg.Concurrency <= 0 {
 		return fmt.Errorf("TRUST_WORKER_CONCURRENCY must be > 0")
 	}
