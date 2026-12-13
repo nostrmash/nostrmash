@@ -399,9 +399,111 @@ func TestQualifiedAudienceDisabledWritersFenceFirstActivation(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT follower_count FROM read_qualified_follower_count($1,true)`, target).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("qualification lost prior writer: %d/%v", count, err)
 	}
+	// The certificate trigger rejects all non-read-committed writes in a
+	// combined schema. Isolate qualification's narrower old-snapshot fence
+	// for this assertion. The normal writer test below keeps both active.
+	if _, err := pool.Exec(ctx, `
+		DO $$ BEGIN
+			IF EXISTS (SELECT 1 FROM pg_trigger
+				WHERE tgrelid='follower_edges'::regclass AND tgname='observed_follower_edges_inserted') THEN
+				ALTER TABLE follower_edges DISABLE TRIGGER observed_follower_edges_inserted;
+			END IF;
+		END $$
+	`); err != nil {
+		t.Fatal(err)
+	}
 	_, err = olderSnapshot.Exec(ctx, insertEdge, strings.Repeat("c", 64), seed)
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
 		t.Fatalf("old repeatable read writer should retry: %v", err)
 	}
+}
+
+func TestQualifiedAudienceAndObservedCertificatesCompose(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	var installed bool
+	if err := pool.QueryRow(ctx, `SELECT to_regprocedure('certify_observed_follower_count(text,integer)') IS NOT NULL`).Scan(&installed); err != nil {
+		t.Fatal(err)
+	}
+	if !installed {
+		t.Skip("requires the integrated observed certificate migration")
+	}
+	seed := strings.Repeat("a", 64)
+	neighbor := strings.Repeat("b", 64)
+	target := strings.Repeat("c", 64)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES ($1)`, seed)
+	exec(`
+		INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops)
+		VALUES ($1,0,true,0),($2,1,false,1)
+	`, seed, neighbor)
+	exec(`
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+		VALUES ('combined-seed',$1,10,3,'','','{}'),('combined-neighbor',$2,11,3,'','','{}')
+	`, seed, neighbor)
+	exec(`
+		INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		SELECT pubkey,id,created_at,jsonb_build_array($1::text),1 FROM events
+	`, target)
+	exec(`
+		INSERT INTO replaceable_state(pubkey,kind,event_id,created_at,derivation_version)
+		SELECT pubkey,kind,id,created_at,1 FROM events
+	`)
+	insertEdge := `
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		SELECT $1,pubkey,id,created_at,1 FROM events WHERE id=$2
+	`
+	exec(insertEdge, target, "combined-seed")
+	exec(`SELECT enroll_observed_follower_certificate($1)`, target)
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT certify_observed_follower_count($1,16)`, target).Scan(&status); err != nil || status != "ready" {
+		t.Fatalf("observed certification = %s/%v", status, err)
+	}
+	advance := func() {
+		t.Helper()
+		progress, err := s.AdvanceQualifiedAudience(ctx)
+		if err != nil || progress.Phase != "ready" {
+			t.Fatalf("qualification advance = %#v/%v", progress, err)
+		}
+	}
+	check := func(wantObserved int64, qualifiedReady bool) {
+		t.Helper()
+		var observed, qualified *int64
+		var qualifiedStatus string
+		if err := pool.QueryRow(ctx, `
+			SELECT c.follower_count,q.status,q.follower_count FROM observed_follower_certificates c
+			CROSS JOIN LATERAL read_qualified_follower_count(c.pubkey,c.follower_count IS NOT NULL) q
+			WHERE c.pubkey=$1
+		`, target).Scan(&observed, &qualifiedStatus, &qualified); err != nil {
+			t.Fatal(err)
+		}
+		if observed == nil || *observed != wantObserved {
+			t.Fatalf("observed = %v, want %d", observed, wantObserved)
+		}
+		if qualifiedReady && (qualifiedStatus != "ready" || qualified == nil || *qualified != wantObserved) {
+			t.Fatalf("qualified = %s/%v, want ready/%d", qualifiedStatus, qualified, wantObserved)
+		}
+		if !qualifiedReady && (qualifiedStatus != "pending" || qualified != nil) {
+			t.Fatalf("qualified = %s/%v, want pending without count", qualifiedStatus, qualified)
+		}
+	}
+	advance()
+	check(1, true)
+	exec(insertEdge, target, "combined-neighbor")
+	check(2, false)
+	advance()
+	check(2, true)
+	exec(`DELETE FROM events WHERE id='combined-seed'`)
+	check(1, false)
+	advance()
+	check(1, true)
+	exec(`DELETE FROM follower_edges WHERE source_event_id='combined-neighbor'`)
+	check(0, false)
+	advance()
+	check(0, true)
 }
