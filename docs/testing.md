@@ -37,6 +37,14 @@ Why this is pinned: `go.mod` uses `toolchain go1.26.10` and CI/Docker run the sa
 | Perf-sensitive change | run the relevant benchmark/load scenario before and after, then store evidence with `make perf-collect` if needed |
 | Schema or rollout-sensitive change | pair this page with `migrations.md` and `RELEASE.md`, then run the highest-signal checks plus `make ci` |
 
+## Held-out profile search replay
+
+Run `go test ./internal/query -run '^TestProfileQualityHeldoutPGAndMeili$' -v -count=1` with `TEST_DATABASE_URL` against a disposable PostgreSQL instance. Set `TEST_MEILI_URL` and, where required, `TEST_MEILI_MASTER_KEY` to include actual Meilisearch retrieval and the PostgreSQL fallback after a search-index miss. The test removes its own indexed profiles.
+
+The constructed labels are held out from the original profile quality fixture. They cover multilingual exact and ambiguous names, small communities, missing reputation, inflated audience, newly indexed profiles and exact pubkey, npub and NIP-05 identities. The replay holds each engine's candidate pool fixed and compares deployed ordering, qualified audience, a reputation tiebreak and an exact verified NIP-05 match. It reports recall@20, NDCG@3, median retrieval time and the cost of a batched projected-feature lookup. The legacy trusted counter supplies the cost proxy. A ready qualified audience count remains an independent contract.
+
+The duplicate NIP-05 case demonstrates that matching claim text can outrank the verified holder even when audience weighting uses qualified counts. Exact identity requires proof tied to the current claim. The sample does not establish a production relevance target. Collect independent held-out judgments and measure candidate recall, feature latency and consistency on a representative isolated corpus before changing approximate ranking.
+
 ## Race test policy (enforced in CI)
 
 CI runs `make test-race-policy`, which executes:
