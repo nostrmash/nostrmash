@@ -1,10 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +167,33 @@ func TestBatchRelationshipsLocalWinner(t *testing.T) {
 		if item.Status != "unknown" && (item.SourceEventID == nil || item.PublishedAt == nil || *item.PublishedAt != pubAt || item.FirstIndexedAt == nil) {
 			t.Fatalf("missing provenance: %+v", item)
 		}
+	}
+
+	// Allow the consumer repository to exercise the exact fixture over HTTP.
+	// Ordinary tests never listen. The optional server is loopback-only and
+	// expires within a minute so an abandoned consumer test releases the DB.
+	port := os.Getenv("NOSTRMASH_RELATIONSHIP_TEST_PORT")
+	if port == "" {
+		return
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/relationships/batch", h.BatchGetRelationships)
+	mux.HandleFunc("GET /api/v1/users/{pubkey}/followers", h.GetFollowers)
+	mux.HandleFunc("GET /api/v1/users/{pubkey}/mutual-follows", h.GetMutualFollows)
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
+	expiry := time.AfterFunc(time.Minute, func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	})
+	defer expiry.Stop()
+	t.Logf("relationship fixture ready at http://%s", listener.Addr())
+	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		t.Fatalf("serve relationship fixture: %v", err)
 	}
 }
 
