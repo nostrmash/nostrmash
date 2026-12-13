@@ -1093,9 +1093,17 @@ paths:
         - { in: path, name: id, required: true, schema: { type: string } }
         - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: hours, schema: { type: integer, enum: [1, 6, 24] } }
+        - { in: query, name: compare, schema: { type: string }, description: Share ID for the matched-post comparison }
+        - { in: query, name: follow, schema: { type: string }, description: Share ID for the aggregate 24-hour follow sequence }
       responses:
         '200':
-          description: Bounded share timeline with retention and overlap indicators
+          description: >-
+            Bounded share timeline with retention and overlap indicators. An optional
+            follow_sequence counts directly interacting accounts with signed evidence
+            of still not following after the interaction and a subsequent recorded
+            contact-list gain. Incomplete ordering and small groups are withheld.
+            The sequence does not establish a referral source.
         '400':
           $ref: '#/components/responses/Error'
         '404':
