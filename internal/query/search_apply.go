@@ -871,6 +871,7 @@ func (s Service) rankProfileRows(ctx context.Context, params ProfileSearchParams
 	opts := RankOptions{Sort: params.Sort, Window: params.Window}
 	if params.useSuggestionReputationRanks && params.Offset == 0 && s.UsesProfileSuggestionReputation(params.Query, params.Sort) {
 		opts.profileReputationRanks = s.loadProfileSuggestionRanks(ctx, inputs)
+		opts.profileTrustedTiePrefix = params.suggestionTrustedPrefix
 	}
 	ranked := RankProfiles(params.Query, inputs, opts)
 	return reorderProfiles(profiles, ranked)

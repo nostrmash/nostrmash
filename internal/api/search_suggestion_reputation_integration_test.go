@@ -116,6 +116,14 @@ func TestProfileSuggestionReputationUsesFreshPublishedRanks(t *testing.T) {
 		!slices.Equal(ranked, []string{preferred, baseline, prefix}) || controlCache == "no-store" || rankedCache != "no-store" {
 		t.Fatalf("baseline %v/%q and opt-in %v/%q", plain, controlCache, ranked, rankedCache)
 	}
+	exec(`INSERT INTO trust_pubkeys_latest(pubkey,min_hops,is_seed,source_run_id) VALUES($1,0,true,$2)`, baseline, superseded)
+	preferTrusted := mustNewHandlersWithOptions(t, pg, HandlersOptions{QueryOptions: query.ServiceOptions{
+		SearchRankingTrustMode: "prefer_trusted", ProfileSuggestionReputation: true,
+	}})
+	trustedOrder, _, _ := read(preferTrusted.SearchSuggest, search)
+	if !slices.Equal(trustedOrder, plain) {
+		t.Fatalf("reputation overrode the configured trust preference: %v, want %v", trustedOrder, plain)
+	}
 	for _, path := range []string{search + "&sort=latest", "/api/v1/search/suggest?q=" + url.QueryEscape(address)} {
 		ordinary, _, _ := read(off.SearchSuggest, path)
 		reputation, cache, _ := read(on.SearchSuggest, path)

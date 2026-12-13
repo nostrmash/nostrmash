@@ -221,7 +221,8 @@ To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm
 
 `API_PROFILE_SUGGESTION_REPUTATION` defaults to false. On an approved staging
 API it allows fresh, published global reputation to break exact ties in
-lexical tier and profile score for nonpaginated suggestions. The lookup
+lexical tier and profile score for nonpaginated suggestions. Existing trust
+group preference applies before the reputation tiebreaker. The lookup
 addresses at most 100 candidate keys with a 250 ms budget and uses one score
 publication up to three hours old. Missing or expired publications retain the
 ordinary order. The reputation signal represents rank in that publication.

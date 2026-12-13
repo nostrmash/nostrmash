@@ -139,6 +139,7 @@ type ProfileSearchParams struct {
 
 	projectedMatches             bool
 	useSuggestionReputationRanks bool
+	suggestionTrustedPrefix      int
 }
 
 // SearchDocument is re-exported from the neutral readmodel package.

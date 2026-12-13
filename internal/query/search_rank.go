@@ -77,7 +77,8 @@ type RankOptions struct {
 	Sort   string // relevant (default) or latest
 	Window *time.Duration
 
-	profileReputationRanks map[string]int64
+	profileReputationRanks  map[string]int64
+	profileTrustedTiePrefix int
 }
 
 // ParsedQuery is a search string split into a phrase operator and loose terms.
@@ -388,6 +389,11 @@ func RankProfiles(query string, profiles []ProfileScoreInput, opts RankOptions) 
 			}
 			if rows[i].score != rows[j].score {
 				return rows[i].score > rows[j].score
+			}
+			aTrusted := rows[i].idx < opts.profileTrustedTiePrefix
+			bTrusted := rows[j].idx < opts.profileTrustedTiePrefix
+			if aTrusted != bTrusted {
+				return aTrusted
 			}
 			a, b := opts.profileReputationRanks[rows[i].profile.Pubkey], opts.profileReputationRanks[rows[j].profile.Pubkey]
 			if a > 0 && b > 0 && a != b {
