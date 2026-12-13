@@ -36,8 +36,10 @@ type APIConfig struct {
 }
 
 type OpenRankingConfig struct {
-	Enabled     bool
-	MaxScoreAge time.Duration
+	Enabled          bool
+	SearchEnabled    bool
+	FollowersEnabled bool
+	MaxScoreAge      time.Duration
 }
 
 // PersonalizedDiscoveryConfig controls viewer-scoped discovery rankings.
@@ -357,8 +359,10 @@ func LoadAPI() (APIConfig, error) {
 		RelayCatalogFreshness: relayCatalogFreshness,
 		Personalized:          personalized,
 		OpenRanking: OpenRankingConfig{
-			Enabled:     getEnvBool("API_OPEN_RANKING_ENABLED", false),
-			MaxScoreAge: openRankingMaxScoreAge,
+			Enabled:          getEnvBool("API_OPEN_RANKING_ENABLED", false),
+			SearchEnabled:    getEnvBool("API_OPEN_RANKING_SEARCH_ENABLED", false),
+			FollowersEnabled: getEnvBool("API_OPEN_RANKING_FOLLOWERS_ENABLED", false),
+			MaxScoreAge:      openRankingMaxScoreAge,
 		},
 	}
 	if cfg.Meilisearch.SearchAPIKey == "" {

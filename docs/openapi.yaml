@@ -51,7 +51,12 @@ paths:
           description: Score for a key in the NostrMash trust projection
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OpenRankingScore' }
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/OpenRankingScore'
+                  - type: object
+                    properties:
+                      ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -96,8 +101,89 @@ paths:
                   results:
                     type: array
                     items: { $ref: '#/components/schemas/OpenRankingScore' }
+                  ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
+  /search/pubkeys:
+    post:
+      tags: [public]
+      summary: Search indexed profiles using Open Ranking
+      description: Requires the Open Ranking provider and its optional search extension. Rank values encode order within this response.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, minLength: 1, maxLength: 512 }
+                algorithm: { type: string, default: nostrmash-profile-relevance-v1, enum: [nostrmash-profile-relevance-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Up to the requested number of indexed profiles in descending relevance order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
+  /followers:
+    post:
+      tags: [public]
+      summary: Read exact ranked local followers using Open Ranking
+      description: Requires the Open Ranking provider and its optional ranked-follower extension. A page beyond its compute budget returns unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pubkey]
+              properties:
+                pubkey: { $ref: '#/components/schemas/OpenRankingPubkey' }
+                algorithm: { type: string, default: nostrmash-trust-v1, enum: [nostrmash-trust-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Exact top followers in the locally indexed collection. Total is present when the complete local degree was verified within budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+                  total: { type: integer, minimum: 0 }
+                  ttl: { type: integer, minimum: 1, maximum: 60 }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '404': { $ref: '#/components/responses/OpenRankingError' }
         '413': { $ref: '#/components/responses/OpenRankingError' }
         '415': { $ref: '#/components/responses/OpenRankingError' }
         '422': { $ref: '#/components/responses/OpenRankingError' }
@@ -4241,7 +4327,7 @@ components:
       type: object
       required: [id]
       properties:
-        id: { type: string, enum: [nostrmash-trust-v1] }
+        id: { type: string, pattern: '^[a-z0-9.-]+$' }
         name: { type: string }
         description: { type: string }
     OpenRankingPubkey:
@@ -4252,7 +4338,7 @@ components:
       required: [pubkey, rank]
       properties:
         pubkey: { $ref: '#/components/schemas/OpenRankingPubkey' }
-        rank: { type: number, format: double, description: Higher scores indicate stronger standing in the indexed graph. }
+        rank: { type: number, format: double, description: Higher scores indicate higher order under the endpoint algorithm. }
     ErrorEnvelope:
       type: object
       required: [error]

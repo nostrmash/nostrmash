@@ -299,18 +299,25 @@ func registerDeclaredRoutes(publicMux, adminMux *http.ServeMux, defs []routeDefi
 	}
 }
 
-func openRankingRoutes(handlers api.Handlers) []routeDefinition {
-	return []routeDefinition{
+func openRankingRoutes(handlers api.Handlers, extensions api.OpenRankingExtensions) []routeDefinition {
+	routes := []routeDefinition{
 		newPublicRoute("GET "+api.OpenRankingCapabilitiesPath, true, http.HandlerFunc(handlers.GetOpenRankingCapabilities)),
 		newPublicRoute("POST "+api.OpenRankingStatsPath, true, http.HandlerFunc(handlers.PostOpenRankingStats)),
 		newPublicRoute("POST "+api.OpenRankingRankPath, true, http.HandlerFunc(handlers.PostOpenRankingRank)),
 	}
+	if extensions.Search {
+		routes = append(routes, newPublicRoute("POST "+api.OpenRankingSearchPath, true, http.HandlerFunc(handlers.PostOpenRankingSearch)))
+	}
+	if extensions.Followers {
+		routes = append(routes, newPublicRoute("POST "+api.OpenRankingFollowersPath, true, http.HandlerFunc(handlers.PostOpenRankingFollowers)))
+	}
+	return routes
 }
 
 func ContractOwnedRoutes() []routeDefinition {
 	handlers := api.Handlers{}
 	return append(
 		buildRouteDefinitions(nil, handlers, api_primal.Handlers{}, api_primal.WSGateway{}, api_primal.WSGateway{}, true, api.AdminHandlers{}),
-		openRankingRoutes(handlers)...,
+		openRankingRoutes(handlers, api.OpenRankingExtensions{Search: true, Followers: true})...,
 	)
 }

@@ -216,9 +216,13 @@ const (
 // own bucket. The follow-list aggregate is heavier than the shared ranking,
 // and a viewer's pages must not spend the anonymous discovery allowance.
 func classifyPublicRequest(r *http.Request) publicEndpointClass {
-	if r != nil && isOpenRankingRequest(r.Context()) &&
-		(r.URL.Path == OpenRankingRankPath || r.URL.Path == OpenRankingStatsPath) {
-		return publicEndpointClassOpenRanking
+	if r != nil && isOpenRankingRequest(r.Context()) {
+		switch r.URL.Path {
+		case OpenRankingRankPath, OpenRankingStatsPath:
+			return publicEndpointClassOpenRanking
+		case OpenRankingSearchPath, OpenRankingFollowersPath:
+			return publicEndpointClassSearch
+		}
 	}
 	if r != nil && r.URL != nil && strings.TrimSpace(r.URL.Query().Get("viewer")) != "" && strings.HasPrefix(r.URL.Path, "/api/v1/discovery/") {
 		return publicEndpointClassPersonalized
