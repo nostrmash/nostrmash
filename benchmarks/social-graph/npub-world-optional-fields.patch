@@ -1,0 +1,82 @@
+diff --git a/src/routes/[npub]/+page.server.js b/src/routes/[npub]/+page.server.js
+index cec4284..f11e5b0 100644
+--- a/src/routes/[npub]/+page.server.js
++++ b/src/routes/[npub]/+page.server.js
+@@ -19,10 +19,11 @@ export async function load({ params, locals }) {
+   try {
+     const [stats, followersResponse] = await Promise.all([
+       ranker.statsPubkey(provider, { pubkey }, { options: [withForwarded(clientIP)] }),
+-      supportsFollowers ? ranker.followers(provider, { pubkey, limit: 10 }, { options: [withForwarded(clientIP)] }) : null,
++      supportsFollowers ? ranker.followers(provider, { pubkey, limit: 10 }, { options: [withForwarded(clientIP)] })
++        .catch(() => null) : null,
+     ]);
+
+-    const followersPubkeys = followersResponse?.results.map(r => r.pubkey) ?? [];
++    const followersPubkeys = followersResponse?.results?.map(r => r.pubkey) ?? [];
+
+     let profileEvents = await query({
+       kinds: [0],
+diff --git a/src/routes/[npub]/FollowList.svelte b/src/routes/[npub]/FollowList.svelte
+index 87684f3..f4afc91 100644
+--- a/src/routes/[npub]/FollowList.svelte
++++ b/src/routes/[npub]/FollowList.svelte
+@@ -13,6 +13,7 @@
+     // - action is the server action to perform on click
+     const { npub, label, count, action} = $props();
+     const formatter = new Intl.NumberFormat('en-US');
++    const countKnown = $derived(Number.isSafeInteger(count) && count >= 0);
+
+     let profiles = $state([]);
+     let error = $state('');
+@@ -36,20 +37,20 @@
+         params.set('npub', npub);
+         params.set('limit', 100);
+
+-        let response = await fetch(
+-            action, {
+-            method: 'POST',
+-            body: params
+-        });
+-
+-        response = deserialize(await response.text());
+-        if (response.data.error) {
+-            error = response.data.error
+-        } else {
+-            profiles = response.data;
++        try {
++            const response = await fetch(action, { method: 'POST', body: params });
++            if (!response.ok) throw new Error('Follow list request failed');
++            const result = deserialize(await response.text());
++            if (Array.isArray(result.data)) {
++                profiles = result.data;
++            } else {
++                error = result.data?.error || `${label} unavailable.`;
++            }
++        } catch {
++            error = `${label} unavailable.`;
++        } finally {
++            isLoading = false;
+         }
+-
+-        isLoading = false;
+     }
+
+
+@@ -67,7 +68,7 @@
+ </script>
+
+ <button class="stat-pair" onclick={openModal}>
+-    <span>{label}:</span><span class="stat">{formatter.format(count)}</span>
++    <span>{label}:</span><span class="stat">{countKnown ? formatter.format(count) : 'Unavailable'}</span>
+ </button>
+
+ {#if showModal}
+@@ -83,7 +84,7 @@
+                 <PressableProfile profile={profile} preload="tap"/>
+             {/each}
+
+-            {#if count > profiles.length}
++            {#if countKnown && count > profiles.length}
+                 <p class="modal-message" style="margin-top: 20px">And { formatter.format(count - profiles.length) } others</p>
+             {/if}
+         {/if}
