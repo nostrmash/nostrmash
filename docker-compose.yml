@@ -74,6 +74,7 @@ services:
       LOG_LEVEL: info
       ENVIRONMENT: development
       INGESTOR_MODE: live
+      INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW: ${INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW:-false}
       INGESTOR_FILTER_GROUP: default_v1
       INGESTOR_RELAY_URLS: wss://relay.primal.net,wss://relay.damus.io,wss://nos.lol
       INGESTOR_RELAY_ALLOWLIST: wss://relay.primal.net,wss://relay.damus.io,wss://nos.lol
