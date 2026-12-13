@@ -1,0 +1,270 @@
+package trust_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nostrmash/nostrmash/internal/store/trust"
+)
+
+func TestQualifiedAudienceShadowPublication(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	seed := strings.Repeat("a", 64)
+	near := strings.Repeat("b", 64)
+	synthetic := strings.Repeat("c", 64)
+	spam := strings.Repeat("d", 64)
+	target := strings.Repeat("e", 64)
+	zero := strings.Repeat("f", 64)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertRead := func(key string, verified bool, wantStatus string, wantCount int64, wantGeneration int64) {
+		t.Helper()
+		var status string
+		var count, generation *int64
+		var policy *string
+		err := pool.QueryRow(ctx, `
+			SELECT status, follower_count, generation, policy
+			FROM read_qualified_follower_count($1,$2)
+		`, key, verified).Scan(&status, &count, &generation, &policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status != wantStatus || (status == "ready" && (count == nil || *count != wantCount)) ||
+			(status != "ready" && count != nil) {
+			t.Fatalf("read(%s, %v) = %s/%v, want %s/%d", key[:2], verified, status, count, wantStatus, wantCount)
+		}
+		if wantGeneration == 0 {
+			if generation != nil || policy != nil {
+				t.Fatalf("disabled publisher leaked provenance %v/%v", generation, policy)
+			}
+		} else if generation == nil || *generation != wantGeneration ||
+			policy == nil || *policy != "local-qualified-genuine-v1" {
+			t.Fatalf("generation/policy = %v/%v, want generation %d", generation, policy, wantGeneration)
+		}
+	}
+	assertRead(target, true, "unknown", 0, 0)
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES ($1)`, seed)
+	exec(`
+		INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops)
+		VALUES ($1,0,true,0),($2,1,false,1),($3,1,false,NULL),($4,2,false,2)
+	`, seed, near, synthetic, spam)
+	exec(`INSERT INTO spam_accounts(pubkey) VALUES ($1)`, spam)
+	exec(`
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+		SELECT 'qualification-' || left(pk,1),pk,100,3,'sig','','{}'::jsonb
+		FROM unnest($1::text[]) pk
+	`, []string{seed, near, synthetic, spam})
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		SELECT $1, pk, 'qualification-' || left(pk,1),100,1
+		FROM unnest($2::text[]) pk
+	`, target, []string{seed, near, synthetic, spam})
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$1,'qualification-a',100,1),('malformed',$1,'qualification-a',100,1)
+	`, seed)
+	exec(`INSERT INTO profile_public_stats(pubkey, follower_count, trusted_follower_count, derivation_version) VALUES ($1,4,4,1)`, target)
+	advance := func(wantGeneration int64) {
+		t.Helper()
+		p, err := s.AdvanceQualifiedAudience(ctx)
+		if err != nil || p.Generation != wantGeneration || p.Phase != "ready" {
+			t.Fatalf("advance = %#v, %v; want ready generation %d", p, err, wantGeneration)
+		}
+	}
+	advance(1)
+	assertRead(target, true, "ready", 2, 1)
+	assertRead(zero, true, "ready", 0, 1)
+	assertRead(seed, true, "ready", 0, 1)
+	assertRead(target, false, "unknown", 0, 1)
+
+	// A provenance-only update changes neither voting support nor readiness.
+	exec(`UPDATE follower_edges SET contact_list_created_at=101 WHERE follower_pubkey=$1`, seed)
+	assertRead(target, true, "ready", 2, 1)
+	// Cascades from canonical deletion must invalidate precisely the affected target.
+	exec(`DELETE FROM events WHERE id='qualification-b'`)
+	assertRead(target, true, "pending", 0, 1)
+	assertRead(zero, true, "ready", 0, 1)
+	advance(1)
+	assertRead(target, true, "ready", 1, 1)
+
+	// Simulate failure after overwriting some staged rows. There is no old
+	// current count while the generation is incomplete.
+	exec(`UPDATE qualified_audience_publication SET phase='draining'`)
+	exec(`UPDATE qualified_audience_counts SET follower_count=5 WHERE pubkey=$1`, target)
+	assertRead(target, true, "pending", 0, 1)
+	// PostgreSQL crash recovery drops both unlogged tables.
+	exec(`TRUNCATE qualified_audience_counts, qualified_audience_count_seal`)
+	exec(`UPDATE qualified_audience_publication SET phase='ready'`)
+	assertRead(target, true, "unavailable", 0, 1)
+	assertRead(zero, true, "unavailable", 0, 1)
+	advance(1)
+	assertRead(target, true, "ready", 1, 1)
+
+	exec(`UPDATE trust_graph_snapshot SET genuine_min_hops=2,refreshed_at=now() WHERE NOT is_seed`)
+	exec(`UPDATE trust_graph_snapshot SET refreshed_at=now() WHERE true`)
+	advance(2)
+	assertRead(target, true, "ready", 2, 2)
+	var legacy int64
+	if err := pool.QueryRow(ctx, `SELECT trusted_follower_count FROM profile_public_stats WHERE pubkey=$1`, target).Scan(&legacy); err != nil || legacy != 4 {
+		t.Fatalf("legacy counter = %d, %v", legacy, err)
+	}
+
+	exec(`TRUNCATE follower_edges`)
+	assertRead(target, true, "pending", 0, 2)
+	advance(2)
+	assertRead(target, true, "ready", 0, 2)
+
+	exec(`UPDATE qualified_audience_publication SET expires_at=$1`, time.Now().Add(-time.Minute))
+	assertRead(target, true, "stale", 0, 2)
+}
+
+func TestQualifiedAudienceResumesDirtyDrain(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	seed := strings.Repeat("a", 64)
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO trust_seeds(pubkey) VALUES ($1)`, []any{seed}},
+		{`INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops) VALUES ($1,0,true,0)`, []any{seed}},
+		{`INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+			VALUES ('qualification-dirty', $1, 1, 3, 'sig', '', '{}')`, []any{seed}},
+	} {
+		if _, err := pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.AdvanceQualifiedAudience(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		SELECT lpad(i::text,64,'0'), $1, 'qualification-dirty',1,1
+		FROM generate_series(1,600) i
+	`, seed); err != nil {
+		t.Fatal(err)
+	}
+	// The draft state is durable across worker construction and keeps all
+	// counts withheld across multiple bounded dirty-reconciliation slices.
+	if _, err := pool.Exec(ctx, `UPDATE qualified_audience_publication SET phase='draining'`); err != nil {
+		t.Fatal(err)
+	}
+	progress, err := s.AdvanceQualifiedAudience(ctx)
+	if err != nil || progress.Phase != "draining" || progress.Reconciled != 512 {
+		t.Fatalf("first drain = %#v/%v", progress, err)
+	}
+	key := fmt.Sprintf("%064d", 1)
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM read_qualified_follower_count($1,true)`, key).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("partially drained generation became visible: %s/%v", status, err)
+	}
+	s = trust.New(pool)
+	progress, err = s.AdvanceQualifiedAudience(ctx)
+	if err != nil || progress.Phase != "ready" || progress.Reconciled != 88 {
+		t.Fatalf("replacement worker drain = %#v/%v", progress, err)
+	}
+	var count int64
+	if err := pool.QueryRow(ctx, `SELECT follower_count FROM read_qualified_follower_count($1,true)`, key).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("published count = %d/%v", count, err)
+	}
+}
+
+func TestQualifiedAudienceDirtyRevisionPreventsStaleRepair(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	seed := strings.Repeat("a", 64)
+	target := strings.Repeat("b", 64)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES ($1)`, seed)
+	exec(`INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops) VALUES ($1,0,true,0)`, seed)
+	exec(`
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+		VALUES ('qualification-dirty-race',$1,1,3,'sig','','{}')
+	`, seed)
+	if _, err := s.AdvanceQualifiedAudience(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec(`
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ($1,$2,'qualification-dirty-race',1,1)
+	`, target, seed)
+
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	var writerPID int
+	if err := writer.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&writerPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(ctx, `DELETE FROM follower_edges WHERE followed_pubkey=$1`, target); err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.AdvanceQualifiedAudience(ctx)
+		result <- err
+	}()
+	waitUntilQualificationRepairIsBlocked(t, ctx, pool, writerPID, result)
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	if err := pool.QueryRow(ctx, `SELECT status FROM read_qualified_follower_count($1,true)`, target).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("concurrent write lost its invalidation: %s/%v", status, err)
+	}
+
+	progress, err := s.AdvanceQualifiedAudience(ctx)
+	if err != nil || progress.Reconciled != 1 {
+		t.Fatalf("reconcile changed revision = %#v/%v", progress, err)
+	}
+	var count int64
+	if err := pool.QueryRow(ctx, `SELECT follower_count FROM read_qualified_follower_count($1,true)`, target).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("published count = %d/%v", count, err)
+	}
+}
+
+func waitUntilQualificationRepairIsBlocked(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pid int, result <-chan error) {
+	t.Helper()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-result:
+			t.Fatalf("repair returned before waiting for the writer: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-ticker.C:
+		}
+		var blocked bool
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+				WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))
+		`, pid).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			return
+		}
+	}
+}

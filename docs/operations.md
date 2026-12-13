@@ -1187,3 +1187,32 @@ by capability in the current role pools, and hourly budget claims by family
 using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
 accept the baseline and signed round trip with one handshake. Production
 results depend on due-time overlap and the relay's authentication behavior.
+
+#### Qualified audience shadow
+
+The `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW` flag defaults to false. Enable it
+only in an approved isolated environment after migration 173 and a genuine
+trust graph snapshot covering at least three hops. This flag controls the job
+only. Public exposure and changes to incumbent trust policy require their own
+release decisions. The new reader runs against the writable primary because
+unlogged tables are rebuildable scratch data.
+
+Watch `qualified_audience_shadow_advanced` and
+`qualified_audience_shadow_failed` for generation, phase, time and the number
+of dirty targets settled in a slice. Compare build, drain and withholding
+time with graph mutation latency, job queue age, retained WAL and PostgreSQL
+temporary space. The work slice has a three-minute deadline, a 150-second SQL
+statement ceiling, a two-second lock wait, at most 512 reconciled targets per
+slice, a 500,000 voter ceiling and a two-million aggregate target ceiling.
+These are offline limits to validate against representative pressure and
+cardinality before considering production activation. A request performs
+indexed status reads and does not invoke aggregation or reconciliation.
+
+To stop shadow work, restore the flag to false and use the normal worker
+deployment rollback. Qualified exposure should remain disabled during shadow
+validation. Any already-pinned generation stops accepting new dirty targets
+when its electorate snapshot expires. Restarting an enabled worker resumes
+a durable pending phase, and a missing aggregate seal causes a rebuild under
+the pinned electorate. Keep the migration in place on application rollback.
+The shadow publisher does not replace legacy trusted counters and does not
+require rolling back those values.
