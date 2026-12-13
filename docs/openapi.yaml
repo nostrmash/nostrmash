@@ -1196,9 +1196,12 @@ paths:
         coverage in both intervals. Counts from incomplete current coverage are observations.
         Positive groups smaller than five and their complementary splits are withheld. The read
         caps at 10,000 eligible replies per interval and returns no account identifiers.
+        With prior_topic, compare first-window repliers on a different hashtag against the current
+        series. Notes with both hashtags are excluded from this comparison. Both periods need verified coverage.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: topic, required: true, schema: { type: string, maxLength: 64 } }
+        - { in: query, name: prior_topic, schema: { type: string, maxLength: 64 } }
         - { in: query, name: lookback_start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
@@ -1226,6 +1229,14 @@ paths:
                   returning: { type: integer, nullable: true, minimum: 0 }
                   first_observed: { type: integer, nullable: true, minimum: 0 }
                   installment_count: { type: integer, nullable: true, minimum: 0 }
+                  across_series:
+                    type: object
+                    properties:
+                      prior_topic: { type: string }
+                      status: { type: string, enum: [covered, unconfirmed, unavailable, limited, suppressed, split_withheld] }
+                      prior_accounts: { type: integer, nullable: true, minimum: 0 }
+                      accounts: { type: integer, nullable: true, minimum: 0 }
+                      returning: { type: integer, nullable: true, minimum: 0 }
                   installments:
                     type: array
                     maxItems: 8
