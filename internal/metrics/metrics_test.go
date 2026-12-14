@@ -61,6 +61,32 @@ func TestTrustComputeStageMetrics(t *testing.T) {
 	}
 }
 
+func TestCompletedWorkerJobExportsDeadLetterCounter(t *testing.T) {
+	const jobType = "test_worker_job_outcome"
+	t.Cleanup(func() {
+		workerJobsTotal.DeleteLabelValues(jobType, "succeeded")
+		workerJobsTotal.DeleteLabelValues(jobType, "dead")
+	})
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+	const deadSeries = "nostrmash_worker_jobs_total{job_type=\"test_worker_job_outcome\",outcome=\"dead\"}"
+	if strings.Contains(scrape(), deadSeries) {
+		t.Fatal("dead-letter counter appeared before the worker recorded an outcome")
+	}
+	IncWorkerJob(jobType, "succeeded")
+	if !strings.Contains(scrape(), deadSeries+" 0\n") {
+		t.Fatal("a completed job did not initialize the dead-letter counter")
+	}
+	IncWorkerJob(jobType, "dead")
+	IncWorkerJob(jobType, "succeeded")
+	if !strings.Contains(scrape(), deadSeries+" 1\n") {
+		t.Fatal("a successful job changed the recorded dead-letter count")
+	}
+}
+
 func TestHandlerIncludesGoRuntimeMetrics(t *testing.T) {
 	ObserveAPI("GET", "/health", 200, 5*time.Millisecond)
 	ObserveDBOperation("get_event_raw_by_id", "ok", 2*time.Millisecond)
