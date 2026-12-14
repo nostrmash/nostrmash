@@ -75,13 +75,26 @@ def load_configuration(path):
                 raise ValueError(f"{name} requires finite numeric thresholds")
         if check.get("max", math.inf) < check.get("min", -math.inf) or check["max_age_seconds"] <= 0:
             raise ValueError(f"{name} has invalid thresholds")
+    if data["mode"] == "scoped_retirement_v1":
+        return load_retirement(data)
     lease = data["lease"]
     expires = datetime.datetime.fromisoformat(lease["expires_at"])
     now = datetime.datetime.now(datetime.timezone.utc)
     if not expires.tzinfo or not now < expires <= now + datetime.timedelta(minutes=5):
         raise ValueError("the operator lease requires an expiry within five minutes")
-    if data["mode"] != "first_import_v2":
-        raise ValueError("the operator lease requires explicit first-import authorization")
+    mode = data["mode"]
+    refresh_fields = ("candidate_event_id", "predecessor_event_id", "retirement_wal_bytes")
+    retirement_wal = 0
+    if mode == "bounded_refresh_v1":
+        candidate, predecessor = (data.get(key) for key in refresh_fields[:2])
+        if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in (candidate, predecessor)) or candidate == predecessor:
+            raise ValueError("the refresh requires distinct candidate and predecessor identities")
+        retirement_wal = data.get("retirement_wal_bytes")
+        if type(retirement_wal) is not int or retirement_wal <= 0:
+            raise ValueError("the refresh requires a separate positive retirement WAL budget")
+    elif mode != "first_import_v2" or any(key in data for key in refresh_fields):
+        raise ValueError("the operator lease requires an explicit scoped authorization")
     if not isinstance(data.get("author"), str) or not re.fullmatch(r"[0-9a-f]{64}", data["author"]):
         raise ValueError("the proof requires one explicit canonical author")
     totals = lease["maximum"]
@@ -91,7 +104,7 @@ def load_configuration(path):
     if any(totals[field] != 1 for field in ("authors", "requests", "first_import_attempts")):
         raise ValueError("the proof permits exactly one author, relay request and import attempt")
     cap = data["max_wal_bytes_per_attempt"]
-    if type(cap) is not int or cap != totals["wal_bytes"]:
+    if type(cap) is not int or cap <= 0 or cap + retirement_wal != totals["wal_bytes"]:
         raise ValueError("the operator lease requires a per-attempt WAL charge within the global grant")
     relays = data["relays"]
     if not isinstance(relays, list) or len(relays) != 1 or not all(isinstance(url, str) for url in relays):
@@ -108,16 +121,46 @@ def load_configuration(path):
     return data, expires
 
 
+def load_retirement(data):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    expires = datetime.datetime.fromisoformat(data["valid_until"])
+    if not expires.tzinfo or not now < expires <= now + datetime.timedelta(seconds=15):
+        raise ValueError("the retirement permit must expire within 15 seconds")
+    if not isinstance(data.get("event_id"), str) or not re.fullmatch(r"[0-9a-f]{64}", data["event_id"]):
+        raise ValueError("the retirement permit requires one canonical event ID")
+    if type(data.get("max_wal_bytes")) is not int or data["max_wal_bytes"] <= 0:
+        raise ValueError("the retirement permit requires a positive WAL budget")
+    spent_at = data.get("expected_spent_at")
+    if spent_at is not None:
+        token = datetime.datetime.fromisoformat(spent_at)
+        if not token.tzinfo or token >= now:
+            raise ValueError("the previous attempt token must be a past UTC timestamp")
+    trim = data.get("trim_oversized", False)
+    if type(trim) is not bool or (trim and spent_at is None):
+        raise ValueError("partial cleanup requires an exact previous attempt token")
+    return data, expires
+
+
 def publish(path, data, healthy_until, safe, reader_gid=None):
-    state = {
-        "mode": data["mode"],
-        "author": data["author"],
-        "lease": data["lease"],
-        "relays": data["relays"],
-        "max_requests_per_relay": data["max_requests_per_relay"],
-        "max_wal_bytes_per_attempt": data["max_wal_bytes_per_attempt"],
-        "pressure": {"safe": safe, "healthy_until": healthy_until.isoformat()},
-    }
+    if data["mode"] == "scoped_retirement_v1":
+        state = {key: data[key] for key in ("event_id", "valid_until", "max_wal_bytes")}
+        for key in ("expected_spent_at", "trim_oversized"):
+            if key in data:
+                state[key] = data[key]
+        state.update(pressure_safe=safe, pressure_healthy_until=healthy_until.isoformat())
+    else:
+        state = {
+            "mode": data["mode"],
+            "author": data["author"],
+            "lease": data["lease"],
+            "relays": data["relays"],
+            "max_requests_per_relay": data["max_requests_per_relay"],
+            "max_wal_bytes_per_attempt": data["max_wal_bytes_per_attempt"],
+            "pressure": {"safe": safe, "healthy_until": healthy_until.isoformat()},
+        }
+        if data["mode"] == "bounded_refresh_v1":
+            for key in ("candidate_event_id", "predecessor_event_id", "retirement_wal_bytes"):
+                state[key] = data[key]
     # The observer writes in the mounted directory and the ingestor reads a
     # whole version. Launch the observer under the mount's intended owner.
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as file:
@@ -148,6 +191,8 @@ def main():
         data, expiry = load_configuration(args.config)
     except (OSError, KeyError, TypeError, ValueError) as err:
         parser.error(str(err))
+    if data["mode"] == "scoped_retirement_v1" and not args.once:
+        parser.error("scoped retirement requires --once")
     while True:
         started = datetime.datetime.now(datetime.timezone.utc)
         if started >= expiry:

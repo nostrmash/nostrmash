@@ -23,8 +23,10 @@ type Handlers struct {
 	primaryPool *pgxpool.Pool
 	meili       MeilisearchSyncer
 
-	// firstImport is scoped to an existing admission transaction. Work
-	// that leaves that transaction is forbidden in this execution mode.
+	// Scoped crawl admission forbids work that leaves the transaction.
+	// First import also suppresses notifications and rebuilds only the
+	// profiles whose baselines require the bounded repair path.
+	crawlAdmission     bool
 	firstImport        bool
 	firstImportRebuild []string
 	// authorAnalyticsWindows is the per-instance window_days list the live

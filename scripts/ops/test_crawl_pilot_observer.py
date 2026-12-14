@@ -101,3 +101,62 @@ class PilotObserverTest(unittest.TestCase):
                 configuration.write_text(json.dumps({**valid, field: value}))
                 with self.assertRaises(ValueError):
                     observer["load_configuration"](configuration)
+
+    def test_scoped_refresh_carries_both_wal_reservations_and_exact_identities(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        valid = {
+            "mode": "bounded_refresh_v1", "author": "ab" * 32,
+            "candidate_event_id": "bc" * 32, "predecessor_event_id": "cd" * 32,
+            "prometheus": "https://prometheus.example", "checks": [check],
+            "max_requests_per_relay": 1, "max_wal_bytes_per_attempt": 1024,
+            "retirement_wal_bytes": 2048, "relays": ["wss://approved.example"],
+            "lease": {
+                "process": "test", "expires_at": (now + datetime.timedelta(minutes=1)).isoformat(),
+                "maximum": {
+                    "authors": 1, "requests": 1, "bytes": 3211264, "edges": 64,
+                    "first_import_attempts": 1, "wal_bytes": 3072,
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            configuration = Path(directory) / "config.json"
+            output = Path(directory) / "permit"
+            configuration.write_text(json.dumps(valid))
+            loaded, _ = observer["load_configuration"](configuration)
+            observer["publish"](output, loaded, now, True)
+            state = json.loads(output.read_text())
+            for key in ("candidate_event_id", "predecessor_event_id", "retirement_wal_bytes"):
+                self.assertEqual(state[key], valid[key])
+            for key, value in (("candidate_event_id", "cd" * 32),
+                               ("retirement_wal_bytes", 0), ("retirement_wal_bytes", 3000),
+                               ("mode", "first_import_v2")):
+                configuration.write_text(json.dumps({**valid, key: value}))
+                with self.assertRaises(ValueError):
+                    observer["load_configuration"](configuration)
+
+    def test_retirement_observer_emits_one_expiring_operator_permit(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        valid = {
+            "mode": "scoped_retirement_v1", "event_id": "bc" * 32,
+            "prometheus": "https://prometheus.example", "checks": [check],
+            "valid_until": (now + datetime.timedelta(seconds=15)).isoformat(),
+            "max_wal_bytes": 2048,
+            "expected_spent_at": (now - datetime.timedelta(minutes=1)).isoformat(),
+            "trim_oversized": True,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            configuration = Path(directory) / "config.json"
+            output = Path(directory) / "permit"
+            configuration.write_text(json.dumps(valid))
+            loaded, expires = observer["load_configuration"](configuration)
+            observer["publish"](output, loaded, expires, True)
+            state = json.loads(output.read_text())
+            self.assertTrue(state["pressure_safe"])
+            self.assertEqual(state["pressure_healthy_until"], expires.isoformat())
+            for key in ("event_id", "valid_until", "max_wal_bytes", "expected_spent_at", "trim_oversized"):
+                self.assertEqual(state[key], valid[key])
+            for field, value in (("expected_spent_at", None), ("event_id", ""),
+                                 ("max_wal_bytes", 0), ("valid_until", now.isoformat())):
+                configuration.write_text(json.dumps({**valid, field: value}))
+                with self.assertRaises(ValueError):
+                    observer["load_configuration"](configuration)
