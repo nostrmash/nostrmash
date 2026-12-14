@@ -1,0 +1,385 @@
+package trust
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// QualifiedAudiencePolicy identifies the independent shadow electorate. It
+// includes valid, non-spam pubkeys at genuine seed distance zero through three.
+const QualifiedAudiencePolicy = "local-qualified-genuine-v1"
+
+const (
+	qualificationFreshness   = 2 * time.Hour
+	qualificationBudget      = 3 * time.Minute
+	qualificationVoterLimit  = 500_000
+	qualificationTargetLimit = 2_000_000
+	qualificationBatchSize   = 64
+	qualificationBatchLimit  = 8
+)
+
+type QualifiedAudienceProgress struct {
+	Generation  int64
+	Phase       string
+	Reconciled  int
+	Electorate  time.Duration
+	Aggregation time.Duration
+	Repair      time.Duration
+}
+
+type qualifiedAudienceState struct {
+	generation        int64
+	phase             string
+	snapshot          *time.Time
+	expired           bool
+	invalidated       bool
+	sealed            bool
+	moderationChanged bool
+}
+
+type qualificationPublisher struct {
+	conn *pgxpool.Conn
+}
+
+// AdvanceQualifiedAudience runs one bounded work slice. The single publisher
+// session fences concurrent workers, and durable phases fence visibility.
+// Regular graph writes continue during the aggregate and repair batches.
+func (s *Trust) AdvanceQualifiedAudience(ctx context.Context) (QualifiedAudienceProgress, error) {
+	ctx, cancel := context.WithTimeout(ctx, qualificationBudget)
+	defer cancel()
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return QualifiedAudienceProgress{}, err
+	}
+	defer conn.Release()
+	var locked bool
+	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(15704, 1)`).Scan(&locked); err != nil {
+		// If cancellation interrupted lock acquisition after the server took
+		// the lock, do not return that session to the pool.
+		destroyQualificationSession(conn)
+		return QualifiedAudienceProgress{}, err
+	}
+	if !locked {
+		return QualifiedAudienceProgress{}, nil
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		var unlocked bool
+		if err := conn.QueryRow(unlockCtx, `SELECT pg_advisory_unlock(15704, 1)`).Scan(&unlocked); err != nil || !unlocked {
+			destroyQualificationSession(conn)
+		}
+	}()
+	return (&qualificationPublisher{conn: conn}).advance(ctx)
+}
+
+func destroyQualificationSession(conn *pgxpool.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = conn.Hijack().Close(ctx)
+}
+
+func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudienceProgress, error) {
+	var s qualifiedAudienceState
+	err := p.conn.QueryRow(ctx, `
+		SELECT p.generation,p.phase,p.snapshot_at,
+		       COALESCE(p.expires_at <= now(),false),p.invalidated,
+		       EXISTS (SELECT 1 FROM qualified_audience_count_seal c WHERE c.generation = p.generation),
+		       p.moderation_revision IS NOT NULL AND p.moderation_revision <> m.revision
+		FROM qualified_audience_publication p JOIN qualified_audience_moderation m USING (singleton)
+		WHERE p.singleton
+	`).Scan(&s.generation, &s.phase, &s.snapshot, &s.expired, &s.invalidated, &s.sealed, &s.moderationChanged)
+	if err != nil {
+		return QualifiedAudienceProgress{}, fmt.Errorf("read qualification phase: %w", err)
+	}
+	progress := QualifiedAudienceProgress{Generation: s.generation, Phase: s.phase}
+	if s.phase == "disabled" || s.expired || s.phase == "ready" || s.moderationChanged {
+		var snapshot *time.Time
+		if err := p.conn.QueryRow(ctx, `
+			SELECT max(g.refreshed_at)
+			FROM trust_seeds seed
+			JOIN trust_graph_snapshot g ON g.pubkey=seed.pubkey
+			WHERE seed.is_active AND g.is_seed AND g.genuine_min_hops=0
+			  AND g.refreshed_at > now() - make_interval(secs => $1)
+		`, qualificationFreshness.Seconds()).Scan(&snapshot); err != nil {
+			return progress, fmt.Errorf("find genuine qualification snapshot: %w", err)
+		}
+		if snapshot != nil && (s.snapshot == nil || snapshot.After(*s.snapshot) || s.moderationChanged) {
+			next, err := p.start(ctx, *snapshot, s.phase == "disabled")
+			if err != nil || next == 0 {
+				return progress, err
+			}
+			progress.Generation = next
+			progress.Phase = "preparing"
+			s = qualifiedAudienceState{generation: next, phase: "preparing", snapshot: snapshot}
+		} else if s.phase == "disabled" || s.expired || s.moderationChanged {
+			return progress, nil
+		}
+	}
+	if s.phase == "preparing" {
+		started := time.Now()
+		err := p.pin(ctx, *s.snapshot)
+		progress.Electorate = time.Since(started)
+		if err != nil {
+			return progress, err
+		}
+		progress.Phase = "building"
+		s.phase = "building"
+	}
+	if s.phase == "building" || s.invalidated || !s.sealed {
+		if s.phase != "building" || s.invalidated {
+			ok, err := p.resetBuild(ctx)
+			if err != nil || !ok {
+				return progress, err
+			}
+		}
+		progress.Phase = "building"
+		started := time.Now()
+		err := p.aggregate(ctx, s.generation)
+		progress.Aggregation = time.Since(started)
+		if err != nil {
+			return progress, err
+		}
+		progress.Phase = "draining"
+	}
+	for i := 0; i < qualificationBatchLimit; i++ {
+		started := time.Now()
+		reconciled, err := p.reconcile(ctx)
+		progress.Repair += time.Since(started)
+		if err != nil {
+			return progress, err
+		}
+		progress.Reconciled += reconciled
+		if reconciled < qualificationBatchSize {
+			break
+		}
+	}
+	if progress.Phase == "draining" {
+		ready, err := p.publish(ctx, progress.Generation)
+		if err != nil {
+			return progress, err
+		}
+		if ready {
+			progress.Phase = "ready"
+		}
+	}
+	return progress, nil
+}
+
+func (p *qualificationPublisher) transaction(ctx context.Context, isolation pgx.TxIsoLevel, work func(pgx.Tx) error) error {
+	tx, err := p.conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='150s';
+		SET LOCAL work_mem='32MB'`); err != nil {
+		return err
+	}
+	if err := work(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (p *qualificationPublisher) fence(ctx context.Context, work func(pgx.Tx) error) error {
+	return p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
+		var locked bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(15704, 2)`).Scan(&locked); err != nil || !locked {
+			return err
+		}
+		return work(tx)
+	})
+}
+
+func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, initial bool) (int64, error) {
+	var generation int64
+	err := p.fence(ctx, func(tx pgx.Tx) error {
+		if initial {
+			// A disabled read-committed writer skips the advisory fence. Wait
+			// for a naturally idle boundary by trying the table lock without
+			// waiting while holding the exclusive publisher fence.
+			if _, err := tx.Exec(ctx, `LOCK TABLE follower_edges IN SHARE ROW EXCLUSIVE MODE NOWAIT`); err != nil {
+				return err
+			}
+		}
+		return tx.QueryRow(ctx, `
+			UPDATE qualified_audience_publication
+			SET generation=generation+1, phase='preparing', snapshot_at=$1, policy=$3,
+			    electorate_at=NULL, moderation_revision=NULL, expires_at=$2, published_at=NULL, invalidated=false
+			WHERE singleton RETURNING generation
+		`, snapshot, snapshot.Add(qualificationFreshness), QualifiedAudiencePolicy).Scan(&generation)
+	})
+	if qualificationLockUnavailable(err) {
+		return 0, nil
+	}
+	return generation, err
+}
+
+func qualificationLockUnavailable(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
+}
+
+func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) error {
+	return p.transaction(ctx, pgx.RepeatableRead, func(tx pgx.Tx) error {
+		var latest *time.Time
+		var valid bool
+		if err := tx.QueryRow(ctx, `
+			SELECT max(g.refreshed_at), count(*) > 0 AND
+			    bool_and(g.genuine_min_hops IS NOT DISTINCT FROM 0 AND g.is_seed IS TRUE)
+			    AND min(g.refreshed_at)=max(g.refreshed_at)
+			    AND NOT EXISTS (
+			        SELECT 1 FROM trust_graph_snapshot removed
+			        WHERE removed.is_seed AND removed.genuine_min_hops=0
+			          AND NOT EXISTS (
+			              SELECT 1 FROM trust_seeds active
+			              WHERE active.pubkey=removed.pubkey AND active.is_active
+			          )
+			    )
+			FROM trust_seeds seed LEFT JOIN trust_graph_snapshot g ON g.pubkey=seed.pubkey
+			WHERE seed.is_active
+		`).Scan(&latest, &valid); err != nil {
+			return err
+		}
+		if !valid || latest == nil || latest.Before(snapshot) {
+			return fmt.Errorf("qualification requires a complete genuine seed snapshot")
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM qualified_audience_voters`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO qualified_audience_voters(pubkey)
+			SELECT g.pubkey
+			FROM trust_graph_snapshot g
+			WHERE g.refreshed_at=$1 AND g.genuine_min_hops BETWEEN 0 AND 3
+			  AND g.pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
+			  AND NOT EXISTS (SELECT 1 FROM spam_accounts sa WHERE sa.pubkey=g.pubkey)
+			LIMIT $2
+		`, *latest, qualificationVoterLimit+1)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > qualificationVoterLimit {
+			return fmt.Errorf("qualification voter ceiling exceeded: %d", qualificationVoterLimit)
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE qualified_audience_publication SET phase='building', snapshot_at=$1,
+			    electorate_at=now(), expires_at=$2,
+			    moderation_revision=(SELECT revision FROM qualified_audience_moderation WHERE singleton)
+			WHERE singleton
+		`, *latest, latest.Add(qualificationFreshness))
+		return err
+	})
+}
+
+func (p *qualificationPublisher) resetBuild(ctx context.Context) (bool, error) {
+	var reset bool
+	err := p.fence(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			UPDATE qualified_audience_publication SET phase='building', published_at=NULL,
+			    invalidated=false WHERE singleton
+		`)
+		reset = err == nil
+		return err
+	})
+	return reset, err
+}
+
+func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64) error {
+	return p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
+		// DML preserves MVCC reads during the build. TRUNCATE here would
+		// take access-exclusive locks and block publication status reads.
+		if _, err := tx.Exec(ctx, `DELETE FROM qualified_audience_counts; DELETE FROM qualified_audience_count_seal`); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO qualified_audience_counts(pubkey,follower_count)
+			SELECT e.followed_pubkey,count(*)
+			FROM follower_edges e JOIN qualified_audience_voters v ON v.pubkey=e.follower_pubkey
+			WHERE e.followed_pubkey <> e.follower_pubkey AND e.followed_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
+			GROUP BY e.followed_pubkey
+			LIMIT $1
+		`, qualificationTargetLimit+1)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > qualificationTargetLimit {
+			return fmt.Errorf("qualified audience target ceiling exceeded: %d", qualificationTargetLimit)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO qualified_audience_count_seal(generation) VALUES ($1)`, generation); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE qualified_audience_publication SET phase='draining' WHERE singleton`)
+		return err
+	})
+}
+
+func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
+	var reconciled int
+	err := p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
+		// The claimed revisions and edge counts use the same statement
+		// snapshot. Clearing by revision makes committed concurrent mutations
+		// remain pending, including an update waiting on a dirty row lock.
+		return tx.QueryRow(ctx, `
+			WITH claimed AS MATERIALIZED (
+				SELECT pubkey, revision FROM qualified_audience_dirty_targets
+				ORDER BY pubkey LIMIT $1
+			), counts AS MATERIALIZED (
+				SELECT c.pubkey,c.revision, (
+					SELECT count(*)
+					FROM follower_edges e JOIN qualified_audience_voters v ON v.pubkey=e.follower_pubkey
+					WHERE e.followed_pubkey=c.pubkey AND e.follower_pubkey<>c.pubkey
+				) AS follower_count
+				FROM claimed c
+			), positive AS (
+				INSERT INTO qualified_audience_counts(pubkey,follower_count)
+				SELECT pubkey,follower_count FROM counts WHERE follower_count>0
+				ON CONFLICT (pubkey) DO UPDATE SET follower_count=EXCLUDED.follower_count
+			), zero AS (
+				DELETE FROM qualified_audience_counts c USING counts a
+				WHERE c.pubkey=a.pubkey AND a.follower_count=0
+			), cleared AS (
+				DELETE FROM qualified_audience_dirty_targets d USING counts a
+				WHERE d.pubkey=a.pubkey AND d.revision=a.revision
+				RETURNING d.pubkey
+			)
+			SELECT count(*) FROM cleared
+		`, qualificationBatchSize).Scan(&reconciled)
+	})
+	return reconciled, err
+}
+
+func (p *qualificationPublisher) publish(ctx context.Context, generation int64) (bool, error) {
+	var published bool
+	err := p.fence(ctx, func(tx pgx.Tx) error {
+		var moderationRevision int64
+		if err := tx.QueryRow(ctx, `SELECT revision FROM qualified_audience_moderation WHERE singleton FOR SHARE NOWAIT`).Scan(&moderationRevision); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE qualified_audience_publication p
+			SET phase='ready', published_at=now()
+			WHERE p.singleton AND p.generation=$1 AND p.phase='draining' AND NOT p.invalidated
+			  AND p.expires_at > now() AND p.moderation_revision=$2
+			  AND EXISTS (SELECT 1 FROM qualified_audience_count_seal s WHERE s.generation=p.generation)
+			  AND NOT EXISTS (SELECT 1 FROM qualified_audience_dirty_targets)
+		`, generation, moderationRevision)
+		published = tag.RowsAffected() == 1
+		return err
+	})
+	if qualificationLockUnavailable(err) {
+		return false, nil
+	}
+	return published, err
+}
