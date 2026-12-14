@@ -51,7 +51,13 @@ paths:
           description: Score for a key in the NostrMash trust projection
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/OpenRankingScore' }
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/OpenRankingScore'
+                  - type: object
+                    properties:
+                      followers: { type: integer, minimum: 0, description: Optional bounded count of valid followers in the local graph projection. }
+                      follows: { type: integer, minimum: 0, description: Optional count from the verified locally authoritative outgoing contact list. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -497,6 +503,32 @@ paths:
           description: Profile projection
         '404':
           $ref: '#/components/responses/Error'
+  /api/v1/profiles/{pubkey}/audience:
+    get:
+      tags: [public]
+      summary: Read versioned local audience measures
+      description: Requires API_VERSIONED_AUDIENCE_ENABLED. Counts reflect the locally projected graph at read time. Coverage varies and recent events may still be awaiting projection.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Audience values and independent availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, observed, qualified]
+                properties:
+                  version: { type: string, enum: [local-audience-v1] }
+                  observed: { $ref: '#/components/schemas/AudienceCount' }
+                  follows: { type: integer, minimum: 0, description: Optional count from the verified locally authoritative outgoing contact list. }
+                  qualified: { $ref: '#/components/schemas/AudienceCount' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /api/v1/profiles/{pubkey}/topics:
     get:
       tags: [public]
@@ -4596,6 +4628,17 @@ components:
         id: { type: string, enum: [nostrmash-trust-v1] }
         name: { type: string }
         description: { type: string }
+    AudienceCount:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, pending, stale, unknown, unavailable] }
+        count: { type: integer, minimum: 0, description: Present only with ready status. Zero is a valid assessed count. }
+        observed_at: { type: string, format: date-time }
+        computed_at: { type: string, format: date-time }
+        policy: { type: string }
+        generation: { type: integer, format: int64 }
+        reason: { type: string }
     OpenRankingPubkey:
       type: string
       pattern: '^[0-9a-f]{64}$'
