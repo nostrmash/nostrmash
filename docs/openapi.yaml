@@ -3670,10 +3670,18 @@ paths:
               type: object
               required: [witnesses]
               properties:
+                mutual_owner:
+                  type: object
+                  description: Require every distinct valid outgoing candidate of this exact locally authoritative owner event. Allows an empty witness list only for an authoritative empty outgoing list. Mutual requests are capped at 2,000 candidates. Witnesses are directed from each candidate to the owner, including known absent relationships.
+                  required: [pubkey, event_id]
+                  properties:
+                    pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
                 witnesses:
                   type: array
-                  minItems: 1
+                  minItems: 0
                   maxItems: 8000
+                  description: A nonempty array is required for directed checks without mutual_owner.
                   items:
                     type: object
                     required: [follower_pubkey, followed_pubkey, source_event_id, status]
@@ -3691,7 +3699,10 @@ paths:
                 type: object
                 required: [checked, as_of, mismatches]
                 properties:
-                  checked: { type: integer, minimum: 1 }
+                  checked: { type: integer, minimum: 0 }
+                  incomplete_reason:
+                    type: string
+                    description: The mutual roster failed the authority, completeness or outgoing projection check. The response cannot authorize a decision.
                   as_of: { type: string, format: date-time }
                   mismatches:
                     type: array
@@ -3713,6 +3724,63 @@ paths:
           description: Witness verification request or concurrency budget exceeded.
         '503':
           description: Complete snapshot unavailable within the read budget.
+  /api/v1/relationships/mutual-candidates:
+    post:
+      tags: [public]
+      summary: Read one bounded page of reciprocal evidence for a pinned local contact list
+      description: Requires the relationship witness token. Pages traverse at most 2,000 distinct valid outgoing candidates, lexically ordered by pubkey. Each page verifies up to 50 reciprocal candidates. Exhaustion describes candidate traversal only. Unknown reciprocal checks still require resolution and the full roster requires decision-time revalidation.
+      security:
+        - BearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_pubkey]
+              properties:
+                owner_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                owner_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                after: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200':
+          description: Coverage of the locally authoritative owner list. Pass the returned owner event ID and next_after as the next request's owner_event_id and after. An incomplete page has no continuation authority.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates, exhausted]
+                properties:
+                  owner_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  next_after: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  exhausted: { type: boolean }
+                  incomplete_reason: { type: string }
+                  candidates:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [follower_pubkey, followed_pubkey, status]
+                      properties:
+                        follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        status: { type: string, enum: [present, absent, unknown] }
+                        reason: { type: string }
+                        source_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        published_at: { type: integer, format: int64 }
+                        first_indexed_at: { type: string, format: date-time }
+        '400':
+          description: The owner, event or cursor was invalid. Cursor continuation requires both the owner and pinned event.
+        '401':
+          description: The dedicated service token was omitted or rejected.
+        '404':
+          description: The relationship witness service is disabled.
+        '413':
+          description: Request exceeded the 1 KiB body limit.
+        '429':
+          description: Rate or concurrency limit exceeded.
+        '503':
+          description: Candidates could not be verified within the read budget.
   /api/v1/users/{pubkey}/followers:
     get:
       tags: [public]

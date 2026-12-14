@@ -126,6 +126,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 	})
 	go jobs.RunRowCountMetricsReporter(ctx, log, pool, 60*time.Second)
 	go runTrustGraphSnapshotRefreshLoop(ctx, log, st, cfg.Shared.TrustPolicy.MaxHops, cfg.GraphSnapshotRefreshInterval)
+	if cfg.EnableQualifiedAudienceShadow {
+		go runQualifiedAudienceShadow(ctx, log, st)
+	}
 	if cfg.EnableScoreCompute {
 		go runTrustRunSchedulerLoop(ctx, log, runtime, cfg.RunSchedulerInterval)
 	}

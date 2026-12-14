@@ -21,7 +21,7 @@ Do not hand-edit this file.
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
 | `API_OPEN_RANKING_MAX_SCORE_AGE` | `api` | optional | `3h` | Maximum age since successful trust score publication before Open Ranking serves 503. |
-| `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable. |
+| `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
 | `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
@@ -195,6 +195,7 @@ Do not hand-edit this file.
 | `TRUST_ENABLE_COMPACT_RANKING` | `trust_worker` | optional | `false` | Opt in to compact iterative global ranking in Postgres follow-only mode. Redis snapshots and weighted interaction graphs retain the reference path. |
 | `TRUST_ENABLE_INTERACTION_GRAPH` | `trust_worker` | optional | `false` | When true, refresh engagement-derived interaction edge weights and merge them into trust ranking adjacency. Keep false until reviewing the admin comparison report. |
 | `TRUST_ENABLE_NEIGHBORHOODS` | `trust_worker` | optional | `false` | Enable seeded trust neighborhood BFS between global score compute and promote. |
+| `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW` | `trust_worker` | optional | `false` | Run the staged local audience qualification shadow publisher. Requires migration 173 and a snapshot of at least three genuine hops. Leaves legacy trust, audience, ingest and retention behavior unchanged. |
 | `TRUST_ENABLE_REDIS_SYNC` | `trust_worker` | optional | `false` | Enable Redis graph synchronization trust job phases. |
 | `TRUST_ENABLE_SCORE_COMPUTE` | `trust_worker` | optional | `true` | Enable trust score computation trust job phases. |
 | `TRUST_ENABLE_SEED_TELEPORT` | `trust_worker` | optional | `false` | When true, global trust rank teleports to active trust_seeds instead of uniformly (TrustRank), anchoring scores to the seed set. Requires active seeds; falls back to uniform teleport when none are present in the graph. |

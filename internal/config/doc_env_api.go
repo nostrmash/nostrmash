@@ -17,7 +17,7 @@ func configEnvDocsAPI() []EnvVarDoc {
 		{
 			Name:        "API_RELATIONSHIP_WITNESS_TOKEN",
 			Runtimes:    []string{"api"},
-			Description: "Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable.",
+			Description: "Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable.",
 		},
 		{
 			Name:         "API_MAX_BATCH_SIZE",
