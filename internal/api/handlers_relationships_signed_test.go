@@ -127,6 +127,30 @@ func TestFollowEvidenceSignedAcceptedBeforeProjection(t *testing.T) {
 			t.Fatalf("witness mismatches = %+v, want %q", result.Mismatches, reason)
 		}
 	}
+	mutualHandler := handlers.MutualCandidateHandler()
+	expectMutualPage := func(expectedID, expectedReason, candidateStatus string) {
+		t.Helper()
+		raw, err := json.Marshal(readmodel.MutualCandidateRequest{OwnerPubkey: author, OwnerEventID: expectedID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/relationships/mutual-candidates", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer fixture-token")
+		mutualHandler.ServeHTTP(rec, req)
+		var page readmodel.MutualCandidatePage
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || page.IncompleteReason != expectedReason {
+			t.Fatalf("mutual page response: %d %s", rec.Code, rec.Body)
+		}
+		count := 0
+		if candidateStatus != "" {
+			count = 1
+		}
+		if page.Exhausted != (expectedReason == "") || len(page.Candidates) != count ||
+			(count > 0 && (page.Candidates[0].FollowerPubkey != target || page.Candidates[0].Status != candidateStatus)) {
+			t.Fatalf("unexpected candidate page: %+v", page)
+		}
+	}
 	expect("unknown", "missing_contact_list", "")
 	initial := signed(3, 0, "", []string{"p", target})
 	accept(initial)
@@ -134,11 +158,13 @@ func TestFollowEvidenceSignedAcceptedBeforeProjection(t *testing.T) {
 	derive(initial)
 	expect("present", "", initial.ID)
 	expectWitness("present", initial.ID, "")
+	expectMutualPage(initial.ID, "", "unknown")
 
 	empty := signed(3, 1, "")
 	accept(empty)
 	expect("unknown", "accepted_winner_ahead", empty.ID)
 	expectWitness("present", initial.ID, "source_changed")
+	expectMutualPage(initial.ID, "owner_changed", "")
 	if err := projector.UpdateReplaceableState(ctx, empty.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +172,7 @@ func TestFollowEvidenceSignedAcceptedBeforeProjection(t *testing.T) {
 	derive(empty)
 	expect("absent", "", empty.ID)
 	expectWitness("absent", empty.ID, "")
+	expectMutualPage(empty.ID, "", "")
 
 	added := signed(3, 2, "", []string{"p", target})
 	accept(added)
