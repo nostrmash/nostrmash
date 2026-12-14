@@ -102,6 +102,55 @@ class PilotObserverTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     observer["load_configuration"](configuration)
 
+    def test_host_pressure_stops_on_staleness_disk_and_wal(self):
+        check_pressure = observer["host_failures"]
+        limits = {
+            "min_free_bytes": 1000, "max_retained_wal_bytes": 500,
+            "max_generated_wal_bytes_per_second": 80,
+        }
+        previous = (100, 1200, 1000, 400)
+        for current, expected in (
+            ((102, 1100, 1150, 500), []),
+            ((102, 999, 1100, 400), ["available_disk"]),
+            ((102, 1100, 1100, 501), ["retained_wal"]),
+            ((102, 1100, 1161, 500), ["generated_wal"]),
+            ((102, 1100, 999, 500), ["host_wal_freshness"]),
+            ((107, 1100, 1101, 500), ["host_wal_freshness"]),
+        ):
+            self.assertEqual(check_pressure(previous, current, limits), expected)
+
+    def test_one_shot_revokes_without_renewal_on_lost_host_telemetry(self):
+        import argparse
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        data = {
+            "mode": "first_import_v2", "author": "ab" * 32,
+            "prometheus": "https://prometheus.example", "checks": [check],
+            "lease": {"process": "test"}, "relays": ["wss://approved.example"],
+            "max_requests_per_relay": 1, "max_wal_bytes_per_attempt": 1024,
+            "local_limits": {
+                "min_free_bytes": 1000, "max_retained_wal_bytes": 500,
+                "max_generated_wal_bytes_per_second": 80,
+            },
+        }
+        args = argparse.Namespace(local_guard=("fixture-db", "/"), output=None, reader_gid=None)
+        samples = [(100, 1200, 1000, 400), (102, 1100, 1150, 500), OSError("no sample")]
+        scope = observer["guarded_once"].__globals__
+        with patch.dict(scope), patch("time.sleep"):
+            scope["evaluate"] = lambda *_: []
+            scope["read_host_pressure"] = lambda *_: next_sample()
+            pressure = []
+            scope["publish"] = lambda _, __, ___, safe, ____: pressure.append(safe)
+
+            def next_sample():
+                sample = samples.pop(0)
+                if isinstance(sample, Exception):
+                    raise sample
+                return sample
+
+            self.assertEqual(observer["guarded_once"](args, data, now + datetime.timedelta(seconds=30)), 1)
+            self.assertEqual(pressure, [True, False])
+
     def test_scoped_refresh_carries_both_wal_reservations_and_exact_identities(self):
         now = datetime.datetime.now(datetime.timezone.utc)
         valid = {

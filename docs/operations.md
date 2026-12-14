@@ -1232,6 +1232,10 @@ using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
 accept the baseline and signed round trip with one handshake. Production
 results depend on due-time overlap and the relay's authentication behavior.
 
+### One-shot crawler disk and WAL guard
+
+Use the existing observer with `--once --local-guard <postgres-container> <shared-filesystem-path>` for the one-author proof. Provide `local_limits` with integer `min_free_bytes`, `max_retained_wal_bytes` and `max_generated_wal_bytes_per_second`. Choose these bounds after a matching quiet-window sample and include the operating reserve, additional WAL, rollback, maintenance and in-flight work. The observer uses the existing local Docker PostgreSQL connection for read-only WAL samples. It checks accessible filesystem bytes from the same host and writes a single safe permit only after Prometheus and local pressure pass. It revokes that permit on lost data, disk or WAL breaches, or expiry. Its heartbeat is never renewed and expires within 45 seconds. Recheck the crawler's stopped state and durable drain after the observer exits.
+
 ### Scoped contact-list refresh and retirement
 
 Migration 174 and scoped production refresh require separate approval. An approved `bounded_refresh_v1` permit names one due author, the exact signed candidate and its expected predecessor. Configure one relay and one request. The worker rechecks scope under the author lock and caps old plus new edge writes at 64. Lists with NIP-40 expiry use the existing expiration path and are ineligible for scoped refresh. The grant's total WAL reservation includes both `max_wal_bytes_per_attempt` and `retirement_wal_bytes`. The latter is a ceiling for a later operation and requires a separate permit. The original `first_import_v2` grant cannot authorize a refresh.
