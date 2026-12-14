@@ -42,7 +42,7 @@ func configEnvDocsTrustWorker() []EnvVarDoc {
 			Runtimes:     []string{"trust_worker"},
 			Required:     false,
 			DefaultValue: "false",
-			Description:  "Run the staged local audience qualification shadow publisher. Requires migration 173 and a snapshot of at least three genuine hops. Leaves legacy trust, audience, ingest and retention behavior unchanged.",
+			Description:  "Legacy shadow startup flag. The worker reports this setting at startup. Run qualification-shadow-once with a live pressure supervisor to authorize a single generation.",
 		},
 		{
 			Name:         "TRUST_ENABLE_INTERACTION_GRAPH",
