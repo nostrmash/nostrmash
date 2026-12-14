@@ -72,6 +72,26 @@ class ExecutionSamplesTest(unittest.TestCase):
         self.assertEqual(sample["sampled_rss_max_bytes"], 210)
         self.assertEqual(sample["sampled_process_cpu_seconds"], 9)
 
+    def test_does_not_mix_reference_and_compact_runs_on_one_build(self):
+        rows = fixture()
+        compact = fixture()
+        for row in compact:
+            row["metric"]["instance"] = "compact_trust_worker:9090"
+            if row["metric"].get("phase") == "compute" and row["metric"]["__name__"].endswith("_sum"):
+                row["values"] = [(150, 2), (180, 2)]
+        rows.extend(compact)
+        for instance, stage in (("trust_worker:9090", "reference_rank"),
+                                ("compact_trust_worker:9090", "compact_rank")):
+            rows.append(metric(reference.STAGE + "_count", {150: 1}, stage=stage, instance=instance))
+            rows.append(metric(reference.STAGE + "_sum", {150: 1}, stage=stage, instance=instance))
+        samples = reference.execution_samples(rows)
+        self.assertEqual(reference.summarize(samples), {
+            "a" * 40: {
+                "reference": {"count": 1, "complete_median_seconds": 17},
+                "compact": {"count": 1, "complete_median_seconds": 7},
+            },
+        })
+
     def test_rejects_restarted_process_with_the_same_build(self):
         rows = fixture(starts={120: 100, 150: 100, 180: 175, 210: 175})
         self.assertEqual(reference.execution_samples(rows), [])

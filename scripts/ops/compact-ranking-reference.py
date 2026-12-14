@@ -29,6 +29,14 @@ SELECTOR = (
 )
 
 
+def rank_mode(stages):
+    reference = "reference_rank" in stages
+    compact = "compact_rank" in stages
+    if reference == compact:
+        return "unclassified"
+    return "reference" if reference else "compact"
+
+
 def execution_samples(series):
     targets = defaultdict(dict)
     for row in series:
@@ -118,6 +126,7 @@ def execution_samples(series):
                 "promote_through_recount_seconds": round(promote_seconds, 3),
                 "complete_seconds": round(compute_seconds + promote_seconds, 3),
                 "stage_seconds": stage_seconds,
+                "mode": rank_mode(stage_seconds),
                 "sampled_rss_max_bytes": int(max(rss_values)) if rss_values else None,
                 "sampled_process_cpu_seconds": round(cpu_seconds, 3) if
                     epochs.get(start) == epoch and isfinite(cpu_seconds) and cpu_seconds >= 0 else None,
@@ -125,10 +134,22 @@ def execution_samples(series):
     return sorted(samples, key=lambda row: row["completed_at"])
 
 
+def summarize(samples):
+    grouped = defaultdict(lambda: defaultdict(list))
+    for sample in samples:
+        grouped[sample["commit"]][sample["mode"]].append(sample["complete_seconds"])
+    return {
+        commit: {mode: {"count": len(values), "complete_median_seconds": median(values)}
+                 for mode, values in sorted(modes.items())}
+        for commit, modes in sorted(grouped.items())
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:9090")
     parser.add_argument("--hours", type=int, choices=range(1, 25), default=18)
+    parser.add_argument("--mode", choices=("reference", "compact"), help="include only runs with the selected ranking stage")
     args = parser.parse_args()
     end = int(time.time()) // STEP * STEP
     query = urlencode({
@@ -143,16 +164,9 @@ def main():
     if payload["status"] != "success" or payload.get("warnings"):
         raise ValueError("the bounded Prometheus query was incomplete")
     samples = execution_samples(payload["data"]["result"])
-    grouped = defaultdict(list)
-    for sample in samples:
-        grouped[sample["commit"]].append(sample["complete_seconds"])
-    print(json.dumps({
-        "samples": samples,
-        "by_commit": {
-            commit: {"count": len(values), "complete_median_seconds": median(values)}
-            for commit, values in grouped.items()
-        },
-    }, indent=2))
+    if args.mode:
+        samples = [sample for sample in samples if sample["mode"] == args.mode]
+    print(json.dumps({"samples": samples, "by_commit_and_mode": summarize(samples)}, indent=2))
 
 
 if __name__ == "__main__":
