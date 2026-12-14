@@ -23,6 +23,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable versioned local audience reads and optional observed followers in Open Ranking stats.",
 		},
 		{
+			Name:         "API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Expose ready qualification generations through versioned audience and Open Ranking stats. Requires API_VERSIONED_AUDIENCE_ENABLED.",
+		},
+		{
 			Name:         "API_OPEN_RANKING_ENABLED",
 			Runtimes:     []string{"api"},
 			DefaultValue: "false",

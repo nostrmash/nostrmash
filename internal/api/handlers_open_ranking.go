@@ -112,9 +112,9 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", "pubkey is outside the NostrMash trust projection")
 		return
 	}
-	var followers, follows *int64
+	var followers, follows, qualifiedFollowers *int64
 	if h.audienceEnabled {
-		audience := h.service.GetAudience(r.Context(), pubkey)
+		audience := h.service.GetAudience(r.Context(), pubkey, h.audienceQualified)
 		follows = audience.Follows
 		if audience.Observed.Status == readmodel.AudienceReady {
 			followers = audience.Observed.Count
@@ -122,13 +122,24 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		if ttl = h.openRankingPublicationTTL(w, r, snapshot.PublishedAt, snapshot.Building, nil); ttl == 0 {
 			return
 		}
+		qualified := audience.Qualified
+		if qualified.Status == readmodel.AudienceReady && qualified.ExpiresAt != nil {
+			if remaining := int(time.Until(*qualified.ExpiresAt) / time.Second); remaining > 0 {
+				qualifiedFollowers = qualified.Count
+				ttl = min(ttl, remaining)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		openRankingScore
-		TTL       int    `json:"ttl"`
-		Followers *int64 `json:"followers,omitempty"`
-		Follows   *int64 `json:"follows,omitempty"`
-	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl, Followers: followers, Follows: follows})
+		TTL                int    `json:"ttl"`
+		Followers          *int64 `json:"followers,omitempty"`
+		Follows            *int64 `json:"follows,omitempty"`
+		QualifiedFollowers *int64 `json:"qualified_followers,omitempty"`
+	}{
+		openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl,
+		Followers: followers, Follows: follows, QualifiedFollowers: qualifiedFollowers,
+	})
 }
 
 func (h Handlers) PostOpenRankingRank(w http.ResponseWriter, r *http.Request) {

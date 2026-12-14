@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, met
 		import {pathToFileURL} from 'node:url';
 		import assert from 'node:assert/strict';
 		const {Ranker} = await import(pathToFileURL(process.argv[1]));
-		const [url, pubkey, method] = process.argv.slice(2);
+		const [url, pubkey, method, hubDegree] = process.argv.slice(2);
 		const ranker = new Ranker();
 		if (method === 'search') {
 			const first = await ranker.searchPubkeys(url, {query:pubkey, limit:1});
@@ -47,6 +48,13 @@ func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, met
 			assert.ok(first.ttl > 0 && first.ttl <= 60);
 			assert.equal(ranker.capabilities(url)['/followers'].length, 1);
 			assert.deepEqual(await ranker.followers(url, {pubkey, limit:1}), first);
+		} else if (method.startsWith('audience-') || method.startsWith('observed-')) {
+			const first = await ranker.statsPubkey(url, {pubkey});
+			assert.equal(first.pubkey, pubkey);
+			assert.equal(first.followers, method.endsWith('-hub') ? Number(hubDegree) : 0);
+			assert.equal(first.follows, undefined);
+			assert.ok(Number.isInteger(first.ttl) && first.ttl > 0 && first.ttl <= (method.startsWith('observed-') ? 60 : 29));
+			assert.deepEqual(await ranker.statsPubkey(url, {pubkey}), first);
 		} else {
 			const first = await ranker.statsPubkey(url, {pubkey});
 			assert.equal(first.pubkey, pubkey);
@@ -63,7 +71,7 @@ func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, met
 	if method == "scores" {
 		wantCalls = 2
 	}
-	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-e", script, path, server.URL, pubkey, method)
+	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-e", script, path, server.URL, pubkey, method, strconv.Itoa(audienceFixtureHubDegree))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("npub.world client %s failed: %v\n%s", method, err, output)
 	}
