@@ -1,45 +1,111 @@
 package apptrustworker
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
 
-type qualifiedAudiencePublisher interface {
-	AdvanceQualifiedAudience(context.Context) (trust.QualifiedAudienceProgress, error)
+const shadowHeartbeatTimeout = 10 * time.Second
+
+// RunQualifiedAudienceShadow is the operator entry point. The caller must
+// stream fresh pressure observations on stdin for the entire invocation.
+func RunQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ready := make(chan struct{})
+	go superviseQualificationPressure(ctx, cancel, pressure, ready)
+	select {
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-ready:
+	}
+
+	cfg, err := config.LoadTrustWorker()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if cfg.Shared.TrustPolicy.MaxHops < 3 {
+		return fmt.Errorf("qualification shadow requires at least three genuine hops")
+	}
+	connect, done := context.WithTimeout(ctx, 5*time.Second)
+	pool, err := store.OpenPool(connect, cfg.Shared.Database.URL, 1, "nostrmash-qualification-shadow")
+	done()
+	if err != nil {
+		return fmt.Errorf("connect qualification shadow: %w", err)
+	}
+	defer pool.Close()
+	started := time.Now()
+	_, err = trust.New(pool).RunQualifiedAudienceShadow(ctx, func(p trust.QualifiedAudienceProgress) error {
+		log.Info("qualified_audience_shadow_advanced", "phase", p.Phase, "generation", p.Generation,
+			"elapsed_ms", time.Since(started).Milliseconds(), "electorate_ms", p.Electorate.Milliseconds(),
+			"aggregation_ms", p.Aggregation.Milliseconds(), "repair_ms", p.Repair.Milliseconds(),
+			"reconciled", p.Reconciled, "voters", p.Voters, "targets", p.Targets, "dirty_before", p.DirtyBefore)
+		return context.Cause(ctx)
+	})
+	if err != nil {
+		return err
+	}
+	log.Info("qualified_audience_shadow_withheld")
+	return nil
 }
 
-func runQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, publisher qualifiedAudiencePublisher) {
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	var previous trust.QualifiedAudienceProgress
+func superviseQualificationPressure(ctx context.Context, cancel context.CancelCauseFunc, input io.Reader, ready chan<- struct{}) {
+	pulses := make(chan int64)
+	go func() {
+		defer close(pulses)
+		s := bufio.NewScanner(input)
+		s.Buffer(make([]byte, 32), 32)
+		for s.Scan() {
+			select {
+			case pulses <- qualificationPressureTimestamp(s.Text()):
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	timer := time.NewTimer(shadowHeartbeatTimeout)
+	defer timer.Stop()
+	var previous int64
 	for {
-		started := time.Now()
-		progress, err := publisher.AdvanceQualifiedAudience(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil || (progress.Generation != 0 &&
-			(progress.Generation != previous.Generation || progress.Phase != previous.Phase || progress.Reconciled != 0)) {
-			attrs := []any{
-				"phase", progress.Phase, "generation", progress.Generation, "duration_ms", time.Since(started).Milliseconds(),
-				"electorate_ms", progress.Electorate.Milliseconds(), "aggregation_ms", progress.Aggregation.Milliseconds(),
-				"repair_ms", progress.Repair.Milliseconds(), "reconciled", progress.Reconciled,
-			}
-			if err != nil {
-				log.Error("qualified_audience_shadow_failed", append(attrs, "error", err)...)
-			} else {
-				log.Info("qualified_audience_shadow_advanced", attrs...)
-				previous = progress
-			}
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
+			cancel(fmt.Errorf("qualification shadow pressure heartbeat expired"))
+			return
+		case observed := <-pulses:
+			age := time.Since(time.UnixMilli(observed))
+			if observed <= previous || age < 0 || age > shadowHeartbeatTimeout {
+				cancel(fmt.Errorf("qualification shadow pressure stopped or unavailable"))
+				return
+			}
+			if previous == 0 {
+				close(ready)
+			}
+			previous = observed
+			timer.Reset(shadowHeartbeatTimeout - age)
 		}
 	}
+}
+
+func qualificationPressureTimestamp(line string) int64 {
+	value, ok := strings.CutPrefix(line, "ready ")
+	if !ok {
+		return 0
+	}
+	stamp, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return stamp
 }

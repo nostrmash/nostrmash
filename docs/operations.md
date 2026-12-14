@@ -1299,3 +1299,47 @@ Release migration 173 separately on schema 172 with the cooperative graph writer
 For a separately authorized shadow, start with one generation and record its pinned snapshot, moderation revision, time withheld, spill and temporary relation sizes, generated and retained WAL, the largest pending dirty batch and its drain rate. Compare signed contact-list writer latency and worker queue behavior with a matched disabled window. Stop at 150 seconds for any aggregate statement, at 180 seconds for a worker slice, or if a generation still cannot publish before the next 30-minute snapshot cadence. Stop sooner on stale or missing pressure measurements, any failed trust publication, a new memory-limit event, or when the existing production SLOs breach their windows. The applicable limits include oldest derivation work exceeding 10 minutes with a growing queue, 1% worker dead letters with meaningful volume, 1.5-second critical database p95, 2-second search p95 and pool occupancy over 90% with more than 0.20 waits per second. Set the retained WAL and temporary byte stops before activation using matched post-migration quiet measurements, the 100 GB operating reserve and separate rollback, maintenance and abort holds.
 
 On a hard stop, keep public reads disabled, stop the shadow worker and run [the fenced pause script](../scripts/ops/qualified-audience-pause.sql). It changes only readiness and capture state. It refuses to wait behind active writers or a publisher. The schema and prior staging remain available for diagnosis, and the next authorized publisher must rebuild before becoming ready. Verify observed counts, normal trust publication and the legacy trusted counter after the stop. Roll back application code only to a writer compatible with both installed trigger sets.
+
+### One supervised qualification generation
+
+Keep the legacy shadow startup flag and public qualified reads disabled. Use
+the exact verified trust-worker image and its existing database configuration.
+The operator starts a single separate process after deployment settles. For
+example, on the host use the reviewed JSON pressure policy and the existing
+trust container as follows.
+
+```sh
+python3 scripts/ops/qualified-audience-shadow-once.py policy.json POSTGRES_CONTAINER / \
+  -- docker exec -i TRUST_WORKER_CONTAINER /app/trust_worker qualification-shadow-once
+```
+
+Check the executable path for the verified image. The policy reuses the
+reviewed Prometheus thresholds. It requires fresh checks named
+`queue_age`, `dead_letter_ratio`, `api_errors`, `critical_db_latency`,
+`db_pool_utilization`, `db_pool_waits`, `trust_idle`,
+`trust_publication_age` and `trust_memory`. It also requires current disk, retained WAL,
+WAL-rate and total generated WAL limits in `local_limits`. Preserve the 100 GB
+operating reserve and the independently calculated scratch, ambient growth,
+rollback and stop allowances. Confirm no incompatible trust, crawler or
+maintenance work is active. The supervisor closes stdin on any missing or
+breached control. The worker rejects stale observations and ends after the
+first ready generation or the first hard stop.
+
+Use a role with an enforceable session cap. The command accepts an existing
+`temp_file_limit` of at most 1 GiB or sets and verifies that limit for its own
+transactions. An unlimited session without the required privilege fails
+before publication starts. Parallel query workers are disabled, work memory
+is 16 MiB per operation and hash memory uses the same multiplier. The
+statement, transaction and generation limits are 150, 155 and 180 seconds.
+The publisher stops if a sampled dirty backlog exceeds 16,384 distinct
+targets. This last threshold is a stop check between work slices. Writers can
+still add targets until the capture fence or finite expiry takes effect.
+
+Capture live database and disk pressure, generated and retained WAL, scratch
+usage and the working-relation sizes alongside the logged electorate, target,
+reconciliation and stage timings. Any limit breach, lost seal or moderation
+change stops the attempt without a second aggregate. Confirm phase
+`disabled` after completion. If the session was lost, verify the original
+expiry and run `scripts/ops/qualified-audience-pause.sql` once the publisher
+and graph writers permit the pause fence. Keep public reads disabled and
+preserve the last observed counters and legacy trust policy.

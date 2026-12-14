@@ -28,6 +28,9 @@ type QualifiedAudienceProgress struct {
 	Generation  int64
 	Phase       string
 	Reconciled  int
+	Voters      int64
+	Targets     int64
+	DirtyBefore int
 	Electorate  time.Duration
 	Aggregation time.Duration
 	Repair      time.Duration
@@ -44,7 +47,9 @@ type qualifiedAudienceState struct {
 }
 
 type qualificationPublisher struct {
-	conn *pgxpool.Conn
+	conn             *pgxpool.Conn
+	shadowDeadline   time.Time
+	shadowGeneration int64
 }
 
 // AdvanceQualifiedAudience runs one bounded work slice. The single publisher
@@ -53,6 +58,12 @@ type qualificationPublisher struct {
 func (s *Trust) AdvanceQualifiedAudience(ctx context.Context) (QualifiedAudienceProgress, error) {
 	ctx, cancel := context.WithTimeout(ctx, qualificationBudget)
 	defer cancel()
+	return s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
+		return p.advance(ctx)
+	})
+}
+
+func (s *Trust) withQualificationPublisher(ctx context.Context, work func(*qualificationPublisher) (QualifiedAudienceProgress, error)) (QualifiedAudienceProgress, error) {
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return QualifiedAudienceProgress{}, err
@@ -76,7 +87,7 @@ func (s *Trust) AdvanceQualifiedAudience(ctx context.Context) (QualifiedAudience
 			destroyQualificationSession(conn)
 		}
 	}()
-	return (&qualificationPublisher{conn: conn}).advance(ctx)
+	return work(&qualificationPublisher{conn: conn})
 }
 
 func destroyQualificationSession(conn *pgxpool.Conn) {
@@ -99,6 +110,15 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 		return QualifiedAudienceProgress{}, fmt.Errorf("read qualification phase: %w", err)
 	}
 	progress := QualifiedAudienceProgress{Generation: s.generation, Phase: s.phase}
+	if !p.shadowDeadline.IsZero() {
+		if p.shadowGeneration == 0 && s.phase != "disabled" {
+			return progress, fmt.Errorf("qualification shadow requires a disabled publication")
+		}
+		if p.shadowGeneration != 0 && (s.generation != p.shadowGeneration || s.phase != "draining" ||
+			s.expired || s.invalidated || !s.sealed || s.moderationChanged) {
+			return progress, fmt.Errorf("qualification shadow generation changed or lost its seal")
+		}
+	}
 	if s.phase == "disabled" || s.expired || s.phase == "ready" || s.moderationChanged {
 		var snapshot *time.Time
 		if err := p.conn.QueryRow(ctx, `
@@ -115,6 +135,9 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 			if err != nil || next == 0 {
 				return progress, err
 			}
+			if !p.shadowDeadline.IsZero() {
+				p.shadowGeneration = next
+			}
 			progress.Generation = next
 			progress.Phase = "preparing"
 			s = qualifiedAudienceState{generation: next, phase: "preparing", snapshot: snapshot}
@@ -124,7 +147,8 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 	}
 	if s.phase == "preparing" {
 		started := time.Now()
-		err := p.pin(ctx, *s.snapshot)
+		voters, err := p.pin(ctx, *s.snapshot)
+		progress.Voters = voters
 		progress.Electorate = time.Since(started)
 		if err != nil {
 			return progress, err
@@ -141,12 +165,25 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 		}
 		progress.Phase = "building"
 		started := time.Now()
-		err := p.aggregate(ctx, s.generation)
+		targets, err := p.aggregate(ctx, s.generation)
+		progress.Targets = targets
 		progress.Aggregation = time.Since(started)
 		if err != nil {
 			return progress, err
 		}
 		progress.Phase = "draining"
+	}
+	if !p.shadowDeadline.IsZero() && p.shadowGeneration != 0 {
+		var dirty int
+		if err := p.conn.QueryRow(ctx, `
+			SELECT count(*) FROM (SELECT pubkey FROM qualified_audience_dirty_targets ORDER BY pubkey LIMIT 16385) d
+		`).Scan(&dirty); err != nil {
+			return progress, err
+		}
+		progress.DirtyBefore = dirty
+		if dirty > 16384 {
+			return progress, fmt.Errorf("qualification shadow dirty-target ceiling exceeded")
+		}
 	}
 	for i := 0; i < qualificationBatchLimit; i++ {
 		started := time.Now()
@@ -186,6 +223,11 @@ func (p *qualificationPublisher) transaction(ctx context.Context, isolation pgx.
 		SET LOCAL work_mem='32MB'`); err != nil {
 		return err
 	}
+	if !p.shadowDeadline.IsZero() {
+		if err := configureQualificationShadowTransaction(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err := work(tx); err != nil {
 		return err
 	}
@@ -218,7 +260,7 @@ func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, 
 			SET generation=generation+1, phase='preparing', snapshot_at=$1, policy=$3,
 			    electorate_at=NULL, moderation_revision=NULL, expires_at=$2, published_at=NULL, invalidated=false
 			WHERE singleton RETURNING generation
-		`, snapshot, snapshot.Add(qualificationFreshness), QualifiedAudiencePolicy).Scan(&generation)
+		`, snapshot, p.expiry(snapshot), QualifiedAudiencePolicy).Scan(&generation)
 	})
 	if qualificationLockUnavailable(err) {
 		return 0, nil
@@ -231,8 +273,9 @@ func qualificationLockUnavailable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
-func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) error {
-	return p.transaction(ctx, pgx.RepeatableRead, func(tx pgx.Tx) error {
+func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) (int64, error) {
+	var voters int64
+	err := p.transaction(ctx, pgx.RepeatableRead, func(tx pgx.Tx) error {
 		var latest *time.Time
 		var valid bool
 		if err := tx.QueryRow(ctx, `
@@ -270,7 +313,8 @@ func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) er
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() > qualificationVoterLimit {
+		voters = tag.RowsAffected()
+		if voters > qualificationVoterLimit {
 			return fmt.Errorf("qualification voter ceiling exceeded: %d", qualificationVoterLimit)
 		}
 		_, err = tx.Exec(ctx, `
@@ -278,9 +322,10 @@ func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) er
 			    electorate_at=now(), expires_at=$2,
 			    moderation_revision=(SELECT revision FROM qualified_audience_moderation WHERE singleton)
 			WHERE singleton
-		`, *latest, latest.Add(qualificationFreshness))
+		`, *latest, p.expiry(*latest))
 		return err
 	})
+	return voters, err
 }
 
 func (p *qualificationPublisher) resetBuild(ctx context.Context) (bool, error) {
@@ -296,8 +341,9 @@ func (p *qualificationPublisher) resetBuild(ctx context.Context) (bool, error) {
 	return reset, err
 }
 
-func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64) error {
-	return p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
+func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64) (int64, error) {
+	var targets int64
+	err := p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
 		// DML preserves MVCC reads during the build. TRUNCATE here would
 		// take access-exclusive locks and block publication status reads.
 		if _, err := tx.Exec(ctx, `DELETE FROM qualified_audience_counts; DELETE FROM qualified_audience_count_seal`); err != nil {
@@ -314,7 +360,8 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() > qualificationTargetLimit {
+		targets = tag.RowsAffected()
+		if targets > qualificationTargetLimit {
 			return fmt.Errorf("qualified audience target ceiling exceeded: %d", qualificationTargetLimit)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO qualified_audience_count_seal(generation) VALUES ($1)`, generation); err != nil {
@@ -323,6 +370,7 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 		_, err = tx.Exec(ctx, `UPDATE qualified_audience_publication SET phase='draining' WHERE singleton`)
 		return err
 	})
+	return targets, err
 }
 
 func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
