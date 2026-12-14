@@ -104,6 +104,14 @@ func TestObservedFollowerCertificates(t *testing.T) {
 	certify(hub, 50000, "ready")
 	ready(hub, degree)
 
+	// Prove the exact authorized ceiling once the historical invalid fixture
+	// rows have been removed. The operator path itself never repairs them.
+	exec("DELETE FROM follower_edges WHERE followed_pubkey=$1 AND follower_pubkey IN ($1, 'malformed')", hub)
+	proofStarted := time.Now()
+	certify(hub, degree, "ready")
+	t.Logf("%d-edge certificate proof completed in %s", degree, time.Since(proofStarted))
+	ready(hub, degree)
+
 	exec(`DELETE FROM events WHERE id='list-1'`)
 	ready(hub, degree-1)
 	exec("UPDATE follower_edges SET contact_list_created_at=99 WHERE source_event_id='list-2'")

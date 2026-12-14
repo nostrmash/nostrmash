@@ -1231,3 +1231,9 @@ by capability in the current role pools, and hourly budget claims by family
 using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
 accept the baseline and signed round trip with one handshake. Production
 results depend on due-time overlap and the relay's authentication behavior.
+
+### Sparse observed follower certificates
+
+After the independently approved migration 172 and cooperative upgrade of graph, deletion, retention and repair writers, use [the bounded certificate script](../scripts/ops/observed-audience-certify.sql) for a single approved account at a time. Registration takes a short NOWAIT table lock and verification separately uses a 75 ms lock timeout, a five-second statement deadline and a maximum of 42,000 candidate edges. Measure stored legacy count, proof status, certified count, elapsed time and WAL before selecting the next target. An oversized or conflicting proof stays unavailable. Underlying repairs require separate preparation and approval.
+
+The count certifies the locally indexed, non-self projection and its stored source provenance. A signed relationship check follows the separate membership contract. Leave audience exposure disabled during enrollment. Stop enrollment on contention, unexpected aggregate pressure or repeated proof failures. The sparse records can stay in PostgreSQL during an application rollback to a compatible writer. Drain any writer that lacks the full affected-target lock protocol before enrolling or altering certificates.
