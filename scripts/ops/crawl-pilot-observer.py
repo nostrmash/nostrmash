@@ -45,8 +45,7 @@ def evaluate(checks, query):
         return [check["name"] for check, ok in zip(checks, pool.map(passes, checks)) if not ok]
 
 
-def load_configuration(path):
-    data = json.loads(path.read_text(encoding="utf-8"))
+def validate_pressure_checks(data):
     parsed = urllib.parse.urlsplit(data["prometheus"])
     if (
         parsed.scheme not in {"https", "http"}
@@ -76,6 +75,11 @@ def load_configuration(path):
                 raise ValueError(f"{name} requires finite numeric thresholds")
         if check.get("max", math.inf) < check.get("min", -math.inf) or check["max_age_seconds"] <= 0:
             raise ValueError(f"{name} has invalid thresholds")
+
+
+def load_configuration(path):
+    data = json.loads(path.read_text(encoding="utf-8"))
+    validate_pressure_checks(data)
     lease = data["lease"]
     expires = datetime.datetime.fromisoformat(lease["expires_at"])
     now = datetime.datetime.now(datetime.timezone.utc)

@@ -195,7 +195,7 @@ Do not hand-edit this file.
 | `TRUST_ENABLE_COMPACT_RANKING` | `trust_worker` | optional | `false` | Opt in to compact iterative global ranking in Postgres follow-only mode. Redis snapshots and weighted interaction graphs retain the reference path. |
 | `TRUST_ENABLE_INTERACTION_GRAPH` | `trust_worker` | optional | `false` | When true, refresh engagement-derived interaction edge weights and merge them into trust ranking adjacency. Keep false until reviewing the admin comparison report. |
 | `TRUST_ENABLE_NEIGHBORHOODS` | `trust_worker` | optional | `false` | Enable seeded trust neighborhood BFS between global score compute and promote. |
-| `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW` | `trust_worker` | optional | `false` | Run the staged local audience qualification shadow publisher. Requires migration 173 and a snapshot of at least three genuine hops. Leaves legacy trust, audience, ingest and retention behavior unchanged. |
+| `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW` | `trust_worker` | optional | `false` | Legacy shadow startup flag. The worker reports this setting at startup. Run qualification-shadow-once with a live pressure supervisor to authorize a single generation. |
 | `TRUST_ENABLE_REDIS_SYNC` | `trust_worker` | optional | `false` | Enable Redis graph synchronization trust job phases. |
 | `TRUST_ENABLE_SCORE_COMPUTE` | `trust_worker` | optional | `true` | Enable trust score computation trust job phases. |
 | `TRUST_ENABLE_SEED_TELEPORT` | `trust_worker` | optional | `false` | When true, global trust rank teleports to active trust_seeds instead of uniformly (TrustRank), anchoring scores to the seed set. Requires active seeds; falls back to uniform teleport when none are present in the graph. |
