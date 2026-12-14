@@ -370,6 +370,14 @@ func (a readModelReaderAdapter) SearchProfileSignals(ctx context.Context, pubkey
 	return reader.SearchProfileSignals(ctx, pubkeys)
 }
 
+func (a readModelReaderAdapter) GetFreshPublishedTrustRanks(ctx context.Context, pubkeys []string) (map[string]int64, error) {
+	reader, ok := a.readModel.(freshPublishedTrustRankReader)
+	if !ok {
+		return nil, unsupportedCapabilityError("fresh published trust ranks")
+	}
+	return reader.GetFreshPublishedTrustRanks(ctx, pubkeys)
+}
+
 func (a readModelReaderAdapter) GetEventCountsByIDs(ctx context.Context, ids []string) (map[string]EventCounts, error) {
 	reader, ok := a.readModel.(interface {
 		GetEventCountsByIDs(context.Context, []string) (map[string]readmodel.EventCounts, error)

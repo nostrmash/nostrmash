@@ -165,16 +165,18 @@ func (s *Trust) GetTrustPubkeysLatest(ctx context.Context, pubkeys []string) (ma
 	return out, nil
 }
 
+const currentTrustRankingPublication = `
+	SELECT runs.id, runs.finished_at
+	FROM (SELECT run_id FROM trust_scores_global ORDER BY rank LIMIT 1) AS scores
+	JOIN trust_runs AS runs ON runs.id = scores.run_id
+	WHERE runs.status = 'succeeded'
+`
+
 // GetTrustRankingSnapshot reads the publication and the requested keys in the
 // same Postgres snapshot. A graph-only refresh cannot advance publication time.
 func (s *Trust) GetTrustRankingSnapshot(ctx context.Context, pubkeys []string) (readmodel.TrustRankingSnapshot, error) {
 	rows, err := s.pool.Query(ctx, `
-		WITH publication AS (
-			SELECT runs.finished_at
-			FROM (SELECT run_id FROM trust_scores_global ORDER BY rank LIMIT 1) AS scores
-			JOIN trust_runs AS runs ON runs.id = scores.run_id
-			WHERE runs.status = 'succeeded'
-		)
+		WITH publication AS (`+currentTrustRankingPublication+`)
 		SELECT publication.finished_at,
 		       publication.finished_at IS NULL AND (
 		           EXISTS (SELECT 1 FROM trust_runs WHERE status = 'pending')
@@ -207,6 +209,46 @@ func (s *Trust) GetTrustRankingSnapshot(ctx context.Context, pubkeys []string) (
 		return readmodel.TrustRankingSnapshot{}, fmt.Errorf("read trust ranking snapshot: %w", err)
 	}
 	return snapshot, nil
+}
+
+// GetFreshPublishedTrustRanks returns only actual ranked keys from the current
+// successful publication. Both the publication and ranks share one snapshot.
+func (s *Trust) GetFreshPublishedTrustRanks(ctx context.Context, pubkeys []string) (map[string]int64, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("store is not initialized")
+	}
+	if len(pubkeys) > 100 {
+		return nil, fmt.Errorf("published rank lookup is limited to 100 keys")
+	}
+	keys := normalizePubkeys(pubkeys)
+	ranks := make(map[string]int64, len(keys))
+	if len(keys) == 0 {
+		return ranks, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		WITH publication AS MATERIALIZED (`+currentTrustRankingPublication+`)
+		SELECT s.pubkey, s.rank
+		FROM publication p
+		JOIN trust_scores_global s ON s.run_id = p.id AND s.pubkey = ANY($1::text[])
+		WHERE p.finished_at BETWEEN statement_timestamp() - interval '3 hours' AND statement_timestamp()
+		  AND s.rank > 0
+	`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read fresh published trust ranks: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pubkey string
+		var rank int64
+		if err := rows.Scan(&pubkey, &rank); err != nil {
+			return nil, fmt.Errorf("scan fresh published trust rank: %w", err)
+		}
+		ranks[pubkey] = rank
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read fresh published trust ranks: %w", err)
+	}
+	return ranks, nil
 }
 
 // CountRankedPubkeys returns how many pubkeys currently have a global trust

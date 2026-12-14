@@ -217,6 +217,29 @@ Monitor latency and `429` and `503` responses for `/stats/pubkey` and `/rank/pub
 
 To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm the well-known URL and both POST endpoints return `404`. See the [provider URL and usage examples](api.md#open-ranking-provider) for client integration.
 
+### Profile suggestion reputation trial
+
+`API_PROFILE_SUGGESTION_REPUTATION` defaults to false. On an approved staging
+API it allows fresh, published global reputation to break exact ties in
+lexical tier and profile score for nonpaginated suggestions. Existing trust
+group preference applies before the reputation tiebreaker. The lookup
+addresses at most 100 candidate keys with a 250 ms budget and uses one score
+publication up to three hours old. Missing or expired publications retain the
+ordinary order. The reputation signal represents rank in that publication.
+It carries no audience count or spam classification.
+
+Identity-shaped and latest-sort suggestions keep their existing order.
+Paginated profile search and its cursor contract retain the existing policy.
+The current cursor carries an offset and lacks a pinned candidate window or
+ranking generation. A paginated trial needs a continuation contract that
+addresses both before a different ranking policy is used on that surface.
+
+Eligible suggestions bypass the response cache during the trial so cache
+freshness cannot extend a ranking publication. Measure lookup cost and request
+latency under the suggestion rate limit. Compare ranking quality against
+independent judgments before approving a public rollout. Restore the flag to
+false to return suggestions to their ordinary ranking and cache policy.
+
 ## Relay intelligence
 
 Role-aware recommendations are on by default after migration `000133_relay_role_intelligence.sql`. The design, including what is not verified, is [architecture/relay-intelligence.md](architecture/relay-intelligence.md).

@@ -156,6 +156,15 @@ func (s Service) searchProfilesTrustAware(ctx context.Context, params ProfileSea
 		}
 		fetched += batchSize
 	}
+	if params.useSuggestionReputationRanks && s.searchTrustMode == trustModePreferTrusted {
+		// trustedSearchProfileRowsByMode places these rows first. Preserve
+		// their existing advantage within equal lexical and score tiers.
+		for _, candidate := range candidates {
+			if candidate.trusted {
+				params.suggestionTrustedPrefix++
+			}
+		}
+	}
 	ranked := s.rankProfileRows(ctx, params, trustedSearchProfileRowsByMode(candidates, s.searchTrustMode))
 	if params.Offset > 0 {
 		return paginateSearchProfiles(ranked, params.Limit, params.Offset), nil

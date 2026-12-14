@@ -30,6 +30,8 @@ type APIConfig struct {
 	// Personalized ranks discovery lists toward accounts the viewer follows.
 	Personalized PersonalizedDiscoveryConfig
 	OpenRanking  OpenRankingConfig
+	// ProfileSuggestionReputation uses fresh published rank to break exact search suggestion ties.
+	ProfileSuggestionReputation bool
 	// RelayIntel serves role-aware relay recommendations. The API copy of this
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
@@ -364,6 +366,7 @@ func LoadAPI() (APIConfig, error) {
 			Enabled:     getEnvBool("API_OPEN_RANKING_ENABLED", false),
 			MaxScoreAge: openRankingMaxScoreAge,
 		},
+		ProfileSuggestionReputation: getEnvBool("API_PROFILE_SUGGESTION_REPUTATION", false),
 	}
 	if cfg.Meilisearch.SearchAPIKey == "" {
 		cfg.Meilisearch.SearchAPIKey = cfg.Meilisearch.MasterKey

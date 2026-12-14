@@ -39,6 +39,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Maximum age since successful trust score publication before Open Ranking serves 503.",
 		},
 		{
+			Name:         "API_PROFILE_SUGGESTION_REPUTATION",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Use fresh published reputation to break exact scoring ties in nonpaginated profile suggestions.",
+		},
+		{
 			Name:         "API_DISCOVERY_CACHE_ENABLED",
 			Runtimes:     []string{"api"},
 			Required:     false,

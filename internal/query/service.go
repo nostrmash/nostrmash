@@ -128,6 +128,7 @@ type Service struct {
 	searchTrustMode                 string
 	searchTrustPolicy               TrustQualificationPolicy
 	searchTrustScanSize             int
+	profileSuggestionReputation     bool
 	retentionHooks                  TrustRetentionHooks
 	meilisearch                     MeilisearchSearcher
 	rankedPubkeyCountCache          *rankedPubkeyCountCache
@@ -181,6 +182,7 @@ type ServiceOptions struct {
 	AuthorNoteRelays                func(ctx context.Context, pubkey string) ([]string, error)
 	DiscoveryCandidateTrustMode     string
 	SearchRankingTrustMode          string
+	ProfileSuggestionReputation     bool
 	DiscoveryCandidateMinimumScore  float64
 	DiscoveryCandidateMaxHops       int
 	DiscoveryScoreBoostWeight       float64
@@ -376,6 +378,7 @@ func buildService(nativeReader Reader, probeSource any, options ServiceOptions) 
 		searchTrustMode:                 searchMode,
 		searchTrustPolicy:               TrustQualificationPolicy{MaxHops: maxHops, MinimumScore: minScore},
 		searchTrustScanSize:             400,
+		profileSuggestionReputation:     options.ProfileSuggestionReputation,
 		retentionHooks:                  retentionHooks,
 		meilisearch:                     options.MeilisearchSearcher,
 		rankedPubkeyCountCache:          &rankedPubkeyCountCache{},
