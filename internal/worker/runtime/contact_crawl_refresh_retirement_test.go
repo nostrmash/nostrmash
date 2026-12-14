@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +20,10 @@ import (
 // scoped retirement. Run on an otherwise idle disposable cluster to
 // use the WAL deltas as operation cost measurements.
 func TestContactCrawlRefreshRetirement(t *testing.T) {
-	databaseURL := dbtest.DatabaseURL(t, "refresh retirement")
+	databaseURL := strings.TrimSpace(os.Getenv("TEST_CRAWL_RETIREMENT_DATABASE_URL"))
+	if databaseURL == "" {
+		databaseURL = dbtest.DatabaseURL(t, "refresh retirement")
+	}
 	for _, fixture := range []struct {
 		name                 string
 		relays               int
