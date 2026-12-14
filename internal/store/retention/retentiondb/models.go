@@ -1063,6 +1063,12 @@ type NutzapReceipt struct {
 	ProjectedAt       pgtype.Timestamptz
 }
 
+type ObservedFollowerCertificate struct {
+	Pubkey        string
+	FollowerCount pgtype.Int8
+	CertifiedAt   pgtype.Timestamptz
+}
+
 type PendingAuthorAnalyticsRecompute struct {
 	Pubkey     string
 	MarkedAt   pgtype.Timestamptz
