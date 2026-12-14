@@ -21,7 +21,7 @@ const audienceFixtureHubDegree = 42000
 func TestVersionedAudienceContract(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "audience"), "audience")
-	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
+	if err := dbmigrate.MigrateMatching(ctx, pool, "observed-only", func(name string) bool { return name < "000173_" }); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(statement string, args ...any) {
@@ -199,6 +199,11 @@ func TestVersionedAudienceContract(t *testing.T) {
 	}
 	if count := oreStats(enabled, hub).Followers; count == nil || *count != audienceFixtureHubDegree {
 		t.Fatalf("provider did not return the certified hub total: %v", count)
+	}
+	smokeNpubWorldClient(t, enabled, hub, "observed-hub")
+	smokeNpubWorldClient(t, enabled, zero, "observed-zero")
+	if err := dbmigrate.MigrateMatching(ctx, pool, "with-qualification", func(name string) bool { return name < "000174_" }); err != nil {
+		t.Fatal(err)
 	}
 	qualifiedEnabled := server(true, true)
 	exec(`
