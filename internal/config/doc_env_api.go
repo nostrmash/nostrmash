@@ -27,10 +27,40 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Maximum IDs accepted by batch event/profile API requests.",
 		},
 		{
+			Name:         "API_VERSIONED_AUDIENCE_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable versioned local audience reads and optional observed followers in Open Ranking stats.",
+		},
+		{
+			Name:         "API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Expose ready qualification generations through versioned audience and Open Ranking stats. Requires API_VERSIONED_AUDIENCE_ENABLED.",
+		},
+		{
 			Name:         "API_OPEN_RANKING_ENABLED",
 			Runtimes:     []string{"api"},
 			DefaultValue: "false",
 			Description:  "Enable the public, anonymous Open Ranking provider endpoints.",
+		},
+		{
+			Name:         "API_OPEN_RANKING_SEARCH_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable and advertise the indexed profile search extension when the Open Ranking provider is enabled.",
+		},
+		{
+			Name:         "API_OPEN_RANKING_FOLLOWERS_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable and advertise exact bounded ranked followers when the Open Ranking provider is enabled.",
+		},
+		{
+			Name:         "API_GLOBAL_RECOMMENDATIONS_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable bounded global profile recommendations in native discovery and an enabled Open Ranking provider.",
 		},
 		{
 			Name:         "API_OPEN_RANKING_MAX_SCORE_AGE",
@@ -275,6 +305,20 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Required:     false,
 			DefaultValue: "60",
 			Description:  "Per-IP requests per minute for the search endpoint.",
+		},
+		{
+			Name:         "SEARCH_VERIFIED_NIP05_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Resolve an exact current verified NIP-05 address before ordinary profile relevance ranking. Enable only after the verifier has refreshed pre-upgrade proofs.",
+		},
+		{
+			Name:         "API_RANKED_FOLLOWERS_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking.",
 		},
 		{
 			Name:         "HTTP_SUGGEST_RATE_LIMIT_RPM",

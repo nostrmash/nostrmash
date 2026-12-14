@@ -17,6 +17,10 @@ Why this is pinned: `go.mod` uses `toolchain go1.26.10` and CI/Docker run the sa
    - `compatibility.md`
    - `../RELEASE.md`
 
+## Open Ranking client smoke test
+
+Point `TEST_DATABASE_URL` to isolated PostgreSQL. To exercise the pinned npub.world client, install its pinned `open-ranking` and `lru-cache` dependencies in a temporary directory, copy its `src/lib/open-ranking.js` there as an ESM file, and set `NOSTRMASH_NPUB_WORLD_RANKER` to that file. Run `go test ./internal/app/api -run '^TestOpenRanking' -count=1`. The client uses a loopback server and the fixture database while the test checks advertised capabilities, request handling and response caching. Run `TestVersionedAudienceContract` with the same client to check that a certified high-degree follower count and a known zero reach the client, while missing outgoing counts remain absent and cache freshness respects the earliest expiry. This client smoke test cannot detect display bugs such as rendering an absent following count as NaN. Run the full npub.world application against staging before a production capability rollout.
+
 ## Decide what to run
 
 | If your change touches... | Start with | Then add |
@@ -36,6 +40,57 @@ Why this is pinned: `go.mod` uses `toolchain go1.26.10` and CI/Docker run the sa
 | Concurrency-sensitive change | run `make test-race-policy`, then finish with `make ci` |
 | Perf-sensitive change | run the relevant benchmark/load scenario before and after, then store evidence with `make perf-collect` if needed |
 | Schema or rollout-sensitive change | pair this page with `migrations.md` and `RELEASE.md`, then run the highest-signal checks plus `make ci` |
+
+## Held-out profile search replay
+
+Run `go test ./internal/query -run '^TestProfileQualityHeldoutPGAndMeili$' -v -count=1` with `TEST_DATABASE_URL` against a disposable PostgreSQL instance. Set `TEST_MEILI_URL` and, where required, `TEST_MEILI_MASTER_KEY` to include actual Meilisearch retrieval and the PostgreSQL fallback after a search-index miss. The test removes its own indexed profiles.
+
+The 22 constructed queries are held out from the original profile quality fixture. They cover multilingual exact and ambiguous names, small communities, missing reputation, inflated audience, newly indexed profiles and exact pubkey, npub and NIP-05 identities. Equally relevant homonyms receive equal relevance grades. The replay holds each engine's candidate pool fixed and compares deployed ordering, replayed raw scoring with and without a published-rank tiebreak, qualified scoring, and exact verified NIP-05 matching. It reports recall@20, NDCG@3, median retrieval time, the cost of a joined feature lookup and the number of cases where the raw-score tiebreak changes the candidate order. The legacy trusted counter supplies the cost proxy. A ready qualified audience count remains an independent contract.
+
+The duplicate NIP-05 case isolates verification from the lexical matches and audience features. An exact identity requires proof tied to the current claim. These synthetic judgments support regression checks and comparisons of ranking strategies within captured candidates. They do not measure production recall, the rate of relevance ties or the experience of unranked communities.
+
+A production tiebreak would need a bounded batch of candidate keys and exact rank from one published graph generation. The existing provider lookup returns scores and the publication time. It does not expose a generation-pinned rank map, and its combined latest projection can also contain graph-only membership. Specifically test ranked versus unranked handling and retain existing ordering on stale, unavailable or timed-out features. Apply any trial within the same lexical tier and score tie after exact pubkey, npub and verified NIP-05 resolution. Preserve latest-sort and cursor behavior. An offset page can see a different candidate window and publication, so first measure a bounded first-page trial and check continuation before widening it. Measure the additional request-time feature lookup against the existing search budget, and use independent judgments to test whether changes help when audience semantics and other rank inputs are held constant.
+
+## Contact-list frontier replay
+
+Run the offline scheduling comparison with `go test ./internal/replay -run '^TestFrontierPolicy' -v -count=1`. The built-in fixture checks lane quotas, oldest-due exploration, single-bridge progress, hysteresis, incomplete trust runs, concentrated support and spam reclassification. It assigns hypothetical outcomes for deterministic regression coverage.
+
+Record candidate data separately on an authorized isolated snapshot. Set `NOSTRMASH_FRONTIER_REPLAY_FILE` to an 8 MiB or smaller JSON fixture and run `TestFrontierPolicyReplayRecorded` to compare three schedules over the same candidates and per-cycle author budget. The test only reads the specified local file.
+
+```json
+{
+  "author_budget": 6,
+  "cycles": [
+    {
+      "sequence": 1,
+      "complete": true,
+      "candidates": [
+        {
+          "author": "sample-001",
+          "cohort": "single-bridge",
+          "lane": "discovery",
+          "due": 1,
+          "crawl_hop": 3,
+          "genuine_hop": 2,
+          "seed_rank_band": true,
+          "global_rank_band": false,
+          "support_groups": ["bridge-a"],
+          "legacy_audience": 24,
+          "synthetic_admission": false,
+          "spam": false,
+          "known_outcome": "new_valid_list"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use stable opaque author labels if the experiment does not need public pubkeys. Supply the discovery, refresh and retry states from the same existing crawler candidate window for all variants. Record `due` and `sequence` on a common cycle clock and reuse the author, lane and due value for the same work across snapshots. Use `genuine_min_hops` once the reachability snapshot has been validated against active seeds. Keep synthetic admission separately. Build rank bands from the named, published algorithm and generation. An unavailable band supplies no positive evidence. Use `null` for unassessed genuine reachability. Build support groups from bounded incoming probes on a pinned voter set with genuine reachability and moderation. Map ungrouped supporters to one shared empty group and retain group definitions and the probe cap with the experiment. Shared groups are a concentration measure for scheduling.
+
+Each scheduling cycle evaluates the latest available completed inputs. Use `complete: false` for a cycle without a fresh complete trust observation. Fresh moderation can still remove experimental priority. The replay compares the bounded age-based lane order with a legacy large-audience proxy and a candidate using genuine reachability, rank bands, capped supporting groups and a reserved discovery slot. The candidate's score bands and two-run entry and exit are experiment hypotheses. They affect neither the runtime crawler nor voting, ingest admission or retention.
+
+Use `new_valid_list`, `complete_unchanged` or `failed` for outcomes from independent bounded observations. Leave `known_outcome` empty when unobserved. The aggregate output reports selected and observed outcomes, new lists, moderation and synthetic-admission exposure, and the longest observed unserved wait by lane and cohort. The same outcomes should be available for independently sampled candidates from all three orders before comparing yield. The fixture does not model relay traffic, queue admissions caused by newly fetched lists or publication cost. Staging must measure useful lists per request and byte, held-out community coverage and worst-lane wait at equal traffic before any production priority trial.
 
 ## Race test policy (enforced in CI)
 

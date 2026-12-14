@@ -138,6 +138,17 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 	key := normalizeProfileSearchQuery(params.Query).CanonicalIdentifier
 	if key == "" {
 		defer metrics.ObserveProfileSearchPhase("ranked", pageType, time.Now())
+		if s.searchVerifiedNIP05Enabled {
+			normalized, err := normalizeProfileSearchParams(params)
+			if err != nil {
+				return ProfileSearchPage{}, err
+			}
+			rows, matched, err := s.searchVerifiedNIP05Profile(ctx, normalized)
+			if matched || err != nil {
+				return ProfileSearchPage{Profiles: rows, AfterExact: matched}, err
+			}
+			s.searchVerifiedNIP05Enabled = false // The exact probe already ran.
+		}
 		rows, err := s.SearchProfiles(ctx, params)
 		return ProfileSearchPage{Profiles: rows}, err
 	}
@@ -258,6 +269,14 @@ func (s Service) SearchNotes(ctx context.Context, params NotesSearchParams) (out
 	return rows, nil
 }
 
+// SearchIndexedProfiles uses native profile order and identity resolution
+// while restricting direct lookups to indexed data. Anonymous provider
+// searches must not initiate relay reads or persistence on a profile miss.
+func (s Service) SearchIndexedProfiles(ctx context.Context, params ProfileSearchParams) ([]Profile, error) {
+	s.fallback = nil
+	return s.SearchProfiles(ctx, params)
+}
+
 func (s Service) SearchProfiles(ctx context.Context, params ProfileSearchParams) (out []Profile, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.search_profiles")
 	defer func() { span.End(err) }()
@@ -272,6 +291,9 @@ func (s Service) SearchProfiles(ctx context.Context, params ProfileSearchParams)
 	}
 	if normalized.Query == "" {
 		return []Profile{}, nil
+	}
+	if rows, matched, err := s.searchVerifiedNIP05Profile(ctx, normalized); matched || err != nil {
+		return rows, err
 	}
 	profileQuery := normalizeProfileSearchQuery(normalized.Query)
 	if profileQuery.NormalizedQuery == "" && profileQuery.CanonicalIdentifier == "" {

@@ -52,6 +52,15 @@ func adaptNativePageCapabilities(reader any, caps *serviceCapabilities) {
 	if r, ok := reader.(followersPageCapability); ok {
 		caps.social.followersPage = r
 	}
+	if r, ok := reader.(observedAudienceCapability); ok {
+		caps.social.observedAudience = r
+	}
+	if r, ok := reader.(recommendationsCapability); ok {
+		caps.social.recommendations = r
+	}
+	if r, ok := reader.(rankedFollowersCapability); ok {
+		caps.social.rankedFollowers = r
+	}
 	if r, ok := reader.(mutualFollowsPageCapability); ok {
 		caps.social.mutualFollowsPage = r
 	}

@@ -45,3 +45,18 @@ The additional timestamp predicate is implied by the existing lexicographic seek
 | Time | 8 → 8 | 1,796 → 1,796 |
 
 The pair bound improves the existing index without a layout change. Keep that index while testing the narrower alternative under wider workloads, retained-edge churn and measured production occupancy. Neither the synthetic sizes nor the production scan counter establish removable bloat. See [the isolated PostgreSQL run](https://github.com/nostrmash/nostrmash/actions/runs/49133991867).
+
+### npub.world optional provider fields
+
+Apply `npub-world-optional-fields.patch` in a disposable checkout of
+`vertex-lab/npub.world` at `e9ea7ba5fbb2da07b5f5274f619fa7130024e10e`. Use
+pnpm 10.32.1 with the frozen lockfile. The patch is for local compatibility
+verification and upstream review. NostrMash's provider contract is unchanged.
+
+Point a disposable app at a signed test metadata relay and an isolated
+provider. Advertise the optional `/followers` route and then return HTTP 503
+from that route. Supply `{ "followers": 6000 }` without `follows` from the
+mandatory stats route. The profile must remain available, display 6,000
+followers and label the missing following count unavailable. Repeat with
+`followers` and `follows` both set to zero. Both counts must display zero.
+No audience counts should be synthesized from a failed optional request.

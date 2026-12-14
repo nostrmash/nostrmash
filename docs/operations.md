@@ -213,6 +213,10 @@ The production Coolify Compose file enables the provider by default. Local Compo
 
 After the deployment webhook runs, check `/ready` and match the API build commit in `/metrics` to the merged commit. Confirm capability discovery, stats, and batch results through the public origin. From a separate browser origin, verify preflight and that JavaScript can read `Retry-After` and `X-Reason`. Use staging to compare maximum-size requests with the existing API latency and database-pool baseline before raising production limits.
 
+After approval for optional profile search, enable `API_OPEN_RANKING_SEARCH_ENABLED` on the API. Confirm the capability document includes `/search/pubkeys`, then check an exact key, a lexical match and an empty result from the intended client. The route shares the native search request bucket. Monitor search DB and index latency, `429` and `503`, including when the search index is unavailable. Roll back by setting the search flag to false and refreshing the client capability cache. npub.world refreshes provider capabilities on a one-hour interval.
+
+After approval for optional ranked followers, enable `API_OPEN_RANKING_FOLLOWERS_ENABLED` and confirm capability discovery. Check a small audience with total, a high-degree audience with a bounded exact result, and a request that returns unavailable when its exact answer exceeds the probe budget. Check `404` for an unknown key and `200` with total zero for a known key with no indexed followers. Restore the flag to false and refresh client capabilities on rollback.
+
 Monitor latency and `429` and `503` responses for `/stats/pubkey` and `/rank/pubkeys` in the API metrics. The trust worker's `nostrmash_trust_active_snapshot_age_seconds` tracks time since its latest successful run. Open Ranking POST requests share a separate per-client bucket using `HTTP_BATCH_RATE_LIMIT_RPM`, with a burst capped at four requests.
 
 To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm the well-known URL and both POST endpoints return `404`. See the [provider URL and usage examples](api.md#open-ranking-provider) for client integration.
@@ -374,6 +378,8 @@ Rolling back the API binary removes the optimization limit. It does not require 
 ### Upgrade through migration 000152
 
 Canonical repair can delete a superseded profile projection. The search trigger then finds the latest remaining profile with the same normalized NIP-05 name. On an existing populated `profiles_latest`, prebuild migration `000152`'s lookup index outside a transaction.
+
+Keep `SEARCH_VERIFIED_NIP05_ENABLED` false while upgrading the NIP-05 verification worker. Deploy and drain any older verifier instances before relying on fresh proofs. Enable exact precedence only after the eligible proof set has been refreshed under the fenced verifier or the operator has verified that older proofs cannot be selected. A bounded staging cohort should include duplicate claims, old proofs and accepted profile metadata awaiting projection. Compare degraded responses and profile-search latency against the existing API baseline. Set the option back to false to restore lexical search behavior without rolling back the proof write safeguard.
 
 ```sql
 CREATE INDEX CONCURRENTLY idx_profiles_latest_nip05_normalized
@@ -703,6 +709,16 @@ Additional notes:
 - Trust-aware discovery rebuilds depend on canonical discovery projections plus the latest trust snapshot tables (`trust_graph_snapshot`, `trust_scores_global`).
 - None of the projection rebuild paths require relay I/O at rebuild time; relay access is ingest-only.
 
+### Audience certificate and qualification rollout
+
+The approved schema bundle follows the separately reviewed migration 170. Migration 171 adds nullable genuine seed distance. Wait for a complete trust snapshot at a configured depth of at least three hops before testing qualification. Migration 172 installs sparse observed certificate triggers on `follower_edges`. Migration 173 installs the staged qualification projection and moderation revision tracking. All three use a two-second migration lock timeout. Rehearse lock conflicts, then drain old projection, deletion, retention, and repair writers before the coordinated migration and application upgrade. Keep `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW`, `API_VERSIONED_AUDIENCE_ENABLED`, and `API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED` false for the schema rollout.
+
+After separately approved valid-edge projection repair and after all edge writers use the new lock protocol, verify each approved hub with [the bounded certificate script](../scripts/ops/observed-audience-certify.sql). Enrollment uses a short NOWAIT transaction and is distinct from certification. Start with one target. Record `ready`, `edge_budget`, `projection_conflict`, or any timeout. Stop on contention or repeated conflicts and investigate the target's baseline. Rerunning the same target resumes enrollment idempotently and recomputes the baseline. A pending certificate remains unavailable. The observed read may still use the bounded direct check for smaller targets.
+
+For a separate qualification shadow approval, compare the pinned electorate and independently aggregated qualified counts. Monitor follower-edge writer latency, lock waits, generated WAL, dirty-target drain, observation availability, and qualification withholding time alongside trust snapshot freshness. Keep the public qualification flag false during shadow evaluation. Recheck that ready values withhold immediately when a target is dirty, the moderation revision changes, a stage is interrupted, or the generation expires.
+
+For rollback, disable both new API reads and the shadow worker, preserve the schema, and end enrollment. Verify compatibility before running an older graph writer while sparse certificates are enrolled or qualification capture can still be active. A flag change on a worker does not reset committed database state. Quiesce or invalidate staged and enrolled state with the approved rollback procedure before switching to a writer outside their concurrency protocol.
+
 ### Trust runs
 
 Trust computation is run by `trust_worker` and publishes durable global trust output into Postgres.
@@ -800,8 +816,12 @@ The first-import pilot claims already queued authors and fetches only kind 3. It
 - Require complete usable EOSE on all selected routes before staging a new first import. Check signatures and reconcile by newest timestamp then lowest event ID. A bounded miss preserves locally accepted data. Jittered retry preserves prior certified coverage evidence.
 - Stage one signed event at a time through the ordinary backfill job queue. The transactional unique slot survives ingestor and worker restarts. One attempt is reserved up front. A dead reservation stops further work under that process grant. After reviewing the failure, an operator can authorize a replacement process with a fresh grant. Releasing a terminal slot discards the duplicate signed payload and preserves the job result for standard retention. A second process may have a separate finite grant only with explicit operator authorization. Concurrent processes still share the database's single admission slot.
 - The worker fences its exact job claim and the crawl author's claim. It takes the author-coordinate lock and rechecks accepted kind-3 history, projections, outgoing edges, relay-role projections, spam and tombstones. A known predecessor, including an unprojected live event, defers the crawl candidate. Canonical event, relay provenance, standard projections, any needed counter/discovery rebuilds and freshness update commit together. There is no separate accepted-but-underived crawl bundle.
-- The import envelope permits at most 24 KiB of signed event JSON, 256 total tag elements, 64 distinct valid follow targets and zero unresolved-reference repair jobs per attempt. Existing graph writer locks cover up to 65 profile targets for the whole transaction. Sentinel probes cap synchronous profile rebuild inputs at 256 rows per target and 2,048 in total, including the staged graph rows. Recheck around each rebuild. Prefer an existing current-version public counter baseline when the known graph invariants hold and no repair or active claim is pending. Apply the history limits only to profiles requiring a rebuild. The ordinary incremental delta path updates its counters without rebuilding history. The import leaves independently queued work and last-computed discovery and analytics snapshots intact. Existing event-driven updates and periodic discovery rescoring retain their normal thresholds. The import does not schedule an unbudgeted historical rebuild. Defer an over-limit profile with a missing or inconsistent baseline, and defer a missing baseline with prior authored history to ordinary ingestion. Concurrent live history can change between READ COMMITTED statements. Statement, lock and transaction deadlines remain part of the envelope. Ordinary live admission and derivation retain their existing rules.
+- The import envelope permits at most 24 KiB of signed event JSON, 256 total tag elements, 64 distinct valid follow targets and zero unresolved-reference repair jobs per attempt. Existing graph writer locks cover up to 65 profile targets for the whole transaction. Sentinel probes cap observed profile inputs at 256 rows per target and 2,048 in total, including the staged graph rows. Recheck around each profile rebuild. Defer a missing stats baseline with prior authored history to ordinary ingestion. Concurrent live history can change between READ COMMITTED statements. Statement, lock and transaction deadlines remain part of the envelope. Ordinary live admission and derivation retain their existing rules.
 - A staged job may drain for at most 15 seconds from staging, bounded earlier by the reservation deadline. The ingestor stops new work on a pressure event. A canceled or stale worker cannot leave a partial canonical write. An expired stage becomes a terminal no-op on claim if the backfill worker was unavailable. The durable slot holds new stages while an older job is outstanding.
+
+The default-off `INGESTOR_CONTACT_CRAWL_REPUTATION_SHADOW` compares discovery priorities within an already authorized crawl cycle. It performs one read with a 350 ms deadline and examines at most eight times the proposed discovery slots, capped at 256 candidates. A score boost requires genuine seed reachability from the same complete, fresh publication and no local spam classification. Supporting evidence samples up to eight incoming followers, uses genuine scored sources and counts distinct keys. At least half the slots remain oldest-due. Reported differences are counterfactual selections inside the same bounded window. Shadow mode leaves claims to the ordinary scheduler.
+
+The separate default-off `INGESTOR_CONTACT_CRAWL_REPUTATION_ORDERING` control applies the proposal only inside the discovery quota of an authorized pilot. Exploration claims the oldest half first, rounded up. The priority read caps the ordered due window before filtering for available discovery entries. The priority claim rechecks due state, leases, fresh publication, genuine reachability and moderation for the bounded author list. Small or unfilled quotas and unavailable evidence fall back to ordinary claims. Refresh, retry and overflow keep their existing ordering. Both controls enabled together run one ordering evaluation and report aggregate proposed and applied slots. Keep ordering off until hysteresis, multiple-generation community comparisons and useful yield have an approved rollout.
 
 A first local observation updates the contact graph without creating follower growth or notifications. A forward replacement of a previously known undeleted list records observed additions and removals, including changes from a valid empty list. The list timestamps bound the observation interval. The event does not encode the instant each relationship changed. Gains carry the winning event ID for notification deduplication, and notifications for new-format gains have a seven-day publication-age limit. Existing history retains its original semantics.
 
@@ -837,14 +857,6 @@ go test ./internal/worker/runtime -run '^$' -bench '^BenchmarkContactCrawlFirstI
 ```
 
 The benchmark uses a disposable schema and reports elapsed time and total WAL interval bytes per attempt for 1 and 64 targets. Other connections can generate WAL in the same interval. Keep the instance idle for attribution. Repeat with representative high-degree and mixed workloads before sizing a production permit.
-
-The established-profile fixture includes 10,000 authored events, targets with 10,000 and 42,000 incoming edges, and a new target. It measures transaction abort and terminal settlement, checks that the original grant stays stopped, then measures a successful retry under a fresh grant. Run it on an idle disposable PostgreSQL cluster using:
-
-```sh
-go test ./internal/worker/runtime -run 'TestContactCrawlImportCommitsOnlyBoundedFirstLists/large_histories' -count=5 -v
-```
-
-On local PostgreSQL 18.7, median abort and failure settlement took 35.27 ms and generated 27,032 bytes of cluster WAL. Median retry and successful settlement took 19.72 ms and generated 22,976 bytes. The abort trials ranged from 26,912 to 758,416 cluster WAL bytes. These measurements are isolated fixture observations. The upper observation shows why a figure for successful writes alone cannot set a production budget.
 
 Start isolated verification with `INGESTOR_CONTACT_CRAWL_BATCH_SIZE=1` to validate the single-slot admission path. Broader relay traffic, general replacements, neighbor expansion and automated steady state require distinct authorization. Roll back by removing the healthy heartbeat or disabling the ingestor crawler, allow reserved work to expire or finish, then verify the slot is terminal and no freshness update was recorded for rolled-back jobs. Preserve accepted canonical events.
 
@@ -1231,6 +1243,44 @@ by capability in the current role pools, and hourly budget claims by family
 using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
 accept the baseline and signed round trip with one handshake. Production
 results depend on due-time overlap and the relay's authentication behavior.
+
+#### Qualified audience shadow
+
+The `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW` flag defaults to false. Enable it
+only in an approved isolated environment after migration 173 and a genuine
+trust graph snapshot covering at least three hops. This flag controls the job
+only. Public exposure and changes to incumbent trust policy require their own
+release decisions. The new reader runs against the writable primary because
+unlogged tables are rebuildable scratch data.
+
+Watch `qualified_audience_shadow_advanced` and
+`qualified_audience_shadow_failed` for generation, phase, electorate, aggregate and repair timings, and the number
+of dirty targets settled in a slice. Compare build, drain and withholding
+time with graph mutation latency, job queue age, retained WAL and PostgreSQL
+temporary space. The work slice has a three-minute deadline, a 150-second SQL
+statement ceiling, a two-second lock wait, at most 512 reconciled targets per
+slice, a 500,000 voter ceiling and a two-million aggregate target ceiling.
+These are offline limits to validate against representative pressure and
+cardinality before considering production activation. A request performs
+indexed status reads and does not invoke aggregation or reconciliation.
+
+The first shadow activation tries a nonblocking edge-writer fence, including
+writers that used the disabled fast path. Retry a deferred activation on the
+normal worker ticker. A superseded moderation revision keeps qualified
+counts pending until the next complete publication. An active publisher
+also leaves changed targets pending until their dirty revisions settle.
+Measure writer lock waits, dirty-target production and drain side by side
+before activation. A fixture that drives repeated maintenance slices directly
+does not include the time between scheduled production slices.
+
+To stop shadow work, restore the flag to false and use the normal worker
+deployment rollback. Qualified exposure should remain disabled during shadow
+validation. Any already-pinned generation stops accepting new dirty targets
+when its electorate snapshot expires. Restarting an enabled worker resumes
+a durable pending phase, and a missing aggregate seal causes a rebuild under
+the pinned electorate. Keep the migration in place on application rollback.
+The shadow publisher does not replace legacy trusted counters and does not
+require rolling back those values.
 
 ### One-shot crawler disk and WAL guard
 

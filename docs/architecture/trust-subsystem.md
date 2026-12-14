@@ -379,3 +379,40 @@ The default target architecture for NostrMash trust/ranking is:
 - no separate SQLite-based ingest pipeline
 
 That captures the useful parts of Vertex-style WoT without abandoning NostrMash's durability and rebuild guarantees.
+
+### Qualified audience shadow publication
+
+The optional trust worker publisher builds a separate candidate metric under
+`local-qualified-genuine-v1`. Its electorate pins assessment time, a complete
+genuine seed snapshot and the moderation revision visible at the start of
+the pinning transaction. A committed moderation change withholds the
+superseded qualified counts immediately. The next publication can pin
+the revised electorate against the same still-fresh genuine seed snapshot.
+A moderation revision describes classified accounts at assessment time.
+Valid pubkeys at genuine distance zero through three may vote. Synthetic audience-size admission, legacy trusted counters, global
+scores and engagement weights do not grant voting rights. The incumbent trust,
+ingest, retention and ranking policies retain their existing inputs.
+
+The shadow scratch aggregate is a reversible validation path. Public rollout
+requires a separate decision for the incumbent counter, which still drives
+legacy audience-size promotion and admission callers. Trace and review those
+consumers under the pinned candidate electorate before adopting a single
+long-lived qualified count. Until that decision and the observed baselines
+are approved, keep public qualified exposure disabled.
+
+The publisher withholds qualified counts before pinning a new generation.
+It builds the aggregate once against a single edge snapshot. Committed edge
+mutations upsert one durable changed-target revision per affected target,
+including cascades. Batches compare revisions before settling, so concurrent
+mutations leave the corresponding target pending. The publisher marks a
+generation ready under a short writer fence after reconciliation. A ready
+generation continuously follows edge mutations through the same bounded
+reconciliation path. Observed counts remain independent.
+
+There is one sparse serving table. Its aggregate and generation seal are
+unlogged, while the descriptor, electorate and unsettled revisions survive a
+PostgreSQL restart. A missing seal makes ready counts unavailable and triggers
+a rebuild. A missing sparse count means zero only with a ready sealed
+generation, a verified observed baseline and no unsettled change for the
+target. Seed-graph snapshots older than two hours expire the generation,
+regardless of the time the aggregate finished.

@@ -116,6 +116,9 @@ type SocialReads interface {
 	mutualFollowsCapability
 	mutualFollowsPageCapability
 	followersPageCapability
+	rankedFollowersCapability
+	observedAudienceCapability
+	recommendationsCapability
 }
 
 // EventReads bundles the event-centric zap/highlight/reaction capability surface.

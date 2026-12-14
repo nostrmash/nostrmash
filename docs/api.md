@@ -96,6 +96,18 @@ The native followers and same-account mutual-follows routes support `snapshot=tr
 
 Ordinary requests use their existing `limit` and keyset cursor. Subsequent requests can observe different evidence. Local snapshots do not establish completeness across Nostr relays.
 
+### Exact verified NIP-05 search
+
+With `SEARCH_VERIFIED_NIP05_ENABLED` enabled, a full address on a relevance-sorted profile search can resolve directly to its unique locally verified current identity. The result has no continuation. The lookup checks the verified address against current profile metadata and detects an accepted metadata winner awaiting projection. If no current verification exists it falls back to ordinary lexical search. Conflicting proof, an oversized claim set or an unavailable proof read produces a degraded response. Prefixes and other approximate queries retain their existing ranking.
+
+The option defaults to disabled. Exact hexadecimal and npub lookups retain their existing behavior.
+
+### Ranked followers
+
+`GET /api/v1/users/{pubkey}/ranked-followers` returns the exact first top-K page from the local follower projection and a single fresh score generation. The limit is 1–100. Scores descend and pubkeys break ties. Unranked local followers carry `ranked: false` and score zero. The response includes the publication time and run ID. A total is optional and appears only when the edge probe establishes it.
+
+The native route uses the discovery request budget and is disabled by default. It returns 503 when the score publication is stale, unavailable, or bounded probes fail to prove the requested top K. The route has no continuation. Ordinary chronological follower pages retain their existing cursor and behavior.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.
@@ -248,160 +260,6 @@ For a complete mutual decision, send `mutual_owner: {pubkey, event_id}` and one 
 
 A trusted application must capture each witness from a definitive signed-evidence read and keep it bound to its own workflow and candidate set. The revalidation request carries that verdict and its immutable source event ID. The API checks the newest accepted list, projection, edge and provenance again. It does not authenticate a verdict or authorize an application action. Keep the token and witness state server-side. The returned timestamp describes the NostrMash snapshot. An application commit in another database can occur later and should record the decision timestamp and guard against changes to the candidate revision.
 
-## Open Ranking provider
+## Versioned profile audience
 
-Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. The public API serves the mandatory endpoints from [Open Ranking draft revision `337721ce`](https://github.com/Open-Ranking/protocol/tree/337721ce802dc2d4129610dcf2470cbf8cabba6f). All reads are anonymous.
-
-| Method and path | Request or result |
-| --- | --- |
-| `GET /.well-known/open-ranking.json` | Advertises `nostrmash-trust-v1` for stats and batch ranking |
-| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
-| `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
-
-Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for this global algorithm. Unknown keys in batch results and known keys without a score receive `0`.
-
-The score comes from NostrMash's PageRank-style trust computation over the indexed follow graph. Operators may anchor it to active seed accounts with `TRUST_ENABLE_SEED_TELEPORT` or include weighted interactions with `TRUST_ENABLE_INTERACTION_GRAPH`. Scores reflect the relays and events present in the deployment's index and are relative to its published graph. See the [trust subsystem](architecture/trust-subsystem.md#4-trust-runner) and [coverage methodology](https://nostrmash.com/methodology#what-the-index-covers).
-
-```sh
-origin=https://api.nostrmash.com
-curl -fsS "$origin/.well-known/open-ranking.json"
-curl -fsS "$origin/rank/pubkeys" -H 'Content-Type: application/json' --data \
-  '{"pubkeys":["e5272de914bd301755c439b88e6959a43c9d2664831f093c51e9c799a16a102f"],"limit":1}'
-```
-
-An initial build in progress returns `202` with `Retry-After`. Subsequent refreshes serve the last successful publication while it is within the configured maximum age. Retry the identical request after the delay given on `202`, `429`, or `503`. See [the Open Ranking runbook](operations.md#open-ranking-provider) for self-hosting and monitoring.
-
-## Compatibility API
-
-The compatibility surface currently lives under `/primal/v1` and `/primal/ws`.
-
-Today it includes a substantial HTTP subset plus a WebSocket gateway:
-
-- `GET /primal/v1/events/{id}`
-- `POST /primal/v1/events/batch`
-- `GET /primal/v1/profiles/{pubkey}`
-- `POST /primal/v1/user_infos`
-- `GET /primal/v1/threads/{eventId}`
-- `GET /primal/v1/authors/{pubkey}/events`
-- `GET /primal/v1/authors/{pubkey}/replies`
-- `GET /primal/v1/events/{id}/actions`
-- `GET /primal/v1/contact-lists/{pubkey}`
-- `GET /primal/v1/relay-lists/{pubkey}`
-- `POST /primal/v1/dms/messages`
-- `POST /primal/v1/dms/contacts`
-- `POST /primal/v1/dms/count`
-- `POST /primal/v1/dms/count2`
-- `POST /primal/v1/dms/reset-count`
-- `POST /primal/v1/dms/reset-counts`
-- `GET /primal/ws` (WebSocket `REQ`/`CLOSE` compatibility gateway)
-
-How to think about compatibility:
-
-- use it when you need Primal-oriented shapes and request names, not when you are designing new NostrMash-native capabilities
-- expect boundary-specific response shaping, especially on WebSocket request kinds
-- expect the supported surface to preserve the legacy-shaped compatibility behavior documented in this repository
-- treat [primal_compatibility_matrix.md](primal_compatibility_matrix.md) as the current feature inventory
-- treat [compatibility_rollout.md](compatibility_rollout.md) as the operational guide for running the already-supported surface
-
-Current compatibility highlights:
-
-- `thread_view` supports opaque cursor pagination (`cursor` input, `next_cursor` output)
-- DM compatibility now exists on both transports: WebSocket cache calls plus strict-parity HTTP wrappers under `/primal/v1/dms/*`
-- search behavior is intentionally unified between top-level WS `search` filters and `cache:search`
-- compatibility cache groups also cover social graph, moderation, zaps, parameterized replaceables, and curated parity reads
-- curated reads/topics/authors and LN lookup use Primal-like kind envelopes
-- `creator_paid_tiers` prefers event-native output and falls back to curated normalized output when source events are absent
-
-Use compatibility when preserving an external client contract matters more than exposing the cleanest native shape.
-
-This implements the currently supported legacy-shaped compatibility surface documented in this repository. Compatibility logic remains boundary-only so protocol-specific models do not leak into core storage and derivation code.
-
-HTTP compatibility contract coverage remains fixture-driven for compatibility routes including:
-
-- `GET /primal/v1/events/{id}`
-- `POST /primal/v1/events/batch`
-- `GET /primal/v1/profiles/{pubkey}`
-- `POST /primal/v1/dms/messages`
-- `POST /primal/v1/dms/contacts`
-- `POST /primal/v1/dms/count`
-- `POST /primal/v1/dms/count2`
-
-Contract fixtures and golden responses live under [`../internal/api_primal/testdata/primal_contracts`](../internal/api_primal/testdata/primal_contracts).
-Run with strict comparison by default and update intentionally only with:
-
-```bash
-go test ./internal/api_primal -update
-```
-
-Current inventory and operational notes live in:
-
-- [primal_compatibility_matrix.md](primal_compatibility_matrix.md)
-- [compatibility_rollout.md](compatibility_rollout.md)
-
-## Admin API
-
-The admin surface lives under `/admin/v1` and is for operators, not public clients.
-
-It exposes inspection and control for:
-
-| Area | Routes |
-| --- | --- |
-| Relay state | `GET /admin/v1/relays`, `GET /admin/v1/relays/suggestions` |
-| Relay registry | `GET /admin/v1/relay-registry`, `GET /admin/v1/relay-registry/desired`, `POST /admin/v1/relay-registry/policy`, `GET /admin/v1/relay-registry/diagnostics`, `GET /admin/v1/relay-registry/admission-dry-run` |
-| Job backlog and failures | `GET /admin/v1/jobs` |
-| Invalid events | `GET /admin/v1/invalid-events` |
-| Projection/discovery/search status | `GET /admin/v1/status/projections`, `GET /admin/v1/status/discovery`, `GET /admin/v1/status/search` |
-| Search sync | `POST /admin/v1/search/meilisearch/sync` |
-| Rebuilds | `GET /admin/v1/rebuilds`, `POST /admin/v1/rebuilds` |
-| Storage footprint | `GET /admin/v1/storage`, `GET /admin/v1/storage/indexes` |
-| Account control | `POST /admin/v1/accounts/{pubkey}/state`, `POST /admin/v1/accounts/{pubkey}/hydrate` |
-| Runtime/system status | `GET /admin/v1/system` |
-| Derivation versions | `GET /admin/v1/derivation-versions` |
-| Trust runs and scores | `GET /admin/v1/trust/runs`, `GET /admin/v1/trust/runs/{runID}`, `POST /admin/v1/trust/runs`, `GET /admin/v1/trust/scores` |
-
-Admin endpoints require `ADMIN_BEARER_TOKEN`. If the token is unset, the admin surface is unavailable by design.
-
-## Consistency model
-
-- Raw event reads can be strong. Canonical event payloads and relay provenance come straight from durable storage.
-- Projection reads may be eventually consistent. Counts, thread views, profiles, and similar higher-level reads depend on asynchronous worker jobs.
-
-That split is intentional. Clients should treat canonical reads and projection reads differently.
-
-## OpenAPI
-
-Detailed request and response contracts live in [openapi.yaml](openapi.yaml).
-
-This document is the map. The OpenAPI file is the schema.
-
-## Pagination, cursors, and errors
-
-Pagination in the current native API is simple and explicit:
-
-- list endpoints use bounded `limit` query parameters
-- reply/thread pagination uses opaque cursors
-- cursor payloads are encoded ordering state, not stable business identifiers
-
-Practical expectations:
-
-- treat cursors as opaque values
-- do not construct them manually
-- expect deterministic ordering on paginated event lists
-- expect `413` for oversized JSON POST bodies on batch/admin endpoints
-- expect `429` when HTTP per-client rate limits are exceeded
-
-Error responses use a consistent envelope:
-
-```json
-{
-  "error": {
-    "code": "not_found",
-    "message": "event not found",
-    "request_id": "..."
-  }
-}
-```
-
-Use `request_id` for tracing across logs. Use `code` for program logic. Use `message` for operator-facing context.
-
-For deeper detail, use [openapi.yaml](openapi.yaml) for the native contract, [primal_compatibility_matrix.md](primal_compatibility_matrix.md) for the compatibility inventory, and [operations.md](operations.md) for operator-facing API/runtime expectations.
+`GET /api/v1/profiles/{pubkey}/audience` is available with `API_VERSIONED_AUDIENCE_ENABLED=true`. The response has version `local-audience-v1` and separate `observed` and `qualified` objects. Each includes a status. Only a ready value has a count, and a known zero is returned as `0`. Observed followers count valid, non-self incoming edges in the local projection at the reported read time. Coverage varies and recent writes may still await projection. The direct reader checks at most 4,097 edges per target, including the sentinel. Larger audiences can use a sparse certified counter. The reported `computed_at` is the latest absolute baseline for that counter. Edge deltas are applied transactionally through the reported `observed_at` snapshot. An enrolled hub awaiting certification reports `pending`. Other over-budget targets report `unavailable`. Unassessed targets report `unknown`. An optional `follows` count reflects valid non-self targets in the verified locally authoritative outgoing list. Missing, pending or over-budget outgoing evidence leaves it absent. Qualified values require `API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED=true` and an available publication. They may become pending during replacement, stale after expiry, or unavailable after lost working state. Ready values include the policy, generation, electorate observation time, publication time and expiry. Observed counts stay available independently. Existing audience fields keep their current definitions. The endpoint does not read relays.

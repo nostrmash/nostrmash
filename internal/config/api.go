@@ -28,16 +28,21 @@ type APIConfig struct {
 	// not consult TrustWeighted.
 	DiscoveryEngagement WorkerDiscoveryEngagementConfig
 	// Personalized ranks discovery lists toward accounts the viewer follows.
-	Personalized PersonalizedDiscoveryConfig
-	OpenRanking  OpenRankingConfig
+	Personalized      PersonalizedDiscoveryConfig
+	OpenRanking       OpenRankingConfig
+	AudienceEnabled   bool
+	AudienceQualified bool
 	// RelayIntel serves role-aware relay recommendations. The API copy of this
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
 }
 
 type OpenRankingConfig struct {
-	Enabled     bool
-	MaxScoreAge time.Duration
+	Enabled                bool
+	SearchEnabled          bool
+	FollowersEnabled       bool
+	RecommendationsEnabled bool
+	MaxScoreAge            time.Duration
 }
 
 // PersonalizedDiscoveryConfig controls viewer-scoped discovery rankings.
@@ -57,6 +62,8 @@ type APIHTTPConfig struct {
 	RateLimitRPM                int
 	RateLimitBurst              int
 	SearchRateLimitRPM          int
+	SearchVerifiedNIP05Enabled  bool
+	RankedFollowersEnabled      bool
 	BatchRateLimitRPM           int
 	DiscoveryRateLimitRPM       int
 	SuggestRateLimitRPM         int
@@ -293,6 +300,8 @@ func LoadAPI() (APIConfig, error) {
 			RateLimitRPM:                httpRateLimitRPM,
 			RateLimitBurst:              httpRateLimitBurst,
 			SearchRateLimitRPM:          httpSearchRateLimitRPM,
+			SearchVerifiedNIP05Enabled:  getEnvBool("SEARCH_VERIFIED_NIP05_ENABLED", false),
+			RankedFollowersEnabled:      getEnvBool("API_RANKED_FOLLOWERS_ENABLED", false),
 			BatchRateLimitRPM:           httpBatchRateLimitRPM,
 			DiscoveryRateLimitRPM:       httpDiscoveryRateLimitRPM,
 			SuggestRateLimitRPM:         httpSuggestRateLimitRPM,
@@ -360,9 +369,14 @@ func LoadAPI() (APIConfig, error) {
 		},
 		RelayCatalogFreshness: relayCatalogFreshness,
 		Personalized:          personalized,
+		AudienceEnabled:       getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
+		AudienceQualified:     getEnvBool("API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED", false),
 		OpenRanking: OpenRankingConfig{
-			Enabled:     getEnvBool("API_OPEN_RANKING_ENABLED", false),
-			MaxScoreAge: openRankingMaxScoreAge,
+			Enabled:                getEnvBool("API_OPEN_RANKING_ENABLED", false),
+			SearchEnabled:          getEnvBool("API_OPEN_RANKING_SEARCH_ENABLED", false),
+			FollowersEnabled:       getEnvBool("API_OPEN_RANKING_FOLLOWERS_ENABLED", false),
+			RecommendationsEnabled: getEnvBool("API_GLOBAL_RECOMMENDATIONS_ENABLED", false),
+			MaxScoreAge:            openRankingMaxScoreAge,
 		},
 	}
 	if cfg.Meilisearch.SearchAPIKey == "" {

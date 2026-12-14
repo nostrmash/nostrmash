@@ -207,6 +207,19 @@ func (a readModelReaderAdapter) SearchProfiles(ctx context.Context, query string
 	return out, nil
 }
 
+func (a readModelReaderAdapter) FindVerifiedNIP05Profile(ctx context.Context, address string) (Profile, error) {
+	if reader, ok := a.readModel.(interface {
+		FindVerifiedNIP05Profile(context.Context, string) (readmodel.ProfileProjection, error)
+	}); ok {
+		row, err := reader.FindVerifiedNIP05Profile(ctx, address)
+		if err != nil {
+			return Profile{}, err
+		}
+		return profileFromStore(row), nil
+	}
+	return Profile{}, unsupportedCapabilityError("verified NIP-05 lookup")
+}
+
 func (a readModelReaderAdapter) SearchNotes(
 	ctx context.Context,
 	query string,

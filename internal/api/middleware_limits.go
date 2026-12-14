@@ -216,9 +216,13 @@ const (
 // own bucket. The follow-list aggregate is heavier than the shared ranking,
 // and a viewer's pages must not spend the anonymous discovery allowance.
 func classifyPublicRequest(r *http.Request) publicEndpointClass {
-	if r != nil && isOpenRankingRequest(r.Context()) &&
-		(r.URL.Path == OpenRankingRankPath || r.URL.Path == OpenRankingStatsPath) {
-		return publicEndpointClassOpenRanking
+	if r != nil && isOpenRankingRequest(r.Context()) {
+		switch r.URL.Path {
+		case OpenRankingRankPath, OpenRankingStatsPath:
+			return publicEndpointClassOpenRanking
+		case OpenRankingSearchPath, OpenRankingFollowersPath, OpenRankingRecommendationsPath:
+			return publicEndpointClassSearch
+		}
 	}
 	if r != nil && r.URL != nil && strings.TrimSpace(r.URL.Query().Get("viewer")) != "" && strings.HasPrefix(r.URL.Path, "/api/v1/discovery/") {
 		return publicEndpointClassPersonalized
@@ -248,6 +252,7 @@ func classifyPublicEndpoint(path string) publicEndpointClass {
 		path == "/api/v1/discovery/zaps/leaderboard",
 		path == "/api/v1/hashtags/emerging",
 		strings.HasSuffix(path, "/history") && strings.HasPrefix(path, "/api/v1/hashtags/"),
+		strings.HasSuffix(path, "/audience") && strings.HasPrefix(path, "/api/v1/profiles/"),
 		strings.HasSuffix(path, "/moderation") && strings.HasPrefix(path, "/api/v1/profiles/"),
 		strings.HasSuffix(path, "/health/history") && strings.HasPrefix(path, "/api/v1/relays/"),
 		path == "/api/v1/relays/roles",
@@ -258,7 +263,8 @@ func classifyPublicEndpoint(path string) publicEndpointClass {
 		path == "/api/v1/relays/verify",
 		strings.HasPrefix(path, "/api/v1/profiles/") && (strings.HasSuffix(path, "/relay-config") || strings.HasSuffix(path, "/relay-diagnostics") || strings.HasSuffix(path, "/relay-recommendations")):
 		return publicEndpointClassPersonalized
-	case strings.HasPrefix(path, "/api/v1/discovery/"):
+	case strings.HasPrefix(path, "/api/v1/discovery/"),
+		strings.HasPrefix(path, "/api/v1/users/") && strings.HasSuffix(path, "/ranked-followers"):
 		return publicEndpointClassDiscovery
 	default:
 		return publicEndpointClassUnknown
