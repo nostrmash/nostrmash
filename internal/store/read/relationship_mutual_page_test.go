@@ -1,10 +1,13 @@
 package read
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
@@ -142,5 +145,58 @@ func TestEmptyMutualCandidateRoster(t *testing.T) {
 	missing, err := store.ReadMutualCandidatePage(t.Context(), readmodel.MutualCandidateRequest{OwnerPubkey: mutualFixtureKey(99)})
 	if err != nil || missing.Exhausted || missing.IncompleteReason != "missing_contact_list" || len(missing.Candidates) != 0 {
 		t.Fatalf("unknown roster: %+v %v", missing, err)
+	}
+}
+
+type mutualSnapshotTestTracer struct {
+	beforeReciprocal func(context.Context)
+}
+
+func (tracer mutualSnapshotTestTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if query.SQL == witnessVerificationSQL {
+		tracer.beforeReciprocal(ctx)
+	}
+	return ctx
+}
+
+func (mutualSnapshotTestTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestMutualDecisionAsOfPrecedesAcceptanceBetweenReads(t *testing.T) {
+	ctx := t.Context()
+	pool := relationshipWitnessFixture(t, 3)
+	owner, other := mutualFixtureKey(1), mutualFixtureKey(2)
+	ownerEvent := setMutualFixtureList(t, pool, 1, []string{other})
+	otherEvent := setMutualFixtureList(t, pool, 2, []string{owner})
+	witnesses := []readmodel.FollowWitness{{
+		FollowPair:    readmodel.FollowPair{FollowerPubkey: other, FollowedPubkey: owner},
+		SourceEventID: otherEvent, Status: "present",
+	}}
+	var acceptedBefore time.Time
+	var insertErr error
+	cfg := pool.Config()
+	cfg.ConnConfig.Tracer = mutualSnapshotTestTracer{beforeReciprocal: func(ctx context.Context) {
+		_, insertErr = pool.Exec(ctx, `INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
+			VALUES($1,$2,3,300,'fixture','','{"tags":[]}')`, mutualFixtureKey(940000), other)
+		if insertErr == nil {
+			insertErr = pool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&acceptedBefore)
+		}
+	}}
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer traced.Close()
+
+	decision, err := New(traced).RevalidateMutualFollowWitnesses(ctx, owner, ownerEvent, witnesses)
+	if err != nil || insertErr != nil || acceptedBefore.IsZero() {
+		t.Fatalf("concurrent acceptance or decision failed: %v, %v, %v", err, insertErr, acceptedBefore)
+	}
+	if decision.Checked != 1 || decision.IncompleteReason != "" || len(decision.Mismatches) != 0 ||
+		decision.AsOf.IsZero() || !decision.AsOf.Before(acceptedBefore) {
+		t.Fatalf("decision timestamp must describe the original snapshot, got %+v after %v", decision, acceptedBefore)
+	}
+	fresh, err := New(pool).RevalidateMutualFollowWitnesses(ctx, owner, ownerEvent, witnesses)
+	if err != nil || len(fresh.Mismatches) != 1 || fresh.Mismatches[0].Reason != "source_changed" {
+		t.Fatalf("fresh transaction must see accepted winner: %+v, %v", fresh, err)
 	}
 }

@@ -89,10 +89,13 @@ func (s *Read) RevalidateMutualFollowWitnesses(ctx context.Context, owner, event
 		case !slices.Equal(keys, current.keys):
 			out.IncompleteReason = "candidate_set_changed"
 		case len(witnesses) > 0:
-			out, err = verifyRelationshipWitnesses(ctx, tx, witnesses)
+			reciprocal, err := verifyRelationshipWitnesses(ctx, tx, witnesses)
 			if err != nil {
 				return out, err
 			}
+			// The owner query fixed the repeatable-read snapshot. The
+			// later statement cannot advance its decision timestamp.
+			out.Checked, out.Mismatches = reciprocal.Checked, reciprocal.Mismatches
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
