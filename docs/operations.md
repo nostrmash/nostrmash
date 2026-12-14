@@ -1232,6 +1232,10 @@ using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
 accept the baseline and signed round trip with one handshake. Production
 results depend on due-time overlap and the relay's authentication behavior.
 
+### One-shot crawler disk and WAL guard
+
+Use the existing observer with `--once --local-guard <postgres-container> <shared-filesystem-path>` for the one-author proof. Provide `local_limits` with integer `min_free_bytes`, `max_retained_wal_bytes` and `max_generated_wal_bytes_per_second`. Choose these bounds after a matching quiet-window sample and include the operating reserve, additional WAL, rollback, maintenance and in-flight work. The observer uses the existing local Docker PostgreSQL connection for read-only WAL samples. It checks accessible filesystem bytes from the same host and writes a single safe permit only after Prometheus and local pressure pass. It revokes that permit on lost data, disk or WAL breaches, or expiry. Its heartbeat is never renewed and expires within 45 seconds. Recheck the crawler's stopped state and durable drain after the observer exits.
+
 ### Sparse observed follower certificates
 
 After the independently approved migration 172 and cooperative upgrade of graph, deletion, retention and repair writers, use [the bounded certificate script](../scripts/ops/observed-audience-certify.sql) for a single approved account at a time. Registration takes a short NOWAIT table lock and verification separately uses a 75 ms lock timeout, a five-second statement deadline and a maximum of 42,000 candidate edges. Measure stored legacy count, proof status, certified count, elapsed time and WAL before selecting the next target. An oversized or conflicting proof stays unavailable. Underlying repairs require separate preparation and approval.
