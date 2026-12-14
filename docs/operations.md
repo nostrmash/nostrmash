@@ -1281,3 +1281,7 @@ a durable pending phase, and a missing aggregate seal causes a rebuild under
 the pinned electorate. Keep the migration in place on application rollback.
 The shadow publisher does not replace legacy trusted counters and does not
 require rolling back those values.
+
+### One-shot crawler disk and WAL guard
+
+Use the existing observer with `--once --local-guard <postgres-container> <shared-filesystem-path>` for the one-author proof. Provide `local_limits` with integer `min_free_bytes`, `max_retained_wal_bytes` and `max_generated_wal_bytes_per_second`. Choose these bounds after a matching quiet-window sample and include the operating reserve, additional WAL, rollback, maintenance and in-flight work. The observer uses the existing local Docker PostgreSQL connection for read-only WAL samples. It checks accessible filesystem bytes from the same host and writes a single safe permit only after Prometheus and local pressure pass. It revokes that permit on lost data, disk or WAL breaches, or expiry. Its heartbeat is never renewed and expires within 45 seconds. Recheck the crawler's stopped state and durable drain after the observer exits.
