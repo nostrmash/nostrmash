@@ -1063,6 +1063,12 @@ type NutzapReceipt struct {
 	ProjectedAt       pgtype.Timestamptz
 }
 
+type ObservedFollowerCertificate struct {
+	Pubkey        string
+	FollowerCount pgtype.Int8
+	CertifiedAt   pgtype.Timestamptz
+}
+
 type PendingAuthorAnalyticsRecompute struct {
 	Pubkey     string
 	MarkedAt   pgtype.Timestamptz
@@ -1332,6 +1338,42 @@ type ProjectionRebuildRun struct {
 	LastError           pgtype.Text
 	CreatedAt           pgtype.Timestamptz
 	UpdatedAt           pgtype.Timestamptz
+}
+
+type QualifiedAudienceCount struct {
+	Pubkey        string
+	FollowerCount int64
+}
+
+type QualifiedAudienceCountSeal struct {
+	Generation int64
+}
+
+type QualifiedAudienceDirtyTarget struct {
+	Pubkey   string
+	Revision int64
+}
+
+type QualifiedAudienceModeration struct {
+	Singleton bool
+	Revision  int64
+}
+
+type QualifiedAudiencePublication struct {
+	Singleton          bool
+	Generation         int64
+	Phase              string
+	Policy             pgtype.Text
+	SnapshotAt         pgtype.Timestamptz
+	ElectorateAt       pgtype.Timestamptz
+	ModerationRevision pgtype.Int8
+	ExpiresAt          pgtype.Timestamptz
+	PublishedAt        pgtype.Timestamptz
+	Invalidated        bool
+}
+
+type QualifiedAudienceVoter struct {
+	Pubkey string
 }
 
 type QuoteContribution struct {
@@ -1981,11 +2023,12 @@ type ThreadSummary struct {
 }
 
 type TrustGraphSnapshot struct {
-	Pubkey      string
-	MinHops     int32
-	IsSeed      bool
-	SourceRunID pgtype.Int8
-	RefreshedAt pgtype.Timestamptz
+	Pubkey         string
+	MinHops        int32
+	IsSeed         bool
+	SourceRunID    pgtype.Int8
+	RefreshedAt    pgtype.Timestamptz
+	GenuineMinHops pgtype.Int4
 }
 
 type TrustInteractionEdgeWeight struct {
