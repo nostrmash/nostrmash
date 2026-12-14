@@ -185,7 +185,7 @@ func compareProof(ctx context.Context, cfg *pgx.ConnConfig, reader pgx.Tx, targe
 	}
 	if _, err := tx.Exec(ctx, proofDeadlines+`
 		CREATE TEMP TABLE verified_observed_sources (
-			follower text PRIMARY KEY, edge_version text NOT NULL, source_version text NOT NULL
+			follower text PRIMARY KEY, edge_version text NOT NULL, source_version jsonb
 		) ON COMMIT DROP;
 	`); err != nil {
 		return "", "", err
@@ -194,7 +194,11 @@ func compareProof(ctx context.Context, cfg *pgx.ConnConfig, reader pgx.Tx, targe
 		[]string{"follower", "edge_version", "source_version"},
 		pgx.CopyFromSlice(len(proved), func(i int) ([]any, error) {
 			p := proved[i]
-			return []any{p.follower, p.edgeVersion, p.sourceVersion}, nil
+			var sourceVersion any
+			if p.sourceVersion != "" {
+				sourceVersion = p.sourceVersion
+			}
+			return []any{p.follower, p.edgeVersion, sourceVersion}, nil
 		}))
 	if err != nil {
 		return "", "", err

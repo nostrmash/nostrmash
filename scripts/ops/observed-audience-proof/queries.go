@@ -37,7 +37,24 @@ const sourceLookup = `
 	LIMIT 1
 `
 
-const sourceVersion = `ROW(c.ctid,c.xmin,r.ctid,r.xmin,e.tableoid,e.ctid,e.xmin)::text AS version`
+const sourceVersion = `jsonb_build_array(c.ctid::text,c.xmin::text,r.ctid::text,r.xmin::text,
+	e.tableoid::text,e.ctid::text,e.xmin::text)::text AS version`
+
+// Preparation already verified the coordinate, source event and target in
+// these exact tuples. The pinned snapshot prevents tuple slot reuse. The
+// comparison checks visibility and xmin at those heap positions in its own
+// snapshot, including the canonical event's relation identity.
+const compareSourceLookup = `
+	SELECT true AS present
+	FROM contact_lists_latest c
+	JOIN replaceable_state r ON r.ctid=(p.source_version->>2)::tid
+		AND r.xmin=(p.source_version->>3)::xid
+	JOIN events e ON e.ctid=(p.source_version->>5)::tid
+		AND e.xmin=(p.source_version->>6)::xid AND e.tableoid=(p.source_version->>4)::oid
+	WHERE i.eligible AND c.ctid=(p.source_version->>0)::tid
+		AND c.xmin=(p.source_version->>1)::xid
+	LIMIT 1
+`
 
 const readPageSQL = `
 	WITH incoming AS MATERIALIZED (
@@ -64,14 +81,11 @@ const decisionCTEs = `
 	), checked AS (
 		SELECT count(*) AS candidates, count(*) FILTER (WHERE i.eligible) AS valid,
 			bool_and((p.edge_version=i.edge_version AND
-				p.source_version=COALESCE(projection.version,'') AND
-				(NOT i.eligible OR projection.version IS NOT NULL))
+				CASE WHEN i.eligible THEN projection.present ELSE p.source_version IS NULL END)
 				IS TRUE) AS same
 		FROM incoming i
 		LEFT JOIN pg_temp.verified_observed_sources p ON p.follower=i.follower_pubkey
-		LEFT JOIN LATERAL (
-			SELECT ` + sourceVersion + sourceLookup + `
-		) projection ON true
+		LEFT JOIN LATERAL (` + compareSourceLookup + `) projection ON true
 	), decision AS (
 		SELECT valid, CASE WHEN candidates<>$3 OR (candidates<>0 AND same IS NOT TRUE) THEN 'changed'
 		    WHEN valid=0 AND NOT EXISTS (
