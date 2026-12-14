@@ -25,6 +25,17 @@ func (s *Read) GetLocalAudience(ctx context.Context, key string, includeQualifie
 	var certifiedCount *int64
 	var certifiedAt *time.Time
 	observed, qualified := &out.Observed, &out.Qualified
+	// PostgreSQL resolves referenced functions when it prepares a statement,
+	// even behind a false predicate. Leave schema 173 out of observed-only reads.
+	qualification := `LEFT JOIN LATERAL (
+		SELECT NULL::text AS status, NULL::bigint AS follower_count, NULL::bigint AS generation,
+			NULL::timestamptz AS electorate_as_of, NULL::timestamptz AS published_at,
+			NULL::timestamptz AS expires_at, NULL::text AS policy
+	) q ON true`
+	if includeQualified {
+		qualification = `LEFT JOIN LATERAL read_qualified_follower_count($1,
+			o.certified_count IS NOT NULL OR (o.candidates < $2 AND (o.known OR o.valid > 0))) q ON true`
+	}
 	err := s.pool.QueryRow(ctx, `
 		WITH certificate AS MATERIALIZED (
 			SELECT follower_count, certified_at FROM observed_follower_certificates WHERE pubkey = $1
@@ -61,13 +72,7 @@ func (s *Read) GetLocalAudience(ctx context.Context, key string, includeQualifie
 			 HAVING EXISTS (SELECT FROM owner WHERE source_status = 'ready')),
 			q.status, q.follower_count, q.generation, q.electorate_as_of, q.published_at, q.expires_at, q.policy
 		FROM observed o
-		LEFT JOIN LATERAL (
-			SELECT publication.*
-			FROM (SELECT $1::text AS pubkey WHERE $3::boolean) enabled
-			CROSS JOIN LATERAL read_qualified_follower_count(enabled.pubkey,
-				o.certified_count IS NOT NULL OR (o.candidates < $2 AND (o.known OR o.valid > 0))) publication
-		) q ON true
-	`, key, observedAudienceEdgeBudget+1, includeQualified).Scan(
+	`+qualification, key, observedAudienceEdgeBudget+1).Scan(
 		&candidates, &count, &certifiedCount, &certifiedAt, &enrolled, &known, &observed.ObservedAt, &out.Follows,
 		&qualifiedStatus, &qualified.Count, &qualified.Generation, &qualified.ObservedAt, &qualified.ComputedAt,
 		&qualified.ExpiresAt, &qualifiedPolicy,

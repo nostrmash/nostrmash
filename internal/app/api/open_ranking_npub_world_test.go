@@ -48,12 +48,12 @@ func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, met
 			assert.ok(first.ttl > 0 && first.ttl <= 60);
 			assert.equal(ranker.capabilities(url)['/followers'].length, 1);
 			assert.deepEqual(await ranker.followers(url, {pubkey, limit:1}), first);
-		} else if (method === 'audience-hub' || method === 'audience-zero') {
+		} else if (method.startsWith('audience-') || method.startsWith('observed-')) {
 			const first = await ranker.statsPubkey(url, {pubkey});
 			assert.equal(first.pubkey, pubkey);
-			assert.equal(first.followers, method === 'audience-hub' ? Number(hubDegree) : 0);
+			assert.equal(first.followers, method.endsWith('-hub') ? Number(hubDegree) : 0);
 			assert.equal(first.follows, undefined);
-			assert.ok(Number.isInteger(first.ttl) && first.ttl > 0 && first.ttl < 30);
+			assert.ok(Number.isInteger(first.ttl) && first.ttl > 0 && first.ttl <= (method.startsWith('observed-') ? 60 : 29));
 			assert.deepEqual(await ranker.statsPubkey(url, {pubkey}), first);
 		} else {
 			const first = await ranker.statsPubkey(url, {pubkey});
