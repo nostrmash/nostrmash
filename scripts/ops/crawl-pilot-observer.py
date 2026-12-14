@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -135,17 +136,97 @@ def publish(path, data, healthy_until, safe, reader_gid=None):
             temporary.unlink(missing_ok=True)
 
 
+def read_host_pressure(container, filesystem):
+    usage = os.statvfs(filesystem)
+    command = [
+        "docker", "exec", "--env",
+        "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=1500ms -c lock_timeout=150ms",
+        container, "sh", "-ec",
+        'exec psql -XAtq -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" "$@"',
+        "psql", "-c",
+        "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint,"
+        "       (SELECT coalesce(sum(size),0) FROM pg_ls_waldir())",
+    ]
+    reply = subprocess.run(command, capture_output=True, text=True, timeout=2.5, check=True)
+    wal, retained_wal = map(int, reply.stdout.strip().split("|"))
+    return time.monotonic(), usage.f_bavail * usage.f_frsize, wal, retained_wal
+
+
+def host_failures(previous, current, limits):
+    elapsed = current[0] - previous[0]
+    generated = current[2] - previous[2]
+    failures = []
+    if not 0 < elapsed <= 6 or min(current[2], current[3], generated) < 0:
+        failures.append("host_wal_freshness")
+    elif generated / elapsed > limits["max_generated_wal_bytes_per_second"]:
+        failures.append("generated_wal")
+    if current[1] < limits["min_free_bytes"]:
+        failures.append("available_disk")
+    if current[3] > limits["max_retained_wal_bytes"]:
+        failures.append("retained_wal")
+    return failures
+
+
+def guarded_once(args, data, expiry):
+    # The observer publishes only one safe inode. All later writes revoke it.
+    # A killed observer also leaves the permit with a short, fixed expiry.
+    started = datetime.datetime.now(datetime.timezone.utc)
+    expiry = min(expiry, started + datetime.timedelta(seconds=45))
+    container, filesystem = args.local_guard
+    limits = data.get("local_limits", {})
+    fields = ("min_free_bytes", "max_retained_wal_bytes", "max_generated_wal_bytes_per_second")
+    if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z_.-]{0,127}", container) or any(
+        type(limits.get(name)) is not int or limits[name] <= 0 for name in fields
+    ):
+        raise ValueError("the local guard requires an exact container and three positive local limits")
+    authorized = False
+    try:
+        failures = evaluate(data["checks"], lambda expr: query_value(data["prometheus"], expr))
+        if not failures and datetime.datetime.now(datetime.timezone.utc) < expiry:
+            previous = read_host_pressure(container, filesystem)
+            time.sleep(2)
+            current = read_host_pressure(container, filesystem)
+            failures = host_failures(previous, current, limits)
+            if not failures and datetime.datetime.now(datetime.timezone.utc) < expiry:
+                publish(args.output, data, expiry, True, args.reader_gid)
+                authorized = True
+                print(f"Pilot permit issued. Free bytes={current[1]}, retained WAL bytes={current[3]}.", flush=True)
+                while not failures and datetime.datetime.now(datetime.timezone.utc) < expiry:
+                    previous = current
+                    time.sleep(2)
+                    current = read_host_pressure(container, filesystem)
+                    failures = host_failures(previous, current, limits)
+        if failures:
+            print("Pilot stopped. Unverified controls: " + ", ".join(failures), flush=True)
+            return 1
+        if not authorized:
+            print("Pilot stopped. Permit expired before safe host observations.", flush=True)
+            return 1
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Pilot stopped. Local disk or WAL telemetry unavailable.", flush=True)
+        return 1
+    finally:
+        publish(args.output, data, expiry, False, args.reader_gid)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="reviewed JSON with lease and aggregate pressure checks")
     parser.add_argument("output", type=Path, help="operator-owned pressure file path")
     parser.add_argument("--reader-gid", type=int, help="numeric group that can read the atomically replaced file")
     parser.add_argument("--once", action="store_true", help="evaluate and write one heartbeat")
+    parser.add_argument("--local-guard", nargs=2, metavar=("POSTGRES_CONTAINER", "FILESYSTEM"),
+                        help="fence a one-shot permit with live filesystem and cluster WAL checks")
     args = parser.parse_args()
     if args.reader_gid is not None and not 0 <= args.reader_gid < 2**32 - 1:
         parser.error("reader group must be a valid numeric gid")
     try:
         data, expiry = load_configuration(args.config)
+        if args.local_guard:
+            if not args.once:
+                raise ValueError("--local-guard requires --once")
+            return guarded_once(args, data, expiry)
     except (OSError, KeyError, TypeError, ValueError) as err:
         parser.error(str(err))
     while True:
