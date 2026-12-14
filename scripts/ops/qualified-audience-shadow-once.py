@@ -66,7 +66,13 @@ def run_shadow(observer, config, container, filesystem, command):
             if current[2] - start_wal > limits["max_generated_wal_bytes"]:
                 failures.append("total_generated_wal")
             if failures:
-                raise ValueError("unverified controls: " + ", ".join(failures))
+                raise ValueError(
+                    "unverified controls: " + ", ".join(failures)
+                    + f"; window_seconds={current[0] - previous[0]:.3f}"
+                    + f" window_generated_wal_bytes={current[2] - previous[2]}"
+                    + f" total_generated_wal_bytes={current[2] - start_wal}"
+                    + f" retained_wal_bytes={current[3]} free_bytes={current[1]}"
+                )
             if child is None:
                 child = subprocess.Popen(command, stdin=subprocess.PIPE, text=True)
             now_ms = time.time_ns() // 1_000_000
