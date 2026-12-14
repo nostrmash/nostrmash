@@ -1,0 +1,345 @@
+package runtime
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/store/retention"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+)
+
+// TestContactCrawlRefreshRetirement separates the bounded refresh and its
+// scoped retirement. Run on an otherwise idle disposable cluster to
+// use the WAL deltas as operation cost measurements.
+func TestContactCrawlRefreshRetirement(t *testing.T) {
+	databaseURL := dbtest.DatabaseURL(t, "refresh retirement")
+	for _, fixture := range []struct {
+		name                 string
+		relays               int
+		legacyTags           int
+		wantError            error
+		walMax               int64
+		acceptedNotProjected bool
+		wrongPredecessor     bool
+		bridged              bool
+		expiringPredecessor  bool
+		expiringCandidate    bool
+	}{
+		{name: "small"},
+		{name: "historical_bridged_predecessor", bridged: true},
+		{name: "legacy", relays: 128, legacyTags: 128},
+		{name: "late_sighting_crosses_budget", relays: 511, wantError: retention.ErrCrawlRetirementDeferred},
+		{name: "adversarial_relay_sightings", relays: 2048, legacyTags: 128, wantError: retention.ErrCrawlRetirementDeferred},
+		{name: "separate_retirement_wal_brake", walMax: 1, wantError: retention.ErrCrawlRetirementWAL},
+		{name: "different_expected_predecessor", wrongPredecessor: true},
+		{name: "expiry_owns_predecessor", expiringPredecessor: true},
+		{name: "expiry_owns_candidate", expiringCandidate: true},
+		{name: "newer_accepted_winner", acceptedNotProjected: true, wantError: retention.ErrCrawlRetirementDeferred},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := dbtest.SetupSchemaPool(t, ctx, databaseURL, "crawl_retirement")
+			if err := store.Migrate(ctx, pool, "crawl-retirement"); err != nil {
+				t.Fatal(err)
+			}
+			if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
+				t.Fatal(err)
+			}
+			st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
+			const worker = "crawl-retirement-fixture"
+			kept, removed, gained := strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64)
+			now := time.Now().UTC()
+			previousTags := [][]string{{"p", kept}, {"p", removed}}
+			if fixture.bridged {
+				previousTags = append(previousTags, []string{"proxy", "legacy-bridge-event", "activitypub"})
+			}
+			for i := range fixture.legacyTags {
+				previousTags = append(previousTags, []string{"legacy", fmt.Sprintf("legacy-%d", i)})
+			}
+			currentTags := [][]string{{"p", kept}, {"p", gained}}
+			expiry := []string{"expiration", fmt.Sprint(now.Add(time.Hour).Unix())}
+			if fixture.expiringPredecessor {
+				previousTags = append(previousTags, expiry)
+			}
+			if fixture.expiringCandidate {
+				currentTags = append(currentTags, expiry)
+			}
+			previous := signedCrawlEvent(t, 7001, now.Unix()-60, previousTags)
+			current := signedCrawlEvent(t, 7001, now.Unix(), currentTags)
+			if err := st.InsertCanonicalEvent(ctx, previous, previousTags, "wss://sample.example", now); err != nil {
+				t.Fatal(err)
+			}
+			bundle, err := queue.ClaimAvailable(ctx, worker, 1)
+			if err != nil || len(bundle) != 1 || bundle[0].JobType != jobs.JobTypeDeriveEventBundle {
+				t.Fatalf("claim ordinary derive bundle: %+v, %v", bundle, err)
+			}
+			if err := handlers.DeriveEventBundle(ctx, previous.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.CompleteJob(ctx, bundle[0].ID, worker); err != nil {
+				t.Fatal(err)
+			}
+			// Materialize pre-existing legacy rows from the signed predecessor.
+			// Current kind-3 ingestion does not persist these duplicate values.
+			_, err = pool.Exec(ctx, `
+				INSERT INTO event_relays (event_id, pubkey, relay_url)
+				SELECT $1, $2, format('wss://fixture-%s.example', n)
+				FROM generate_series(1, $3::int) n;
+			`, previous.ID, previous.Pubkey, fixture.relays)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = pool.Exec(ctx, `
+				INSERT INTO event_tags(event_id, tag_name, tag_index, value_index, value)
+				SELECT $1, 'legacy', n + 1, 0, format('legacy-%s', n - 1)
+				FROM generate_series(1, $2::int) n
+				ON CONFLICT DO NOTHING
+			`, previous.ID, fixture.legacyTags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)`, current.Pubkey); err != nil {
+				t.Fatal(err)
+			}
+			authors, err := st.ClaimContactListRefresh(ctx, current.Pubkey, previous.ID, time.Minute)
+			if err != nil || len(authors) != 1 {
+				t.Fatalf("claim refresh author: %+v, %v", authors, err)
+			}
+			// This functional test shares CI's PostgreSQL cluster. Actual
+			// WAL brake behavior is covered in the dedicated admission tests.
+			observedAt := time.Now().UTC()
+			payload := jobs.ContactCrawlImportPayload{
+				Event: current.RawJSON, Relay: "wss://sample.example", ObservedAt: observedAt,
+				ValidUntil: observedAt.Add(10 * time.Second), Author: current.Pubkey,
+				ClaimToken: authors[0].Token, Cooldown: time.Hour,
+			}
+			grant := jobs.ContactCrawlRefreshGrant{
+				Process: strings.Repeat("a", 32), Author: current.Pubkey, PredecessorEventID: previous.ID, CandidateEventID: current.ID,
+				ExpiresAt: payload.ValidUntil, MaxWALBytes: (1 << 63) - 1, RetirementWALBytes: 32 << 20,
+			}
+			firstImport := payload
+			firstImport.PermitProcess, firstImport.MaxWALBytes = grant.Process, grant.MaxWALBytes
+			firstImport.Refresh, firstImport.RetirementWALBytes = true, grant.RetirementWALBytes
+			if err := queue.EnqueueContactCrawlImport(ctx, firstImport); !errors.Is(err, jobs.ErrContactCrawlRefreshGrant) {
+				t.Fatalf("first-import enqueue accepted refresh intent: %v", err)
+			}
+			mismatched := grant
+			mismatched.CandidateEventID = previous.ID
+			if err := queue.EnqueueContactCrawlRefresh(ctx, payload, mismatched); !errors.Is(err, jobs.ErrContactCrawlRefreshGrant) {
+				t.Fatalf("refresh enqueue accepted a different signed candidate: %v", err)
+			}
+			if fixture.wrongPredecessor {
+				grant.PredecessorEventID = strings.Repeat("e", 64)
+			}
+			if err := queue.EnqueueContactCrawlRefresh(ctx, payload, grant); err != nil {
+				t.Fatal(err)
+			}
+			work, err := queue.ClaimAvailableForPool(ctx, worker, jobs.WorkerPoolBackfill, 1)
+			if err != nil || len(work) != 1 {
+				t.Fatalf("claim durable refresh: %+v, %v", work, err)
+			}
+			if fixture.name == "small" {
+				var reserved jobs.ContactCrawlImportPayload
+				if err := json.Unmarshal(work[0].Payload, &reserved); err != nil {
+					t.Fatal(err)
+				}
+				reserved.RefreshGrant = nil
+				unapproved := work[0]
+				unapproved.Payload, err = json.Marshal(reserved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := processContactCrawlImport(ctx, st, handlers, unapproved); !errors.Is(err, jobs.ErrContactCrawlRefreshGrant) {
+					t.Fatalf("worker accepted a legacy refresh payload without a grant: %v", err)
+				}
+			}
+			walPosition := func() string {
+				t.Helper()
+				var position string
+				if err := pool.QueryRow(ctx, `SELECT pg_current_wal_insert_lsn()::text`).Scan(&position); err != nil {
+					t.Fatal(err)
+				}
+				return position
+			}
+			walSince := func(previous string) int64 {
+				t.Helper()
+				var size int64
+				if err := pool.QueryRow(ctx, `
+					SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint
+				`, previous).Scan(&size); err != nil {
+					t.Fatal(err)
+				}
+				return size
+			}
+			refreshWAL, refreshStart := walPosition(), time.Now()
+			if err := processContactCrawlImport(ctx, st, handlers, work[0]); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.CompleteJob(ctx, work[0].ID, worker); err != nil {
+				t.Fatal(err)
+			}
+			if fixture.wrongPredecessor || fixture.expiringPredecessor || fixture.expiringCandidate {
+				var winner string
+				var accepted, reserved bool
+				err := pool.QueryRow(ctx, `
+					SELECT (SELECT event_id FROM contact_lists_latest WHERE pubkey=$2),
+					       EXISTS (SELECT 1 FROM events WHERE id=$1),
+					       EXISTS (SELECT 1 FROM replaceable_event_purge WHERE event_id=$3 AND crawl_retire_wal_bytes IS NOT NULL)
+				`, current.ID, current.Pubkey, previous.ID).Scan(&winner, &accepted, &reserved)
+				if err != nil || winner != previous.ID || accepted || reserved {
+					t.Fatalf("out-of-scope refresh modified graph or reserve: %q, %t, %t (%v)", winner, accepted, reserved, err)
+				}
+				return
+			}
+			refreshElapsed, refreshBytes := time.Since(refreshStart), walSince(refreshWAL)
+			// Even an aggressive cleanup cutoff must preserve the single
+			// slot while the current refresh grant can still be presented.
+			if _, err := queue.PurgeTerminalJobs(ctx, time.Now().Add(time.Hour), time.Now().Add(time.Hour), 10); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.CheckContactCrawlImportSlot(ctx, grant.Process); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				t.Fatalf("settled refresh did not retain the slot through its grant: %v", err)
+			}
+			if err := queue.EnqueueContactCrawlRefresh(ctx, payload, grant); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				t.Fatalf("settled refresh grant authorized replay: %v", err)
+			}
+
+			// A later ordinary sighting remains legal even after a refresh
+			// has superseded the event. An admission-time count is a floor
+			// for retention, not an enforceable deferred-write ceiling.
+			if err := st.InsertEventRelayProvenance(ctx, previous.ID, "wss://late.example", now.Add(time.Second), previous.Pubkey); err != nil {
+				t.Fatal(err)
+			}
+			var relays, tags, queued int
+			err = pool.QueryRow(ctx, `
+				SELECT (SELECT count(*) FROM event_relays WHERE event_id = $1),
+				       (SELECT count(*) FROM event_tags WHERE event_id = $1),
+				       (SELECT count(*) FROM replaceable_event_purge WHERE event_id = $1)
+			`, previous.ID).Scan(&relays, &tags, &queued)
+			if err != nil || relays != fixture.relays+2 || tags != fixture.legacyTags || queued != 1 {
+				t.Fatalf("deferred rows: relays=%d tags=%d queued=%d err=%v", relays, tags, queued, err)
+			}
+			if fixture.acceptedNotProjected {
+				newer := signedCrawlEvent(t, 7001, now.Unix()+1, [][]string{{"p", gained}})
+				if err := st.InsertCanonicalEvent(ctx, newer, [][]string{{"p", gained}}, "wss://sample.example", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expired, deadGrace := now.Add(time.Hour), now.Add(-time.Hour)
+			if purged, err := st.PurgeSupersededReplaceableEvents(ctx, expired, deadGrace, 1); err != nil || purged != 0 {
+				t.Fatalf("ordinary retention bypassed the scoped reserve: %d (%v)", purged, err)
+			}
+			if fixture.bridged {
+				var bridged bool
+				err := pool.QueryRow(ctx, `SELECT proxy_id<>'' FROM event_attributes WHERE event_id=$1`, previous.ID).Scan(&bridged)
+				if err != nil || !bridged {
+					t.Fatalf("signed predecessor is not in bridged retention: %t (%v)", bridged, err)
+				}
+				purged, err := st.PurgeBridgedEvents(ctx, 1)
+				if err != nil || purged.Deleted != 0 {
+					t.Fatalf("bridged retention bypassed the scoped reserve: %+v (%v)", purged, err)
+				}
+			}
+			permit := retention.CrawlRetirementPermit{
+				EventID:    previous.ID,
+				ValidUntil: time.Now().Add(10 * time.Second), PressureHealthyUntil: time.Now().Add(10 * time.Second),
+				PressureSafe: true, MaxWALBytes: 32 << 20,
+			}
+			if fixture.walMax > 0 {
+				permit.MaxWALBytes = fixture.walMax
+			}
+			if _, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, retention.CrawlRetirementPermit{}); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+				t.Fatalf("missing permit unexpectedly authorized retirement: %v", err)
+			}
+			retireStart := time.Now()
+			retired, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+			retireElapsed := time.Since(retireStart)
+			if fixture.wantError != nil {
+				if retired.Deleted || !errors.Is(err, fixture.wantError) {
+					t.Fatalf("retirement should have stopped on %v: %+v (%v)", fixture.wantError, retired, err)
+				}
+				if relays > 512 && retired.ChildRows != 513 {
+					t.Fatalf("oversized cascade did not stop at the sentinel: %+v", retired)
+				}
+			} else if err != nil || !retired.Deleted {
+				t.Fatalf("verified scoped retirement did not succeed: %+v (%v)", retired, err)
+			}
+			second, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+			if second.Deleted || !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+				t.Fatalf("spent reserve authorized another attempt: %+v (%v)", second, err)
+			}
+
+			var oldRows, currentEdges, transitions int
+			err = pool.QueryRow(ctx, `
+				SELECT (SELECT count(*) FROM (
+				           SELECT 1 FROM events WHERE id = $1
+				           UNION ALL SELECT 1 FROM event_relays WHERE event_id = $1
+				           UNION ALL SELECT 1 FROM event_tags WHERE event_id = $1
+				           UNION ALL SELECT 1 FROM replaceable_event_purge WHERE event_id = $1
+				       ) retired),
+				       (SELECT count(*) FROM follower_edges WHERE source_event_id = $2),
+				       (SELECT count(*) FROM follower_gain_events WHERE source_event_id = $2) +
+				       (SELECT count(*) FROM follower_loss_events WHERE follower_pubkey = $3 AND followed_pubkey = $4)
+			`, previous.ID, current.ID, current.Pubkey, removed).Scan(&oldRows, &currentEdges, &transitions)
+			wantOldRows := 0
+			if fixture.wantError != nil {
+				wantOldRows = 2 + relays + tags
+			}
+			if err != nil || oldRows != wantOldRows || currentEdges != 2 || transitions != 2 {
+				t.Fatalf("retirement changed live graph evidence: old=%d (want %d) edges=%d transitions=%d error=%v",
+					oldRows, wantOldRows, currentEdges, transitions, err)
+			}
+			if fixture.name == "late_sighting_crosses_budget" {
+				readSpend := func(wantAttempts int, wantRelays int) time.Time {
+					t.Helper()
+					var spent time.Time
+					var oversized bool
+					var attempts, remaining int
+					err := pool.QueryRow(ctx, `SELECT crawl_retire_spent_at,crawl_retire_oversized,crawl_retire_attempts,
+					    (SELECT count(*) FROM event_relays WHERE event_id=$1)
+					    FROM replaceable_event_purge WHERE event_id=$1`, previous.ID).Scan(&spent, &oversized, &attempts, &remaining)
+					if err != nil || !oversized || attempts != wantAttempts || remaining != wantRelays {
+						t.Fatalf("oversized state: oversized=%t attempts=%d relays=%d: %v", oversized, attempts, remaining, err)
+					}
+					return spent
+				}
+				previousSpend := readSpend(1, relays)
+				permit.ExpectedSpentAt, permit.TrimOversized, permit.MaxWALBytes = &previousSpend, true, 1
+				aborted, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+				if aborted.Deleted || aborted.Trimmed != 0 || !errors.Is(err, retention.ErrCrawlRetirementWAL) {
+					t.Fatalf("tiny reauthorization did not spend and abort: %+v (%v)", aborted, err)
+				}
+				latestSpend := readSpend(2, relays)
+				permit.MaxWALBytes = 32 << 20
+				if _, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+					t.Fatalf("stale reauthorization was accepted: %v", err)
+				}
+				permit.ExpectedSpentAt = &latestSpend
+				trimmed, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+				if err != nil || trimmed.Deleted || trimmed.Trimmed != 64 {
+					t.Fatalf("bounded auxiliary cleanup failed: %+v (%v)", trimmed, err)
+				}
+				latestSpend = readSpend(3, relays-64)
+				if purged, err := st.PurgeSupersededReplaceableEvents(ctx, expired, deadGrace, 1); err != nil || purged != 0 {
+					t.Fatalf("ordinary retention took a partially resolved predecessor: %d (%v)", purged, err)
+				}
+				permit.ExpectedSpentAt, permit.TrimOversized = &latestSpend, false
+				settled, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+				if err != nil || !settled.Deleted {
+					t.Fatalf("explicit final retirement failed: %+v (%v)", settled, err)
+				}
+				t.Logf("oversized cleanup: aborted WAL=%d, trim WAL=%d, final WAL=%d", aborted.WALBytes, trimmed.WALBytes, settled.WALBytes)
+			}
+
+			t.Logf("scoped predecessor with %d relay sightings and %d legacy tags; refresh=%s, %d cluster WAL bytes; retirement=%s, %+v",
+				relays, tags, refreshElapsed, refreshBytes, retireElapsed, retired)
+		})
+	}
+}

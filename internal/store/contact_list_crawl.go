@@ -425,6 +425,40 @@ func (a *LiveLifecycle) ClaimNextContactListFirstImport(ctx context.Context, lea
 	return a.claimContactListFirstImport(ctx, "", lease, &a.expected, 0)
 }
 
+func (s *PostgresStore) ClaimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	return s.claimContactListRefresh(ctx, author, predecessor, lease, LifecycleProposalRef{})
+}
+
+func (a *LiveLifecycle) ClaimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	return a.claimContactListRefresh(ctx, author, predecessor, lease, a.expected)
+}
+
+// Claim only the exact predecessor specified in the permit. The commit path
+// checks the signed source and graph coordinates again under the writer lock.
+func (s *PostgresStore) claimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration, authority LifecycleProposalRef) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || !contactlist.ValidPubkey(author) || !contactlist.ValidPubkey(predecessor) || lease <= 0 {
+		return nil, fmt.Errorf("contact-list refresh requires an exact author and predecessor")
+	}
+	var entries []ContactListCrawlEntry
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+			return err
+		}
+		if err := FenceContactCrawl(ctx, tx, authority); err != nil {
+			return err
+		}
+		var err error
+		entries, err = claimCrawlLane(ctx, tx,
+			`pubkey=$3 AND EXISTS (SELECT FROM contact_lists_latest WHERE pubkey=$3 AND event_id=$4)`,
+			"bounded_refresh", 1, lease, author, predecessor)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 // ClaimOrEnrollContactListFirstImport claims existing work first, and can
 // enroll one locally active, genuinely unseeded author under active authority.
 func (a *LiveLifecycle) ClaimOrEnrollContactListFirstImport(ctx context.Context, author string, lease time.Duration, cap int) ([]ContactListCrawlEntry, error) {

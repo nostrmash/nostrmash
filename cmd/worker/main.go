@@ -26,6 +26,13 @@ func main() {
 
 	log := logging.New("worker")
 	slog.SetDefault(log)
+	if len(os.Args) > 1 && os.Args[1] == "crawl-retirement" {
+		if err := runCrawlRetirement(ctx, log, os.Args[2:]); err != nil {
+			log.Error("scoped_crawl_retirement_failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := runWorker(ctx, log); err != nil {
 		os.Exit(1)
 	}

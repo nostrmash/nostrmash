@@ -1,0 +1,49 @@
+name: Scoped crawler refresh under lifecycle authority
+
+on:
+  push:
+    branches:
+      - ops/crawl-refresh-lifecycle-qualification
+  pull_request:
+    paths:
+      - 'internal/**/*crawl*'
+      - 'cmd/worker/crawl_retirement*'
+      - 'scripts/ops/*crawl*'
+      - '.github/workflows/crawl-refresh-lifecycle.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  scoped-refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9316d75a861fe91e34f4e3ec4d95e29da8045c1890dc
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - name: Qualify scoped refresh, transport, settlement and the separate retirement guard
+        run: >-
+          go test -race -p 1 ./internal/ingestor/runtime ./internal/jobs ./internal/store ./internal/store/retention
+          ./internal/worker/runtime ./cmd/worker -run 'Contact|Crawl|Refresh' -v -count=1 -timeout=8m
+      - name: Validate the separate refresh and first-import permit observers
+        run: python3 -B -m unittest discover -s scripts/ops -p test_crawl_pilot_observer.py

@@ -43,7 +43,7 @@ func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx
 		return plan, err
 	}
 	importer := *h
-	importer.pool, importer.firstImport = tx, true
+	importer.pool, importer.firstImport, importer.crawlAdmission = tx, true, true
 	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
 		return plan, err
 	}
@@ -58,6 +58,59 @@ func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx
 			continue
 		}
 
+		allowance := min(remaining, crawlImportMaxProfileInputRows-1)
+		if pubkey == event.Pubkey {
+			allowance -= len(targets)
+		}
+		total, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
+		if err != nil {
+			return plan, err
+		}
+		remaining -= total
+		plan.rebuild = append(plan.rebuild, pubkey)
+	}
+	return plan, nil
+}
+
+// CheckContactCrawlRefreshTx acquires graph stripes and checks profile
+// inputs before a bounded refresh. Refresh uses the strict history allowance
+// for every affected profile.
+func (h *Handlers) CheckContactCrawlRefreshTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string, previous []string) (ContactCrawlProfileStatsPlan, error) {
+	var plan ContactCrawlProfileStatsPlan
+	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
+		return plan, fmt.Errorf("contact crawl derivation is unavailable")
+	}
+	if !h.incrementalProfilePublicStats || !h.incrementalProfileDiscoveryStats || !h.incrementalAuthorActivityDaily {
+		return plan, fmt.Errorf("contact crawl recovery requires incremental worker projections")
+	}
+	targets := contactlist.Targets(event.Pubkey, tags)
+	impacted := contactListImpactedPubkeys(event.Pubkey, previous, targets)
+	if err := lockFollowerStatsTargets(ctx, tx, impacted); err != nil {
+		return plan, err
+	}
+	importer := *h
+	importer.pool, importer.crawlAdmission = tx, true
+	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
+		return plan, err
+	}
+	if previous != nil {
+		// A legacy gain without event provenance can be picked up by
+		// the Primal path. Defer that timestamp instead of expanding
+		// the signed refresh's bounded notification work.
+		var oldGains bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM follower_gain_events
+				WHERE follower_pubkey = $1 AND gained_at = $2)
+		`, event.Pubkey, event.CreatedAt).Scan(&oldGains)
+		if err != nil {
+			return plan, fmt.Errorf("check crawl refresh notification inputs: %w", err)
+		}
+		if oldGains {
+			return plan, ErrContactCrawlHistoryBudget
+		}
+	}
+	remaining := crawlImportMaxTotalInputRows - len(targets)*2 - 1
+	for _, pubkey := range impacted {
 		allowance := min(remaining, crawlImportMaxProfileInputRows-1)
 		if pubkey == event.Pubkey {
 			allowance -= len(targets)

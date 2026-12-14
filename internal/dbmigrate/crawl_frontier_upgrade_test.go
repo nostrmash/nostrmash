@@ -33,8 +33,9 @@ func TestCrawlFrontierUpgradeRollsBackOnLegacyReader(t *testing.T) {
 
 	// The cursor ALTER precedes the locked queue ALTER. Neither the cursor
 	// column nor its audit row may survive the failure.
+	through170 := func(name string) bool { return name < "000171_" }
 	var pgError *pgconn.PgError
-	if err := dbmigrate.Migrate(ctx, pool, "170-candidate"); !errors.As(err, &pgError) || pgError.Code != "55P03" {
+	if err := dbmigrate.MigrateMatching(ctx, pool, "170-candidate", through170); !errors.As(err, &pgError) || pgError.Code != "55P03" {
 		t.Fatalf("migration should fail against the reader lock, got %v", err)
 	}
 	readerErr := reader.Commit(ctx)
@@ -49,7 +50,7 @@ func TestCrawlFrontierUpgradeRollsBackOnLegacyReader(t *testing.T) {
 	`).Scan(&audit, &cursorColumn); err != nil || audit || cursorColumn {
 		t.Fatalf("partial upgrade audit=%t cursorColumn=%t err=%v", audit, cursorColumn, err)
 	}
-	if err := dbmigrate.Migrate(ctx, pool, "170-candidate"); err != nil {
+	if err := dbmigrate.MigrateMatching(ctx, pool, "170-candidate", through170); err != nil {
 		t.Fatal(err)
 	}
 	var hop, attempts int
