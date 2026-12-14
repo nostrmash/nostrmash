@@ -56,6 +56,12 @@ export TEST_DATABASE_URL=postgres://nostrmash:nostrmash@localhost:5432/nostrmash
 make test-race-policy
 ```
 
+The scoped crawler retirement fixture measures cluster-wide WAL. Hosted CI and `make verify-docker`
+provide it a separate disposable PostgreSQL cluster through `TEST_CRAWL_RETIREMENT_DATABASE_URL`.
+For concurrent local suites point this variable at a separate test cluster as well. To run only
+`TestContactCrawlRefreshRetirement`, an otherwise idle disposable cluster in `TEST_DATABASE_URL`
+is sufficient. A separate database or schema on the same cluster still shares WAL with other tests.
+
 ## Coverage policy (enforced in CI)
 
 CI runs `make coverage-policy`, which executes `scripts/coverage_check.sh` and enforces minimum coverage for:

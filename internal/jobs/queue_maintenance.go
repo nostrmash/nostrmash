@@ -184,13 +184,17 @@ func (q *Queue) purgeTerminalStatus(ctx context.Context, status string, finished
 			FROM jobs
 			WHERE status = $1
 			  AND finished_at < $2
+			  AND (
+			      idempotency_key IS DISTINCT FROM $4
+			      OR COALESCE((payload->'refresh_grant'->>'expires_at')::timestamptz <= now(), true)
+			  )
 			ORDER BY finished_at ASC, id ASC
 			LIMIT $3
 		)
 		DELETE FROM jobs j
 		USING candidates c
 		WHERE j.id = c.id
-	`, status, finishedBefore.UTC(), limit)
+	`, status, finishedBefore.UTC(), limit, contactCrawlSlot)
 	if err != nil {
 		return 0, fmt.Errorf("purge terminal jobs: %w", err)
 	}

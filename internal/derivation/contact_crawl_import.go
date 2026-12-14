@@ -25,11 +25,28 @@ func (h *Handlers) DeriveContactCrawlFirstImportTx(
 	tags [][]string,
 	plan ContactCrawlProfileStatsPlan,
 ) error {
+	return h.deriveBoundedCrawlContactListTx(ctx, tx, event, tags, plan, true)
+}
+
+// DeriveContactCrawlRefreshTx keeps ordinary transition semantics and uses
+// the strictly bounded refresh rebuild plan captured before acceptance.
+func (h *Handlers) DeriveContactCrawlRefreshTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string, plan ContactCrawlProfileStatsPlan) error {
+	return h.deriveBoundedCrawlContactListTx(ctx, tx, event, tags, plan, false)
+}
+
+func (h *Handlers) deriveBoundedCrawlContactListTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	event model.Event,
+	tags [][]string,
+	plan ContactCrawlProfileStatsPlan,
+	firstImport bool,
+) error {
 	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
 		return fmt.Errorf("contact crawl derivation is unavailable")
 	}
 	importer := *h
-	importer.pool, importer.firstImport, importer.firstImportRebuild = tx, true, plan.rebuild
+	importer.pool, importer.crawlAdmission, importer.firstImport, importer.firstImportRebuild = tx, true, firstImport, plan.rebuild
 	targets := contactlist.Targets(event.Pubkey, tags)
 
 	if err := importer.DeriveEventBundle(ctx, event.ID); err != nil {

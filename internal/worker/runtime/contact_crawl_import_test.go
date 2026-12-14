@@ -57,26 +57,51 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	// WAL brake case sets a tiny budget, and the isolated benchmark retains
 	// the finite per-attempt workload budget.
 	const fixtureWAL = (1 << 63) - 1
-	stageWithPermit := func(t *testing.T, event model.Event, maxWAL int64, process string) (jobs.ContactCrawlImportPayload, jobs.Job) {
+	stageWithPermit := func(t *testing.T, event model.Event, maxWAL int64, process string, refresh bool) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)
 			ON CONFLICT (pubkey) DO UPDATE SET next_eligible_at = now(), found_list = false, lease_token = NULL, lease_until = NULL`, event.Pubkey); err != nil {
 			t.Fatal(err)
 		}
-		claimed, err := st.ClaimContactListFirstImport(ctx, event.Pubkey, time.Minute)
+		var predecessor string
+		var claimed []store.ContactListCrawlEntry
+		var err error
+		if refresh {
+			if err := pool.QueryRow(ctx, "SELECT event_id FROM contact_lists_latest WHERE pubkey=$1", event.Pubkey).Scan(&predecessor); err != nil {
+				t.Fatal(err)
+			}
+			claimed, err = st.ClaimContactListRefresh(ctx, event.Pubkey, predecessor, time.Minute)
+		} else {
+			claimed, err = st.ClaimContactListFirstImport(ctx, event.Pubkey, time.Minute)
+		}
 		if err != nil || len(claimed) != 1 || claimed[0].Pubkey != event.Pubkey {
 			t.Fatalf("claim entry = %+v, %v", claimed, err)
 		}
+		now := time.Now().UTC()
 		input := jobs.ContactCrawlImportPayload{
-			Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: time.Now().UTC(),
-			ValidUntil: time.Now().UTC().Add(10 * time.Second), Author: claimed[0].Pubkey,
-			ClaimToken: claimed[0].Token, Cooldown: time.Hour, PermitProcess: process, MaxWALBytes: maxWAL,
+			Event: event.RawJSON, Relay: "wss://sample.example", ObservedAt: now,
+			ValidUntil: now.Add(10 * time.Second), Author: claimed[0].Pubkey,
+			ClaimToken: claimed[0].Token, Cooldown: time.Hour,
 		}
-		if err := queue.EnqueueContactCrawlImport(ctx, input); err != nil {
-			t.Fatal(err)
-		}
-		if err := jobs.NewQueue(pool).EnqueueContactCrawlImport(ctx, input); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
-			t.Fatalf("second queue connection exceeded single durable slot: %v", err)
+		if refresh {
+			grant := jobs.ContactCrawlRefreshGrant{
+				Process: process, Author: event.Pubkey, PredecessorEventID: predecessor, CandidateEventID: event.ID,
+				ExpiresAt: input.ValidUntil, MaxWALBytes: maxWAL, RetirementWALBytes: 32 << 20,
+			}
+			if err := queue.EnqueueContactCrawlRefresh(ctx, input, grant); err != nil {
+				t.Fatal(err)
+			}
+			if err := jobs.NewQueue(pool).EnqueueContactCrawlRefresh(ctx, input, grant); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				t.Fatalf("second queue connection exceeded single durable slot: %v", err)
+			}
+		} else {
+			input.PermitProcess, input.MaxWALBytes = process, maxWAL
+			if err := queue.EnqueueContactCrawlImport(ctx, input); err != nil {
+				t.Fatal(err)
+			}
+			if err := jobs.NewQueue(pool).EnqueueContactCrawlImport(ctx, input); !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				t.Fatalf("second queue connection exceeded single durable slot: %v", err)
+			}
 		}
 		work, err := queue.ClaimAvailableForPool(ctx, "crawl-worker", jobs.WorkerPoolBackfill, 1)
 		if err != nil || len(work) != 1 {
@@ -92,13 +117,13 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		})
 		return input, work[0]
 	}
-	stageWithBudget := func(t *testing.T, event model.Event, maxWAL int64) (jobs.ContactCrawlImportPayload, jobs.Job) {
+	stageWithBudget := func(t *testing.T, event model.Event, maxWAL int64, refresh bool) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
-		return stageWithPermit(t, event, maxWAL, permitProcess)
+		return stageWithPermit(t, event, maxWAL, permitProcess, refresh)
 	}
 	stage := func(t *testing.T, event model.Event) (jobs.ContactCrawlImportPayload, jobs.Job) {
 		t.Helper()
-		return stageWithBudget(t, event, fixtureWAL)
+		return stageWithBudget(t, event, fixtureWAL, false)
 	}
 	checkCanonical := func(t *testing.T, event model.Event, want bool, wantEdges int) {
 		t.Helper()
@@ -253,12 +278,12 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			store.ContactCrawlImportWork{
 				MaxWALBytes: fixtureWAL,
 				WALStartLSN: staged.WALStartLSN,
-				Preflight: func(ctx context.Context, tx pgx.Tx) error {
+				Preflight: func(ctx context.Context, tx pgx.Tx, _ []string) error {
 					var err error
 					plan, err = handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
 					return err
 				},
-				Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
+				Project: func(ctx context.Context, tx pgx.Tx, _ string, _ []string) error {
 					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags, plan); err != nil {
 						return err
 					}
@@ -278,7 +303,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		}
 
 		walStart, started = walPosition(), time.Now()
-		_, work = stageWithPermit(t, event, fixtureWAL, strings.Repeat("b", 32))
+		_, work = stageWithPermit(t, event, fixtureWAL, strings.Repeat("b", 32), false)
 		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
 			t.Fatal(err)
 		}
@@ -412,12 +437,12 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			store.ContactCrawlImportWork{
 				MaxWALBytes: fixtureWAL,
 				WALStartLSN: stageWAL.WALStartLSN,
-				Preflight: func(ctx context.Context, tx pgx.Tx) error {
+				Preflight: func(ctx context.Context, tx pgx.Tx, _ []string) error {
 					var err error
 					plan, err = handlers.CheckContactCrawlFirstImportTx(ctx, tx, event, tags)
 					return err
 				},
-				Project: func(ctx context.Context, tx pgx.Tx, _ string) error {
+				Project: func(ctx context.Context, tx pgx.Tx, _ string, _ []string) error {
 					if err := handlers.DeriveContactCrawlFirstImportTx(ctx, tx, event, tags, plan); err != nil {
 						return err
 					}
@@ -500,7 +525,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 
 	t.Run("WAL brake rolls back and holds further work", func(t *testing.T) {
 		event := signedCrawlEvent(t, 10, 161, [][]string{{"p", strings.Repeat("a", 64)}})
-		input, work := stageWithBudget(t, event, 1)
+		input, work := stageWithBudget(t, event, 1, false)
 		err := processContactCrawlImport(ctx, st, handlers, work)
 		if !errors.Is(err, store.ErrContactCrawlWALBudget) {
 			t.Fatalf("WAL brake returned %v", err)
@@ -512,6 +537,90 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		if err := queue.CheckContactCrawlImportSlot(ctx, input.PermitProcess); !errors.Is(err, jobs.ErrContactCrawlImportHalted) {
 			t.Fatalf("first-import WAL failure did not stop the permit: %v", err)
 		}
+	})
+
+	t.Run("refresh verifies and replaces a small predecessor", func(t *testing.T) {
+		old, kept, added := strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64)
+		now := time.Now().UTC().Unix()
+		first := signedCrawlEvent(t, 11, now-60, [][]string{{"p", old}, {"p", kept}})
+		_, work := stage(t, first)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, work)
+		next := signedCrawlEvent(t, 11, now, [][]string{{"p", kept}, {"p", added}})
+		_, work = stageWithBudget(t, next, fixtureWAL, true)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, work)
+		expireFixtureGrant := func(work jobs.Job) {
+			t.Helper()
+			// Advance only this disposable terminal row between approved
+			// attempts. The worker preserves a live grant's occupied slot.
+			if _, err := pool.Exec(ctx, `
+				UPDATE jobs SET payload=jsonb_set(payload,'{refresh_grant,expires_at}',to_jsonb(now()-interval '1 second'))
+				WHERE id=$1 AND status='succeeded'
+			`, work.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		expireFixtureGrant(work)
+		var winner string
+		var retained, gains, losses, notifications int
+		err := pool.QueryRow(ctx, `
+			SELECT
+			    (SELECT event_id FROM contact_lists_latest WHERE pubkey = $1),
+			    (SELECT count(*) FROM follower_edges WHERE follower_pubkey = $1 AND source_event_id = $2),
+			    (SELECT count(*) FROM follower_gain_events WHERE follower_pubkey = $1 AND followed_pubkey = $3 AND source_event_id = $2),
+			    (SELECT count(*) FROM follower_loss_events WHERE follower_pubkey = $1 AND followed_pubkey = $4),
+			    (SELECT cnt FROM primal_notification_counts WHERE pubkey = $3 AND type = 1)
+		`, first.Pubkey, next.ID, added, old).Scan(&winner, &retained, &gains, &losses, &notifications)
+		if err != nil || winner != next.ID || retained != 2 || gains != 1 || losses != 1 || notifications != 1 {
+			t.Fatalf("refresh winner=%q edges=%d gains=%d losses=%d notifications=%d error=%v",
+				winner, retained, gains, losses, notifications, err)
+		}
+
+		_, work = stageWithBudget(t, next, fixtureWAL, true)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		var current bool
+		err = pool.QueryRow(ctx, `SELECT found_list FROM contact_list_crawl WHERE pubkey = $1`, first.Pubkey).Scan(&current)
+		if err != nil || !current {
+			t.Fatalf("identical winner did not settle the check: %v %v", current, err)
+		}
+		finish(t, work)
+
+		expireFixtureGrant(work)
+
+		tags := make([][]string, 0, store.ContactCrawlFirstImportMaxTargets-1)
+		for i := range store.ContactCrawlFirstImportMaxTargets - 1 {
+			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+4000)})
+		}
+		oversized := signedCrawlEvent(t, 11, now+1, tags)
+		_, work = stageWithBudget(t, oversized, fixtureWAL, true)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, oversized, false, 0)
+		finish(t, work)
+
+		expireFixtureGrant(work)
+
+		if _, err := pool.Exec(ctx, `
+			UPDATE follower_edges SET source_event_id = $1
+			WHERE follower_pubkey = $2 AND followed_pubkey = $3
+		`, first.ID, first.Pubkey, kept); err != nil {
+			t.Fatal(err)
+		}
+		inconsistent := signedCrawlEvent(t, 11, now+2, [][]string{{"p", kept}})
+		_, work = stageWithBudget(t, inconsistent, fixtureWAL, true)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, inconsistent, false, 0)
+		finish(t, work)
 	})
 
 	t.Run("over-budget and expired attempts leave no accepted work", func(t *testing.T) {

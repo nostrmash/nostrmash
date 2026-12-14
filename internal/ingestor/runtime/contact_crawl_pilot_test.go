@@ -117,7 +117,7 @@ func TestCrawlLoopRequiresPermitAndExplicitRelayAllowlist(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
 				[]string{"wss://implicit.example"}, []string{"wss://implicit.example"}, nil, true, noRequestsCrawlFetcher{},
-				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, checkSlot: func(context.Context, string) error { return nil }, handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
+				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, checkSlot: func(context.Context, crawlPermitGrant) error { return nil }, handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
 					t.Fatal("an unapproved pilot dispatched event ingestion")
 					return nil
 				}})
@@ -150,5 +150,56 @@ func TestCrawlPilotRejectsMalformedPermitFiles(t *testing.T) {
 				t.Fatal("invalid permit file was read")
 			}
 		})
+	}
+}
+
+func TestCrawlRefreshPermitUsesExactIdentityAndTwoWALReservations(t *testing.T) {
+	now := time.Now()
+	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
+	const writeWAL = 1 << 20
+	const retirementWAL = 2 << 20
+	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "permit.json"), process: "test"}
+	state := crawlPilotFile{
+		Mode: refreshPermitMode, Author: strings.Repeat("a", 64),
+		CandidateEventID: strings.Repeat("b", 64), PredecessorEventID: strings.Repeat("c", 64),
+		MaxWALBytesPerAttempt: writeWAL, RetirementWALBytes: retirementWAL,
+		MaxRequestsPerRelay: 1, Relays: cfg.RelayAllowlist,
+		Lease:    crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(time.Minute), Maximum: worstCrawlCycle(cfg, 64, writeWAL+retirementWAL)},
+		Pressure: crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(30 * time.Second)},
+	}
+	write := func(permit crawlPilotFile) {
+		t.Helper()
+		data, err := json.Marshal(permit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pilot.path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	invalid := state
+	invalid.Lease.Maximum.WALBytes = writeWAL
+	write(invalid)
+	if _, _, err := pilot.reserve(t.Context(), cfg, 64); err == nil {
+		t.Fatal("refresh accepted without retirement reserve")
+	}
+	invalid = state
+	invalid.Mode = firstImportPermitMode
+	write(invalid)
+	if _, _, err := pilot.reserve(t.Context(), cfg, 64); err == nil {
+		t.Fatal("first import accepted refresh identities")
+	}
+	write(state)
+	ctx, cancel, err := pilot.reserve(t.Context(), cfg, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant); !ok || grant != state.authorization() {
+		t.Fatalf("refresh permit did not pin the two event IDs and budgets: %+v", grant)
+	}
+	state.PredecessorEventID = strings.Repeat("d", 64)
+	if pilot.checkPressure(state, now).Safe {
+		t.Fatal("different predecessor extended the pressure heartbeat")
 	}
 }

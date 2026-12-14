@@ -20,15 +20,21 @@ import (
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
-const firstImportPermitMode = "first_import_v2"
+const (
+	firstImportPermitMode = "first_import_v2"
+	refreshPermitMode     = "bounded_refresh_v1"
+)
 
 type crawlPermitGrantKey struct{}
 type crawlPermitGrant struct {
-	process, author string
-	maxWALBytes     int64
+	process, author, candidate, predecessor string
+	maxWALBytes, retirementWALBytes         int64
 }
 
 type crawlPilotFile struct {
+	CandidateEventID      string               `json:"candidate_event_id,omitempty"`
+	PredecessorEventID    string               `json:"predecessor_event_id,omitempty"`
+	RetirementWALBytes    int64                `json:"retirement_wal_bytes,omitempty"`
 	Author                string               `json:"author"`
 	Mode                  string               `json:"mode"`
 	Lease                 crawlbudget.Lease    `json:"lease"`
@@ -39,12 +45,13 @@ type crawlPilotFile struct {
 }
 
 type crawlPilot struct {
-	path, process, author string
-	lease                 crawlbudget.Lease
-	perRelayCap           int64
-	maxWALBytes           int64
-	approvedRelays        []string
-	guard                 *crawlbudget.Guard
+	path, process  string
+	grant          crawlPermitGrant
+	mode           string
+	lease          crawlbudget.Lease
+	perRelayCap    int64
+	approvedRelays []string
+	guard          *crawlbudget.Guard
 }
 
 func newCrawlPilot(path string, log *slog.Logger, entropy io.Reader) (*crawlPilot, error) {
@@ -106,8 +113,8 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		return nil, nil, fmt.Errorf("crawl pilot requires a bound on accepted edge writes")
 	}
 	if p.guard == nil {
-		if state.Mode != firstImportPermitMode {
-			return nil, nil, fmt.Errorf("crawl pilot requires explicit first-import authorization")
+		if !state.validMode() {
+			return nil, nil, fmt.Errorf("crawl pilot requires a valid first-import or separate refresh authorization")
 		}
 		approved := slices.Sorted(maps.Keys(normalizedRelaySet(cfg.RelayAllowlist, relayurl.NormalizeOptions{})))
 		if len(approved) != 1 || !slices.Equal(state.Relays, approved) {
@@ -117,10 +124,10 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 			return nil, nil, fmt.Errorf("crawl proof requires one explicit author and one relay request")
 		}
 		if state.MaxWALBytesPerAttempt <= 0 || state.MaxWALBytesPerAttempt > math.MaxInt64/crawlMaxBatch ||
-			state.MaxWALBytesPerAttempt > state.Lease.Maximum.WALBytes {
+			state.RetirementWALBytes > math.MaxInt64-state.MaxWALBytesPerAttempt {
 			return nil, nil, fmt.Errorf("crawl pilot requires a per-attempt WAL charge within the global grant")
 		}
-		if state.Lease.Maximum != worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, state.MaxWALBytesPerAttempt) {
+		if state.Lease.Maximum != worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, state.MaxWALBytesPerAttempt+state.RetirementWALBytes) {
 			return nil, nil, fmt.Errorf("crawl proof requires an exact single-attempt reservation")
 		}
 		if state.Lease.ExpiresAt.After(now.Add(5 * time.Minute)) {
@@ -130,21 +137,38 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		if err != nil {
 			return nil, nil, err
 		}
-		p.guard, p.lease, p.author = guard, state.Lease, state.Author
-		p.perRelayCap, p.approvedRelays, p.maxWALBytes = state.MaxRequestsPerRelay, approved, state.MaxWALBytesPerAttempt
+		p.guard, p.lease, p.mode, p.grant = guard, state.Lease, state.Mode, state.authorization()
+		p.perRelayCap, p.approvedRelays = state.MaxRequestsPerRelay, approved
 	} else if !p.matches(state) {
 		p.guard.Observe(crawlbudget.Pressure{}, now)
 		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
 	}
-	ctx, cancel, err := p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.maxWALBytes), now)
+	ctx, cancel, err := p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.grant.maxWALBytes+p.grant.retirementWALBytes), now)
 	if err != nil {
 		return nil, nil, err
 	}
-	return context.WithValue(ctx, crawlPermitGrantKey{}, crawlPermitGrant{process: p.process, author: p.author, maxWALBytes: p.maxWALBytes}), cancel, nil
+	return context.WithValue(ctx, crawlPermitGrantKey{}, p.grant), cancel, nil
+}
+
+func (state crawlPilotFile) authorization() crawlPermitGrant {
+	return crawlPermitGrant{process: state.Lease.Process, author: state.Author, candidate: state.CandidateEventID,
+		predecessor: state.PredecessorEventID, maxWALBytes: state.MaxWALBytesPerAttempt, retirementWALBytes: state.RetirementWALBytes}
+}
+
+func (state crawlPilotFile) validMode() bool {
+	switch state.Mode {
+	case firstImportPermitMode:
+		return state.CandidateEventID == "" && state.PredecessorEventID == "" && state.RetirementWALBytes == 0
+	case refreshPermitMode:
+		return contactlist.ValidPubkey(state.CandidateEventID) && contactlist.ValidPubkey(state.PredecessorEventID) &&
+			state.CandidateEventID != state.PredecessorEventID && state.RetirementWALBytes > 0
+	default:
+		return false
+	}
 }
 
 func (p *crawlPilot) matches(state crawlPilotFile) bool {
-	return state.Mode == firstImportPermitMode && state.Author == p.author && state.MaxWALBytesPerAttempt == p.maxWALBytes &&
+	return state.Mode == p.mode && state.authorization() == p.grant &&
 		state.Lease == p.lease && state.MaxRequestsPerRelay == p.perRelayCap && slices.Equal(state.Relays, p.approvedRelays)
 }
 
