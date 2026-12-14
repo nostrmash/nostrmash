@@ -279,6 +279,20 @@ func (s Service) GetRelayList(ctx context.Context, pubkey string) (RelayList, er
 	return s.reader.GetRelayListByPubkey(ctx, pubkey)
 }
 
+func (s Service) ReadFollowEvidence(ctx context.Context, pairs []readmodel.FollowPair) ([]readmodel.FollowEvidence, error) {
+	if r := s.capabilities.social.followEvidence; r != nil {
+		return r.ReadFollowEvidence(ctx, pairs)
+	}
+	return nil, unsupportedCapabilityError("relationship evidence")
+}
+
+func (s Service) RevalidateFollowWitnesses(ctx context.Context, witnesses []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error) {
+	if r := s.capabilities.social.followWitness; r != nil {
+		return r.RevalidateFollowWitnesses(ctx, witnesses)
+	}
+	return readmodel.FollowWitnessValidation{}, unsupportedCapabilityError("relationship witness revalidation")
+}
+
 func (s Service) IsUserFollowing(ctx context.Context, followerPubkey string, followedPubkey string) (bool, error) {
 	if r := s.capabilities.social.userFollowing; r != nil {
 		return r.IsUserFollowing(ctx, followerPubkey, followedPubkey)

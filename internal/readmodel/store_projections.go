@@ -365,7 +365,14 @@ type ProfileProjection struct {
 	ProfileJSON       json.RawMessage
 }
 
+const (
+	ProfileStatsReady   = "ready"
+	ProfileStatsPending = "pending"
+	ProfileStatsUnknown = "unknown"
+)
+
 type ProfilePublicStatsProjection struct {
+	Availability      string
 	Pubkey            string
 	FollowerCount     int64
 	FollowingCount    int64

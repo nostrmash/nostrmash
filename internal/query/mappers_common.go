@@ -33,6 +33,7 @@ func profileFromStore(row readmodel.ProfileProjection) Profile {
 
 func profilePublicStatsFromStore(row readmodel.ProfilePublicStatsProjection) ProfilePublicStats {
 	return ProfilePublicStats{
+		Availability:      row.Availability,
 		Pubkey:            row.Pubkey,
 		FollowerCount:     row.FollowerCount,
 		FollowingCount:    row.FollowingCount,

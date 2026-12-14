@@ -9,6 +9,7 @@ Do not hand-edit this file.
 | Env var | Runtime(s) | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `ADMIN_BEARER_TOKEN` | `api` | optional | `-` | Optional bearer token for admin HTTP endpoints. |
+| `API_CREATOR_ANALYTICS_TOKEN` | `api` | optional | `-` | Dedicated service token for owner-authorized creator account rankings. Unset keeps the route unavailable. |
 | `API_DISCOVERY_CACHE_BUNDLE_TTL` | `api` | optional | `5m0s` | TTL for cached homepage/public bundle responses. The API also refreshes the default homepage variants on a timer so a request usually hits a warm entry. |
 | `API_DISCOVERY_CACHE_DISCOVERY_TTL` | `api` | optional | `60s` | TTL for cached public discovery responses (trending and discovery detail endpoints). |
 | `API_DISCOVERY_CACHE_ENABLED` | `api` | optional | `true` | Enable short-TTL response caching for public discovery trending and stats endpoints. |
@@ -20,6 +21,7 @@ Do not hand-edit this file.
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
 | `API_OPEN_RANKING_MAX_SCORE_AGE` | `api` | optional | `3h` | Maximum age since successful trust score publication before Open Ranking serves 503. |
+| `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
 | `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
@@ -188,6 +190,7 @@ Do not hand-edit this file.
 | `TRUST_DISCOVERY_ENGAGEMENT_UNTRUSTED_WEIGHT` | `api, trust_worker, worker` | optional | `0` | Score weight (0 to 1) of an engager outside the trust graph when TRUST_DISCOVERY_ENGAGEMENT_WEIGHTING=true. 0 means engagement from outside the trust graph buys no discovery score. The same value decides whether a follower outside the published trust graph counts toward trusted_follower_count, including when TRUST_DISCOVERY_ENGAGEMENT_WEIGHTING is false. 0 counts only followers whose published hop is within TRUST_MAX_HOPS. Any positive weight counts every follower except a self-follow. |
 | `TRUST_DISCOVERY_ENGAGEMENT_WEIGHTING` | `worker` | optional | `false` | When true, discovery scoring (note trending, hot-conversation reply weights, profile trending/rising engagement, zap volume, and new-follower momentum) weights each engager by trust-graph proximity (hops <= 1: 1.0, hops 2: 0.5, up to TRUST_MAX_HOPS: 0.25, outside: TRUST_DISCOVERY_ENGAGEMENT_UNTRUSTED_WEIGHT) instead of counting every engager as 1.0. Per-engager dedup and author self-engagement exclusion apply regardless of this flag. |
 | `TRUST_DISCOVERY_SCORE_BOOST_WEIGHT` | `api, ingestor, trust_worker, worker` | optional | `0` | Soft ranking blend weight for global trust score/rank inside prefer_trusted discovery ordering. 0 keeps engagement order within trusted/untrusted buckets; higher values gently prefer higher-trust authors within each bucket. |
+| `TRUST_ENABLE_COMPACT_RANKING` | `trust_worker` | optional | `false` | Opt in to compact iterative global ranking in Postgres follow-only mode. Redis snapshots and weighted interaction graphs retain the reference path. |
 | `TRUST_ENABLE_INTERACTION_GRAPH` | `trust_worker` | optional | `false` | When true, refresh engagement-derived interaction edge weights and merge them into trust ranking adjacency. Keep false until reviewing the admin comparison report. |
 | `TRUST_ENABLE_NEIGHBORHOODS` | `trust_worker` | optional | `false` | Enable seeded trust neighborhood BFS between global score compute and promote. |
 | `TRUST_ENABLE_REDIS_SYNC` | `trust_worker` | optional | `false` | Enable Redis graph synchronization trust job phases. |

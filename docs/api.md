@@ -80,6 +80,22 @@ It serves:
 - trust score reads for a single pubkey or the current top-ranked set
 - account status and hydration triggers (`/api/v1/accounts/{pubkey}/...`)
 
+### Directed follow evidence
+
+`POST /api/v1/relationships/batch` reads up to 50 pairs, subject to the deployment's public batch cap. Each input has distinct lowercase hexadecimal `follower_pubkey` and `followed_pubkey`. The first identifies the author of the signed kind-3 contact list. The response deduplicates pairs in request order and reports `present`, `absent` or `unknown` in one PostgreSQL statement snapshot with `coverage: locally_indexed`.
+
+For either a positive or negative answer, the newest undeleted accepted kind-3 event must agree with the replaceable coordinate and contact-list projection. Its signed tags, projected list and directed edge must agree on membership. A known valid empty list yields `absent`. An older publication remains usable when it is the locally supported winner.
+
+An `unknown` result includes a reason such as `missing_contact_list`, `accepted_winner_ahead`, `projection_pending`, `winner_conflict`, `deleted_winner`, `raw_contact_list_missing`, `projection_inconsistent` or `verification_over_budget`. Equal timestamps favor the lowest event ID. The bounded history lookup can withhold an answer when it cannot resolve a large tie or find an undeleted event within its read budget. A 503 or incomplete response leaves all unreturned pairs unresolved. The response includes the accepted candidate's event ID, publication and first-indexed time when available. `as_of` is the server read time. These dates describe local evidence and cannot establish relay freshness or the network-wide state of the relationship. Existing Primal boolean checks and native cursor reads keep their original response shapes.
+
+The native followers and same-account mutual-follows routes support `snapshot=true` without a cursor and label their response with `coverage: locally_indexed` and `consistency: snapshot`.
+
+- Followers return up to 1,000 indexed candidates with `evidence: projected_edges`. `complete: true` means the current edge projection fit within the cap. A signed list pending derivation can change that roster. Treat it as projected candidate discovery and verify actionable directed relationships separately.
+- Same-account mutuals start with the owner's verified accepted list and check the reciprocal lists in the same read-only snapshot. An owner with up to 1,000 outgoing candidates can return `evidence: verified_relationships` and `complete: true` only when all candidates were resolved. An incomplete result can include the subset verified as mutual.
+- `incomplete_reason: roster_limit` identifies a roster or candidate set beyond the endpoint budget. Retries with unchanged data will hit the same limit. `relationship_evidence_pending` identifies missing or inconsistent evidence in a mutual snapshot. A 503 signals a failed read, including the 1.5-second snapshot deadline.
+
+Ordinary requests use their existing `limit` and keyset cursor. Subsequent requests can observe different evidence. Local snapshots do not establish completeness across Nostr relays.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.
@@ -222,6 +238,10 @@ Example response shape:
   ]
 }
 ```
+
+`POST /api/v1/relationships/witnesses/revalidate` accepts up to 8,000 unique directed witnesses and returns `checked`, `as_of` and the zero-based `mismatches` requiring a fresh signed-evidence read. It uses one local PostgreSQL statement snapshot, a 1.5-second database deadline, a 3 MiB body limit, and one in-flight request plus 12 requests per minute per API process. The route requires a dedicated `API_RELATIONSHIP_WITNESS_TOKEN`. An unset token leaves the route disabled.
+
+A trusted application must capture each witness from a definitive signed-evidence read and keep it bound to its own workflow and candidate set. The revalidation request carries that verdict and its immutable source event ID. The API checks the newest accepted list, projection, edge and provenance again. It does not authenticate a verdict or authorize an application action. Keep the token and witness state server-side. The returned timestamp describes the NostrMash snapshot. An application commit in another database can occur later and should record the decision timestamp and guard against changes to the candidate revision.
 
 ## Open Ranking provider
 

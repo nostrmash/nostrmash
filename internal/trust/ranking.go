@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -11,6 +12,13 @@ const (
 	rankMaxIters  = 30
 	rankTolerance = 1e-9
 )
+
+type rankIterationStats struct {
+	iterations    int
+	residual      float64
+	iterationTime time.Duration
+	sortTime      time.Duration
+}
 
 func computeIterativeGlobalRank(adjacency map[string][]string, nodeSet map[string]struct{}) []rankNode {
 	if len(nodeSet) == 0 {
@@ -39,6 +47,16 @@ func ComputePersonalizedRankWeighted(
 	nodeSet map[string]struct{},
 	teleport map[string]float64,
 	damping float64,
+) []rankNode {
+	return computeWeightedRank(adjacency, nodeSet, teleport, damping, nil)
+}
+
+func computeWeightedRank(
+	adjacency map[string]map[string]float64,
+	nodeSet map[string]struct{},
+	teleport map[string]float64,
+	damping float64,
+	stats *rankIterationStats,
 ) []rankNode {
 	if len(nodeSet) == 0 {
 		return nil
@@ -75,6 +93,7 @@ func ComputePersonalizedRankWeighted(
 		outWeights[src] = sum
 	}
 
+	iterationStarted := time.Now()
 	for i := 0; i < rankMaxIters; i++ {
 		nextScores := make(map[string]float64, len(nodes))
 		for _, node := range nodes {
@@ -111,11 +130,18 @@ func ComputePersonalizedRankWeighted(
 			delta += math.Abs(nextScores[node] - scores[node])
 		}
 		scores = nextScores
+		if stats != nil {
+			stats.iterations, stats.residual = i+1, delta
+		}
 		if delta < rankTolerance {
 			break
 		}
 	}
 
+	if stats != nil {
+		stats.iterationTime = time.Since(iterationStarted)
+	}
+	sortStarted := time.Now()
 	out := make([]rankNode, 0, len(nodes))
 	for _, node := range nodes {
 		out = append(out, rankNode{
@@ -123,13 +149,20 @@ func ComputePersonalizedRankWeighted(
 			Score:  scores[node],
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Score == out[j].Score {
-			return out[i].Pubkey < out[j].Pubkey
-		}
-		return out[i].Score > out[j].Score
-	})
+	sortRankNodes(out)
+	if stats != nil {
+		stats.sortTime = time.Since(sortStarted)
+	}
 	return out
+}
+
+func sortRankNodes(nodes []rankNode) {
+	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].Score == nodes[j].Score {
+			return nodes[i].Pubkey < nodes[j].Pubkey
+		}
+		return nodes[i].Score > nodes[j].Score
+	})
 }
 
 func normalizeTeleport(nodes []string, teleport map[string]float64) map[string]float64 {

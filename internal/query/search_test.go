@@ -99,6 +99,57 @@ func TestSearchProfiles_AdvancedPagination(t *testing.T) {
 	}
 }
 
+type diagnosticProfileSignalReader struct {
+	Reader
+	signals map[string]readmodel.ProfileSearchSignal
+	loads   *int
+}
+
+func (r diagnosticProfileSignalReader) SearchProfileSignals(context.Context, []string) (map[string]readmodel.ProfileSearchSignal, error) {
+	(*r.loads)++
+	return r.signals, nil
+}
+
+func TestProfileSearchSignalUseIsIndependentOfDiagnosticsContext(t *testing.T) {
+	const low, high = "low-audience", "high-audience"
+	loads := 0
+	svc := mustNewServiceWithOptions(t, fakeReader{}, ServiceOptions{
+		MeilisearchSearcher: fakeMeiliSearcher{
+			searchProfilesFn: func(context.Context, string, string, int, int) ([]Profile, error) {
+				return []Profile{
+					{Pubkey: low, ProfileJSON: json.RawMessage(`{"name":"Harbor Radio"}`)},
+					{Pubkey: high, ProfileJSON: json.RawMessage(`{"name":"Harbor Radio"}`)},
+				}, nil
+			},
+		},
+	})
+	svc.reader = diagnosticProfileSignalReader{
+		Reader: svc.reader,
+		loads:  &loads,
+		signals: map[string]readmodel.ProfileSearchSignal{
+			low:  {Pubkey: low, FollowerCount: 2},
+			high: {Pubkey: high, FollowerCount: 2000},
+		},
+	}
+	params := ProfileSearchParams{Query: "Harbor Radio", Limit: 1}
+
+	// Native HTTP installs the bag before calling the shared page method.
+	native, err := svc.SearchProfilesPage(WithSearchDiagnostics(t.Context()), params, false)
+	if err != nil || len(native.Profiles) != 1 || native.Profiles[0].Pubkey != high {
+		t.Fatalf("native search context: %+v, %v", native, err)
+	}
+
+	// Primal user search calls the shared query with the original context.
+	// Its final follower-count sort receives only the rows selected here.
+	primal, err := svc.SearchProfiles(t.Context(), params)
+	if err != nil || len(primal) != 1 || primal[0].Pubkey != high {
+		t.Fatalf("direct search context: %+v, %v", primal, err)
+	}
+	if loads != 2 {
+		t.Fatalf("signal reads = %d, want one for each context", loads)
+	}
+}
+
 func TestSearchProfiles_NormalizesAtPrefix(t *testing.T) {
 	svc := mustNewService(t, fakeReader{})
 	svc.reader = readerWithAdvancedSearch{

@@ -27,6 +27,10 @@ type mutualFollowsPageCapability interface {
 	GetMutualFollowsPage(ctx context.Context, leftPubkey string, rightPubkey string, limit int, afterPubkey string) ([]string, error)
 }
 
+type mutualFollowSnapshotCapability interface {
+	ReadMutualFollowSnapshot(ctx context.Context, pubkey string) (readmodel.MutualFollowSnapshot, error)
+}
+
 type moderationListTagsCapability interface {
 	GetModerationListTags(ctx context.Context, pubkey string, kind int) ([]readmodel.ModerationTag, json.RawMessage, error)
 }
@@ -50,6 +54,9 @@ func adaptNativePageCapabilities(reader any, caps *serviceCapabilities) {
 	}
 	if r, ok := reader.(mutualFollowsPageCapability); ok {
 		caps.social.mutualFollowsPage = r
+	}
+	if r, ok := reader.(mutualFollowSnapshotCapability); ok {
+		caps.social.mutualFollowSnapshot = r
 	}
 	if r, ok := reader.(moderationListTagsCapability); ok {
 		caps.moderation.listTags = r

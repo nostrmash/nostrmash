@@ -95,8 +95,8 @@ func (s *Read) GetFollowersByPubkeyPage(
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > readmodel.MaxFollowRosterSnapshot {
+		limit = readmodel.MaxFollowRosterSnapshot
 	}
 	query := `
 		SELECT json_build_object(
@@ -113,6 +113,7 @@ func (s *Read) GetFollowersByPubkeyPage(
 	if cursor != nil && strings.TrimSpace(cursor.FollowerPubkey) != "" && strings.TrimSpace(cursor.SourceEventID) != "" {
 		args = append(args, cursor.ContactListCreatedAt, strings.TrimSpace(cursor.SourceEventID), strings.TrimSpace(cursor.FollowerPubkey))
 		query += `
+		  AND (contact_list_created_at, source_event_id) <= ($2, $3)
 		  AND (
 		    contact_list_created_at < $2
 		    OR (contact_list_created_at = $2 AND source_event_id < $3)
@@ -190,8 +191,8 @@ func (s *Read) GetMutualFollowsPage(
 	if limit <= 0 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > readmodel.MaxFollowRosterSnapshot {
+		limit = readmodel.MaxFollowRosterSnapshot
 	}
 	var (
 		query string

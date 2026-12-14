@@ -68,6 +68,8 @@ type APIHTTPConfig struct {
 	PublicMaxDiscoveryWindowHrs int
 	PersonalizedRateLimitRPM    int
 	AdminBearerToken            string
+	RelationshipWitnessToken    string
+	CreatorAnalyticsToken       string
 }
 
 type APIPrimalWSConfig struct {
@@ -302,6 +304,8 @@ func LoadAPI() (APIConfig, error) {
 			PublicMaxDiscoveryWindowHrs: publicMaxDiscoveryWindowHours,
 			PersonalizedRateLimitRPM:    httpPersonalizedRateLimitRPM,
 			AdminBearerToken:            strings.TrimSpace(getEnv("ADMIN_BEARER_TOKEN", "")),
+			RelationshipWitnessToken:    strings.TrimSpace(getEnv("API_RELATIONSHIP_WITNESS_TOKEN", "")),
+			CreatorAnalyticsToken:       strings.TrimSpace(getEnv("API_CREATOR_ANALYTICS_TOKEN", "")),
 		},
 		PrimalWS: APIPrimalWSConfig{
 			MaxSubscriptions:      primalMaxSubscriptions,

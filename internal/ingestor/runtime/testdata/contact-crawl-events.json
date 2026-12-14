@@ -1,0 +1,49 @@
+{
+  "public_empty": {
+    "relay": "nos.lol",
+    "event": {
+      "content": "",
+      "created_at": 1797023305,
+      "id": "0f9a4020e975e464dfe2d8144bf0ebb830f5a4342eacb3514bd44943221672bb",
+      "kind": 3,
+      "pubkey": "e93c14cd0ccd6856de8366a2989a857df5287c1c678d28f91cd85e3315fcde7a",
+      "sig": "3db5f73a227a983d0a5745bf70dcdf78a48c40e761e8e01841dc68eca0aacb2b991b4968a877dcc10088ba23ce9aa6e6064b995bdaac9309be4f40a939bbaf00",
+      "tags": []
+    }
+  },
+  "synthetic": {
+    "prior": {
+      "kind": 3,
+      "created_at": 1700000000,
+      "tags": [
+        [
+          "p",
+          "71ecabd8b6b33548e075ff01b31568ffda19d0ac2788067d99328c6de4885975"
+        ]
+      ],
+      "content": "",
+      "pubkey": "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc",
+      "id": "8327656da36a5ee6055d0e4cfe47ced90e9769a17a89877bbade03769222a886",
+      "sig": "7d5aa9d816d4ffa0e19c8689015629777094212ebaab9573d98466b033f452f0228b9433a8252cc99918c623100fcbd45cab2140603e8b4ce8746a3c162dbd1f"
+    },
+    "tie": {
+      "kind": 3,
+      "created_at": 1700000000,
+      "tags": [],
+      "content": "same second",
+      "pubkey": "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc",
+      "id": "6b36411ef55c777ab30981615e317886328463b6e7694b394f337ba0378fff34",
+      "sig": "30a03e9b550edb9d43b9de73142e930042c2449826e8cdc0d0ab1c6e26f4ef7a61116c63a850ad8d7f2488b0d984bcec8ba2de6a541d8c6f1658dae14978f9d4"
+    },
+    "later": {
+      "kind": 3,
+      "created_at": 1700000001,
+      "tags": [],
+      "content": "",
+      "pubkey": "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc",
+      "id": "0b1fa880a124ce68dc60297e39a5466278b2449c1305404257746a8a39b6e12f",
+      "sig": "943ec932cd43e887bef6e55ba52bc3ab623ae418729a8380494a437e7cf5a85a329a6670151e7807d3887e80d3b5f2ccbabde69da98276e3a71fd7821e431ae5"
+    },
+    "target": "71ecabd8b6b33548e075ff01b31568ffda19d0ac2788067d99328c6de4885975"
+  }
+}

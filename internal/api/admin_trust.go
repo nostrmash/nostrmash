@@ -161,12 +161,7 @@ func (s *adminService) GetTrustInteractionRankComparison(
 	topN int,
 	refresh bool,
 ) (trust.InteractionRankComparison, error) {
-	if refresh {
-		if _, err := trust.RefreshInteractionEdgeWeights(ctx, s.pool); err != nil {
-			return trust.InteractionRankComparison{}, err
-		}
-	}
-	return trust.CompareFollowAndInteractionRanks(ctx, s.pool, topN)
+	return trust.CompareFollowAndInteractionRanks(ctx, s.pool, topN, refresh)
 }
 
 func (s *adminService) GetTopTrustScores(ctx context.Context, limit int) ([]adminTrustScoreResponse, error) {
