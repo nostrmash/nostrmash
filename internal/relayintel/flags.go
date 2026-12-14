@@ -72,7 +72,9 @@ func SyntheticAuthor(ctx context.Context, pool *pgxpool.Pool, pubkey string) boo
 // is used only while the shared identity epoch is unchanged, so a registration
 // committed by another worker is visible on the next lookup. Database errors
 // are returned and are not stored as absence.
-func LookupSynthetic(ctx context.Context, pool *pgxpool.Pool, pubkey string) (bool, error) {
+func LookupSynthetic(ctx context.Context, pool interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, pubkey string) (bool, error) {
 	pubkey = strings.ToLower(strings.TrimSpace(pubkey))
 	if SyntheticPubkey(pubkey) {
 		return true, nil

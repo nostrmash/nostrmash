@@ -7,6 +7,8 @@ import (
 )
 
 var (
+	contactListCrawlRelayPages   *prometheus.CounterVec
+	contactListCrawlRelayBytes   prometheus.Counter
 	contactListCrawlConfig       *prometheus.GaugeVec
 	contactListCrawlRunning      *prometheus.GaugeVec
 	contactListCrawlLastCycle    *prometheus.GaugeVec
@@ -15,9 +17,19 @@ var (
 	contactListCrawlCyclesTotal  *prometheus.CounterVec
 	contactListCrawlPubkeysTotal *prometheus.CounterVec
 	contactListCrawlTagsEnqueued prometheus.Counter
+	contactListCrawlObservedWAL  *prometheus.HistogramVec
 )
 
 func registerContactListCrawlMetrics() {
+	contactListCrawlRelayPages = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_contact_list_crawl_relay_pages_total",
+		Help: "Contact-list crawl transport pages by outcome.",
+	}, []string{"outcome"})
+	contactListCrawlRelayBytes = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "nostrmash_contact_list_crawl_relay_bytes_total",
+		Help: "Received contact-list crawl application frame bytes, including incomplete pages.",
+	})
+
 	// Vectors are instantiated by the ingestor. Other binary roles must not
 	// export zeros that can be mistaken for an ingestor with crawling disabled.
 	contactListCrawlConfig = prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -30,8 +42,8 @@ func registerContactListCrawlMetrics() {
 
 	contactListCrawlQueueDepth = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "nostrmash_contact_list_crawl_queue_depth",
-			Help: "Contact-list crawl rows that are due to be fetched, by hop.",
+			Name: "nostrmash_contact_list_crawl_due_sample",
+			Help: "Contact-list crawl rows in the oldest 1024 due rows, by hop.",
 		},
 		[]string{"hop"},
 	)
@@ -55,7 +67,15 @@ func registerContactListCrawlMetrics() {
 			Help: "Follow-list p-tags enqueued for a later contact-list crawl hop.",
 		},
 	)
+	contactListCrawlObservedWAL = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_contact_list_crawl_observed_wal_bytes",
+		Help:    "Cluster WAL insert position increase during a crawler write, including concurrent writers and aborted attempts.",
+		Buckets: prometheus.ExponentialBuckets(4096, 2, 13),
+	}, []string{"outcome"})
 	registry.MustRegister(
+		contactListCrawlObservedWAL,
+		contactListCrawlRelayPages,
+		contactListCrawlRelayBytes,
 		contactListCrawlConfig,
 		contactListCrawlRunning,
 		contactListCrawlLastCycle,
@@ -136,4 +156,21 @@ func AddContactListCrawlTagsEnqueued(count float64) {
 		return
 	}
 	contactListCrawlTagsEnqueued.Add(count)
+}
+
+func ObserveContactListCrawlRelayPage(outcome string, bytesRead int64) {
+	ensureRegistered()
+	contactListCrawlRelayPages.WithLabelValues(outcome).Inc()
+	if bytesRead > 0 {
+		contactListCrawlRelayBytes.Add(float64(bytesRead))
+	}
+}
+
+func ObserveContactCrawlWAL(bytes int64, committed bool) {
+	ensureRegistered()
+	outcome := "not_committed"
+	if committed {
+		outcome = "committed"
+	}
+	contactListCrawlObservedWAL.WithLabelValues(outcome).Observe(float64(bytes))
 }

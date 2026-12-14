@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/eventtags"
+	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
@@ -52,6 +53,30 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		return outcome, fmt.Errorf("relay url is required")
 	}
 
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return outcome, fmt.Errorf("begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
+	if err != nil {
+		return outcome, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return outcome, fmt.Errorf("commit tx: %w", err)
+	}
+	return outcome, nil
+}
+
+func insertCanonicalEventTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	event model.Event,
+	tags [][]string,
+	relayURL string,
+	relaySeenAt time.Time,
+	publisher jobs.CanonicalEventPublisher,
+) (outcome CanonicalInsertResult, err error) {
 	now := time.Now().UTC()
 	firstSeenAt := event.FirstSeenAt
 	if firstSeenAt.IsZero() {
@@ -65,12 +90,6 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		relaySeenAt = firstSeenAt
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return outcome, fmt.Errorf("begin tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
 	targets := replyTargets(event.Kind, tags)
 	policy := "regular"
 	if targets.isReply {
@@ -83,15 +102,23 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 				return outcome, err
 			}
 			outcome.ReplyBlocked = true
-			return outcome, tx.Commit(ctx)
+			return outcome, nil
 		}
 	}
 
+	// Expansion checks the newest accepted list under the same lock. The
+	// materialized CTE takes it before event, provenance and job writes
+	// without adding a database round trip to kind-3 acceptance.
 	err = tx.QueryRow(ctx, `
+		WITH contact_list_coordinate AS MATERIALIZED (
+			SELECT CASE WHEN $4::integer = 3 THEN relay_intel_lock_coordinate($2, 3, '') END
+		)
 		INSERT INTO events (
 			id, pubkey, created_at, kind, sig, content, raw_json, first_seen_at, inserted_at, compact_reply
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		SELECT $1::text, $2::text, $3::bigint, $4::integer, $5::text, $6::text, $7::jsonb,
+		       $8::timestamptz, $9::timestamptz, $10::boolean
+		FROM contact_list_coordinate
 		ON CONFLICT (id) DO UPDATE
 		SET first_seen_at = LEAST(events.first_seen_at, EXCLUDED.first_seen_at)
 		WHERE NOT EXCLUDED.compact_reply AND NOT events.compact_reply
@@ -109,7 +136,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	).Scan(&outcome.EventInserted, &outcome.SkipRelaySightings)
 	if errors.Is(err, pgx.ErrNoRows) {
 		outcome.SkipRelaySightings = true
-		return outcome, tx.Commit(ctx)
+		return outcome, nil
 	}
 	if err != nil {
 		return outcome, fmt.Errorf("upsert event: %w", err)
@@ -122,7 +149,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 				return outcome, err
 			}
 		}
-		return outcome, tx.Commit(ctx)
+		return outcome, nil
 	}
 	expandedTags := ExpandEventTags(event.ID, event.Kind, tags)
 	if len(expandedTags) > 0 {
@@ -181,17 +208,14 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		if err := indexNewAuthorFeedEventTx(ctx, tx, event, tags); err != nil {
 			return outcome, err
 		}
-		if s.jobPublisher == nil {
+		if publisher == nil {
 			return outcome, fmt.Errorf("canonical event job publisher is not configured")
 		}
-		if err := s.jobPublisher.PublishCanonicalEventJobsTx(ctx, tx, event.ID); err != nil {
+		if err := publisher.PublishCanonicalEventJobsTx(ctx, tx, event.ID); err != nil {
 			return outcome, err
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
-		return outcome, fmt.Errorf("commit tx: %w", err)
-	}
 	return outcome, nil
 }
 

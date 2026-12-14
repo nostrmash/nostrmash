@@ -8,12 +8,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 // ContactListCrawlEntry is one pubkey claimed for a contact-list fetch.
 type ContactListCrawlEntry struct {
 	Pubkey string
 	Hop    int
+	Token  string
+	Lane   string
 }
 
 type contactListCrawlCursor struct {
@@ -43,11 +49,11 @@ func (c contactListCrawlCursor) seedMode() string {
 // contact_lists_latest row, walked with a keyset cursor so a full pass does
 // not rescan the stats index on every cycle. Authors already queued are left
 // alone (ON CONFLICT DO NOTHING), including their hop and cooldown.
-func (s *PostgresStore) SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration) (int, error) {
+func (s *PostgresStore) SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error) {
 	if s == nil || s.pool == nil {
 		return 0, fmt.Errorf("store is not initialized")
 	}
-	if batch <= 0 {
+	if batch <= 0 || cap <= 0 {
 		return 0, nil
 	}
 	if rescanInterval <= 0 {
@@ -60,9 +66,25 @@ func (s *PostgresStore) SeedContactListCrawl(ctx context.Context, batch int, res
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	resident, err := lockCrawlCapacity(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	batch = min(batch, max(0, cap-resident))
+	if batch == 0 {
+		return 0, tx.Commit(ctx)
+	}
 	inserted, err := insertContactListCrawlSeeds(ctx, tx, batch)
 	if err != nil {
 		return 0, err
+	}
+	remaining := batch - inserted
+	if remaining >= 3 {
+		n, seedErr := seedCrawlKeyWindow(ctx, tx, max(1, remaining/4))
+		if seedErr != nil {
+			return 0, seedErr
+		}
+		inserted += n
 	}
 	if remaining := batch - inserted; remaining > 0 {
 		n, seedErr := seedContactListAuthors(ctx, tx, remaining, rescanInterval)
@@ -70,6 +92,9 @@ func (s *PostgresStore) SeedContactListCrawl(ctx context.Context, batch int, res
 			return 0, seedErr
 		}
 		inserted += n
+	}
+	if err := setCrawlResidentCount(ctx, tx, resident+inserted); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, fmt.Errorf("commit contact list crawl seed: %w", err)
@@ -149,6 +174,41 @@ func seedContactListAuthors(ctx context.Context, tx pgx.Tx, limit int, rescanInt
 		return 0, err
 	}
 	return inserted, nil
+}
+
+// seedCrawlKeyWindow alternates between known metadata (including passive
+// authors) and current lists that otherwise have no refresh schedule.
+func seedCrawlKeyWindow(ctx context.Context, tx pgx.Tx, limit int) (int, error) {
+	var lane int
+	if err := tx.QueryRow(ctx, `
+		UPDATE contact_list_crawl_cursor SET next_key_seed_lane = 1 - next_key_seed_lane
+		WHERE id = 1 RETURNING next_key_seed_lane
+	`).Scan(&lane); err != nil {
+		return 0, err
+	}
+	table, cursor := "profiles_latest", "passive_seed_after"
+	if lane == 1 {
+		table, cursor = "contact_lists_latest", "refresh_seed_after"
+	}
+	// The table and cursor identifiers come exclusively from the two fixed
+	// lanes above. Bound the raw key scan before probing queue membership.
+	tag, err := tx.Exec(ctx, `
+		WITH key_window AS MATERIALIZED (
+			SELECT pubkey FROM `+table+`
+			WHERE pubkey > (SELECT `+cursor+` FROM contact_list_crawl_cursor WHERE id = 1)
+			ORDER BY pubkey LIMIT $1
+		), advanced AS (
+			UPDATE contact_list_crawl_cursor
+			SET `+cursor+` = COALESCE((SELECT max(pubkey) FROM key_window), '') WHERE id = 1
+		)
+		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at)
+		SELECT pubkey, 0, now() FROM key_window
+		ON CONFLICT (pubkey) DO NOTHING
+	`, limit)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // queryContactListSeedCandidates walks profile_public_stats in
@@ -283,163 +343,272 @@ func advanceContactListSeedCursor(ctx context.Context, tx pgx.Tx, rows []contact
 	return nil
 }
 
-// ClaimContactListCrawl locks up to limit due rows, lowest hop first, and
-// leases them until now+lease so overlapping ingestors skip them.
+// ClaimContactListCrawl rotates discovery, refresh and retry preference. A
+// live lease never hides the real scheduled due time on the queue row.
 func (s *PostgresStore) ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]ContactListCrawlEntry, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("store is not initialized")
 	}
-	if limit <= 0 {
+	if limit <= 0 || lease <= 0 {
 		return nil, nil
 	}
-	if lease < 0 {
-		lease = 0
-	}
-	rows, err := s.pool.Query(ctx, `
-		WITH claimable AS (
-			SELECT pubkey
-			FROM contact_list_crawl
-			WHERE next_eligible_at <= now()
-			ORDER BY hop ASC, next_eligible_at ASC, pubkey ASC
-			LIMIT $1
-			FOR UPDATE SKIP LOCKED
-		)
-		UPDATE contact_list_crawl q
-		SET next_eligible_at = now() + make_interval(secs => $2),
-		    attempts = q.attempts + 1,
-		    updated_at = now()
-		FROM claimable c
-		WHERE q.pubkey = c.pubkey
-		RETURNING q.pubkey, q.hop
-	`, limit, lease.Seconds())
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("claim contact list crawl rows: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = tx.Rollback(ctx) }()
+	var nextLane int
+	err = tx.QueryRow(ctx, `
+		UPDATE contact_list_crawl_cursor SET next_lane = (next_lane + 1) % 3
+		WHERE id = 1 RETURNING (next_lane + 2) % 3
+	`).Scan(&nextLane)
+	if err != nil {
+		return nil, fmt.Errorf("rotate contact-list crawl lane: %w", err)
+	}
+
 	out := make([]ContactListCrawlEntry, 0, limit)
-	for rows.Next() {
-		var entry ContactListCrawlEntry
-		if err := rows.Scan(&entry.Pubkey, &entry.Hop); err != nil {
-			return nil, fmt.Errorf("scan claimed contact list crawl row: %w", err)
-		}
-		out = append(out, entry)
+	lanes := []string{"discovery", "refresh", "retry"}
+	predicates := []string{
+		"last_fetched_at IS NULL AND last_error IS NULL AND lease_token IS NULL",
+		"last_fetched_at IS NOT NULL AND last_error IS NULL AND lease_token IS NULL",
+		"(last_error IS NOT NULL OR lease_token IS NOT NULL)",
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read claimed contact list crawl rows: %w", err)
+	// Take at least one per lane when all three have work. Any unused quota
+	// is available to other lanes in a final oldest-due pass.
+	for i := range lanes {
+		if len(out) >= limit {
+			break
+		}
+		lane := (nextLane + i) % len(lanes)
+		entries, err := claimCrawlLane(ctx, tx, predicates[lane], lanes[lane], min(max(1, limit/3), limit-len(out)), lease)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entries...)
+	}
+	if len(out) < limit {
+		entries, err := claimCrawlLane(ctx, tx, "true", "overflow", limit-len(out), lease)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, entries...)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// MarkContactListCrawlFetched records a finished attempt. foundList is false
-// when every tried relay confirmed the author has no kind-3 list.
-func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, pubkey string, foundList bool, cooldown time.Duration) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("store is not initialized")
+// ClaimContactListFirstImport fences a single approved author in the existing due queue.
+// This mode never seeds or expands the queue. Subsequent acceptance
+// repeats the predecessor proof under the common author-coordinate lock.
+func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || !contactlist.ValidPubkey(author) || lease <= 0 {
+		return nil, fmt.Errorf("first-import claim is unavailable")
 	}
-	pubkey = strings.TrimSpace(pubkey)
-	if pubkey == "" {
-		return fmt.Errorf("pubkey is required")
-	}
-	if cooldown < 0 {
-		cooldown = 0
-	}
-	_, err := s.pool.Exec(ctx, `
-		UPDATE contact_list_crawl
-		SET last_fetched_at = now(),
-		    found_list = $2,
-		    last_error = NULL,
-		    next_eligible_at = now() + make_interval(secs => $3),
-		    updated_at = now()
-		WHERE pubkey = $1
-	`, pubkey, foundList, cooldown.Seconds())
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("mark contact list crawl fetched: %w", err)
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+		return nil, fmt.Errorf("set first-import claim timeouts: %w", err)
+	}
+	entries, err := claimCrawlLane(ctx, tx, `
+		pubkey = $3 AND found_list IS NOT TRUE AND NOT EXISTS (
+		    SELECT 1 FROM contact_lists_latest WHERE pubkey = $3
+		) AND NOT EXISTS (
+		    SELECT 1 FROM events WHERE events.pubkey = $3 AND events.kind = 3
+		) AND NOT EXISTS (
+		    SELECT 1 FROM replaceable_state WHERE pubkey = $3 AND kind = 3 AND d_tag = ''
+		) AND NOT EXISTS (
+		    SELECT 1 FROM follower_edges WHERE follower_pubkey = $3
+		)
+	`, "first_import", 1, lease, author)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limit int, lease time.Duration, extra ...any) ([]ContactListCrawlEntry, error) {
+	// predicate is a fixed caller-owned expression, never request data.
+	args := append([]any{limit, lease.Seconds()}, extra...)
+	rows, err := tx.Query(ctx, `
+		WITH picked AS (
+			SELECT pubkey, next_eligible_at
+			FROM contact_list_crawl
+			WHERE next_eligible_at <= now() AND (lease_until IS NULL OR lease_until <= now()) AND `+predicate+`
+			ORDER BY next_eligible_at, hop, pubkey LIMIT $1 FOR UPDATE SKIP LOCKED
+		), claimed AS (
+			UPDATE contact_list_crawl q
+			SET lease_token = gen_random_uuid(), lease_until = now() + make_interval(secs => $2),
+			    attempts = q.attempts + 1, updated_at = now()
+			FROM picked p WHERE q.pubkey = p.pubkey
+			RETURNING q.pubkey, q.hop, q.lease_token::text
+		)
+		SELECT c.* FROM claimed c JOIN picked p USING(pubkey)
+		ORDER BY p.next_eligible_at, c.hop, c.pubkey
+	`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("claim %s contact-list crawl lane: %w", lane, err)
+	}
+	defer rows.Close()
+	var out []ContactListCrawlEntry
+	for rows.Next() {
+		entry := ContactListCrawlEntry{Lane: lane}
+		if err := rows.Scan(&entry.Pubkey, &entry.Hop, &entry.Token); err != nil {
+			return nil, err
+		}
+		out = append(out, entry)
+	}
+	return out, rows.Err()
+}
+
+var ErrContactCrawlLeaseLost = errors.New("contact-list crawl claim expired or was replaced")
+
+// MarkContactListCrawlFetched records a completed scoped check and queues an
+// expansion slice for the observed candidate. It cannot acknowledge an old lease.
+func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error {
+	return markContactListCrawlFetched(ctx, s.pool, entry, winner, maxHops, cooldown)
+}
+
+func MarkContactListFirstImportFetchedTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry, winner string, cooldown time.Duration) error {
+	// No new neighbors are processed in this mode. A later separately
+	// authorized normal cycle can reopen expansion at its approved hop cap.
+	return markContactListCrawlFetched(ctx, tx, entry, winner, 0, cooldown)
+}
+
+func markContactListCrawlFetched(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, entry ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error {
+	found := winner != ""
+	tag, err := q.Exec(ctx, `
+		UPDATE contact_list_crawl
+		SET last_fetched_at = now(), last_complete_at = now(), found_list = $2, last_error = NULL,
+		    consecutive_failures = 0,
+		    next_eligible_at = now() + make_interval(secs => CASE
+		        WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $3 * 0.75
+		        ELSE $3 END),
+		    updated_at = now(),
+		    lease_token = NULL, lease_until = NULL,
+		    expansion_after = CASE
+		        WHEN NOT $2 OR (expansion_event_id = $5 AND expansion_max_hops = $6) THEN expansion_after
+		        ELSE '' END,
+		    expansion_done = CASE WHEN NOT $2 THEN expansion_done
+		                          WHEN hop >= $6 THEN TRUE
+		                          WHEN expansion_event_id = $5 AND expansion_max_hops = $6 THEN expansion_done
+		                          ELSE FALSE END,
+		    expansion_event_id = CASE WHEN $2 THEN $5 ELSE expansion_event_id END,
+		    expansion_max_hops = CASE WHEN $2 THEN $6 ELSE expansion_max_hops END
+		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
+	`, entry.Pubkey, found, max(0, cooldown.Seconds()), entry.Token, winner, maxHops)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrContactCrawlLeaseLost
 	}
 	return nil
 }
 
-// MarkContactListCrawlFailed schedules a retry and keeps the previous found_list.
-func (s *PostgresStore) MarkContactListCrawlFailed(ctx context.Context, pubkey string, retryAfter time.Duration, cause error) error {
-	if s == nil || s.pool == nil {
-		return fmt.Errorf("store is not initialized")
-	}
-	pubkey = strings.TrimSpace(pubkey)
-	if pubkey == "" {
-		return fmt.Errorf("pubkey is required")
-	}
-	if retryAfter < 0 {
-		retryAfter = 0
-	}
-	_, err := s.pool.Exec(ctx, `
+// MarkContactListCrawlFailed keeps previously certified evidence and records
+// the retry only for the current lease.
+func (s *PostgresStore) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
+	tag, err := s.pool.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_error = $3,
-		    next_eligible_at = now() + make_interval(secs => $2),
-		    updated_at = now()
-		WHERE pubkey = $1
-	`, pubkey, retryAfter.Seconds(), trimContactCrawlError(cause))
+		    next_eligible_at = now() + make_interval(secs =>
+		        LEAST(GREATEST($2, 3600), $2 * (1 << LEAST(consecutive_failures, 3)))),
+		    consecutive_failures = LEAST(consecutive_failures + 1, 4),
+		    updated_at = now(), lease_token = NULL, lease_until = NULL
+		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
+	`, entry.Pubkey, max(0, retryAfter.Seconds()), trimContactCrawlError(cause), entry.Token)
 	if err != nil {
-		return fmt.Errorf("mark contact list crawl failed: %w", err)
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrContactCrawlLeaseLost
 	}
 	return nil
 }
 
-// EnqueueContactListCrawl inserts pubkeys at hop while the number of due rows
-// is under maxPending. An existing row keeps its hop and schedule, and does
-// not consume the remaining room.
-func (s *PostgresStore) EnqueueContactListCrawl(ctx context.Context, pubkeys []string, hop int, maxPending int) (int, error) {
-	if s == nil || s.pool == nil {
-		return 0, fmt.Errorf("store is not initialized")
+func lockCrawlCapacity(ctx context.Context, tx pgx.Tx) (int, error) {
+	var resident *int
+	if err := tx.QueryRow(ctx, `SELECT resident_count FROM contact_list_crawl_cursor WHERE id = 1 FOR UPDATE`).Scan(&resident); err != nil {
+		return 0, fmt.Errorf("lock contact-list crawl resident capacity: %w", err)
 	}
-	if hop < 0 || maxPending <= 0 {
-		return 0, nil
+	if resident != nil {
+		return *resident, nil
 	}
-	pubkeys = uniqueCrawlPubkeys(pubkeys)
-	if len(pubkeys) == 0 {
-		return 0, nil
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT 1 FROM contact_list_crawl LIMIT 1000001) resident`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("initialize contact-list crawl resident capacity: %w", err)
 	}
-	var pending int
-	if err := s.pool.QueryRow(ctx, `
-		SELECT COUNT(*)
-		FROM contact_list_crawl
-		WHERE next_eligible_at <= now()
-	`).Scan(&pending); err != nil {
-		return 0, fmt.Errorf("count due contact list crawl rows: %w", err)
+	if count > 1000000 {
+		return 0, fmt.Errorf("contact list crawl resident bootstrap exceeded its row budget")
 	}
-	room := maxPending - pending
-	if room <= 0 {
-		return 0, nil
-	}
-	// Already-queued pubkeys do not consume the cap. A list whose first
-	// p-tags are duplicates would otherwise fill the room and drop the rest.
-	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at)
-		SELECT pubkey, $2, now()
-		FROM (
-			SELECT t.pubkey
-			FROM unnest($1::text[]) WITH ORDINALITY AS t(pubkey, ord)
-			WHERE NOT EXISTS (
-				SELECT 1 FROM contact_list_crawl q WHERE q.pubkey = t.pubkey
-			)
-			ORDER BY t.ord
-			LIMIT $3
-		) fresh
-		ON CONFLICT (pubkey) DO NOTHING
-	`, pubkeys, hop, room)
-	if err != nil {
-		return 0, fmt.Errorf("enqueue contact list crawl pubkeys: %w", err)
-	}
-	return int(tag.RowsAffected()), nil
+	return count, setCrawlResidentCount(ctx, tx, count)
 }
 
-// ContactListCrawlDueByHop counts rows whose fetch is due, grouped by hop.
+func setCrawlResidentCount(ctx context.Context, tx pgx.Tx, count int) error {
+	_, err := tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET resident_count = $1 WHERE id = 1`, count)
+	return err
+}
+
+// enqueueCrawlTargets admits key-ordered candidates while preserving the
+// unconsidered suffix. Existing rows take no capacity and may gain a shorter
+// hop without moving their completed fetch deadline.
+func enqueueCrawlTargets(ctx context.Context, tx pgx.Tx, pubkeys []string, hop, room int) (inserted, considered int, err error) {
+	for _, key := range pubkeys {
+		if !contactlist.ValidPubkey(key) {
+			considered++
+			continue
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE contact_list_crawl
+			SET hop = $2,
+			    expansion_done = CASE WHEN expansion_event_id IS NULL THEN expansion_done ELSE FALSE END,
+			    expansion_after = CASE WHEN expansion_event_id IS NULL THEN expansion_after ELSE '' END
+			WHERE pubkey = $1 AND hop > $2
+		`, key, hop)
+		if err != nil {
+			return 0, 0, err
+		}
+		if tag.RowsAffected() == 0 {
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM contact_list_crawl WHERE pubkey = $1)`, key).Scan(&exists); err != nil {
+				return 0, 0, err
+			}
+			if !exists {
+				if inserted >= room {
+					break
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, $2)`, key, hop); err != nil {
+					return 0, 0, err
+				}
+				inserted++
+			}
+		}
+		considered++
+	}
+	return inserted, considered, nil
+}
+
+// ContactListCrawlDueByHop counts a bounded oldest-due prefix, grouped by hop.
 func (s *PostgresStore) ContactListCrawlDueByHop(ctx context.Context) (map[int]int, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("store is not initialized")
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT hop, COUNT(*)
-		FROM contact_list_crawl
-		WHERE next_eligible_at <= now()
+		FROM (
+			SELECT hop FROM contact_list_crawl WHERE next_eligible_at <= now()
+			ORDER BY next_eligible_at, hop, pubkey LIMIT 1024
+		) sample
 		GROUP BY hop
 	`)
 	if err != nil {
@@ -499,26 +668,6 @@ func (s *PostgresStore) latestAuthorKindRaw(ctx context.Context, pubkey string, 
 	return []byte(raw), nil
 }
 
-func uniqueCrawlPubkeys(pubkeys []string) []string {
-	if len(pubkeys) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(pubkeys))
-	out := make([]string, 0, len(pubkeys))
-	for _, pubkey := range pubkeys {
-		pubkey = strings.TrimSpace(pubkey)
-		if pubkey == "" {
-			continue
-		}
-		if _, ok := seen[pubkey]; ok {
-			continue
-		}
-		seen[pubkey] = struct{}{}
-		out = append(out, pubkey)
-	}
-	return out
-}
-
 func trimContactCrawlError(err error) string {
 	if err == nil {
 		return ""
@@ -529,4 +678,45 @@ func trimContactCrawlError(err error) string {
 		msg = msg[:maxLen]
 	}
 	return msg
+}
+
+// CheckContactListCrawl reconciles a verified relay candidate with the latest
+// accepted raw event and canonical/projected winners in one statement. The
+// runtime must recheck the same winner inside a fenced expansion transaction
+// before allowing resumable expansion to act on this evidence.
+func (s *PostgresStore) CheckContactListCrawl(ctx context.Context, author, eventID string) (string, error) {
+	if s == nil || s.pool == nil {
+		return "", fmt.Errorf("store is not initialized")
+	}
+	return checkContactCrawlWinner(ctx, s.pool, author, eventID)
+}
+
+type crawlWinnerReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func checkContactCrawlWinner(ctx context.Context, db crawlWinnerReader, author, eventID string) (string, error) {
+	var outcome string
+	err := db.QueryRow(ctx, `
+		SELECT CASE
+			WHEN winner.verification_over_budget THEN 'verification_over_budget'
+			WHEN $2 = '' AND NOT winner.has_history AND rs.event_id IS NULL AND c.event_id IS NULL THEN 'missing'
+			WHEN $2 = '' THEN 'unconfirmed'
+			WHEN winner.id IS NULL THEN 'not_accepted'
+			WHEN winner.id <> $2 THEN
+				CASE WHEN EXISTS (SELECT 1 FROM events WHERE id = $2 AND pubkey = $1 AND kind = 3
+					AND NOT relay_intel_deleted($1, 3, '', id, created_at))
+					THEN 'superseded' ELSE 'not_accepted' END
+			WHEN rs.event_id IS DISTINCT FROM $2 OR c.event_id IS DISTINCT FROM $2 THEN 'projection_pending'
+			ELSE 'current'
+		END
+		FROM (VALUES ($1::text)) AS source(pubkey)
+	`+nostr.NewestAcceptedContactListSQL+`
+		LEFT JOIN replaceable_state rs ON rs.pubkey = $1 AND rs.kind = 3 AND rs.d_tag = ''
+		LEFT JOIN contact_lists_latest c ON c.pubkey = $1
+	`, author, eventID).Scan(&outcome)
+	if err != nil {
+		return "", fmt.Errorf("check persisted contact-list winner: %w", err)
+	}
+	return outcome, nil
 }
