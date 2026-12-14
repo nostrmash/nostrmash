@@ -134,16 +134,21 @@ func (r *Runtime) executePromoteRun(ctx context.Context, runID int64, snapshotRe
 		return fmt.Errorf("mark trust run succeeded in promote: %w", err)
 	}
 
-	if err = tx.Commit(ctx); err != nil {
+	err = tx.Commit(ctx)
+	metrics.ObserveTrustComputeStage("score_publication", time.Since(started), err)
+	if err != nil {
 		return fmt.Errorf("commit trust promote tx: %w", err)
 	}
 	// The run is already succeeded. A recount failure must not mark it failed;
 	// the next snapshot refresh recounts again.
-	if err := storetrust.RecountTrustedFollowerCounts(ctx, r.pool, storetrust.TrustedFollowerPolicy{
+	recountStarted := time.Now()
+	recountErr := storetrust.RecountTrustedFollowerCounts(ctx, r.pool, storetrust.TrustedFollowerPolicy{
 		MaxHops:         r.neighborhoodMaxHops,
 		UntrustedWeight: r.trustedFollowerUntrustedWeight,
-	}); err != nil {
-		slog.Error("trusted follower recount after promote failed", "error", err, "run_id", runID)
+	})
+	metrics.ObserveTrustComputeStage("recount_after_publication", time.Since(recountStarted), recountErr)
+	if recountErr != nil {
+		slog.Error("trusted follower recount after promote failed", "error", recountErr, "run_id", runID)
 	}
 	metrics.ObserveWorkerJobExecution(jobs.JobTypeTrustPromoteRun, "success", time.Since(started))
 	metrics.ObserveTrustPhaseDuration(RunPhasePromote, "success", time.Since(started))

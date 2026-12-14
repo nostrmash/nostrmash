@@ -714,6 +714,8 @@ Useful endpoints:
 - `GET /admin/v1/trust/scores` and `GET /api/v1/trust/scores` for score visibility
 - `GET /admin/v1/relays/suggestions` for operator-facing trust-weighted relay recommendations
 
+Run `GET /admin/v1/trust/interaction-rank-comparison` against a small isolated dataset. One comparison can run per PostgreSQL database at a time, with a three-second deadline. A read admits up to 10,000 combined follower and stored interaction rows. With `refresh=true`, the existing interaction projection must independently fit 10,000 rows, and follower plus raw interaction input rows must fit 10,000 combined. The API checks these limits before loading the graph or changing weights. A comparison above budget returns `503` and leaves the existing projection intact. Use offline ranking benchmarks for a large graph.
+
 Trust execution phases:
 
 - `trust_sync_graph_redis`: materialize run-scoped graph snapshot keys in Redis from `follower_edges` and active `trust_seeds`
@@ -747,6 +749,11 @@ Trust metrics:
 - `nostrmash_trust_active_snapshot_age_seconds`
 - `nostrmash_trust_score_rows_published_total`
 - `nostrmash_trust_phase_duration_seconds{phase,outcome}`
+- `nostrmash_trust_compute_stage_duration_seconds{stage,outcome}` covers graph loading, adjacency and weight preparation, ranking iterations, ordering, staging, publication and post-publication recount. Read from the trust worker scrape. Some stages include substages.
+- `nostrmash_trust_compute_stage_heap_bytes{stage}` samples process-wide allocated Go heap objects at stage completion. Pair it with process RSS, GC series, cgroup memory peak and pressure events. A sampled end-of-stage value cannot establish peak headroom.
+- `nostrmash_trust_rank_iterations{implementation}` and `nostrmash_trust_rank_residual{implementation}` describe convergence for the last nonempty successful computation, independently of publication.
+
+For an approved capacity canary, set `TRUST_ENABLE_COMPACT_RANKING=true` on a PostgreSQL follow-only trust worker. Compare stage times, worker peak RSS, cgroup pressure, iteration residual, published score order and snapshot age against a matched reference run. Redis snapshots and interaction graphs use the existing weighted implementation. On parity, pressure or freshness failure, stop expansion and restore the flag to false before retrying. Both paths use the same staged transaction and last published scores.
 
 Trust incidents and recovery:
 
@@ -767,7 +774,7 @@ Trust-bounded ingest gate (storage bounding):
 
 - `INGESTOR_TRUST_GATE_MODE`: `open` (shadow, default) or `trusted_only` (enforce author trust for kind-1 roots and kinds 4/5/20/21/22/1984/9802/10000/10001/10003/30000/30023/30311/34235/34236; kind-1 replies and kind 1111 use a stored root, otherwise author trust; kinds 6/7/16/9735 use target-exists).
 - `INGESTOR_TRUST_GATE_MAX_HOPS` (default `2`) and `INGESTOR_TRUST_GATE_REFRESH_INTERVAL` (default `2m`) control the in-memory trusted set loaded from `trust_graph_snapshot`.
-- Prerequisites on `trust_worker`: `TRUST_SEED_PUBKEYS`, `TRUST_GRAPH_SNAPSHOT_REFRESH_INTERVAL`, `TRUST_RUN_INTERVAL`.
+- Prerequisites on `trust_worker`: `TRUST_SEED_PUBKEYS`, `TRUST_GRAPH_SNAPSHOT_REFRESH_INTERVAL`, `TRUST_RUN_INTERVAL`. The global scheduler uses the last recorded run creation to preserve the cadence across restarts. An overdue interval gets one scheduled attempt once the worker is up. Pending or running jobs keep the next scheduled attempt waiting.
 - Rollout guide: [Trust-bounded ingest rollout](#trust-bounded-ingest-rollout).
 
 Trust fetch and suggestion metrics:
@@ -779,7 +786,15 @@ Trust fetch and suggestion metrics:
 
 ### Contact list crawl
 
-Follower counts only include kind-3 contact lists stored locally. Live ingest asks relays for events newer than a short lookback, so a follow list published before this server started never arrives. `INGESTOR_CONTACT_CRAWL_ENABLED` (library default `false`; the Coolify ingestor sets it to `true`) turns on a paced crawl in the ingestor:
+Follower counts reflect locally stored kind-3 contact lists. The paced crawler runs in the ingestor when its effective `INGESTOR_CONTACT_CRAWL_ENABLED` is true. The library default is disabled. Coolify's Compose fallback is enabled and a deployment override takes precedence.
+
+Inspect `nostrmash_contact_list_crawl_config{job="nostrmash-ingestor",setting="enabled"}` and the ingestor loop's `nostrmash_contact_list_crawl_running`. The latter drops when the loop exits or unwinds after a panic. The last-cycle gauge is a loop heartbeat. Last-recorded-check measures a persisted legacy found/miss outcome. It does not certify complete relay reconciliation. The zero startup timestamp means no observation since the process started.
+
+The operator owns the expected state in [monitoring inventory](../observability/recording_rules/contact_crawl_expectation.yml), independently of the ingestor's current effective state. Keep expectation off until the activation gate is approved. For an intentional pause leave expectation on, record the owner, reason and expiry in the deployment change record, and set the approved Unix expiry in the inventory. Clear the pause timestamp after resuming. Scrape loss, absent loop telemetry and disabled crawling alert after five minutes when enabled operation is expected. An expired pause alerts separately. Review the current resource envelope and failure before authorizing a restart. The alert never enables crawling.
+
+For a bounded local evidence snapshot, use `psql -X -v ON_ERROR_STOP=1 -v target=PUBLIC_HEX_KEY -f scripts/ops/social-graph-diagnostics.sql` in the authorized DB session. The queue result is the oldest 1,000 due rows across hops. The target read checks up to 1,001 indexed edges including the over-budget sentinel. The script emits aggregate counts and provenance mismatches and has short read-only transaction timeouts. Record the deployment SHA with results. For an over-budget target, use the bounded comparison method in the [execution plan](design/social-graph-integrity.md#reproducing-the-diagnostics).
+
+The current crawler uses these paths.
 
 - Queue hop 0 from active `trust_seeds`, then from `profile_public_stats` authors who have notes and no `contact_lists_latest` row. The stats scan keeps a cursor and waits `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` (default `6h`) between full passes.
 - For each pubkey, request kinds `3` and `10002` by author, with no `since`. The first relay that returns a kind 3 stops the walk. A finished fetch (list stored, or every tried relay closed with EOSE and no kind 3) waits `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` (default `168h`). If a relay fails, or a relay closes without EOSE, the pubkey retries after `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` (default `10m`).
@@ -787,7 +802,26 @@ Follower counts only include kind-3 contact lists stored locally. Live ingest as
 - Persist events through the normal ingest path. Derivation updates `follower_edges` and `follower_count`.
 - Enqueue `p` tags at the next hop, up to `INGESTOR_CONTACT_CRAWL_MAX_HOPS` (default 2), while due queue rows are under `INGESTOR_CONTACT_CRAWL_MAX_PENDING`.
 
-A first import of a list older than 7 days does not count as new followers and does not emit new-follower notifications. A later edit still does.
+A first local observation updates the contact graph without creating follower growth or notifications. A forward replacement of a previously known undeleted list records observed additions and removals, including changes from a valid empty list. The list timestamps bound the observation interval. The event does not encode the instant each relationship changed. Gains carry the winning event ID for notification deduplication, and notifications for new-format gains have a seven-day publication-age limit. Existing history retains its original semantics.
+
+For follower-counter integrity, run `scripts/ops/follower-stats-repair.sql`
+in psql with `-v after=<last-returned-key>`. It takes one read-only page of
+up to 25 targets from the existing edge and stats indexes. It caps incoming
+and outgoing count probes separately at 10,001 rows and reports exhausted
+probes without returning a count. The check compares observed totals and
+the invariant that trusted totals cannot exceed observed totals. The query
+covers incoming-only targets without a stats header and does not depend on
+authored-note volume.
+
+Resume at `next_after` only after a successful transaction. A blank cursor
+means the window is exhausted. For an approved bounded repair, supply
+`-v enqueue=true` to queue only the confirmed mismatches in that page under
+the same timeouts. The existing sweeper recomputes absolute counts from
+current inputs. Monitor pending age, actionable mismatch count and worker
+errors between pages. Stop dispatching pages on a resource gate breach.
+Treat large-degree `budget_exceeded` targets separately using a bounded
+offline or operator-approved plan. This tool performs no edge rebuild and
+does not reconstruct historical transitions.
 
 The crawl stays a lower bound. Lists that are not on an allowlisted write relay or on `INGESTOR_RELAY_URLS`, and followers more than `MAX_HOPS` away from a queued author, are still missing. Widen `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` with common write relays without adding those relays to the live subscription set.
 

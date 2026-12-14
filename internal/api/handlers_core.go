@@ -67,6 +67,9 @@ type Handlers struct {
 	openRankingMaxScoreAge time.Duration
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
+
+	relationshipWitnessToken string
+	creatorAnalyticsToken    string
 }
 
 var apiErrLog = logging.New("api")
@@ -81,6 +84,9 @@ type HandlersOptions struct {
 	RelayCatalogFreshness  time.Duration
 	OpenRankingMaxScoreAge time.Duration
 	RelayIntel             config.RelayIntelConfig
+
+	RelationshipWitnessToken string
+	CreatorAnalyticsToken    string
 }
 
 func NewHandlers(reader EventReader, maxBatchSize int) (Handlers, error) {
@@ -149,6 +155,9 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
+
+		relationshipWitnessToken: options.RelationshipWitnessToken,
+		creatorAnalyticsToken:    options.CreatorAnalyticsToken,
 	}, nil
 }
 

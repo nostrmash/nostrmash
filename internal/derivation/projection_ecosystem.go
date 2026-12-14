@@ -276,10 +276,11 @@ func (h *Handlers) projectProfileFieldsWithVersion(ctx context.Context, eventID 
 		SET nip05 = EXCLUDED.nip05,
 		    domain = EXCLUDED.domain,
 		    status = 'pending',
+		    checked_at = NULL,
 		    next_check_at = now(),
 		    failure_count = 0,
 		    last_error_code = '',
-		    updated_at = now()
+		    updated_at = GREATEST(clock_timestamp(), nip05_verifications.updated_at + interval '1 microsecond')
 		WHERE nip05_verifications.nip05 IS DISTINCT FROM EXCLUDED.nip05
 	`, pubkey, fields.NIP05, fields.NIP05Domain); err != nil {
 		return fmt.Errorf("schedule nip05 verification: %w", err)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -402,7 +403,20 @@ func (h AdminHandlers) GetTrustInteractionRankComparison(w http.ResponseWriter, 
 	}
 	refresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("refresh")), "true")
 	report, err := h.service.GetTrustInteractionRankComparison(r.Context(), topN, refresh)
-	if err != nil {
+	switch {
+	case errors.Is(err, trust.ErrInteractionComparisonBudget):
+		writeError(r.Context(), w, http.StatusServiceUnavailable, "interaction_comparison_budget",
+			"graph exceeds the synchronous interaction comparison budget")
+		return
+	case errors.Is(err, trust.ErrInteractionComparisonBusy):
+		writeError(r.Context(), w, http.StatusServiceUnavailable, "interaction_comparison_busy",
+			"an interaction comparison is already running")
+		return
+	case errors.Is(err, context.DeadlineExceeded):
+		writeError(r.Context(), w, http.StatusServiceUnavailable, "interaction_comparison_timeout",
+			"interaction comparison exceeded its time budget")
+		return
+	case err != nil:
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
