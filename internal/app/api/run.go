@@ -260,6 +260,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		Hydration:              cfg.Hydration,
 		RelayCatalogFreshness:  cfg.RelayCatalogFreshness,
 		OpenRankingMaxScoreAge: cfg.OpenRanking.MaxScoreAge,
+		AudienceEnabled:        cfg.AudienceEnabled,
 		RelayIntel:             cfg.RelayIntel,
 
 		RelationshipWitnessToken: cfg.HTTP.RelationshipWitnessToken,

@@ -65,6 +65,7 @@ type Handlers struct {
 	hydrationLimiter       *minuteRateLimiter
 	relayCatalogFreshness  time.Duration
 	openRankingMaxScoreAge time.Duration
+	audienceEnabled        bool
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
 
@@ -83,6 +84,7 @@ type HandlersOptions struct {
 	Hydration              config.HydrationConfig
 	RelayCatalogFreshness  time.Duration
 	OpenRankingMaxScoreAge time.Duration
+	AudienceEnabled        bool
 	RelayIntel             config.RelayIntelConfig
 
 	RelationshipWitnessToken string
@@ -153,6 +155,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		hydrationLimiter:       hydrationLimiter,
 		relayCatalogFreshness:  catalogFreshness,
 		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
+		audienceEnabled:        options.AudienceEnabled,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
 

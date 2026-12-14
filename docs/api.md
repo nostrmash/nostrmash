@@ -243,6 +243,10 @@ Example response shape:
 
 A trusted application must capture each witness from a definitive signed-evidence read and keep it bound to its own workflow and candidate set. The revalidation request carries that verdict and its immutable source event ID. The API checks the newest accepted list, projection, edge and provenance again. It does not authenticate a verdict or authorize an application action. Keep the token and witness state server-side. The returned timestamp describes the NostrMash snapshot. An application commit in another database can occur later and should record the decision timestamp and guard against changes to the candidate revision.
 
+## Versioned profile audience
+
+`GET /api/v1/profiles/{pubkey}/audience` is available with `API_VERSIONED_AUDIENCE_ENABLED=true`. The response has version `local-audience-v1` and separate `observed` and `qualified` objects. Each includes a status. Only a ready value has a count, and a known zero is returned as `0`. Observed followers count valid, non-self incoming edges in the local projection at the reported read time. Coverage varies and recent writes may still await projection. The direct reader checks at most 4,097 edges per target, including the sentinel. Larger audiences can use a sparse certified counter. The reported `computed_at` is the latest absolute baseline for that counter. Edge deltas are applied transactionally through the reported `observed_at` snapshot. An enrolled hub awaiting certification reports `pending`. Other over-budget targets report `unavailable`. Unassessed targets report `unknown`. An optional `follows` count reflects valid non-self targets in the verified locally authoritative outgoing list. Missing, pending or over-budget outgoing evidence leaves it absent. Qualified values remain unknown in the observed-only release. The reader requires schema 172 and can run before qualification is installed. Existing audience fields keep their current definitions. The endpoint does not read relays.
+
 ## Open Ranking provider
 
 Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. The public API serves the mandatory endpoints from [Open Ranking draft revision `337721ce`](https://github.com/Open-Ranking/protocol/tree/337721ce802dc2d4129610dcf2470cbf8cabba6f). All reads are anonymous.
@@ -250,7 +254,7 @@ Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. T
 | Method and path | Request or result |
 | --- | --- |
 | `GET /.well-known/open-ranking.json` | Advertises `nostrmash-trust-v1` for stats and batch ranking |
-| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
+| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`, plus `followers` when versioned observed audience is enabled and available. Keys outside the trust projection return `404`. |
 | `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
 
 Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for this global algorithm. Unknown keys in batch results and known keys without a score receive `0`.
