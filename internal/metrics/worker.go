@@ -57,6 +57,11 @@ func ObserveWorkerJobExecution(jobType, outcome string, d time.Duration) {
 
 func IncWorkerJob(jobType, outcome string) {
 	ensureRegistered()
+	if outcome == "succeeded" {
+		// With a confirmed terminal outcome, expose a real zero until the
+		// first dead letter. The recording rule needs both outcome series.
+		workerJobsTotal.WithLabelValues(jobType, "dead")
+	}
 	workerJobsTotal.WithLabelValues(jobType, outcome).Inc()
 }
 
