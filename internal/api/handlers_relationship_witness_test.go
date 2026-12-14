@@ -41,3 +41,25 @@ func TestRelationshipWitnessAuthorizationAndBounds(t *testing.T) {
 	}
 	check(handler, string(body), "Bearer "+token, http.StatusBadRequest)
 }
+
+func TestMutualCandidateAuthorizationAndCursorBounds(t *testing.T) {
+	token := strings.Repeat("q", 24)
+	const route = "/api/v1/relationships/mutual-candidates"
+	check := func(handler http.Handler, body, auth string, status int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, route, strings.NewReader(body))
+		r.Header.Set("Authorization", auth)
+		handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("status = %d, want %d: %s", w.Code, status, w.Body)
+		}
+	}
+	var off Handlers
+	check(off.MutualCandidateHandler(), "{}", "", http.StatusNotFound)
+	handler := (Handlers{relationshipWitnessToken: token}).MutualCandidateHandler()
+	check(handler, "{}", "", http.StatusUnauthorized)
+	check(handler, `{"owner_pubkey":"short"}`, "Bearer "+token, http.StatusBadRequest)
+	check(handler, `{"owner_pubkey":"`+strings.Repeat("a", 64)+`","after":"`+strings.Repeat("b", 64)+`"}`, "Bearer "+token, http.StatusBadRequest)
+	check(handler, `{"owner_pubkey":"`+strings.Repeat("a", 2000)+`"}`, "Bearer "+token, http.StatusRequestEntityTooLarge)
+}

@@ -293,6 +293,20 @@ func (s Service) RevalidateFollowWitnesses(ctx context.Context, witnesses []read
 	return readmodel.FollowWitnessValidation{}, unsupportedCapabilityError("relationship witness revalidation")
 }
 
+func (s Service) ReadMutualCandidatePage(ctx context.Context, req readmodel.MutualCandidateRequest) (readmodel.MutualCandidatePage, error) {
+	if r := s.capabilities.social.mutualCandidates; r != nil {
+		return r.ReadMutualCandidatePage(ctx, req)
+	}
+	return readmodel.MutualCandidatePage{}, unsupportedCapabilityError("mutual candidate pagination")
+}
+
+func (s Service) RevalidateMutualFollowWitnesses(ctx context.Context, owner, eventID string, witnesses []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error) {
+	if r := s.capabilities.social.mutualCandidates; r != nil {
+		return r.RevalidateMutualFollowWitnesses(ctx, owner, eventID, witnesses)
+	}
+	return readmodel.FollowWitnessValidation{}, unsupportedCapabilityError("complete mutual roster revalidation")
+}
+
 func (s Service) IsUserFollowing(ctx context.Context, followerPubkey string, followedPubkey string) (bool, error) {
 	if r := s.capabilities.social.userFollowing; r != nil {
 		return r.IsUserFollowing(ctx, followerPubkey, followedPubkey)
