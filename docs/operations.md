@@ -1264,7 +1264,10 @@ python3 scripts/ops/qualified-audience-shadow-once.py policy.json POSTGRES_CONTA
 ```
 
 Check the executable path for the verified image. The policy reuses the
-reviewed Prometheus pressure checks and requires current disk, retained WAL,
+reviewed Prometheus thresholds. It requires fresh checks named
+`queue_age`, `dead_letter_ratio`, `api_errors`, `critical_db_latency`,
+`db_pool_utilization`, `db_pool_waits`, `trust_idle`,
+`trust_publication_age` and `trust_memory`. It also requires current disk, retained WAL,
 WAL-rate and total generated WAL limits in `local_limits`. Preserve the 100 GB
 operating reserve and the independently calculated scratch, ambient growth,
 rollback and stop allowances. Confirm no incompatible trust, crawler or

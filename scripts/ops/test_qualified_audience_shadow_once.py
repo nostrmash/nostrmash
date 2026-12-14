@@ -15,7 +15,10 @@ class QualificationShadowSupervisorTest(unittest.TestCase):
     def config(self):
         return {
             "prometheus": "http://localhost:9090",
-            "checks": [{"name": "fresh"}],
+            "checks": [
+                {"name": name, "max_age_seconds": 90}
+                for name in sorted(shadow_once.REQUIRED_PRESSURE_CHECKS)
+            ],
             "local_limits": {
                 "min_free_bytes": 100_000_000_000,
                 "max_retained_wal_bytes": 10,
@@ -23,6 +26,16 @@ class QualificationShadowSupervisorTest(unittest.TestCase):
                 "max_generated_wal_bytes": 20,
             },
         }
+
+    def test_missing_mandatory_control_refuses_to_launch(self):
+        observer = Mock()
+        config = self.config()
+        config["checks"] = config["checks"][1:]
+        with patch.object(shadow_once.subprocess, "Popen") as start:
+            with self.assertRaisesRegex(ValueError, "missing mandatory controls"):
+                shadow_once.run_shadow(observer, config, "postgres", "/", ["worker"])
+        start.assert_not_called()
+        observer.read_host_pressure.assert_not_called()
 
     def test_missing_pressure_stops_before_starting(self):
         observer = Mock()

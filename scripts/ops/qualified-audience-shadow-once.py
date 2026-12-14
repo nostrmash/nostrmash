@@ -10,6 +10,19 @@ import time
 from pathlib import Path
 
 
+REQUIRED_PRESSURE_CHECKS = {
+    "queue_age",
+    "dead_letter_ratio",
+    "api_errors",
+    "critical_db_latency",
+    "db_pool_utilization",
+    "db_pool_waits",
+    "trust_idle",
+    "trust_publication_age",
+    "trust_memory",
+}
+
+
 def load_observer():
     path = Path(__file__).with_name("crawl-pilot-observer.py")
     spec = importlib.util.spec_from_file_location("crawl_observer", path)
@@ -30,6 +43,12 @@ def run_shadow(observer, config, container, filesystem, command):
         raise ValueError("supply the exact PostgreSQL container identity")
 
     observer.validate_pressure_checks(config)
+    labels = {check["name"] for check in config["checks"]}
+    missing = REQUIRED_PRESSURE_CHECKS - labels
+    if missing:
+        raise ValueError("missing mandatory controls: " + ", ".join(sorted(missing)))
+    if any(check["max_age_seconds"] > 90 for check in config["checks"]):
+        raise ValueError("pressure-source samples must be at most 90 seconds old")
     endpoint = config["prometheus"]
     current = observer.read_host_pressure(container, filesystem)
     start_wal = current[2]

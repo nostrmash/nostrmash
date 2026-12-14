@@ -98,21 +98,32 @@ func (p *qualificationPublisher) withholdShadow() error {
 	// Hold the publisher session lock through this compare-and-set. If the
 	// process is killed or loses its session, expires_at limits capture and
 	// readiness to the original shadow deadline.
-	withheld := false
-	err := p.fence(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE qualified_audience_publication
-			SET phase='disabled', snapshot_at=NULL, expires_at=NULL, published_at=NULL, invalidated=true
-			WHERE singleton AND generation=$1
-		`, p.shadowGeneration)
-		withheld = tag.RowsAffected() == 1
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("qualification shadow withholding failed: %w", err)
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		acquired := false
+		err := p.fence(ctx, func(tx pgx.Tx) error {
+			acquired = true
+			tag, err := tx.Exec(ctx, `
+				UPDATE qualified_audience_publication
+				SET phase='disabled', snapshot_at=NULL, expires_at=NULL, published_at=NULL, invalidated=true
+				WHERE singleton AND generation=$1
+			`, p.shadowGeneration)
+			if err == nil && tag.RowsAffected() != 1 {
+				return fmt.Errorf("qualification shadow withholding lost generation %d", p.shadowGeneration)
+			}
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("qualification shadow withholding failed: %w", err)
+		}
+		if acquired {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("qualification shadow withholding fence: %w", ctx.Err())
+		case <-tick.C:
+		}
 	}
-	if !withheld {
-		return fmt.Errorf("qualification shadow withholding lost fence for generation %d", p.shadowGeneration)
-	}
-	return nil
 }
