@@ -56,7 +56,7 @@ const readPageSQL = `
 	ORDER BY i.follower_pubkey
 `
 
-const publishSQL = `
+const decisionCTEs = `
 	WITH incoming AS MATERIALIZED (
 		SELECT ` + incomingColumns + `
 		FROM follower_edges WHERE followed_pubkey=$1
@@ -80,7 +80,11 @@ const publishSQL = `
 		    ) THEN 'unassessed_target'
 		    ELSE 'ready' END AS status
 		FROM checked
-	), stored AS (
+	)`
+
+const compareSQL = decisionCTEs + ` SELECT status FROM decision`
+
+const publishSQL = decisionCTEs + `, stored AS (
 		UPDATE observed_follower_certificates c SET follower_count=d.valid, certified_at=clock_timestamp()
 		FROM decision d WHERE c.pubkey=$1 AND d.status='ready'
 		RETURNING c.pubkey

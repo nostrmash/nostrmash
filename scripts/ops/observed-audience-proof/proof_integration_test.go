@@ -75,10 +75,27 @@ func TestObservedProofRequiresSameIndexedVersions(t *testing.T) {
 	}
 	assertCount(nil)
 
+	locker, err := connect().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = locker.Rollback(ctx) })
+	if _, err := locker.Exec(ctx, certificateVersionSQL+" FOR UPDATE NOWAIT", target); err != nil {
+		t.Fatal(err)
+	}
+	if status, plan, err := compareProof(ctx, cfg, reader, target, version, rows, false); err != nil || status != "matched" || plan == "" {
+		t.Fatalf("rehearsal must match while another transaction holds the certificate lock: %s %v", status, err)
+	}
+	assertCount(nil)
+	_ = locker.Rollback(ctx)
+
 	started := time.Now()
 	exec("UPDATE contact_lists_latest SET contacts_json='[]' WHERE event_id='source-1'")
 	if elapsed := time.Since(started); elapsed >= time.Second {
 		t.Fatalf("ordinary source mutation blocked by proof for %s", elapsed)
+	}
+	if status, _, err := compareProof(ctx, cfg, reader, target, version, rows, false); err != nil || status != "changed" {
+		t.Fatalf("rehearsal accepted changed provenance: %s %v", status, err)
 	}
 	if status, err := publishProof(ctx, cfg, reader, target, version, rows); err != nil || status != "changed" {
 		t.Fatalf("published changed provenance: %s %v", status, err)
