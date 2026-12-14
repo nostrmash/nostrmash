@@ -70,14 +70,14 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "false",
-			Description:  "Enable the paced contact-list crawl. When on, the ingestor fetches current kind-3 follow lists with no time filter and walks their p-tags so follower counts include lists published before this server started.",
+			Description:  "Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_INTERVAL",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "1m",
-			Description:  "How often the contact-list crawl seeds and fetches a batch.",
+			Description:  "How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_MAX_HOPS",
@@ -91,7 +91,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "100000",
-			Description:  "Maximum due rows in the contact-list crawl queue. p-tags beyond this cap wait until the backlog drains.",
+			Description:  "Maximum resident rows in the contact-list crawl queue, including cooldowns and active leases. Deferred expansion waits for capacity.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY",
@@ -99,6 +99,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Required:     false,
 			DefaultValue: "3",
 			Description:  "Maximum relays dialed for one pubkey during a contact-list crawl.",
+		},
+		{
+			Name:         "INGESTOR_CONTACT_CRAWL_PILOT_FILE",
+			Runtimes:     []string{"ingestor"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Read-only path to the required finite single-author, process-bound `first_import_v2` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL",
@@ -112,7 +119,7 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS are the fallback when no allowlisted write relay matches.",
+			Description:  "Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents pilot work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_RETRY_DELAY",

@@ -135,6 +135,40 @@ func (h *Handlers) updateThreadProjectionWithVersion(ctx context.Context, eventI
 		}
 	}
 
+	if parentMissing || rootMissing {
+		missing := make([]string, 0, 2)
+		if parentMissing {
+			missing = append(missing, parentEventID)
+		}
+		if rootMissing && rootEventID != parentEventID {
+			missing = append(missing, rootEventID)
+		}
+		if err := lockMissingThreadReferencesTx(ctx, tx, missing); err != nil {
+			return err
+		}
+		// If first-import acceptance committed while the lock was being
+		// acquired, use the newly visible event instead of marking it
+		// unresolved after the import's bounded repair check.
+		if parentMissing {
+			exists, err := eventExistsTx(ctx, tx, parentEventID)
+			if err != nil {
+				return err
+			}
+			parentMissing = !exists
+		}
+		if rootMissing {
+			if rootEventID == parentEventID {
+				rootMissing = parentMissing
+			} else {
+				exists, err := eventExistsTx(ctx, tx, rootEventID)
+				if err != nil {
+					return err
+				}
+				rootMissing = !exists
+			}
+		}
+	}
+
 	if parentMissing {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO unresolved_thread_references (

@@ -45,6 +45,11 @@ func (h *Handlers) projectPrimalNotification(ctx context.Context, eventID string
 		return fmt.Errorf("load event for primal notifications: %w", err)
 	}
 	if kind == 3 {
+		// First imports establish local coverage. Even surviving legacy
+		// gain rows with the same timestamp are not new observations.
+		if h.firstImport {
+			return nil
+		}
 		return h.projectFollowNotifications(ctx, author, eventID, createdAt)
 	}
 	tags, err := h.loadEventTags(ctx, eventID)
