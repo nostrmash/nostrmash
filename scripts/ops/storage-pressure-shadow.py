@@ -221,7 +221,7 @@ def collect_root(data, prometheus, now, query=instant):
         mount_id=mount_id,
         filesystem_at=now.isoformat(),
         available_bytes=available,
-        recent_comparable_low_bytes=int(read(f"min_over_time({gauge}[24h])")),
+        recent_comparable_low_bytes=int(read(f"min_over_time({gauge}[7d])")),
         history_at=now.isoformat(),
         growth_at=now.isoformat(),
     )
@@ -235,7 +235,7 @@ def main():
     parser.add_argument("observation", type=Path)
     parser.add_argument("--previous", type=Path, help="previous shadow evaluation for hysteresis")
     parser.add_argument("--collect-root", metavar="PROMETHEUS_URL",
-                        help="refresh root free bytes, daily low and weekly growth")
+                        help="refresh root free bytes, weekly low and weekly growth")
     args = parser.parse_args()
     previous = None
     try:
@@ -245,7 +245,7 @@ def main():
         if args.collect_root:
             collect_root(data, args.collect_root, now)
         decision = evaluate(data, now, previous)
-    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+    except (OSError, KeyError, IndexError, TypeError, ValueError, AttributeError):
         previous_state = previous.get("state") if isinstance(previous, dict) else None
         state = previous_state if previous_state in ("protect", "emergency") else "hold"
         print(json.dumps({"mode": "shadow", "state": state, "evaluation_ok": False,

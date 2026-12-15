@@ -98,12 +98,12 @@ class StoragePressureShadowTests(unittest.TestCase):
                    f"{gauge} offset 7d": 250 * GB,
                    f"timestamp({gauge} offset 7d)": NOW.timestamp() - 7 * 86400,
                    f"count_over_time({gauge}[7d])": 20160, f"count_over_time({gauge}[24h])": 2880,
-                   f"min_over_time({gauge}[24h])": 175 * GB}
+                   f"min_over_time({gauge}[7d])": 165 * GB}
         def query(_, expression, __):
             return answers[expression]
         with patch("os.statvfs", return_value=SimpleNamespace(f_bavail=180 * GB, f_frsize=1)):
             collect_root(data, "http://local", NOW, query=query)
-            self.assertEqual(175 * GB, data["sample"]["recent_comparable_low_bytes"])
+            self.assertEqual(165 * GB, data["sample"]["recent_comparable_low_bytes"])
             self.assertEqual(10 * GB, data["budget"]["growth_bytes_per_day"])
             self.assertFalse(evaluate(data, NOW)["start_permission"])
             answers[f"count_over_time({gauge}[7d])"] = 100
