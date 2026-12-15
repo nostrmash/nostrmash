@@ -57,6 +57,12 @@ type AppliedStatDelta struct {
 	AppliedAt  pgtype.Timestamptz
 }
 
+type AppliedStatDeltaKey struct {
+	EventKey       []byte
+	ProjectionCode int16
+	AppliedAt      pgtype.Timestamptz
+}
+
 type AuthorActivityDaily struct {
 	Pubkey             string
 	ActivityDate       pgtype.Date
@@ -1939,6 +1945,11 @@ type SpamReplyDaily struct {
 	Day          pgtype.Date
 	Observations int64
 	Samples      []byte
+}
+
+type StatDeltaProjectionCode struct {
+	Code int16
+	Name string
 }
 
 // Hourly append-only history of rolling 24-hour public discovery metrics, written by RefreshRelayWindowSnapshots.

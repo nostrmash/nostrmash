@@ -220,9 +220,9 @@ func loadEventTagsTx(ctx context.Context, tx pgx.Tx, eventID string) ([][]string
 
 func claimStatDeltaTx(ctx context.Context, tx pgx.Tx, eventID, projection string) (bool, error) {
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO applied_stat_deltas (event_id, projection)
-		VALUES ($1, $2)
-		ON CONFLICT (event_id, projection) DO NOTHING
+		INSERT INTO applied_stat_delta_keys (event_key, projection_code)
+        VALUES (stat_delta_event_key($1), (SELECT code FROM stat_delta_projection_codes WHERE name = $2))
+        ON CONFLICT (event_key, projection_code) DO NOTHING
 	`, eventID, projection)
 	if err != nil {
 		return false, fmt.Errorf("claim stat delta %s/%s: %w", eventID, projection, err)
@@ -237,8 +237,9 @@ func claimStatDeltaTx(ctx context.Context, tx pgx.Tx, eventID, projection string
 // attempt (e.g. a retried purge batch) a safe no-op.
 func unclaimStatDeltaTx(ctx context.Context, tx pgx.Tx, eventID, projection string) (bool, error) {
 	tag, err := tx.Exec(ctx, `
-		DELETE FROM applied_stat_deltas
-		WHERE event_id = $1 AND projection = $2
+		DELETE FROM applied_stat_delta_keys
+        WHERE event_key = stat_delta_event_key($1)
+          AND projection_code = (SELECT code FROM stat_delta_projection_codes WHERE name = $2)
 	`, eventID, projection)
 	if err != nil {
 		return false, fmt.Errorf("unclaim stat delta %s/%s: %w", eventID, projection, err)

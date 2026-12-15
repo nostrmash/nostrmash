@@ -530,22 +530,23 @@ SELECT (SELECT count(*) FROM eligible)::bigint AS attempted,
 -- Limit inspection before the age and membership tests, even when every
 -- source is still live. The primary key also breaks ties between projections.
 WITH page AS MATERIALIZED (
-    SELECT event_id, projection, applied_at
-    FROM applied_stat_deltas
-    WHERE (event_id, projection) > (@last_id::text, @last_subkey::text)
-    ORDER BY event_id, projection
+    SELECT event_key, projection_code, applied_at
+    FROM applied_stat_delta_keys
+    WHERE (event_key, projection_code) >
+        (decode(@last_id::text, 'hex'), coalesce(nullif(@last_subkey::text, '')::smallint, 0))
+    ORDER BY event_key, projection_code
     LIMIT @row_limit
 ), removed AS (
-    DELETE FROM applied_stat_deltas d USING page p
-    WHERE d.event_id = p.event_id AND d.projection = p.projection AND d.applied_at = p.applied_at
+    DELETE FROM applied_stat_delta_keys d USING page p
+    WHERE d.event_key = p.event_key AND d.projection_code = p.projection_code AND d.applied_at = p.applied_at
       AND d.applied_at < @applied_before
-      AND (SELECT 1 FROM events e WHERE e.id = p.event_id LIMIT 1) IS NULL
+      AND (SELECT 1 FROM events e WHERE e.id = stat_delta_event_id(p.event_key) LIMIT 1) IS NULL
     RETURNING 1
 ), last_key AS (
-    SELECT event_id, projection FROM page ORDER BY event_id DESC, projection DESC LIMIT 1
+    SELECT event_key, projection_code FROM page ORDER BY event_key DESC, projection_code DESC LIMIT 1
 )
-SELECT coalesce((SELECT event_id FROM last_key), '')::text AS last_id,
-       coalesce((SELECT projection FROM last_key), '')::text AS last_subkey,
+SELECT coalesce((SELECT encode(event_key, 'hex') FROM last_key), '')::text AS last_id,
+       coalesce((SELECT projection_code::text FROM last_key), '')::text AS last_subkey,
        (SELECT count(*) FROM page)::bigint AS scanned,
        (SELECT count(*) FROM removed)::bigint AS deleted;
 

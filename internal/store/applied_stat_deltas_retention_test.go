@@ -11,9 +11,12 @@ import (
 
 func insertAppliedStatDeltaRow(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eventID, projection string, appliedAt time.Time) {
 	t.Helper()
+	if _, err := pool.Exec(ctx, `INSERT INTO stat_delta_projection_codes(name) VALUES ($1) ON CONFLICT (name) DO NOTHING`, projection); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO applied_stat_deltas (event_id, projection, applied_at)
-		VALUES ($1, $2, $3)
+		INSERT INTO applied_stat_delta_keys (event_key, projection_code, applied_at)
+		VALUES (stat_delta_event_key($1), (SELECT code FROM stat_delta_projection_codes WHERE name = $2), $3)
 	`, eventID, projection, appliedAt.UTC()); err != nil {
 		t.Fatalf("insert applied stat delta %s/%s: %v", eventID, projection, err)
 	}

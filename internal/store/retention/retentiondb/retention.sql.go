@@ -777,22 +777,23 @@ func (q *Queries) PurgeUntrustedAuthorEvents(ctx context.Context, arg PurgeUntru
 
 const scanOrphanedAppliedStatDeltas = `-- name: ScanOrphanedAppliedStatDeltas :one
 WITH page AS MATERIALIZED (
-    SELECT event_id, projection, applied_at
-    FROM applied_stat_deltas
-    WHERE (event_id, projection) > ($1::text, $2::text)
-    ORDER BY event_id, projection
+    SELECT event_key, projection_code, applied_at
+    FROM applied_stat_delta_keys
+    WHERE (event_key, projection_code) >
+        (decode($1::text, 'hex'), coalesce(nullif($2::text, '')::smallint, 0))
+    ORDER BY event_key, projection_code
     LIMIT $3
 ), removed AS (
-    DELETE FROM applied_stat_deltas d USING page p
-    WHERE d.event_id = p.event_id AND d.projection = p.projection AND d.applied_at = p.applied_at
+    DELETE FROM applied_stat_delta_keys d USING page p
+    WHERE d.event_key = p.event_key AND d.projection_code = p.projection_code AND d.applied_at = p.applied_at
       AND d.applied_at < $4
-      AND (SELECT 1 FROM events e WHERE e.id = p.event_id LIMIT 1) IS NULL
+      AND (SELECT 1 FROM events e WHERE e.id = stat_delta_event_id(p.event_key) LIMIT 1) IS NULL
     RETURNING 1
 ), last_key AS (
-    SELECT event_id, projection FROM page ORDER BY event_id DESC, projection DESC LIMIT 1
+    SELECT event_key, projection_code FROM page ORDER BY event_key DESC, projection_code DESC LIMIT 1
 )
-SELECT coalesce((SELECT event_id FROM last_key), '')::text AS last_id,
-       coalesce((SELECT projection FROM last_key), '')::text AS last_subkey,
+SELECT coalesce((SELECT encode(event_key, 'hex') FROM last_key), '')::text AS last_id,
+       coalesce((SELECT projection_code::text FROM last_key), '')::text AS last_subkey,
        (SELECT count(*) FROM page)::bigint AS scanned,
        (SELECT count(*) FROM removed)::bigint AS deleted
 `

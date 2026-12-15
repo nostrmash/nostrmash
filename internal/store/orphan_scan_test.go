@@ -21,7 +21,7 @@ func TestLedgerCursorRollsBackAndResumesAcrossWorkers(t *testing.T) {
 	page := func() (int64, bool, error) {
 		return NewPostgresStore(pool).PruneOrphanedAppliedStatDeltas(ctx, cutoff, 2)
 	}
-	if _, err := pool.Exec(ctx, `ALTER TABLE retention_scan_cursor ADD CHECK(last_id <> 'one_key')`); err != nil {
+	if _, err := pool.Exec(ctx, `ALTER TABLE retention_scan_cursor ADD CONSTRAINT test_cursor_write_guard CHECK(target <> 'applied_stat_deltas' OR last_id = '')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := page(); err == nil {
@@ -30,7 +30,7 @@ func TestLedgerCursorRollsBackAndResumesAcrossWorkers(t *testing.T) {
 	if rows := remainingAppliedStatDeltas(t, ctx, pool); len(rows) != 5 {
 		t.Fatalf("delete escaped failed transaction %v", rows)
 	}
-	if _, err := pool.Exec(ctx, `ALTER TABLE retention_scan_cursor DROP CONSTRAINT retention_scan_cursor_last_id_check`); err != nil {
+	if _, err := pool.Exec(ctx, `ALTER TABLE retention_scan_cursor DROP CONSTRAINT test_cursor_write_guard`); err != nil {
 		t.Fatal(err)
 	}
 	type result struct {
@@ -74,11 +74,11 @@ func BenchmarkSparseOrphanPage(b *testing.B) {
  SELECT lpad(i::text,10,'0'),'author',1,1,'sig','','{}' FROM generate_series(1,$1::integer) i`, size); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `INSERT INTO applied_stat_deltas(event_id,projection,applied_at)
- SELECT id,'bench',now()-interval '2 days' FROM events`); err != nil {
+			if _, err := pool.Exec(ctx, `INSERT INTO applied_stat_delta_keys(event_key,projection_code,applied_at)
+ SELECT stat_delta_event_key(id),(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats'),now()-interval '2 days' FROM events`); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `ANALYZE events; ANALYZE search_documents; ANALYZE applied_stat_deltas`); err != nil {
+			if _, err := pool.Exec(ctx, `ANALYZE events; ANALYZE search_documents; ANALYZE applied_stat_delta_keys`); err != nil {
 				b.Fatal(err)
 			}
 			s := NewPostgresStore(pool)
