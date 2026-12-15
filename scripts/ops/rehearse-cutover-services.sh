@@ -6,7 +6,8 @@ if [[ "${GITHUB_ACTIONS:-}" != "true" ||
       "${RUNNER_ENVIRONMENT:-}" != "github-hosted" ||
       "${TEST_DATABASE_URL:-}" != "postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable" ||
       "${TEST_REDIS_URL:-}" != "redis://localhost:6379/0" ||
-      "${TEST_MEILI_URL:-}" != "http://localhost:7700" ]]; then
+      "${TEST_MEILI_URL:-}" != "http://localhost:7700" ||
+      ! "${CUTOVER_REDIS_CONTAINER:-}" =~ ^[0-9a-f]{64}$ ]]; then
   echo "Use only the dedicated ephemeral hosted services." >&2
   exit 1
 fi
@@ -24,6 +25,10 @@ export RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL=1 RUN_COLOCATED_CUTOVER=1
 old_key="nm-rehearsal-old:trust:active_snapshot"
 scratch="$(mktemp -d)"
 pids=()
+
+fixture_redis() {
+  docker exec "$CUTOVER_REDIS_CONTAINER" redis-cli "$@"
+}
 
 cleanup() {
   local result="$1"
@@ -44,7 +49,7 @@ cleanup() {
     kill -KILL "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
-  redis-cli del "$old_key" >/dev/null
+  fixture_redis del "$old_key" >/dev/null || true
   rm -rf -- "$scratch"
   exit "$result"
 }
@@ -52,7 +57,7 @@ trap 'cleanup $?' EXIT
 
 go build -o "$scratch/" ./cmd/api ./cmd/worker ./cmd/trust_worker
 [[ "$(psql "$DATABASE_URL" -XAtq -c "SELECT count(*) FROM qualified_audience_publication WHERE phase='disabled' AND invalidated")" == 1 ]]
-redis-cli set "$old_key" synthetic-previous-epoch EX 180 >/dev/null
+fixture_redis set "$old_key" synthetic-previous-epoch EX 180 >/dev/null
 
 start=$SECONDS
 METRICS_ADDR="127.0.0.1:19091" "$scratch/api" >"$scratch/api.log" 2>&1 &
@@ -93,8 +98,8 @@ pids+=("$!")
 go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 echo "Seed publication, bounded intake, worker drain and serving API recovery elapsed $((SECONDS-start)) seconds."
 
-[[ "$(redis-cli --raw get "$old_key")" == synthetic-previous-epoch ]]
-[[ "$(redis-cli --raw exists "${TRUST_REDIS_KEY_PREFIX}:trust:active_snapshot")" == 0 ]]
+[[ "$(fixture_redis --raw get "$old_key")" == synthetic-previous-epoch ]]
+[[ "$(fixture_redis --raw exists "${TRUST_REDIS_KEY_PREFIX}:trust:active_snapshot")" == 0 ]]
 for i in "${!pids[@]}"; do
   [[ -r "/proc/${pids[i]}/status" ]] || continue
   awk '/^Name:|^VmHWM:|^VmRSS:/{print "rehearsal", $0}' "/proc/${pids[i]}/status"
