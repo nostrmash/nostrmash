@@ -418,17 +418,16 @@ func (q *Queries) PurgeProcessedDeletionEvents(ctx context.Context, arg PurgePro
 
 const purgeStaleEventRelays = `-- name: PurgeStaleEventRelays :execrows
 WITH candidates AS (
-    SELECT er.event_id, er.relay_url
-    FROM event_relays er
-    WHERE er.seen_at < $1
-      AND NOT er.is_first_seen
-    ORDER BY er.seen_at ASC, er.event_id ASC, er.relay_url ASC
+    SELECT r.event_id, r.relay_id
+    FROM event_relay_sightings r JOIN event_relay_urls u USING (relay_id)
+    WHERE r.seen_at < $1 AND NOT r.is_first_seen
+    ORDER BY r.seen_at, r.event_id, u.relay_url
     LIMIT $2
+    FOR UPDATE OF r SKIP LOCKED
 )
-DELETE FROM event_relays er
+DELETE FROM event_relay_sightings r
 USING candidates c
-WHERE er.event_id = c.event_id
-  AND er.relay_url = c.relay_url
+WHERE r.event_id = c.event_id AND r.relay_id = c.relay_id AND NOT r.is_first_seen
 `
 
 type PurgeStaleEventRelaysParams struct {
@@ -436,10 +435,8 @@ type PurgeStaleEventRelaysParams struct {
 	RowLimit   int32
 }
 
-// Deletes duplicate provenance older than seen_before. The earliest-seen
-// row per event (is_first_seen, maintained by triggers in migration 000070)
-// is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
-// cost tracks deletable backlog, not total table size.
+// Lock the bounded set without waiting for a currently observed sighting.
+// Exclude first sightings again in the deletion predicate.
 func (q *Queries) PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEventRelaysParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeStaleEventRelays, arg.SeenBefore, arg.RowLimit)
 	if err != nil {

@@ -666,6 +666,19 @@ type EventRelay struct {
 	IsFirstSeen bool
 }
 
+type EventRelaySighting struct {
+	EventID     string
+	RelayID     int32
+	SeenAt      pgtype.Timestamptz
+	Pubkey      string
+	IsFirstSeen bool
+}
+
+type EventRelayUrl struct {
+	RelayID  int32
+	RelayUrl string
+}
+
 type EventTag struct {
 	EventID    string
 	TagName    string

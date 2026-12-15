@@ -188,18 +188,7 @@ func insertCanonicalEventTx(
 		}
 	}
 
-	_, err = tx.Exec(ctx, `
-		INSERT INTO event_relays (event_id, relay_url, seen_at, pubkey)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (event_id, relay_url) DO UPDATE
-		SET seen_at = LEAST(event_relays.seen_at, EXCLUDED.seen_at),
-		    pubkey = EXCLUDED.pubkey
-	`,
-		event.ID,
-		relayURL,
-		relaySeenAt,
-		event.Pubkey,
-	)
+	_, err = tx.Exec(ctx, "SELECT observe_event_relay($1, $2, $3, $4)", event.ID, relayURL, relaySeenAt, event.Pubkey)
 	if err != nil {
 		return outcome, fmt.Errorf("upsert event relay: %w", err)
 	}
@@ -247,24 +236,18 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	if seenAt.IsZero() {
 		seenAt = time.Now().UTC()
 	}
-	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO event_relays (event_id, relay_url, seen_at, pubkey)
-		SELECT $1::text,$2::text,$3::timestamptz,$4::text
-		WHERE NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$4)
-		  AND NOT EXISTS (SELECT FROM confirmed_reply_patterns WHERE author_pubkey=$4)
-		ON CONFLICT (event_id, relay_url) DO UPDATE
-		SET seen_at = LEAST(event_relays.seen_at, EXCLUDED.seen_at),
-		    pubkey = EXCLUDED.pubkey
-	`,
-		eventID,
-		relayURL,
-		seenAt,
-		pubkey,
-	)
+	var permitted bool
+	err = s.pool.QueryRow(ctx, `
+		SELECT CASE WHEN EXISTS (SELECT FROM spam_accounts WHERE pubkey=$4)
+		              OR EXISTS (SELECT FROM confirmed_reply_patterns WHERE author_pubkey=$4)
+		            THEN false
+		            ELSE observe_event_relay($1, $2, $3, $4)
+		       END
+	`, eventID, relayURL, seenAt, pubkey).Scan(&permitted)
 	if err != nil {
 		return fmt.Errorf("upsert event relay provenance: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
+	if !permitted {
 		return ErrRecheckReplyPolicy
 	}
 	return nil

@@ -52,7 +52,7 @@ func BenchmarkCanonicalSightings(b *testing.B) {
 				insert(event(i), relay, at)
 			}
 			const wal = "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint"
-			const alloc = "SELECT pg_total_relation_size('events') + pg_total_relation_size('event_relays') + pg_total_relation_size('search_documents')"
+			const alloc = "SELECT pg_total_relation_size('events') + pg_total_relation_size('event_relay_sightings') + pg_total_relation_size('event_relay_urls') + pg_total_relation_size('search_documents')"
 			beforeAlloc, beforeWAL := gauge(alloc), gauge(wal)
 			elapsed := make([]time.Duration, b.N)
 			b.ResetTimer()

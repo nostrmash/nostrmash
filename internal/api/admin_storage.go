@@ -37,11 +37,12 @@ const (
 // rebuildable projection). Keep this list in sync with trackedStorageTables.
 var trackedStorageTableTiers = map[string]string{
 	// Canonical roots (never auto-pruned).
-	"events":             StorageTierCanonical,
-	"event_tags":         StorageTierCanonical,
-	"event_relays":       StorageTierCanonical,
-	"ingest_checkpoints": StorageTierCanonical,
-	"invalid_events":     StorageTierCanonical,
+	"events":                StorageTierCanonical,
+	"event_tags":            StorageTierCanonical,
+	"event_relay_sightings": StorageTierCanonical,
+	"event_relay_urls":      StorageTierCanonical,
+	"ingest_checkpoints":    StorageTierCanonical,
+	"invalid_events":        StorageTierCanonical,
 	// Operational / queue exhaust (bounded by explicit retention).
 	"follow_notification_receipts": StorageTierOperational,
 	"applied_stat_deltas":          StorageTierOperational,
@@ -115,7 +116,8 @@ var trackedStorageTableTiers = map[string]string{
 var trackedStorageTables = []string{
 	"events",
 	"event_tags",
-	"event_relays",
+	"event_relay_sightings",
+	"event_relay_urls",
 	"ingest_checkpoints",
 	"invalid_events",
 	"follow_notification_receipts",

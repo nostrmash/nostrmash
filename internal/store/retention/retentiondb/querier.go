@@ -80,10 +80,8 @@ type Querier interface {
 	// cursor from (0, '').
 	PurgeOrphanDeletionLedger(ctx context.Context, arg PurgeOrphanDeletionLedgerParams) (PurgeOrphanDeletionLedgerRow, error)
 	PurgeProcessedDeletionEvents(ctx context.Context, arg PurgeProcessedDeletionEventsParams) (int64, error)
-	// Deletes duplicate provenance older than seen_before. The earliest-seen
-	// row per event (is_first_seen, maintained by triggers in migration 000070)
-	// is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
-	// cost tracks deletable backlog, not total table size.
+	// Lock the bounded set without waiting for a currently observed sighting.
+	// Exclude first sightings again in the deletion predicate.
 	PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEventRelaysParams) (int64, error)
 	PurgeStaleTrustedNoteDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedNoteDiscoveryCandidatesParams) (int64, error)
 	PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedProfileDiscoveryCandidatesParams) (int64, error)

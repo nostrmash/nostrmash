@@ -16,8 +16,8 @@ import (
 // unaffected; only long-tail duplicate provenance is reclaimed.
 //
 // Candidates are rows with is_first_seen = false (stamped at write time by
-// triggers from migration 000070) and seen_at older than the horizon. The
-// scan is served by idx_event_relays_purge_nonfirst_seen_at so batch cost
+// observe_event_relay) and seen_at older than the horizon. The
+// scan is served by idx_relay_sightings_nonfirst_expiry so batch cost
 // tracks deletable backlog, not total table size.
 func (s *Retention) PurgeStaleEventRelays(
 	ctx context.Context,

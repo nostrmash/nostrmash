@@ -30,29 +30,27 @@ func (s *Read) GetAuthorRelayFootprint(
 		topRelayLimit = 20
 	}
 	out.Pubkey = pubkey
-	// Reads pubkey directly from event_relays (denormalized in
-	// migration 000045) so the per-author footprint no longer has to
-	// JOIN events just to filter by author.
+	// Group compact relay IDs through the author index. Resolve URLs after
+	// grouping so exact aliases and lexical tie ordering remain visible.
 	if err := s.pool.QueryRow(ctx, `
-		SELECT
-			COALESCE(COUNT(DISTINCT er.relay_url), 0)::bigint AS relay_count,
-			COALESCE(COUNT(DISTINCT er.event_id), 0)::bigint AS seen_on_event_count
-		FROM event_relays er
-		WHERE er.pubkey = $1
-		  AND er.relay_url <> $2
+		SELECT count(DISTINCT relay_id), count(DISTINCT event_id)
+		FROM event_relay_sightings
+		WHERE pubkey = $1
+		  AND relay_id <> coalesce((SELECT relay_id FROM event_relay_urls WHERE relay_url = $2), 0)
 	`, pubkey, model.FallbackRelayURL).Scan(&out.RelayCount, &out.SeenOnEventCount); err != nil {
 		return out, fmt.Errorf("get author relay footprint counts: %w", err)
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT
-			er.relay_url,
-			COUNT(DISTINCT er.event_id)::bigint AS event_count
-		FROM event_relays er
-		WHERE er.pubkey = $1
-		  AND er.relay_url <> $2
-		GROUP BY er.relay_url
-		ORDER BY event_count DESC, er.relay_url ASC
+		SELECT u.relay_url, counts.event_count
+		FROM (
+			SELECT relay_id, count(*) AS event_count
+			FROM event_relay_sightings
+			WHERE pubkey = $1
+			GROUP BY relay_id
+		) counts JOIN event_relay_urls u USING (relay_id)
+		WHERE u.relay_url <> $2
+		ORDER BY counts.event_count DESC, u.relay_url ASC
 		LIMIT $3
 	`, pubkey, model.FallbackRelayURL, topRelayLimit)
 	if err != nil {
