@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
+	"github.com/nostrmash/nostrmash/internal/statdelta"
 )
 
 // Ledger projection names for applied_stat_deltas. Each event may claim at
@@ -219,11 +220,20 @@ func loadEventTagsTx(ctx context.Context, tx pgx.Tx, eventID string) ([][]string
 }
 
 func claimStatDeltaTx(ctx context.Context, tx pgx.Tx, eventID, projection string) (bool, error) {
-	tag, err := tx.Exec(ctx, `
+	statement := `
 		INSERT INTO applied_stat_delta_keys (event_key, projection_code)
-        VALUES (stat_delta_event_key($1), (SELECT code FROM stat_delta_projection_codes WHERE name = $2))
-        ON CONFLICT (event_key, projection_code) DO NOTHING
-	`, eventID, projection)
+		VALUES ($1, (SELECT code FROM stat_delta_projection_codes WHERE name = $2))
+		ON CONFLICT (event_key, projection_code) DO NOTHING
+	`
+	var projectionKey any = projection
+	if code, ok := statdelta.ProjectionCode(projection); ok {
+		statement = `
+			INSERT INTO applied_stat_delta_keys (event_key, projection_code)
+			VALUES ($1, $2) ON CONFLICT (event_key, projection_code) DO NOTHING
+		`
+		projectionKey = code
+	}
+	tag, err := tx.Exec(ctx, statement, statdelta.EncodeEventKey(eventID), projectionKey)
 	if err != nil {
 		return false, fmt.Errorf("claim stat delta %s/%s: %w", eventID, projection, err)
 	}
@@ -236,11 +246,16 @@ func claimStatDeltaTx(ctx context.Context, tx pgx.Tx, eventID, projection string
 // incremented, and removing the ledger row makes a repeated reversal
 // attempt (e.g. a retried purge batch) a safe no-op.
 func unclaimStatDeltaTx(ctx context.Context, tx pgx.Tx, eventID, projection string) (bool, error) {
-	tag, err := tx.Exec(ctx, `
+	statement := `
 		DELETE FROM applied_stat_delta_keys
-        WHERE event_key = stat_delta_event_key($1)
-          AND projection_code = (SELECT code FROM stat_delta_projection_codes WHERE name = $2)
-	`, eventID, projection)
+		WHERE event_key = $1 AND projection_code = (SELECT code FROM stat_delta_projection_codes WHERE name = $2)
+	`
+	var projectionKey any = projection
+	if code, ok := statdelta.ProjectionCode(projection); ok {
+		statement = "DELETE FROM applied_stat_delta_keys WHERE event_key = $1 AND projection_code = $2"
+		projectionKey = code
+	}
+	tag, err := tx.Exec(ctx, statement, statdelta.EncodeEventKey(eventID), projectionKey)
 	if err != nil {
 		return false, fmt.Errorf("unclaim stat delta %s/%s: %w", eventID, projection, err)
 	}

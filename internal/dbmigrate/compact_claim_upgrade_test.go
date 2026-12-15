@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
+	"github.com/nostrmash/nostrmash/internal/statdelta"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
@@ -71,5 +72,39 @@ func TestCompactClaimUpgradePreservesLegacyKeysAndResetsCursor(t *testing.T) {
 	slices.Sort(found)
 	if !slices.Equal(found, expected) {
 		t.Fatalf("changed populated ledger: found %v, want %v", found, expected)
+	}
+}
+
+func TestCompactClaimHotKeyEncodingMatchesMigration(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "compact claim bindings"), "claim_bindings")
+	if err := dbmigrate.Migrate(ctx, pool, "claim-bindings"); err != nil {
+		t.Fatal(err)
+	}
+	for _, eventID := range []string{"", "old-event", "Ü", strings.Repeat("x", 32), strings.Repeat("A", 64), strings.Repeat("f", 64)} {
+		var same bool
+		if err := pool.QueryRow(ctx, "SELECT stat_delta_event_key($1)=$2", eventID, statdelta.EncodeEventKey(eventID)).Scan(&same); err != nil || !same {
+			t.Fatalf("bound event encoding differs for %q: %v", eventID, err)
+		}
+	}
+	rows, err := pool.Query(ctx, "SELECT name, code FROM stat_delta_projection_codes WHERE code < 1000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var bindings int
+	for rows.Next() {
+		var name string
+		var code int16
+		if err := rows.Scan(&name, &code); err != nil {
+			t.Fatal(err)
+		}
+		if bound, ok := statdelta.ProjectionCode(name); !ok || bound != code {
+			t.Fatalf("application registry disagrees with migration for %q: got %d,%v want %d", name, bound, ok, code)
+		}
+		bindings++
+	}
+	if err := rows.Err(); err != nil || bindings != 21 {
+		t.Fatalf("migration bindings count=%d err=%v", bindings, err)
 	}
 }

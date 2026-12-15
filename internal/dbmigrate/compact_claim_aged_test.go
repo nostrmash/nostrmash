@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
+	"github.com/nostrmash/nostrmash/internal/statdelta"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
@@ -46,11 +47,11 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 			retry:  "INSERT INTO applied_stat_deltas(event_id,projection) VALUES($1,'profile_public_stats') ON CONFLICT DO NOTHING",
 		},
 		{
-			name: "compact", table: "applied_stat_delta_keys", pool: compact,
+			name: "compact-bound", table: "applied_stat_delta_keys", pool: compact,
 			write:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code,applied_at) SELECT stat_delta_event_key(f.event_id),c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
 			remove: "DELETE FROM applied_stat_delta_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_key=stat_delta_event_key(f.event_id) AND d.projection_code=c.code",
-			lookup: "SELECT applied_at FROM applied_stat_delta_keys WHERE event_key=stat_delta_event_key($1) AND projection_code=(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats')",
-			retry:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code) VALUES(stat_delta_event_key($1),(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats')) ON CONFLICT DO NOTHING",
+			lookup: "SELECT applied_at FROM applied_stat_delta_keys WHERE event_key=$1 AND projection_code=$2",
+			retry:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code) VALUES($1,$2) ON CONFLICT DO NOTHING",
 		},
 	}
 	for _, variant := range variants {
@@ -133,7 +134,7 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	for trial := range 3 {
 		for _, offset := range []int{0, 1} {
 			variant := variants[(trial+offset)%len(variants)]
-			probeClaimReaders(t, ctx, variant.name, variant.pool, variant.lookup, variant.retry, keys)
+			probeClaimReaders(t, ctx, variant.name, variant.pool, variant.lookup, variant.retry, keys, variant.pool == compact)
 		}
 	}
 
@@ -176,7 +177,7 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 			stop()
 			current := time.Now()
 			var stamp time.Time
-			if err := v.pool.QueryRow(ctx, v.lookup, keys[trial*53]).Scan(&stamp); err != nil {
+			if err := v.pool.QueryRow(ctx, v.lookup, claimProbeArgs(keys[trial*53], v.pool == compact)...).Scan(&stamp); err != nil {
 				t.Fatal(err)
 			}
 			cold[idx] = append(cold[idx], time.Since(current))
@@ -196,7 +197,7 @@ func requireClaimFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 }
 
-func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgxpool.Pool, lookup, retry string, keys []string) {
+func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgxpool.Pool, lookup, retry string, keys []string, bound bool) {
 	t.Helper()
 	const readers, writers, perReader = 4, 2, 400
 	config := pool.Config()
@@ -236,14 +237,14 @@ func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgx
 				if worker < readers {
 					at := time.Now()
 					var stamp time.Time
-					if err := conn.QueryRow(ctx, lookup, key).Scan(&stamp); err != nil {
+					if err := conn.QueryRow(ctx, lookup, claimProbeArgs(key, bound)...).Scan(&stamp); err != nil {
 						results <- err
 						return
 					}
 					lanes[worker] = append(lanes[worker], time.Since(at))
 					continue
 				}
-				tag, err := conn.Exec(ctx, retry, key)
+				tag, err := conn.Exec(ctx, retry, claimProbeArgs(key, bound)...)
 				if err != nil || tag.RowsAffected() != 0 {
 					results <- fmt.Errorf("a duplicate retry changed ledger state or failed: %v", err)
 					return
@@ -269,4 +270,12 @@ func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgx
 	t.Logf("%s concurrent readers=%d retry_writers=%d elapsed=%v reads_per_second=%.0f p50=%v p95=%v p99=%v",
 		name, readers, writers, time.Since(at), float64(len(timings))/time.Since(at).Seconds(),
 		timings[len(timings)*50/100-1], timings[len(timings)*95/100-1], timings[len(timings)*99/100-1])
+}
+
+func claimProbeArgs(key string, bound bool) []any {
+	if !bound {
+		return []any{key}
+	}
+	projection, _ := statdelta.ProjectionCode("profile_public_stats")
+	return []any{statdelta.EncodeEventKey(key), projection}
 }
