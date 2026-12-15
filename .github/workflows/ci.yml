@@ -89,12 +89,47 @@ jobs:
       - name: Run vulnerability check
         run: make vulncheck
 
+      - name: Check out the reviewed Explorer for the cutover rehearsal
+        if: github.head_ref == 'resource-efficiency-v2/coordinated-cutover-rehearsal'
+        uses: actions/checkout@v7
+        with:
+          repository: nostrmash/nostrmash-web
+          ref: b5f9ac699bd2e60ad1712d72578dd050ad5ea9a9
+          path: .tmp/cutover-explorer
+          persist-credentials: false
+
+      - name: Set up pnpm for the Explorer fixture
+        if: github.head_ref == 'resource-efficiency-v2/coordinated-cutover-rehearsal'
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.18.1
+
+      - name: Set up Node for the Explorer fixture
+        if: github.head_ref == 'resource-efficiency-v2/coordinated-cutover-rehearsal'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build the reviewed Explorer and install its Chromium runner
+        if: github.head_ref == 'resource-efficiency-v2/coordinated-cutover-rehearsal'
+        working-directory: .tmp/cutover-explorer
+        env:
+          NOSTRMASH_API_BASE_URL: http://127.0.0.1:18080
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+          pnpm build
+          cp ../../scripts/ops/explorer-cutover.spec.ts e2e/cutover-backend.spec.ts
+
       - name: Rehearse bounded bootstrap in isolation
         env:
           RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
           CUTOVER_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           CUTOVER_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: |
+          if [[ -f .tmp/cutover-explorer/e2e/cutover-backend.spec.ts ]]; then
+            export CUTOVER_EXPLORER_DIR="$PWD/.tmp/cutover-explorer"
+          fi
           bash scripts/ops/rehearse-protected-cutover.sh
           bash scripts/ops/rehearse-cutover-services.sh
 

@@ -84,6 +84,14 @@ for route in api/v1 primal/v1; do
   [[ "$status" == 404 ]]
 done
 echo "Assembled API readiness, empty search and missing note checks elapsed $((SECONDS-start)) seconds."
+if [[ -n "${CUTOVER_EXPLORER_DIR:-}" ]]; then
+  start=$SECONDS
+  (
+    cd "$CUTOVER_EXPLORER_DIR"
+    PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:18080 +      pnpm exec playwright test e2e/cutover-backend.spec.ts --grep 'truthful cold search'
+  )
+  echo "Rendered Explorer empty-search verification elapsed $((SECONDS-start)) seconds."
+fi
 
 start=$SECONDS
 METRICS_ADDR="127.0.0.1:19092" "$scratch/trust_worker" >"$scratch/trust_worker.log" 2>&1 &
@@ -99,6 +107,17 @@ METRICS_ADDR="127.0.0.1:19093" "$scratch/worker" >"$scratch/worker.log" 2>&1 &
 pids+=("$!")
 go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 echo "Seed publication, bounded intake, worker drain and serving API recovery elapsed $((SECONDS-start)) seconds."
+
+if [[ -n "${CUTOVER_EXPLORER_DIR:-}" ]]; then
+  start=$SECONDS
+  event_id="$(psql "$DATABASE_URL" -XAtq -c 'SELECT id FROM events WHERE kind=1')"
+  [[ "$event_id" =~ ^[0-9a-f]{64}$ ]]
+  (
+    cd "$CUTOVER_EXPLORER_DIR"
+    CUTOVER_REHEARSAL_EVENT_ID="$event_id" PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:18080 +      pnpm exec playwright test e2e/cutover-backend.spec.ts --grep 'after search recovery'
+  )
+  echo "Rendered Explorer search recovery verification elapsed $((SECONDS-start)) seconds."
+fi
 
 [[ "$(fixture_redis --raw get "$old_key")" == synthetic-previous-epoch ]]
 [[ "$(fixture_redis --raw exists "${TRUST_REDIS_KEY_PREFIX}:trust:active_snapshot")" == 0 ]]
