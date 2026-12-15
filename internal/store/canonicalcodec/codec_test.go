@@ -138,6 +138,24 @@ func TestCanonicalCodecRetainsUnknownAndConflictingFields(t *testing.T) {
 	}
 }
 
+func TestCanonicalCodecSeparatesLegacyLookupKey(t *testing.T) {
+	legacy := strings.Repeat("z", 32)
+	validated := hex.EncodeToString([]byte(legacy))
+	if bytes.Equal(canonicalcodec.LookupID(legacy), canonicalcodec.LookupID(validated)) {
+		t.Fatal("legacy event and validated event share a physical key")
+	}
+	for _, id := range []string{legacy, validated, "", strings.ToUpper(validated)} {
+		packed, err := canonicalcodec.Pack(model.Event{ID: id, RawJSON: json.RawMessage(`{}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconstructed, err := packed.Reconstruct()
+		if err != nil || reconstructed.ID != id || !bytes.Equal(packed.ID, canonicalcodec.LookupID(id)) {
+			t.Fatalf("lookup did not preserve the exact event ID: %v", err)
+		}
+	}
+}
+
 func BenchmarkCanonicalCodec(b *testing.B) {
 	e, _ := signedEvent(b, strings.Repeat("Nostr event content with multilingual текст and 日本語. ", 12))
 	packed, err := canonicalcodec.Pack(e)

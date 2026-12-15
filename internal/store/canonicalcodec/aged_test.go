@@ -129,8 +129,8 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 				var kind int32
 				var flags int16
 				if err := pool.QueryRow(ctx, `
-					SELECT id,pubkey,sig,created_at,kind,content,residual,flags FROM codec_packed WHERE id=decode($1,'hex')
-				`, id).Scan(&p.ID, &p.Pubkey, &p.Signature, &p.CreatedAt, &kind, &p.Content, &p.Residual, &flags); err != nil {
+					SELECT id,pubkey,sig,created_at,kind,content,residual,flags FROM codec_packed WHERE id=$1
+				`, canonicalcodec.LookupID(id)).Scan(&p.ID, &p.Pubkey, &p.Signature, &p.CreatedAt, &kind, &p.Content, &p.Residual, &flags); err != nil {
 					t.Fatal(err)
 				}
 				p.Kind, p.Mask = int(kind), uint16(flags)
@@ -147,6 +147,86 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 		t.Logf("%s warm point samples=%d p95=%v p99=%v", []string{"original", "packed"}[i], len(samples),
 			samples[len(samples)*95/100-1], samples[len(samples)*99/100-1])
 	}
+	compareWarmHydrationBatches(t, ctx, pool, cohorts)
+}
+
+func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpool.Pool, cohorts [][]agedEvent) {
+	t.Helper()
+	var durations [2][]time.Duration
+	const batchSize = 32
+	for i := range 40 {
+		ids := make([]string, 0, batchSize)
+		for j := range batchSize {
+			active := cohorts[len(cohorts)-1-j%4]
+			ids = append(ids, active[(i*batchSize+j)%len(active)].event.ID)
+		}
+		for offset := range 2 {
+			layout := (i + offset) % 2
+			started := time.Now()
+			got, err := hydrateBatch(ctx, pool, ids, layout == 1)
+			if err != nil || len(got) != len(ids) {
+				t.Fatalf("batch hydration returned %d of %d; err=%v", len(got), len(ids), err)
+			}
+			durations[layout] = append(durations[layout], time.Since(started))
+			for j, id := range ids {
+				if got[j] != id {
+					t.Fatal("hydrated batch did not preserve the request order")
+				}
+			}
+		}
+	}
+	for i, samples := range durations {
+		slices.Sort(samples)
+		t.Logf("%s warm batch=%d samples=%d p95=%v p99=%v", []string{"original", "packed"}[i], batchSize,
+			len(samples), samples[len(samples)*95/100-1], samples[len(samples)-1])
+	}
+}
+
+func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, packed bool) ([]string, error) {
+	query := `SELECT e.id,e.raw_json FROM unnest($1::text[]) WITH ORDINALITY AS req(id,i)
+	          JOIN codec_original e ON e.id=req.id ORDER BY req.i`
+	var keys any = ids
+	if packed {
+		query = `SELECT e.id,e.pubkey,e.sig,e.created_at,e.kind,e.content,e.residual,e.flags
+		         FROM unnest($1::bytea[]) WITH ORDINALITY AS req(id,i)
+		         JOIN codec_packed e ON e.id=req.id ORDER BY req.i`
+		encoded := make([][]byte, len(ids))
+		for i, id := range ids {
+			encoded[i] = canonicalcodec.LookupID(id)
+		}
+		keys = encoded
+	}
+	rows, err := pool.Query(ctx, query, keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	got := make([]string, 0, len(ids))
+	for rows.Next() {
+		var id string
+		var raw []byte
+		if packed {
+			var p canonicalcodec.Packed
+			var kind int32
+			var flags int16
+			if err := rows.Scan(&p.ID, &p.Pubkey, &p.Signature, &p.CreatedAt, &kind, &p.Content, &p.Residual, &flags); err != nil {
+				return nil, err
+			}
+			p.Kind, p.Mask = int(kind), uint16(flags)
+			e, err := p.Reconstruct()
+			if err != nil {
+				return nil, err
+			}
+			id, raw = e.ID, e.RawJSON
+		} else if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		if len(raw) == 0 {
+			return nil, fmt.Errorf("empty hydrated event %q", id)
+		}
+		got = append(got, id)
+	}
+	return got, rows.Err()
 }
 
 func logCodecAllocation(t *testing.T, ctx context.Context, pool *pgxpool.Pool, name, table string, revision int, lsn string, elapsed time.Duration) {

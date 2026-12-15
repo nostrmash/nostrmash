@@ -20,6 +20,10 @@ const (
 	knownMask    = residualMask | idBinary | pubkeyBinary | signatureBinary
 )
 
+// Make the legacy key namespace disjoint from all validated 32-byte IDs,
+// including valid IDs whose decoded bytes happen to be legacy text.
+var legacyIDPrefix [33]byte
+
 // Packed retains all fields needed to reconstruct the stored logical JSONB.
 // A bit in Mask records each omitted, equivalent JSON value. The other bits
 // distinguish exact lowercase hex encodings from legacy text.
@@ -81,11 +85,36 @@ func decodeHex(value []byte, length int, binary bool) (string, error) {
 	return hex.EncodeToString(value), nil
 }
 
+// LookupID returns the physical lookup key for an exact external event ID.
+func LookupID(id string) []byte {
+	key, _ := packID(id)
+	return key
+}
+
+func packID(id string) ([]byte, uint16) {
+	key, bit := encodeHex(id, 32, idBinary)
+	if bit != 0 {
+		return key, bit
+	}
+	return append(bytes.Clone(legacyIDPrefix[:]), key...), 0
+}
+
+func unpackID(key []byte, binary bool) (string, error) {
+	if binary {
+		return decodeHex(key, 32, true)
+	}
+	legacy, ok := bytes.CutPrefix(key, legacyIDPrefix[:])
+	if !ok {
+		return "", errors.New("invalid legacy identifier key in canonical codec")
+	}
+	return string(legacy), nil
+}
+
 // Pack removes only equivalent top-level structured fields. Missing, null,
 // malformed or conflicting fields remain in the residual, as do all tags and
 // extensions. JSON formatting is outside the stored JSONB contract.
 func Pack(e model.Event) (Packed, error) {
-	id, idBit := encodeHex(e.ID, 32, idBinary)
+	id, idBit := packID(e.ID)
 	pubkey, pubkeyBit := encodeHex(e.Pubkey, 32, pubkeyBinary)
 	sig, sigBit := encodeHex(e.Sig, 64, signatureBinary)
 	out := Packed{
@@ -129,7 +158,7 @@ func (p Packed) Reconstruct() (model.Event, error) {
 	if p.Mask&^knownMask != 0 || !json.Valid(p.Residual) {
 		return model.Event{}, errors.New("invalid canonical codec state")
 	}
-	id, err := decodeHex(p.ID, 32, p.Mask&idBinary != 0)
+	id, err := unpackID(p.ID, p.Mask&idBinary != 0)
 	if err != nil {
 		return model.Event{}, err
 	}
