@@ -11,3 +11,7 @@ Use disposable PostgreSQL 18.7 and a fresh database named `storage_v2_bench`. Ex
 Use measurements as screening evidence. They exclude sustained production growth, backup, epoch cutover, cross-service compatibility and current operational headroom.
 
 The Go sighting benchmark in `internal/store` adds a 65% cached / 33% fresh / 2% ordinary duplicate sensitivity. Run `go test ./internal/store -run '^$' -bench '^BenchmarkCanonicalSightings$/^(new|sampled_mix)$' -benchtime=1000x -cpu=4` against a disposable cluster. Retain the broader mixed and contention checks.
+
+The final pre-reset observations are in [pre-reset-observations.md](pre-reset-observations.md). Use `claim-skew.sql` for uneven projection counts, hot reversal cohorts, arbitrary orphan pages and interrupted cursor updates. Use `relay-skew.sql` for deployment-trigger baseline parity, first sightings, exact aliases, deletion and a compact URL write prototype. Then run `python3 benchmarks/storage/contended_keys.py` with the same disposable database connection. See `benchmarks/social-graph/edge-binary-aged.sql` for comparison of 32-byte public keys with unchanged signed source IDs and ordered queries after churn. Use a fresh `social_graph_bench` database for each graph fixture.
+
+`trust-author-join.sql` separates the WAL cost of an author score change from the latency cost of joining the published generation on ranked reads.
