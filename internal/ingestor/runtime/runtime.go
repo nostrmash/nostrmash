@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"runtime/debug"
@@ -85,7 +86,11 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 		defer release()
 		ctx, window = runCtx, bootstrap
 	}
-	pool, shutdown, err := BootstrapRuntime(ctx, log, cfg, build)
+	var expectedPGSystemID string
+	if window != nil {
+		expectedPGSystemID = window.plan.PGSystemID
+	}
+	pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, expectedPGSystemID)
 	if err != nil {
 		return err
 	}
@@ -97,6 +102,15 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	}
 	if window != nil {
 		runner.kinds = window.plan.Kinds
+		loadCtx, cancel := context.WithTimeout(ctx, bootstrapWriteTimeout)
+		err := runner.trustedSet.Refresh(loadCtx, runner.eventStore)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("bootstrap trusted membership: %w", err)
+		}
+		if runner.trustedSet.Size() == 0 {
+			return errors.New("bootstrap requires a published trusted membership before connecting")
+		}
 	}
 	return runLifecycle(ctx, log, cfg, pool, runner, window)
 }
@@ -107,10 +121,24 @@ func BootstrapRuntime(
 	cfg config.IngestorConfig,
 	build BuildInfo,
 ) (*pgxpool.Pool, func(), error) {
+	return bootstrapRuntime(ctx, log, cfg, build, "")
+}
+
+func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo, expectedPGSystemID string) (*pgxpool.Pool, func(), error) {
 	pool, err := store.OpenPool(ctx, cfg.Shared.Database.URL, cfg.Shared.Database.MaxConns, "nostrmash-"+cfg.Shared.ServiceName)
 	if err != nil {
 		log.Error("db_connect", "error", err)
 		return nil, func() {}, fmt.Errorf("db connect: %w", err)
+	}
+	if expectedPGSystemID != "" {
+		checkCtx, cancel := context.WithTimeout(ctx, bootstrapWriteTimeout)
+		var actual string
+		err := pool.QueryRow(checkCtx, "SELECT system_identifier::text FROM pg_control_system()").Scan(&actual)
+		cancel()
+		if err != nil || actual != expectedPGSystemID {
+			pool.Close()
+			return nil, func() {}, errors.New("bootstrap could not verify the connected PostgreSQL cluster identity")
+		}
 	}
 	metrics.RegisterDBPool(pool)
 
@@ -221,7 +249,7 @@ func runLifecycle(
 			guardBackgroundLoop(log, name, func() { fn(loopCtx) })
 		}()
 	}
-	waitLoops := func() {
+	waitLoops := sync.OnceValue(func() bool {
 		cancelLoops()
 		done := make(chan struct{})
 		go func() {
@@ -230,11 +258,16 @@ func runLifecycle(
 		}()
 		select {
 		case <-done:
+			return true
 		case <-time.After(backgroundDrainTimeout):
 			log.Warn("ingestor_background_loops_drain_timeout", "drain_timeout", backgroundDrainTimeout.String())
+			return false
 		}
-	}
+	})
 	defer waitLoops()
+	if window != nil {
+		spawn("bootstrap_resource_monitor", window.monitor)
+	}
 
 	runtimebootstrap.StartMetricsEndpoint(ctx, log, cfg.Shared.Observability.MetricsAddr)
 	relayHealth := &relayHealthSource{}
@@ -273,10 +306,14 @@ func runLifecycle(
 		return nil
 	}
 
+	checkpointGroup := cfg.Relay.ActiveFilterGroup
+	if window != nil {
+		checkpointGroup = window.plan.checkpointGroup()
+	}
 	checkpointTracker, err = live.NewCheckpointTracker(
 		log,
 		runner.eventStore,
-		cfg.Relay.ActiveFilterGroup,
+		checkpointGroup,
 		5*time.Second,
 	)
 	if err != nil {
@@ -286,7 +323,7 @@ func runLifecycle(
 	runner.processor.SetCheckpointWriter(checkpointTracker)
 	sinceResolver, err = live.NewResumeSinceResolver(
 		runner.eventStore,
-		cfg.Relay.ActiveFilterGroup,
+		checkpointGroup,
 		cfg.Relay.LiveBootstrapLookbackSeconds,
 		cfg.Relay.LiveResumeOverlapSeconds,
 	)
@@ -297,7 +334,7 @@ func runLifecycle(
 	log.Info(
 		"ingestor_live_startup",
 		"mode", cfg.Runtime.Mode,
-		"filter_group", cfg.Relay.ActiveFilterGroup,
+		"filter_group", checkpointGroup,
 		"relay_count", len(cfg.Relay.URLs),
 		"relay_urls", cfg.Relay.URLs,
 		"resume_checkpoint_enabled", true,
@@ -305,7 +342,7 @@ func runLifecycle(
 		"resume_overlap_seconds", cfg.Relay.LiveResumeOverlapSeconds,
 	)
 	spawn("checkpoint_freshness", func(c context.Context) {
-		runCheckpointFreshnessReporter(c, log, pool, cfg.Relay.ActiveFilterGroup, 30*time.Second)
+		runCheckpointFreshnessReporter(c, log, pool, checkpointGroup, 30*time.Second)
 	})
 
 	prioritizedRelays := append([]string(nil), cfg.Relay.URLs...)
@@ -489,7 +526,7 @@ func runLifecycle(
 				Kinds:         runner.kinds,
 				CensusKinds:   censusKinds,
 				ReadLimit:     readLimit,
-				FilterGroup:   cfg.Relay.ActiveFilterGroup,
+				FilterGroup:   checkpointGroup,
 				SinceResolver: sinceResolver,
 			},
 			handler,
@@ -514,16 +551,28 @@ func runLifecycle(
 	}
 
 	<-ctx.Done()
+	if window != nil && !waitLoops() {
+		return errors.New("bootstrap failed to drain ingestion before checkpoint reconciliation")
+	}
 	if checkpointTracker != nil {
+		checkpointCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 		for _, relayURL := range cfg.Relay.URLs {
-			if setErr := checkpointTracker.SetRelayStatus(context.Background(), relayURL, relay.StateDisconnected, ""); setErr != nil {
+			if setErr := checkpointTracker.SetRelayStatus(checkpointCtx, relayURL, relay.StateDisconnected, ""); setErr != nil {
 				log.Warn("live_checkpoint_disconnect_shutdown", "relay_url", relayURL, "error", setErr)
+				if window != nil {
+					return fmt.Errorf("bootstrap checkpoint disconnect: %w", setErr)
+				}
 			}
 		}
-		if flushErr := checkpointTracker.FlushAll(context.Background()); flushErr != nil {
+		if flushErr := checkpointTracker.FlushAll(checkpointCtx); flushErr != nil {
 			log.Warn("live_checkpoint_flush_shutdown", "error", flushErr)
+			if window != nil {
+				return fmt.Errorf("bootstrap checkpoint flush: %w", flushErr)
+			}
 		}
 	}
+
 	final := runner.processor.Snapshot()
 	log.Info(
 		"ingest_metrics_final",
@@ -533,6 +582,9 @@ func runLifecycle(
 		"gated_total", final.Gated,
 	)
 	log.Info("shutdown_complete")
+	if window != nil {
+		return window.result(context.Cause(ctx), final.Valid, final.Duplicate)
+	}
 	return nil
 }
 

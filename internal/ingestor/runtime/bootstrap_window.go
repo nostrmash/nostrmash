@@ -1,7 +1,10 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"time"
 
@@ -17,43 +21,68 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const bootstrapReserve = 100_000_000_000
+const (
+	bootstrapReserve             = 100_000_000_000
+	bootstrapObservationLifetime = 15 * time.Second
+	bootstrapWriteTimeout        = 3 * time.Second
+)
+
+var (
+	bootstrapTicketID     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	bootstrapAttemptsDone = errors.New("bootstrap attempt budget reached")
+)
 
 type bootstrapPlan struct {
-	Epoch          string    `json:"epoch"`
-	Relay          string    `json:"relay"`
-	Kinds          []int     `json:"kinds"`
-	StartsAt       time.Time `json:"starts_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	MaxAttempts    int       `json:"max_attempts"`
-	MountPath      string    `json:"mount_path"`
-	MountID        string    `json:"mount_id"`
-	MaxDiskBytes   uint64    `json:"max_disk_bytes"`
-	MinAvailable   uint64    `json:"min_available_bytes"`
-	Observation    string    `json:"observation_path"`
-	StateDirectory string    `json:"state_directory"`
+	TicketID           string `json:"ticket_id"`
+	digest             string
+	Epoch              string    `json:"epoch"`
+	Relay              string    `json:"relay"`
+	Kinds              []int     `json:"kinds"`
+	StartsAt           time.Time `json:"starts_at"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	MaxAttempts        int       `json:"max_attempts"`
+	MinAccepted        int       `json:"min_accepted"`
+	MinAcceptedPercent int       `json:"min_accepted_percent"`
+	DrainDiskBytes     uint64    `json:"drain_disk_bytes"`
+	PGSystemID         string    `json:"postgres_system_id"`
+	WALBaseline        uint64    `json:"wal_baseline_bytes"`
+	MaxWALBytes        uint64    `json:"max_wal_bytes"`
+	DrainWALBytes      uint64    `json:"drain_wal_bytes"`
+	MountPath          string    `json:"mount_path"`
+	MountID            string    `json:"mount_id"`
+	MaxDiskBytes       uint64    `json:"max_disk_bytes"`
+	MinAvailable       uint64    `json:"min_available_bytes"`
+	Observation        string    `json:"observation_path"`
+	StateDirectory     string    `json:"state_directory"`
 }
 
-func readBootstrapJSON(path string, value any) error {
+func readBootstrapJSON(path string, value any) ([]byte, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
-		return errors.New("invalid bootstrap file")
+		return nil, errors.New("invalid bootstrap file")
 	}
-	decoder := json.NewDecoder(io.LimitReader(f, 4097))
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > 4096 {
+		return nil, errors.New("invalid bootstrap file")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
-		return err
+		return nil, err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return errors.New("unexpected bootstrap file contents")
+		return nil, errors.New("unexpected bootstrap file contents")
 	}
-	return nil
+	return raw, nil
 }
 
 func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error {
@@ -65,7 +94,12 @@ func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error 
 		cfg.AuthorMetadataDiscovery.Enabled || cfg.AccountObservation.Enabled || cfg.Shared.MigrateOnBoot {
 		return errors.New("bootstrap requires only the selected relay and a prepared schema")
 	}
-	if p.Epoch == "" || p.MountID == "" || !filepath.IsAbs(p.MountPath) || !filepath.IsAbs(p.Observation) ||
+	if !bootstrapTicketID.MatchString(p.TicketID) || p.Epoch == "" || p.PGSystemID == "" ||
+		p.WALBaseline == 0 || p.MaxWALBytes == 0 || p.MaxWALBytes > 1_000_000_000 ||
+		p.DrainWALBytes == 0 || p.DrainWALBytes >= p.MaxWALBytes ||
+		p.DrainDiskBytes == 0 || p.DrainDiskBytes >= p.MaxDiskBytes ||
+		p.MinAccepted < 1 || p.MinAccepted > p.MaxAttempts ||
+		p.MinAcceptedPercent < 1 || p.MinAcceptedPercent > 100 || p.MountID == "" || !filepath.IsAbs(p.MountPath) || !filepath.IsAbs(p.Observation) ||
 		!filepath.IsAbs(p.StateDirectory) ||
 		p.MaxAttempts < 1 || p.MaxAttempts > 10000 || p.StartsAt.IsZero() || p.StartsAt.After(now) ||
 		!p.ExpiresAt.After(now) || p.ExpiresAt.Sub(p.StartsAt) > 15*time.Minute ||
@@ -85,6 +119,13 @@ func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error 
 		}
 	}
 	return nil
+}
+
+// Keep bounded admissions out of the regular relay checkpoint, and share
+// progress across tickets only when the relay, epoch and filter are identical.
+func (p bootstrapPlan) checkpointGroup() string {
+	digest := sha256.Sum256(fmt.Appendf(nil, "%q:%q:%v", p.Epoch, p.Relay, p.Kinds))
+	return "bootstrap-" + hex.EncodeToString(digest[:16])
 }
 
 func (p bootstrapPlan) available() (uint64, error) {
@@ -112,22 +153,27 @@ func (p bootstrapPlan) available() (uint64, error) {
 func (p bootstrapPlan) checkObservation(now time.Time) error {
 	// Pointers on input fields distinguish zero from unavailable telemetry.
 	var wire struct {
-		Epoch       string    `json:"epoch"`
-		ObservedAt  time.Time `json:"observed_at"`
-		RetainedWAL *uint64   `json:"retained_wal_bytes"`
-		VisibleTemp *uint64   `json:"visible_temp_bytes"`
-		WALRate     *uint64   `json:"wal_bytes_per_second"`
-		Hold        *bool     `json:"hold"`
+		Epoch         string    `json:"epoch"`
+		TicketID      string    `json:"ticket_id"`
+		TicketDigest  string    `json:"ticket_sha256"`
+		PGSystemID    string    `json:"postgres_system_id"`
+		CumulativeWAL *uint64   `json:"cumulative_wal_bytes"`
+		ObservedAt    time.Time `json:"observed_at"`
+		RetainedWAL   *uint64   `json:"retained_wal_bytes"`
+		VisibleTemp   *uint64   `json:"visible_temp_bytes"`
+		WALRate       *uint64   `json:"wal_bytes_per_second"`
+		Hold          *bool     `json:"hold"`
 	}
-	if err := readBootstrapJSON(p.Observation, &wire); err != nil {
+	if _, err := readBootstrapJSON(p.Observation, &wire); err != nil {
 		return errors.New("bootstrap observation unavailable")
 	}
-	if wire.Epoch != p.Epoch || wire.ObservedAt.Before(p.StartsAt) || wire.ObservedAt.After(now) ||
-		now.Sub(wire.ObservedAt) > 45*time.Second || wire.RetainedWAL == nil ||
+	if wire.Epoch != p.Epoch || wire.TicketID != p.TicketID || wire.TicketDigest != p.digest ||
+		wire.PGSystemID != p.PGSystemID || wire.CumulativeWAL == nil || wire.ObservedAt.Before(p.StartsAt) || wire.ObservedAt.After(now) ||
+		now.Sub(wire.ObservedAt) > bootstrapObservationLifetime || wire.RetainedWAL == nil ||
 		wire.VisibleTemp == nil || wire.WALRate == nil || wire.Hold == nil {
 		return errors.New("bootstrap observation stale or incomplete")
 	}
-	if *wire.Hold || *wire.RetainedWAL >= 8_000_000_000 || *wire.VisibleTemp >= 1<<30 || *wire.WALRate >= 27_000_000 {
+	if *wire.Hold || *wire.CumulativeWAL >= p.MaxWALBytes-p.DrainWALBytes || *wire.RetainedWAL >= 8_000_000_000 || *wire.VisibleTemp >= 1<<30 || *wire.WALRate >= 27_000_000 {
 		return errors.New("bootstrap resource budget exhausted")
 	}
 	return nil
@@ -136,7 +182,10 @@ func (p bootstrapPlan) checkObservation(now time.Time) error {
 // A persistent directory is shared by all bootstrap runs for this dataset.
 // A restart may consume a new, explicitly allocated plan; it cannot re-spend
 // the previous plan, even when its in-flight admission outcome is unknown.
-func claimBootstrapPlan(dirPath, planName string) (func(), error) {
+func claimBootstrapPlan(dirPath, ticketID string) (func(), error) {
+	if !bootstrapTicketID.MatchString(ticketID) {
+		return nil, errors.New("invalid bootstrap ticket ID")
+	}
 	dir, err := os.Open(dirPath)
 	if err != nil {
 		return nil, err
@@ -145,7 +194,7 @@ func claimBootstrapPlan(dirPath, planName string) (func(), error) {
 		dir.Close()
 		return nil, fmt.Errorf("bootstrap already active or lock unavailable: %w", err)
 	}
-	marker, err := os.OpenFile(filepath.Join(dirPath, planName+".started"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	marker, err := os.OpenFile(filepath.Join(dirPath, ticketID+".started"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		dir.Close()
 		return nil, fmt.Errorf("claim bootstrap plan once: %w", err)
@@ -165,8 +214,7 @@ type bootstrapWindow struct {
 	plan      bootstrapPlan
 	floor     uint64
 	attempts  int
-	lastCheck time.Time
-	cancel    context.CancelFunc
+	cancel    context.CancelCauseFunc
 	log       *slog.Logger
 	available func() (uint64, error)
 }
@@ -177,9 +225,12 @@ func openBootstrapWindow(ctx context.Context, cfg config.IngestorConfig, path st
 	if !filepath.IsAbs(path) {
 		return fail(errors.New("bootstrap plan path must be absolute"))
 	}
-	if err := readBootstrapJSON(path, &plan); err != nil {
+	raw, err := readBootstrapJSON(path, &plan)
+	if err != nil {
 		return fail(fmt.Errorf("load bootstrap plan: %w", err))
 	}
+	digest := sha256.Sum256(raw)
+	plan.digest = hex.EncodeToString(digest[:])
 	control := filepath.Dir(path)
 	if filepath.Clean(plan.StateDirectory) == control || filepath.Dir(plan.Observation) != control {
 		return fail(errors.New("bootstrap requires separate control and marker directories"))
@@ -198,13 +249,38 @@ func openBootstrapWindow(ctx context.Context, cfg config.IngestorConfig, path st
 	if err := plan.checkObservation(now); err != nil {
 		return fail(err)
 	}
-	release, err := claimBootstrapPlan(plan.StateDirectory, filepath.Base(path))
+	release, err := claimBootstrapPlan(plan.StateDirectory, plan.TicketID)
 	if err != nil {
 		return fail(err)
 	}
-	runCtx, cancel := context.WithDeadline(ctx, plan.ExpiresAt)
-	window := &bootstrapWindow{plan: plan, floor: available - plan.MaxDiskBytes, cancel: cancel, log: log, available: plan.available}
-	return runCtx, window, func() { cancel(); release() }, nil
+	deadline, end := context.WithDeadline(ctx, plan.ExpiresAt)
+	runCtx, cancel := context.WithCancelCause(deadline)
+	window := &bootstrapWindow{plan: plan, floor: available - plan.MaxDiskBytes + plan.DrainDiskBytes, cancel: cancel, log: log, available: plan.available}
+	return runCtx, window, func() { end(); release() }, nil
+}
+
+func (w *bootstrapWindow) check() error {
+	available, err := w.available()
+	if err != nil || available <= w.floor {
+		return errors.New("bootstrap filesystem budget exhausted or unavailable")
+	}
+	return w.plan.checkObservation(time.Now())
+}
+
+func (w *bootstrapWindow) monitor(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := w.check(); err != nil {
+				w.cancel(err)
+				return
+			}
+		}
+	}
 }
 
 // The single relay manager calls this synchronously. Spend a slot before any
@@ -214,27 +290,13 @@ func (w *bootstrapWindow) wrap(handler relay.MessageHandler) relay.MessageHandle
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		now := time.Now()
-		if now.Sub(w.lastCheck) >= time.Second {
-			available, err := w.available()
-			if err != nil || available <= w.floor {
-				w.log.Warn("ingest_bootstrap_stopped", "reason", "filesystem_budget")
-				w.cancel()
-				return errors.New("bootstrap filesystem budget exhausted or unavailable")
-			}
-			if err := w.plan.checkObservation(now); err != nil {
-				w.log.Warn("ingest_bootstrap_stopped", "reason", "observation")
-				w.cancel()
-				return err
-			}
-			w.lastCheck = now
+		if err := w.check(); err != nil {
+			w.cancel(err)
+			return err
 		}
 		w.attempts++
 		if w.attempts >= w.plan.MaxAttempts {
-			defer func() {
-				w.log.Info("ingest_bootstrap_stopped", "reason", "attempt_budget", "attempts", w.attempts)
-				w.cancel()
-			}()
+			defer w.cancel(bootstrapAttemptsDone)
 		}
 		var event struct {
 			Kind *int `json:"kind"`
@@ -242,11 +304,24 @@ func (w *bootstrapWindow) wrap(handler relay.MessageHandler) relay.MessageHandle
 		if err := json.Unmarshal(payload, &event); err != nil || event.Kind == nil || !slices.Contains(w.plan.Kinds, *event.Kind) {
 			return errors.New("event is outside the bootstrap filter")
 		}
-		err := handler(ctx, relayURL, payload)
+		writeCtx, cancel := context.WithTimeout(ctx, bootstrapWriteTimeout)
+		defer cancel()
+		err := handler(writeCtx, relayURL, payload)
 		if err != nil {
-			w.log.Warn("ingest_bootstrap_stopped", "reason", "handler_error")
-			w.cancel()
+			w.cancel(fmt.Errorf("bootstrap handler: %w", err))
 		}
 		return err
 	}
+}
+
+func (w *bootstrapWindow) result(cause error, accepted, duplicates uint64) error {
+	w.log.Info("ingest_bootstrap_outcome", "ticket_id", w.plan.TicketID,
+		"attempts", w.attempts, "canonical_inserts", accepted, "duplicates", duplicates, "cause", cause)
+	if cause != bootstrapAttemptsDone && cause != context.DeadlineExceeded {
+		return fmt.Errorf("bootstrap interrupted: %w", cause)
+	}
+	if accepted < uint64(w.plan.MinAccepted) || accepted*100 < uint64(w.attempts*w.plan.MinAcceptedPercent) {
+		return errors.New("bootstrap failed to meet the approved canonical admission minimum")
+	}
+	return nil
 }

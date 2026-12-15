@@ -4,6 +4,8 @@
 import argparse
 from datetime import datetime, timezone
 from functools import partial
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,28 +28,30 @@ def pg_sample(container):
         container, "sh", "-ec",
         'exec psql -XAtq -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" "$@"',
         "psql", "-c",
-        "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint,"
+        "SELECT (SELECT system_identifier FROM pg_control_system()), pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint,"
         " (SELECT coalesce(sum(size),0) FROM pg_ls_waldir()),"
         " (SELECT coalesce(sum(f.size),0) FROM pg_tablespace t CROSS JOIN LATERAL"
         " pg_ls_tmpdir(t.oid) f WHERE t.spcname <> 'pg_global');",
     ]
     reply = subprocess.run(command, capture_output=True, text=True, timeout=3, check=True)
-    total, retained, temp = map(int, reply.stdout.strip().split("|"))
+    cluster, *sizes = reply.stdout.strip().split("|")
+    total, retained, temp = map(int, sizes)
     if min(total, retained, temp) < 0:
         raise ValueError("invalid PostgreSQL observation")
-    return time.monotonic(), total, retained, temp
+    return time.monotonic(), total, retained, temp, cluster
 
 
-def usage(previous, current, starting_wal, wal_budget):
+def usage(previous, current, starting_wal, wal_stop, cluster):
     elapsed = current[0] - previous[0]
     generated = current[1] - previous[1]
     total = current[1] - starting_wal
-    if not 0 < elapsed <= 40 or min(generated, total) < 0:
+    if not 0 < elapsed <= 15 or min(generated, total) < 0 or current[4] != cluster or previous[4] != cluster:
         raise ValueError("WAL observations are incomparable")
     rate = int(generated / elapsed)
-    retained, temp = current[2:]
-    hold = retained >= MAX_RETAINED_WAL or temp >= MAX_TEMP or rate >= MAX_WAL_RATE or total >= wal_budget
-    return dict(retained_wal_bytes=retained, visible_temp_bytes=temp, wal_bytes_per_second=rate, hold=hold)
+    retained, temp = current[2:4]
+    hold = retained >= MAX_RETAINED_WAL or temp >= MAX_TEMP or rate >= MAX_WAL_RATE or total >= wal_stop
+    return dict(retained_wal_bytes=retained, visible_temp_bytes=temp, wal_bytes_per_second=rate,
+                cumulative_wal_bytes=total, hold=hold)
 
 
 def publish(path, reader_gid, data):
@@ -64,16 +68,20 @@ def publish(path, reader_gid, data):
             temporary.unlink(missing_ok=True)
 
 
-def observe(plan, checks, container, output, reader_gid, observer):
+def observe(plan, digest, checks, container, output, reader_gid, observer):
     expiry = datetime.fromisoformat(plan["expires_at"])
     start = datetime.fromisoformat(plan["starts_at"])
     if not start.tzinfo or not expiry.tzinfo or not 0 < (expiry - start).total_seconds() <= 900:
         raise ValueError("invalid bootstrap window")
     if not start <= datetime.now(timezone.utc) < expiry or not plan["epoch"]:
         raise ValueError("bootstrap window is inactive")
-    wal_budget = checks["max_total_wal_bytes"]
-    if type(wal_budget) is not int or not 0 < wal_budget <= 1_000_000_000:
-        raise ValueError("expected an explicit WAL budget of at most 1 GB")
+    if not re.fullmatch(r"[a-f0-9]{32}", plan["ticket_id"]):
+        raise ValueError("invalid bootstrap ticket ID")
+    start_wal, budget, drain = (plan[key] for key in ("wal_baseline_bytes", "max_wal_bytes", "drain_wal_bytes"))
+    cluster = plan["postgres_system_id"]
+    if (any(type(n) is not int or n <= 0 for n in (start_wal, budget, drain))
+            or not drain < budget <= 1_000_000_000 or not re.fullmatch(r"[0-9]{1,20}", cluster)):
+        raise ValueError("expected an approved cluster, WAL baseline and separate drain budget")
     observer["validate_pressure_checks"](checks)
     if not CHECKS <= {check["name"] for check in checks["checks"]} or any(
         check["max_age_seconds"] > 45 for check in checks["checks"]
@@ -82,26 +90,26 @@ def observe(plan, checks, container, output, reader_gid, observer):
 
     def write(state):
         publish(output, reader_gid, dict(
-            state, epoch=plan["epoch"], observed_at=datetime.now(timezone.utc).isoformat(),
+            state, epoch=plan["epoch"], ticket_id=plan["ticket_id"], ticket_sha256=digest,
+            postgres_system_id=cluster, observed_at=datetime.now(timezone.utc).isoformat(),
         ))
 
     query = partial(observer["query_value"], checks["prometheus"])
     try:
         previous = pg_sample(container)
-        start_wal = previous[1]
         while datetime.now(timezone.utc) < expiry:
             time.sleep(3)
             if observer["evaluate"](checks["checks"], query):
                 return 1
             current = pg_sample(container)
-            state = usage(previous, current, start_wal, wal_budget)
+            state = usage(previous, current, start_wal, budget - drain, cluster)
             write(state)
             if state["hold"]:
                 return 1
             previous = current
         return 0
     finally:
-        write(dict(retained_wal_bytes=0, visible_temp_bytes=0, wal_bytes_per_second=0, hold=True))
+        write(dict(retained_wal_bytes=0, visible_temp_bytes=0, wal_bytes_per_second=0, cumulative_wal_bytes=0, hold=True))
 
 
 def main():
@@ -116,9 +124,15 @@ def main():
         parser.error("supply the exact PostgreSQL container identity")
     observer = runpy.run_path(str(Path(__file__).with_name("crawl-pilot-observer.py")))
     try:
-        plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        raw_plan = args.plan.read_bytes()
+        if len(raw_plan) > 4096:
+            raise ValueError("invalid bootstrap plan")
+        plan = json.loads(raw_plan)
         checks = json.loads(args.checks.read_text(encoding="utf-8"))
-        return observe(plan, checks, args.postgres_container, args.output, args.reader_gid, observer)
+        digest = hashlib.sha256(raw_plan).hexdigest()
+        with args.output.with_name(args.output.name + ".lock").open("a") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return observe(plan, digest, checks, args.postgres_container, args.output, args.reader_gid, observer)
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
         parser.exit(1, "Bootstrap observation stopped. Verify the approved plan, monitor and PostgreSQL identity.\n")
 
