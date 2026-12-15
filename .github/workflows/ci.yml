@@ -89,6 +89,11 @@ jobs:
       - name: Run vulnerability check
         run: make vulncheck
 
+      - name: Measure aged claims in the application schema
+        env:
+          RUN_AGED_CLAIM_PROBE: "1"
+        run: go test ./internal/dbmigrate -run '^TestCompactClaimAgedAllocation$' -count=1 -v -timeout=90s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
