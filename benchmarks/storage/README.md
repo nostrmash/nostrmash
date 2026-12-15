@@ -15,3 +15,5 @@ The Go sighting benchmark in `internal/store` adds a 65% cached / 33% fresh / 2%
 The final pre-reset observations are in [pre-reset-observations.md](pre-reset-observations.md). Use `claim-skew.sql` for uneven projection counts, hot reversal cohorts, arbitrary orphan pages and interrupted cursor updates. Use `relay-skew.sql` for deployment-trigger baseline parity, first sightings, exact aliases, deletion and a compact URL write prototype. Then run `python3 benchmarks/storage/contended_keys.py` with the same disposable database connection. See `benchmarks/social-graph/edge-binary-aged.sql` for comparison of 32-byte public keys with unchanged signed source IDs and ordered queries after churn. Use a fresh `social_graph_bench` database for each graph fixture.
 
 `trust-author-join.sql` separates the WAL cost of an author score change from the latency cost of joining the published generation on ranked reads.
+
+`relay-analytics-narrow.sql` compares exact participant, trust and role counts using a compact temporary relay grouping. Run `relay-skew.sql` first in the same disposable database.
