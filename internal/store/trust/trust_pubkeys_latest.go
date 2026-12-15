@@ -11,25 +11,14 @@ import (
 
 type TrustPubkeyLatest = readmodel.TrustPubkeyLatest
 
-// trustPubkeysLatestRebuildLockID serializes every DELETE-all + INSERT rebuild
-// of trust_pubkeys_latest across processes (trust_worker snapshot refresh,
-// trust promote, worker derivation rebuilds).
-//
-// Without it two rebuilds in flight at once deadlock on the primary key: the
-// second transaction's INSERT of a pubkey has to wait for the first
-// transaction's uncommitted INSERT of the same pubkey, and the first
-// transaction may be the 4-5 minute snapshot-refresh CTE. In production that
-// made ~70% of hourly promote runs die with
-// "rebuild trust_pubkeys_latest: canceling statement due to statement timeout"
-// and left their stage rows behind (see runtime_promote.go).
-//
-// The lock is transaction-scoped, so callers should invoke the rebuild as late
-// as possible in their transaction to keep the critical section short.
-// Arbitrary constant; must not collide with dbmigrate.MigrationAdvisoryLockID.
+// trustPubkeysLatestRebuildLockID serializes publication across the
+// trust worker, promotion and manual projection rebuilds. Keep the
+// transaction-scoped lock through the delete and upsert of disjoint key sets.
 const trustPubkeysLatestRebuildLockID int64 = 428871060619501585
 
 // RefreshTrustPubkeysLatestTx rebuilds trust_pubkeys_latest inside an existing
-// transaction. Used by trust promote so score publication and denormalization
+// transaction. Unchanged rows retain their last material update time.
+// Used by trust promote so score publication and denormalization
 // commit together. Callers must already hold a consistent view of
 // trust_graph_snapshot and trust_scores_global in that transaction.
 //
@@ -42,33 +31,32 @@ func RefreshTrustPubkeysLatestTx(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, trustPubkeysLatestRebuildLockID); err != nil {
 		return fmt.Errorf("lock trust_pubkeys_latest rebuild: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM trust_pubkeys_latest`); err != nil {
-		return fmt.Errorf("clear trust_pubkeys_latest: %w", err)
-	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO trust_pubkeys_latest (
-			pubkey,
-			min_hops,
-			is_seed,
-			score,
-			rank,
-			source_run_id,
-			computed_at,
-			updated_at
+		WITH desired AS MATERIALIZED (
+			SELECT COALESCE(snapshot.pubkey, scores.pubkey) AS pubkey,
+			       snapshot.min_hops, COALESCE(snapshot.is_seed, false) AS is_seed,
+			       scores.score, scores.rank,
+			       COALESCE(snapshot.source_run_id, scores.run_id) AS source_run_id,
+			       COALESCE(scores.computed_at, snapshot.refreshed_at) AS computed_at
+			FROM trust_graph_snapshot snapshot
+			FULL OUTER JOIN trust_scores_global scores ON scores.pubkey = snapshot.pubkey
+		), vanished AS (
+			DELETE FROM trust_pubkeys_latest old
+			WHERE NOT EXISTS (SELECT 1 FROM desired n WHERE n.pubkey = old.pubkey)
 		)
-		SELECT
-			COALESCE(snapshot.pubkey, scores.pubkey) AS pubkey,
-			snapshot.min_hops,
-			COALESCE(snapshot.is_seed, false) AS is_seed,
-			scores.score,
-			scores.rank,
-			COALESCE(snapshot.source_run_id, scores.run_id) AS source_run_id,
-			COALESCE(scores.computed_at, snapshot.refreshed_at) AS computed_at,
-			now() AS updated_at
-		FROM trust_graph_snapshot snapshot
-		FULL OUTER JOIN trust_scores_global scores ON scores.pubkey = snapshot.pubkey
+		INSERT INTO trust_pubkeys_latest (pubkey, min_hops, is_seed, score, rank, source_run_id, computed_at, updated_at)
+		SELECT n.pubkey, n.min_hops, n.is_seed, n.score, n.rank, n.source_run_id, n.computed_at, now()
+		FROM desired n LEFT JOIN trust_pubkeys_latest old USING (pubkey)
+		WHERE old.pubkey IS NULL OR
+			(old.min_hops, old.is_seed, old.score, old.rank, old.source_run_id, old.computed_at)
+			IS DISTINCT FROM (n.min_hops, n.is_seed, n.score, n.rank, n.source_run_id, n.computed_at)
+		ON CONFLICT (pubkey) DO UPDATE SET
+			min_hops = EXCLUDED.min_hops, is_seed = EXCLUDED.is_seed,
+			score = EXCLUDED.score, rank = EXCLUDED.rank,
+			source_run_id = EXCLUDED.source_run_id, computed_at = EXCLUDED.computed_at,
+			updated_at = EXCLUDED.updated_at
 	`); err != nil {
-		return fmt.Errorf("rebuild trust_pubkeys_latest: %w", err)
+		return fmt.Errorf("publish changed trust_pubkeys_latest rows: %w", err)
 	}
 	return nil
 }

@@ -96,6 +96,11 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 
+      - name: Compare exact changed-author publication
+        env:
+          RUN_TRUST_DELTA_PROBE: "1"
+        run: go test ./internal/store/trust -run '^TestTrustLatest(DeltaPublishesOnlyExactChanges|PublicationWALProbe)$' -count=1 -v -timeout=120s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
