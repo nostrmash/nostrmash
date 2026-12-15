@@ -15,7 +15,15 @@ import (
 func TestBootstrapReplayRequiresAnUnspentPlanAndAnIdleEpoch(t *testing.T) {
 	dir := t.TempDir()
 	first, second := "10000000000000000000000000000000", "20000000000000000000000000000000"
-	release, err := claimBootstrapPlan(dir, first)
+	ticket := filepath.Join(t.TempDir(), "first.json")
+	if err := os.WriteFile(ticket, []byte(`{"ticket_id":"`+first+`"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var approved bootstrapPlan
+	if _, err := readBootstrapJSON(ticket, &approved); err != nil {
+		t.Fatal(err)
+	}
+	release, err := claimBootstrapPlan(dir, approved.TicketID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +32,15 @@ func TestBootstrapReplayRequiresAnUnspentPlanAndAnIdleEpoch(t *testing.T) {
 		t.Fatal("concurrent plan claimed the same epoch directory")
 	}
 	release()
-	if newRelease, err := claimBootstrapPlan(dir, first); err == nil {
+	renamed := filepath.Join(filepath.Dir(ticket), "another.json")
+	if err := os.Rename(ticket, renamed); err != nil {
+		t.Fatal(err)
+	}
+	var resumed bootstrapPlan
+	if _, err := readBootstrapJSON(renamed, &resumed); err != nil {
+		t.Fatal(err)
+	}
+	if newRelease, err := claimBootstrapPlan(dir, resumed.TicketID); err == nil {
 		newRelease()
 		t.Fatal("restart reused an already spent plan")
 	}
@@ -126,10 +142,10 @@ func TestBootstrapOutcomeRequiresAdmissionAndSeparatesNormalCheckpoint(t *testin
 	w := bootstrapWindow{log: slog.Default(), attempts: 100, plan: bootstrapPlan{
 		Epoch: "new", Relay: "wss://relay.invalid", Kinds: []int{0, 1}, MinAccepted: 1, MinAcceptedPercent: 10,
 	}}
-	if err := w.result(bootstrapAttemptsDone, 1, 0); err == nil {
+	if err := w.result(errBootstrapAttemptsDone, 1, 0); err == nil {
 		t.Fatal("nearly empty canonical intake was reported as success")
 	}
-	if err := w.result(bootstrapAttemptsDone, 10, 0); err != nil {
+	if err := w.result(errBootstrapAttemptsDone, 10, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.result(fmt.Errorf("timed-out write: %w", context.DeadlineExceeded), 10, 0); err == nil {

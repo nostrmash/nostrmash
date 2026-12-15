@@ -1,0 +1,243 @@
+package runtime
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/btcsuite/btcd/btcec/v2"
+	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/ingestor/live"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/meili"
+	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+	"github.com/redis/go-redis/v9"
+)
+
+// The dedicated CI invocation uses its own disposable services and synthetic
+// data. The bootstrap filesystem limit is tested separately, with the physical
+// reserve kept in the shipped code.
+func TestDisposableBootstrapRehearsal(t *testing.T) {
+	if os.Getenv("RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL") != "1" {
+		t.Skip("run in the dedicated disposable rehearsal job")
+	}
+	dbURL := dbtest.DatabaseURL(t, "bounded bootstrap")
+	meiliURL := dbtest.MeiliURL(t, "bounded bootstrap")
+	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	defer cancel()
+	start := time.Now()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbURL, "bounded_bootstrap")
+	var baseline string
+	if err := pool.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&baseline); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx, pool, "bounded-bootstrap-rehearsal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("clean schema and derivation manifest: %v", time.Since(start))
+
+	// Synthetic equivalent of the protected seed and a separately fenced
+	// seed-only membership publication. A restored seed alone cannot admit.
+	token := fmt.Sprintf("nmrehearsal%d", start.UnixNano())
+	pubkey, id, note := rehearsalSignedNote(t, 1, start.Unix(), token)
+	_, _, untrusted := rehearsalSignedNote(t, 2, start.Unix(), "untrusted bootstrap fixture")
+	if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET invalidated=true WHERE singleton AND phase='disabled'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES ($1)", pubkey); err != nil {
+		t.Fatal(err)
+	}
+	const relayURL = "wss://rehearsal.invalid"
+	cfg := config.IngestorConfig{
+		Relay: config.RelayConfig{ActiveFilterGroup: "default_v1",
+			FilterGroups: map[string]config.FilterGroup{"default_v1": {Kinds: []int{1}}}},
+		TrustGate: config.IngestorTrustGateConfig{Mode: "trusted_only"},
+	}
+	r, err := buildRunner(slog.Default(), cfg, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.trustedSet.Refresh(ctx, r.eventStore); err != nil || r.trustedSet.Size() != 0 {
+		t.Fatalf("seed alone must not publish membership; size=%d err=%v", r.trustedSet.Size(), err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed) SELECT pubkey,0,true FROM trust_seeds WHERE is_active"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.trustedSet.Refresh(ctx, r.eventStore); err != nil || r.trustedSet.Size() != 1 {
+		t.Fatalf("trusted seed membership=%d err=%v", r.trustedSet.Size(), err)
+	}
+
+	plan := bootstrapPlan{Epoch: token, TicketID: "a0000000000000000000000000000000", PGSystemID: "1",
+		Relay: relayURL, Kinds: []int{1}, digest: "synthetic-ticket", StartsAt: start, MaxAttempts: 4,
+		MinAccepted: 1, MinAcceptedPercent: 50, MaxWALBytes: 100, DrainWALBytes: 10,
+		Observation: filepath.Join(t.TempDir(), "sample.json")}
+	tracker, err := live.NewCheckpointTracker(slog.Default(), r.eventStore, plan.checkpointGroup(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.processor.SetCheckpointWriter(tracker)
+	release, err := claimBootstrapPlan(t.TempDir(), plan.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	runCtx, halt := context.WithCancelCause(ctx)
+	defer halt(nil)
+	w := bootstrapWindow{plan: plan, cancel: halt, log: slog.Default(),
+		available: func() (uint64, error) { return bootstrapReserve + 1_000_000_000, nil }}
+	sample := fmt.Sprintf(`{"epoch":%q,"ticket_id":%q,"ticket_sha256":%q,"postgres_system_id":"1","observed_at":%q,"retained_wal_bytes":0,"visible_temp_bytes":0,"wal_bytes_per_second":0,"cumulative_wal_bytes":0,"hold":false}`,
+		plan.Epoch, plan.TicketID, plan.digest, time.Now().UTC().Format(time.RFC3339Nano))
+	if err := os.WriteFile(plan.Observation, []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	admissions := time.Now()
+	handle := w.wrap(handlerWithPool(r.processor.Handle, jobs.WorkerPoolLive))
+	for _, raw := range [][]byte{untrusted, note, note} {
+		if err := handle(runCtx, relayURL, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(plan.Observation); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle(runCtx, relayURL, note); err == nil || context.Cause(runCtx) == nil {
+		t.Fatal("observer interruption must stop admissions")
+	}
+	if err := tracker.FlushAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	counters := r.processor.Snapshot()
+	if counters.Valid != 1 || counters.Duplicate != 1 || counters.Gated != 1 || w.attempts != 3 {
+		t.Fatalf("unexpected intake counts: %+v, attempts=%d", counters, w.attempts)
+	}
+	checkpoint, err := r.eventStore.GetIngestCheckpoint(ctx, relayURL, "live", plan.checkpointGroup())
+	if err != nil || checkpoint == nil || checkpoint.LastEventID == nil || *checkpoint.LastEventID != id {
+		t.Fatalf("bounded checkpoint did not survive the interruption: %v", err)
+	}
+	regular, err := r.eventStore.GetIngestCheckpoint(ctx, relayURL, "live", "default_v1")
+	if err != nil || regular != nil {
+		t.Fatalf("regular cursor was written during the bootstrap: %v", err)
+	}
+	t.Logf("admission, observer stop and checkpoint: %v", time.Since(admissions))
+
+	draining := time.Now()
+	queue := jobs.NewQueue(pool)
+	batch, err := queue.ClaimAvailableForPool(ctx, "rehearsal", jobs.WorkerPoolLive, 2)
+	if err != nil || len(batch) != 1 || batch[0].JobType != jobs.JobTypeDeriveEventBundle {
+		t.Fatalf("expected one durable derivation job: jobs=%d error=%v", len(batch), err)
+	}
+	job := batch[0]
+	if err := derivation.ProcessJob(ctx, derivation.NewHandlers(pool), derivation.Job{JobType: job.JobType, Payload: job.Payload}); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.CompleteJob(ctx, job.ID, "rehearsal"); err != nil {
+		t.Fatal(err)
+	}
+	var lag int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE status IN ('pending','running','dead') AND worker_pool='live'").Scan(&lag); err != nil || lag != 0 {
+		t.Fatalf("bootstrap drain backlog=%d err=%v", lag, err)
+	}
+	t.Logf("claimed derivation, projected the note and drained: %v", time.Since(draining))
+
+	rehearseRedisNamespaces(t, ctx, token)
+	search := time.Now()
+	meiliCfg := meili.Config{Enabled: true, URL: meiliURL, MasterKey: dbtest.MeiliMasterKey()}
+	first, err := meili.NewClient(meiliCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, stop := context.WithCancel(ctx)
+	stop()
+	if err := first.SyncEventsBatch(interrupted, pool, []string{id}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted indexing returned %v", err)
+	}
+	restarted, err := meili.NewClient(meiliCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.SyncEventsBatch(ctx, pool, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	results, err := meili.NewSearcher(restarted, r.eventStore).SearchNotes(ctx, token, "", nil, "", 10, 0)
+	if err != nil || len(results) != 1 || !strings.Contains(string(results[0]), id) {
+		t.Fatalf("search replay returned %d results; err=%v", len(results), err)
+	}
+	t.Logf("cold search preparation, interrupted sync and restart: %v", time.Since(search))
+	var wal, allocation, temp int64
+	if err := pool.QueryRow(ctx, `
+		SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::bigint,
+		       (SELECT coalesce(sum(pg_total_relation_size(oid)),0)::bigint FROM pg_class
+		        WHERE relnamespace=current_schema()::regnamespace AND relkind IN ('r','m')),
+		       (SELECT coalesce(sum(size),0)::bigint FROM pg_ls_tmpdir())
+	`, baseline).Scan(&wal, &allocation, &temp); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("elapsed=%v postgres_schema_bytes=%d cluster_wal_bytes=%d visible_pg_temp_at_end=%d",
+		time.Since(start), allocation, wal, temp)
+}
+
+func rehearseRedisNamespaces(t *testing.T, ctx context.Context, token string) {
+	t.Helper()
+	opts, err := redis.ParseURL(dbtest.RedisURL(t, "bounded bootstrap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := redis.NewClient(opts)
+	defer client.Close()
+	old, fresh := token+":old:latest", token+":fresh:latest"
+	if err := client.Set(ctx, old, "historical", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Get(ctx, fresh).Err(); !errors.Is(err, redis.Nil) {
+		t.Fatalf("new epoch saw stale Redis input: %v", err)
+	}
+	if err := client.Set(ctx, fresh, "new", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if oldValue, err := client.Get(ctx, old).Result(); err != nil || oldValue != "historical" {
+		t.Fatalf("new epoch changed the old Redis namespace: %v", err)
+	}
+}
+
+func rehearsalSignedNote(t *testing.T, seed byte, createdAt int64, content string) (pubkey, id string, raw []byte) {
+	t.Helper()
+	key := make([]byte, 32)
+	key[31] = seed
+	priv, pub := btcec.PrivKeyFromBytes(key)
+	pubkey = hex.EncodeToString(schnorr.SerializePubKey(pub))
+	tags := [][]string{{"t", "rehearsal"}}
+	canonical, err := json.Marshal([]any{0, pubkey, createdAt, 1, tags, content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(canonical)
+	id = hex.EncodeToString(digest[:])
+	signature, err := schnorr.Sign(priv, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = json.Marshal(map[string]any{"id": id, "pubkey": pubkey, "created_at": createdAt,
+		"kind": 1, "tags": tags, "content": content, "sig": hex.EncodeToString(signature.Serialize())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pubkey, id, raw
+}

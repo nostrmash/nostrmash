@@ -28,8 +28,8 @@ const (
 )
 
 var (
-	bootstrapTicketID     = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	bootstrapAttemptsDone = errors.New("bootstrap attempt budget reached")
+	bootstrapTicketID        = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	errBootstrapAttemptsDone = errors.New("bootstrap attempt budget reached")
 )
 
 type bootstrapPlan struct {
@@ -296,7 +296,7 @@ func (w *bootstrapWindow) wrap(handler relay.MessageHandler) relay.MessageHandle
 		}
 		w.attempts++
 		if w.attempts >= w.plan.MaxAttempts {
-			defer w.cancel(bootstrapAttemptsDone)
+			defer w.cancel(errBootstrapAttemptsDone)
 		}
 		var event struct {
 			Kind *int `json:"kind"`
@@ -317,7 +317,7 @@ func (w *bootstrapWindow) wrap(handler relay.MessageHandler) relay.MessageHandle
 func (w *bootstrapWindow) result(cause error, accepted, duplicates uint64) error {
 	w.log.Info("ingest_bootstrap_outcome", "ticket_id", w.plan.TicketID,
 		"attempts", w.attempts, "canonical_inserts", accepted, "duplicates", duplicates, "cause", cause)
-	if cause != bootstrapAttemptsDone && cause != context.DeadlineExceeded {
+	if cause != errBootstrapAttemptsDone && cause != context.DeadlineExceeded {
 		return fmt.Errorf("bootstrap interrupted: %w", cause)
 	}
 	if accepted < uint64(w.plan.MinAccepted) || accepted*100 < uint64(w.attempts*w.plan.MinAcceptedPercent) {
