@@ -89,6 +89,15 @@ jobs:
       - name: Run vulnerability check
         run: make vulncheck
 
+      - name: Screen compact canonical and packed claim layouts
+        env:
+          PGPASSWORD: nostrmash
+        run: |
+          createdb -h localhost -U nostrmash storage_v2_bench
+          for fixture in canonical-residual claim-skew claim-packed; do
+            psql -X -h localhost -U nostrmash -d storage_v2_bench -v ON_ERROR_STOP=1 -f "benchmarks/storage/$fixture.sql"
+          done
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci

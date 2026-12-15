@@ -17,3 +17,7 @@ The final pre-reset observations are in [pre-reset-observations.md](pre-reset-ob
 `trust-author-join.sql` separates the WAL cost of an author score change from the latency cost of joining the published generation on ranked reads.
 
 `relay-analytics-narrow.sql` compares exact participant, trust and role counts using a compact temporary relay grouping. Run `relay-skew.sql` first in the same disposable database.
+
+`canonical-residual.sql` separates residual JSONB from the binary key change on a fixture with kind-dependent content, author skew, ordered and repeated tags, positional empty values, large contact lists and extension values. It measures heap, local indexes, TOAST, load WAL and JSONB equality. This fixture assumes that the removed fields matched the structured columns on input. Legacy rows with absent, differently typed or unequal fields require a residual marker or the unchanged JSONB path. Verify stored signed reconstruction and real readers before selecting a layout.
+
+`claim-packed.sql` reuses the skewed logical population from `claim-skew.sql`. It preserves the exact timestamp of each projection in a fixed array, reverses and reapplies one projection through multiple churn cycles, and compares allocation, WAL and age-lookup plans. The array has no equivalent age index, and this serial run does not cover hot-key locking or recovery. A smaller result is insufficient to displace independent claims.
