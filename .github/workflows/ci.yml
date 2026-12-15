@@ -98,6 +98,9 @@ jobs:
             psql -X -h localhost -U nostrmash -d storage_v2_bench -v ON_ERROR_STOP=1 -f "benchmarks/storage/$fixture.sql"
           done
 
+      - name: Rehearse signed canonical reconstruction
+        run: go test ./internal/store/canonicalcodec -run '^TestCanonicalCodec' -bench '^BenchmarkCanonicalCodec$' -benchtime=10000x -count=1 -v
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci

@@ -1,0 +1,164 @@
+// Package canonicalcodec models a lossless canonical event layout. It is an
+// offline candidate. Serving stores continue to use their existing columns.
+package canonicalcodec
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strconv"
+
+	"github.com/nostrmash/nostrmash/internal/model"
+)
+
+const (
+	idBinary uint16 = 1 << (iota + 6)
+	pubkeyBinary
+	signatureBinary
+	residualMask = (1 << 6) - 1
+	knownMask    = residualMask | idBinary | pubkeyBinary | signatureBinary
+)
+
+// Packed retains all fields needed to reconstruct the stored logical JSONB.
+// A bit in Mask records each omitted, equivalent JSON value. The other bits
+// distinguish exact lowercase hex encodings from legacy text.
+type Packed struct {
+	ID, Pubkey, Signature []byte
+	CreatedAt             int64
+	Kind                  int
+	Content               string
+	Residual              json.RawMessage
+	Mask                  uint16
+}
+
+type eventFields struct {
+	id, pubkey, signature string
+	createdAt             int64
+	kind                  int
+	content               string
+}
+
+type field struct {
+	name string
+	raw  json.RawMessage
+	text *string
+}
+
+func fieldsOf(e eventFields) [6]field {
+	return [6]field{
+		{"id", quoted(e.id), &e.id},
+		{"pubkey", quoted(e.pubkey), &e.pubkey},
+		{"sig", quoted(e.signature), &e.signature},
+		{"created_at", strconv.AppendInt(nil, e.createdAt, 10), nil},
+		{"kind", strconv.AppendInt(nil, int64(e.kind), 10), nil},
+		{"content", quoted(e.content), &e.content},
+	}
+}
+
+func quoted(value string) json.RawMessage {
+	out, _ := json.Marshal(value) // A string always has a JSON encoding.
+	return out
+}
+
+func encodeHex(value string, length int, bit uint16) ([]byte, uint16) {
+	if len(value) == length*2 {
+		raw, err := hex.DecodeString(value)
+		if err == nil && hex.EncodeToString(raw) == value {
+			return raw, bit
+		}
+	}
+	return []byte(value), 0
+}
+
+func decodeHex(value []byte, length int, binary bool) (string, error) {
+	if !binary {
+		return string(value), nil
+	}
+	if len(value) != length {
+		return "", errors.New("invalid binary identifier width in canonical codec")
+	}
+	return hex.EncodeToString(value), nil
+}
+
+// Pack removes only equivalent top-level structured fields. Missing, null,
+// malformed or conflicting fields remain in the residual, as do all tags and
+// extensions. JSON formatting is outside the stored JSONB contract.
+func Pack(e model.Event) (Packed, error) {
+	id, idBit := encodeHex(e.ID, 32, idBinary)
+	pubkey, pubkeyBit := encodeHex(e.Pubkey, 32, pubkeyBinary)
+	sig, sigBit := encodeHex(e.Sig, 64, signatureBinary)
+	out := Packed{
+		ID: id, Pubkey: pubkey, Signature: sig, CreatedAt: e.CreatedAt, Kind: e.Kind,
+		Content: e.Content, Mask: idBit | pubkeyBit | sigBit,
+	}
+	raw := bytes.TrimSpace(e.RawJSON)
+	if !json.Valid(raw) {
+		return Packed{}, errors.New("invalid canonical JSON")
+	}
+	if raw[0] != '{' {
+		out.Residual = bytes.Clone(raw)
+		return out, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return Packed{}, err
+	}
+	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content}) {
+		value := object[f.name]
+		if len(value) == 0 {
+			continue
+		}
+		equal := bytes.Equal(value, f.raw)
+		if !equal && f.text != nil && value[0] == '"' {
+			var decoded string
+			equal = json.Unmarshal(value, &decoded) == nil && decoded == *f.text
+		}
+		if equal {
+			delete(object, f.name)
+			out.Mask |= 1 << i
+		}
+	}
+	var err error
+	out.Residual, err = json.Marshal(object)
+	return out, err
+}
+
+// Reconstruct returns the structured event and its complete raw logical JSON.
+func (p Packed) Reconstruct() (model.Event, error) {
+	if p.Mask&^knownMask != 0 || !json.Valid(p.Residual) {
+		return model.Event{}, errors.New("invalid canonical codec state")
+	}
+	id, err := decodeHex(p.ID, 32, p.Mask&idBinary != 0)
+	if err != nil {
+		return model.Event{}, err
+	}
+	pubkey, err := decodeHex(p.Pubkey, 32, p.Mask&pubkeyBinary != 0)
+	if err != nil {
+		return model.Event{}, err
+	}
+	sig, err := decodeHex(p.Signature, 64, p.Mask&signatureBinary != 0)
+	if err != nil {
+		return model.Event{}, err
+	}
+	e := model.Event{ID: id, Pubkey: pubkey, Sig: sig, CreatedAt: p.CreatedAt, Kind: p.Kind, Content: p.Content}
+	if p.Mask&residualMask == 0 {
+		e.RawJSON = bytes.Clone(p.Residual)
+		return e, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(p.Residual, &object); err != nil || object == nil {
+		return model.Event{}, errors.New("invalid residual object in canonical codec")
+	}
+	for i, f := range fieldsOf(eventFields{id, pubkey, sig, p.CreatedAt, p.Kind, p.Content}) {
+		if p.Mask&(1<<i) == 0 {
+			continue
+		}
+		if _, exists := object[f.name]; exists {
+			return model.Event{}, errors.New("canonical codec stores a field in two places")
+		}
+		object[f.name] = f.raw
+	}
+	e.RawJSON, err = json.Marshal(object)
+	return e, err
+}
