@@ -96,7 +96,7 @@ func TestPurgeStaleTrustedDiscoveryCandidatesSkipsRowsBeingRefreshed(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer refresh.Rollback(ctx)
+	defer func() { _ = refresh.Rollback(ctx) }()
 	if _, err := refresh.Exec(ctx, `
 		UPDATE trusted_note_discovery_candidates SET projected_at = $1 WHERE event_id = 'refreshing'
 	`, ref); err != nil {

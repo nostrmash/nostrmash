@@ -15,8 +15,8 @@ import (
 // than untrustedBefore. Candidates are bulk-refreshed with every trust
 // snapshot, so steady-state rows keep a fresh projected_at and survive; only
 // rows a refresh no longer touches decay out. A batch skips rows owned by a
-// concurrent publisher. Later passes can recover any rows still expired. Both tables are rebuildable
-// from the trust snapshot plus discovery stats.
+// concurrent publisher. Later passes can recover any rows still expired.
+// Both tables are rebuildable from the trust snapshot plus discovery stats.
 func (s *Retention) PurgeStaleTrustedDiscoveryCandidates(
 	ctx context.Context,
 	trustedBefore time.Time,
