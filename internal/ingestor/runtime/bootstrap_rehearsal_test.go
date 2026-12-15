@@ -1,12 +1,14 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,7 @@ import (
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
@@ -40,30 +43,43 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
 	defer cancel()
 	start := time.Now()
-	pool := dbtest.SetupSchemaPool(t, ctx, dbURL, "bounded_bootstrap")
+	sharedRelease := os.Getenv("RUN_COLOCATED_CUTOVER") == "1"
+	var pool *pgxpool.Pool
+	if sharedRelease {
+		if os.Getenv("GITHUB_ACTIONS") != "true" || dbURL != "postgres://nostrmash:nostrmash@localhost:5432/postgres?sslmode=disable" {
+			t.Fatal("the coordinated rehearsal requires the ephemeral hosted database")
+		}
+		var err error
+		pool, err = pgxpool.New(ctx, dbURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+	} else {
+		pool = dbtest.SetupSchemaPool(t, ctx, dbURL, "bounded_bootstrap")
+	}
 	var baseline string
 	if err := pool.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&baseline); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Migrate(ctx, pool, "bounded-bootstrap-rehearsal"); err != nil {
-		t.Fatal(err)
-	}
-	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("clean schema and derivation manifest: %v", time.Since(start))
-
-	// Synthetic equivalent of the protected seed and a separately fenced
-	// seed-only membership publication. A restored seed alone cannot admit.
 	token := fmt.Sprintf("nmrehearsal%d", start.UnixNano())
 	pubkey, id, note := rehearsalSignedNote(t, 1, start.Unix(), token)
 	_, _, untrusted := rehearsalSignedNote(t, 2, start.Unix(), "untrusted bootstrap fixture")
-	if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET invalidated=true WHERE singleton AND phase='disabled'"); err != nil {
-		t.Fatal(err)
+	if !sharedRelease {
+		if err := store.Migrate(ctx, pool, "bounded-bootstrap-rehearsal"); err != nil {
+			t.Fatal(err)
+		}
+		if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET invalidated=true WHERE singleton AND phase='disabled'"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES ($1)", pubkey); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES ($1)", pubkey); err != nil {
-		t.Fatal(err)
-	}
+	t.Logf("clean schema and derivation manifest: %v", time.Since(start))
 	server := rehearsalRelay(t, untrusted, note, note)
 	defer server.Close()
 	relayURL := "ws" + strings.TrimPrefix(server.URL, "http")
@@ -78,13 +94,15 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.trustedSet.Refresh(ctx, r.eventStore); err != nil || r.trustedSet.Size() != 0 {
-		t.Fatalf("seed alone must not publish membership; size=%d err=%v", r.trustedSet.Size(), err)
+	if !sharedRelease {
+		if err := r.trustedSet.Refresh(ctx, r.eventStore); err != nil || r.trustedSet.Size() != 0 {
+			t.Fatalf("seed alone must not publish membership; size=%d err=%v", r.trustedSet.Size(), err)
+		}
+		if _, err := pool.Exec(ctx, "INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed) SELECT pubkey,0,true FROM trust_seeds WHERE is_active"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := pool.Exec(ctx, "INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed) SELECT pubkey,0,true FROM trust_seeds WHERE is_active"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.trustedSet.Refresh(ctx, r.eventStore); err != nil || r.trustedSet.Size() != 1 {
+	if err := r.trustedSet.Refresh(ctx, r.eventStore); err != nil || r.trustedSet.Size() != 1 || !r.trustedSet.Contains(pubkey) {
 		t.Fatalf("trusted seed membership=%d err=%v", r.trustedSet.Size(), err)
 	}
 
@@ -157,17 +175,37 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	t.Logf("admission, observer stop and checkpoint: %v", time.Since(admissions))
 
 	draining := time.Now()
-	queue := jobs.NewQueue(pool)
-	batch, err := queue.ClaimAvailableForPool(ctx, "rehearsal", jobs.WorkerPoolLive, 2)
-	if err != nil || len(batch) != 1 || batch[0].JobType != jobs.JobTypeDeriveEventBundle {
-		t.Fatalf("expected one durable derivation job: jobs=%d error=%v", len(batch), err)
-	}
-	job := batch[0]
-	if err := derivation.ProcessJob(ctx, derivation.NewHandlers(pool), derivation.Job{JobType: job.JobType, Payload: job.Payload}); err != nil {
-		t.Fatal(err)
-	}
-	if err := queue.CompleteJob(ctx, job.ID, "rehearsal"); err != nil {
-		t.Fatal(err)
+	if sharedRelease {
+		for {
+			var status string
+			if err := pool.QueryRow(ctx, "SELECT status FROM jobs WHERE idempotency_key=$1", jobs.JobTypeDeriveEventBundle+":"+id).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status == "succeeded" {
+				break
+			}
+			if status == "dead" {
+				t.Fatal("the assembled worker failed the bounded event")
+			}
+			select {
+			case <-time.After(100 * time.Millisecond):
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	} else {
+		queue := jobs.NewQueue(pool)
+		batch, err := queue.ClaimAvailableForPool(ctx, "rehearsal", jobs.WorkerPoolLive, 2)
+		if err != nil || len(batch) != 1 || batch[0].JobType != jobs.JobTypeDeriveEventBundle {
+			t.Fatalf("expected one durable derivation job: jobs=%d error=%v", len(batch), err)
+		}
+		job := batch[0]
+		if err := derivation.ProcessJob(ctx, derivation.NewHandlers(pool), derivation.Job{JobType: job.JobType, Payload: job.Payload}); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.CompleteJob(ctx, job.ID, "rehearsal"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var lag int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM jobs WHERE status IN ('pending','running','dead') AND worker_pool='live'").Scan(&lag); err != nil || lag != 0 {
@@ -201,6 +239,11 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	if err != nil || len(results) != 1 || !strings.Contains(string(results[0]), id) {
 		t.Fatalf("search replay returned %d results; err=%v", len(results), err)
 	}
+	if sharedRelease {
+		for _, path := range []string{"/api/v1/events/" + id, "/primal/v1/events/" + id, "/api/v1/search/notes?q=" + token} {
+			verifyCutoverHTTP(t, ctx, path, id)
+		}
+	}
 	t.Logf("cold search preparation, interrupted sync and restart: %v", time.Since(search))
 	var wal, allocation, temp int64
 	if err := pool.QueryRow(ctx, `
@@ -213,6 +256,23 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	}
 	t.Logf("elapsed=%v postgres_schema_bytes=%d cluster_wal_bytes=%d visible_pg_temp_at_end=%d",
 		time.Since(start), allocation, wal, temp)
+}
+
+func verifyCutoverHTTP(t *testing.T, ctx context.Context, path, eventID string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:18080"+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil || res.StatusCode != http.StatusOK || !json.Valid(body) || !bytes.Contains(body, []byte(eventID)) {
+		t.Fatalf("assembled API could not hydrate fixture from %s; status=%d err=%v", path, res.StatusCode, err)
+	}
 }
 
 // Send signed inputs from a hermetic Nostr relay. Keep the connection idle

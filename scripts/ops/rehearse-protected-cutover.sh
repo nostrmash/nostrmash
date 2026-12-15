@@ -24,7 +24,7 @@ import sys
 directory = Path(sys.argv[1])
 stamp = "2026-12-01T00:00:00Z"
 tables = {
-    "trust_seeds": [{"pubkey": "1" * 64, "is_active": True, "note": "synthetic seed",
+    "trust_seeds": [{"pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", "is_active": True, "note": "synthetic seed",
                      "created_at": stamp, "updated_at": stamp}],
     "spam_accounts": [{"pubkey": "2" * 64}],
     "confirmed_reply_patterns": [{"author_pubkey": "3" * 64, "content_sha256": "4" * 64}],
