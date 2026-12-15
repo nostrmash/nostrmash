@@ -45,3 +45,5 @@ The additional timestamp predicate is implied by the existing lexicographic seek
 | Time | 8 → 8 | 1,796 → 1,796 |
 
 The pair bound improves the existing index without a layout change. Keep that index while testing the narrower alternative under wider workloads, retained-edge churn and measured production occupancy. Neither the synthetic sizes nor the production scan counter establish removable bloat. See [the isolated PostgreSQL run](https://github.com/nostrmash/nostrmash/actions/runs/49133991867).
+
+`edge-list-witness.sql` needs a fresh disposable `social_graph_bench`. It extends the aged binary fixture with a durable signed-list reference and retains the exact signed event ID as the tied cursor key. It checks row equality, a deep tied page, and cascade behavior, then reports aged storage including older witness references. This fixture uses synthetic source keys and leaves signature, concurrent publication and qualification validation to SGI.

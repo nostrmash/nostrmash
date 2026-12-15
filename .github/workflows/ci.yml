@@ -98,6 +98,13 @@ jobs:
             psql -X -h localhost -U nostrmash -d storage_v2_bench -v ON_ERROR_STOP=1 -f "benchmarks/storage/$fixture.sql"
           done
 
+      - name: Compare aged graph witness layouts
+        env:
+          PGPASSWORD: nostrmash
+        run: |
+          createdb -h localhost -U nostrmash social_graph_bench
+          psql -X -h localhost -U nostrmash -d social_graph_bench -v ON_ERROR_STOP=1 -f benchmarks/social-graph/edge-list-witness.sql
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
