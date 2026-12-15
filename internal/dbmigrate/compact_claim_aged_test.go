@@ -2,8 +2,12 @@ package dbmigrate_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
+	"regexp"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +22,7 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	if os.Getenv("RUN_AGED_CLAIM_PROBE") != "1" {
 		t.Skip("run in the dedicated disposable aged allocation probe")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
 	dbURL := dbtest.DatabaseURL(t, "aged claim storage")
 	legacy := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_text_claims")
@@ -30,23 +34,26 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, compact, "aged-binary-claims"); err != nil {
 		t.Fatal(err)
 	}
-	for _, variant := range []struct {
-		name, table, write, remove, lookup string
-		pool                               *pgxpool.Pool
+	variants := []struct {
+		name, table, write, remove, lookup, retry string
+		pool                                      *pgxpool.Pool
 	}{
 		{
 			name: "legacy", table: "applied_stat_deltas", pool: legacy,
 			write:  "INSERT INTO applied_stat_deltas(event_id,projection,applied_at) SELECT event_id,projection,applied_at FROM claim_fixture WHERE cohort=$1 ON CONFLICT DO NOTHING",
 			remove: "DELETE FROM applied_stat_deltas d USING claim_fixture f WHERE f.cohort=$1 AND d.event_id=f.event_id AND d.projection=f.projection",
 			lookup: "SELECT applied_at FROM applied_stat_deltas WHERE event_id=$1 AND projection='profile_public_stats'",
+			retry:  "INSERT INTO applied_stat_deltas(event_id,projection) VALUES($1,'profile_public_stats') ON CONFLICT DO NOTHING",
 		},
 		{
 			name: "compact", table: "applied_stat_delta_keys", pool: compact,
 			write:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code,applied_at) SELECT stat_delta_event_key(f.event_id),c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
 			remove: "DELETE FROM applied_stat_delta_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_key=stat_delta_event_key(f.event_id) AND d.projection_code=c.code",
 			lookup: "SELECT applied_at FROM applied_stat_delta_keys WHERE event_key=stat_delta_event_key($1) AND projection_code=(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats')",
+			retry:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code) VALUES(stat_delta_event_key($1),(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats')) ON CONFLICT DO NOTHING",
 		},
-	} {
+	}
+	for _, variant := range variants {
 		pool := variant.pool
 		if _, err := pool.Exec(ctx, `
 			CREATE TABLE claim_fixture AS
@@ -101,30 +108,85 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		}
 		t.Logf("%s cluster_wal_bytes=%d", variant.name, walBytes)
 
-		// Pipeline setup overhead is excluded; these are sequential warm
-		// client round trips, not cold-cache or high-concurrency results.
-		var samples []time.Duration
-		for n := range 250 {
-			event := 1 + (n*8)%9999
-			var id string
-			if err := pool.QueryRow(ctx, "SELECT md5('aged:'||$1::int)||md5('fixture:'||$1::int)", event).Scan(&id); err != nil {
-				t.Fatal(err)
-			}
-			start := time.Now()
-			var stamp time.Time
-			if err := pool.QueryRow(ctx, variant.lookup, id).Scan(&stamp); err != nil {
-				t.Fatal(err)
-			}
-			if !stamp.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(event) * time.Second)) {
-				t.Fatal("aged reload changed an application timestamp")
-			}
-			if n >= 50 {
-				samples = append(samples, time.Since(start))
-			}
-		}
-		slices.Sort(samples)
-		t.Logf("%s warm point p50=%v p95=%v p99=%v", variant.name, samples[99], samples[189], samples[197])
 	}
+	var keys []string
+	rows, err := legacy.Query(ctx, `
+		SELECT event_id FROM claim_fixture
+		WHERE projection='profile_public_stats' AND cohort < 4 ORDER BY event_id LIMIT 512
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		keys = append(keys, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(keys) != 512 {
+		t.Fatalf("fixture keys=%d err=%v", len(keys), err)
+	}
+
+	for trial := range 3 {
+		for _, offset := range []int{0, 1} {
+			variant := variants[(trial+offset)%len(variants)]
+			probeClaimReaders(t, ctx, variant.name, variant.pool, variant.lookup, variant.retry, keys)
+		}
+	}
+
+	// Restart on the dedicated hosted service and drop the OS cache on its
+	// ephemeral runner. Cold first reads exclude connection setup and readiness.
+	dockerID := os.Getenv("CLAIM_COLD_POSTGRES_CONTAINER")
+	if dockerID == "" {
+		return
+	}
+	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(dockerID) {
+		t.Fatal("cold probe is limited to the dedicated ephemeral hosted service")
+	}
+	cold := make([][]time.Duration, len(variants))
+	for trial := range 8 {
+		for _, offset := range []int{0, 1} {
+			idx := (trial + offset) % len(variants)
+			v := variants[idx]
+			cmd := exec.CommandContext(ctx, "docker", "stop", "-t", "5", dockerID)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("stop hosted PostgreSQL service: %v: %s", err, out)
+			}
+			cmd = exec.CommandContext(ctx, "sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("drop hosted filesystem cache: %v: %s", err, out)
+			}
+			cmd = exec.CommandContext(ctx, "docker", "start", dockerID)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("start hosted PostgreSQL service: %v: %s", err, out)
+			}
+			legacy.Reset()
+			compact.Reset()
+			startup, stop := context.WithTimeout(ctx, 10*time.Second)
+			for err := v.pool.Ping(startup); err != nil; err = v.pool.Ping(startup) {
+				if startup.Err() != nil {
+					stop()
+					t.Fatalf("cold PostgreSQL standby: %v", err)
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			stop()
+			current := time.Now()
+			var stamp time.Time
+			if err := v.pool.QueryRow(ctx, v.lookup, keys[trial*53]).Scan(&stamp); err != nil {
+				t.Fatal(err)
+			}
+			cold[idx] = append(cold[idx], time.Since(current))
+		}
+	}
+	for i, v := range variants {
+		slices.Sort(cold[i])
+		t.Logf("%s cold disk and buffer point samples=%v (screening sample, eight independent restarts)", v.name, cold[i])
+	}
+
 }
 
 func requireClaimFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, cohort int) {
@@ -132,4 +194,79 @@ func requireClaimFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	if _, err := pool.Exec(ctx, statement, cohort); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgxpool.Pool, lookup, retry string, keys []string) {
+	t.Helper()
+	const readers, writers, perReader = 4, 2, 400
+	config := pool.Config()
+	config.MaxConns = readers + writers
+	parallel, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parallel.Close()
+	connections := make([]*pgxpool.Conn, readers+writers)
+	for i := range connections {
+		conn, err := parallel.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		connections[i] = conn
+		defer conn.Release()
+	}
+	lanes := make([][]time.Duration, readers)
+	results := make(chan error, readers+writers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for worker, conn := range connections {
+		wg.Go(func() {
+
+			select {
+			case <-start:
+			case <-ctx.Done():
+				results <- ctx.Err()
+				return
+			}
+			for n := range perReader {
+				key := keys[(n*9+worker*23)%len(keys)]
+				if n%5 == 0 {
+					key = keys[n%8] // a small cohort of contended events
+				}
+				if worker < readers {
+					at := time.Now()
+					var stamp time.Time
+					if err := conn.QueryRow(ctx, lookup, key).Scan(&stamp); err != nil {
+						results <- err
+						return
+					}
+					lanes[worker] = append(lanes[worker], time.Since(at))
+					continue
+				}
+				tag, err := conn.Exec(ctx, retry, key)
+				if err != nil || tag.RowsAffected() != 0 {
+					results <- fmt.Errorf("a duplicate retry changed ledger state or failed: %v", err)
+					return
+				}
+			}
+			results <- nil
+		})
+	}
+	at := time.Now()
+	close(start)
+	wg.Wait()
+	close(results)
+	for err := range results {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var timings []time.Duration
+	for _, lane := range lanes {
+		timings = append(timings, lane...)
+	}
+	slices.Sort(timings)
+	t.Logf("%s concurrent readers=%d retry_writers=%d elapsed=%v reads_per_second=%.0f p50=%v p95=%v p99=%v",
+		name, readers, writers, time.Since(at), float64(len(timings))/time.Since(at).Seconds(),
+		timings[len(timings)*50/100-1], timings[len(timings)*95/100-1], timings[len(timings)*99/100-1])
 }

@@ -92,7 +92,8 @@ jobs:
       - name: Measure aged claims in the application schema
         env:
           RUN_AGED_CLAIM_PROBE: "1"
-        run: go test ./internal/dbmigrate -run '^TestCompactClaimAgedAllocation$' -count=1 -v -timeout=90s
+          CLAIM_COLD_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: go test ./internal/dbmigrate -run '^TestCompactClaimAgedAllocation$' -count=1 -v -timeout=180s
 
       - name: Run tests with coverage profile
         run: |
