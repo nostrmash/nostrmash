@@ -599,7 +599,6 @@ type Event struct {
 	RawJson      []byte
 	FirstSeenAt  pgtype.Timestamptz
 	InsertedAt   pgtype.Timestamptz
-	ContentTsv   interface{}
 	CompactReply bool
 }
 
