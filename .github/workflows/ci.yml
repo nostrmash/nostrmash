@@ -94,7 +94,7 @@ jobs:
           PGPASSWORD: nostrmash
         run: |
           createdb -h localhost -U nostrmash storage_v2_bench
-          for fixture in canonical-residual claim-skew claim-packed; do
+          for fixture in canonical-residual claim-skew claim-packed scoped-tag-values; do
             psql -X -h localhost -U nostrmash -d storage_v2_bench -v ON_ERROR_STOP=1 -f "benchmarks/storage/$fixture.sql"
           done
 

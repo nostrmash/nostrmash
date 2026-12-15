@@ -277,19 +277,17 @@ func ExpandEventTags(eventID string, kind int, tags [][]string) []model.EventTag
 	totalValues := 0
 	for _, tag := range tags {
 		if len(tag) > 1 {
-			totalValues += len(tag) - 1
+			totalValues += eventtags.IndexedValueCount(kind, tag[0], len(tag)-1)
 		}
 	}
 	out := make([]model.EventTag, 0, totalValues)
 	for tagIndex, tag := range tags {
-		if len(tag) == 0 {
+		if len(tag) < 2 {
 			continue
 		}
 		tagName := tag[0]
-		if !eventtags.ShouldPersist(kind, tagName) {
-			continue
-		}
-		for i := 1; i < len(tag); i++ {
+		count := eventtags.IndexedValueCount(kind, tagName, len(tag)-1)
+		for i := 1; i <= count; i++ {
 			out = append(out, model.EventTag{
 				EventID:    eventID,
 				TagName:    tagName,

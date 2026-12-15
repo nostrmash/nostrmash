@@ -83,3 +83,22 @@ func ShouldPersist(kind int, tagName string) bool {
 func AllowedTagNamesCopy() []string {
 	return slices.Clone(AllowedTagNames)
 }
+
+// IndexedValueCount preserves the existing leading value for the consumers
+// that address e, p or d at position zero. Kind-1 grouped analytics may match
+// any value of any indexed tag. Ordered pin lists read all e values. Leave
+// address tags and media or metadata families unchanged.
+func IndexedValueCount(kind int, name string, values int) int {
+	if values <= 0 || !ShouldPersist(kind, name) {
+		return 0
+	}
+	if kind == 1 || (kind == 10001 && name == "e") {
+		return values
+	}
+	switch name {
+	case "d", "e", "p":
+		return 1
+	default:
+		return values
+	}
+}

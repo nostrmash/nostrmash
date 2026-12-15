@@ -124,3 +124,36 @@ func TestOpenPool(t *testing.T) {
 		pool.Close()
 	})
 }
+
+func TestExpandEventTags_PreserveFullPositionsOnlyForKnownReaders(t *testing.T) {
+	tags := [][]string{
+		{"e", "target", "wss://hint.invalid", "root"},
+		{"p", "user", "wss://hint.invalid"},
+		{"d", "", "secondary"},
+		{"a", "address", "wss://hint.invalid"},
+		{"imeta", "url a", "dim 5x5"},
+		{"e", "target"},
+	}
+	for _, tc := range []struct {
+		kind  int
+		sizes [6]int
+	}{
+		{1, [6]int{3, 2, 2, 2, 2, 1}},
+		{10001, [6]int{3, 1, 1, 2, 2, 1}},
+		{4, [6]int{1, 1, 1, 2, 2, 1}},
+		{5, [6]int{1, 1, 1, 2, 2, 1}},
+		{1018, [6]int{1, 1, 1, 2, 2, 1}},
+		{3, [6]int{1, 0, 1, 2, 2, 1}},
+	} {
+		var got [6]int
+		for _, row := range ExpandEventTags("fixture", tc.kind, tags) {
+			got[row.TagIndex]++
+			if row.Value != tags[row.TagIndex][row.ValueIndex+1] {
+				t.Fatalf("kind %d altered retained positional value %+v", tc.kind, row)
+			}
+		}
+		if got != tc.sizes {
+			t.Fatalf("kind %d stored %v values per tag, wanted %v", tc.kind, got, tc.sizes)
+		}
+	}
+}
