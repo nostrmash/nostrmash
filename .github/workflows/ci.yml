@@ -92,6 +92,7 @@ jobs:
       - name: Rehearse bounded bootstrap in isolation
         env:
           RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
+          CUTOVER_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: |
           bash scripts/ops/rehearse-protected-cutover.sh
           bash scripts/ops/rehearse-cutover-services.sh
