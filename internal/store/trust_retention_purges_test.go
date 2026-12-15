@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 func insertNoteCandidate(t *testing.T, ctx context.Context, pool *pgxpool.Pool, eventID string, minHops *int, projectedAt time.Time) {
@@ -119,6 +123,16 @@ func TestPurgeStaleTrustedDiscoveryCandidatesSkipsRowsBeingRefreshed(t *testing.
 	deleted, err := store.PurgeStaleTrustedDiscoveryCandidates(bounded, before, before, 100)
 	if err != nil || deleted != 2 {
 		t.Fatalf("purge during refresh = (%d, %v), want deletion of both unlocked rows", deleted, err)
+	}
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest("GET", "/metrics", nil))
+	for _, sample := range []string{
+		`nostrmash_trusted_candidate_retention_batch_deferred_rows{projection="note"} 2`,
+		`nostrmash_trusted_candidate_retention_batch_deferred_rows{projection="profile"} 1`,
+	} {
+		if !strings.Contains(recorder.Body.String(), sample) {
+			t.Errorf("missing deferred candidate metric: %s", sample)
+		}
 	}
 	if err := refresh.Commit(ctx); err != nil {
 		t.Fatal(err)

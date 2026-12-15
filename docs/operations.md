@@ -1138,6 +1138,8 @@ For the existing root exporter, run on the host with `--collect-root` and the ex
 
 Exit status 0 means the evaluator produced a decision, which may be a hold. Malformed or unavailable telemetry at collection yields exit status 2 and a machine-readable hold. `start_permission` is always false. A launch still requires the operations reservation and a final fresh evaluation under the existing single-start procedure. A stale or disputed reservation remains an outstanding hold until the operator verifies drain. Compare the admission record with the SGI permit before any graph action.
 
+For discovery retention, compare batch success and rows deleted with `nostrmash_trusted_candidate_retention_batch_deferred_rows` by note or profile. A sustained nonzero sample with few deletions means the selected candidates need another pass. Check publisher transactions and row-lock waits before increasing the batch or cadence. This gauge describes the latest successful batch and does not count the whole expired population.
+
 If the reserve is threatened, confirm with a host read, stop new heavy starts, identify the largest changing consumers and active reservations, and page the operator. Prioritize accepted-event integrity and safe drain. Use verified rollback or independent recovery capacity if the margin cannot be restored. Keep the reservation until server-side drain and cleanup have been observed. Never remove PostgreSQL files from the filesystem. Check message receipt, acknowledgement, ingestion progress, readiness and actual available bytes before returning one lane to service.
 
 ## Storage reclamation

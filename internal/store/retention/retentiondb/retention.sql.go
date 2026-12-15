@@ -448,18 +448,29 @@ func (q *Queries) PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEvent
 	return result.RowsAffected(), nil
 }
 
-const purgeStaleTrustedNoteDiscoveryCandidates = `-- name: PurgeStaleTrustedNoteDiscoveryCandidates :execrows
-WITH candidates AS (
+const purgeStaleTrustedNoteDiscoveryCandidates = `-- name: PurgeStaleTrustedNoteDiscoveryCandidates :one
+WITH eligible AS MATERIALIZED (
     SELECT cand.event_id
     FROM trusted_note_discovery_candidates cand
     WHERE (cand.min_hops IS NOT NULL AND cand.projected_at < $1)
        OR (cand.min_hops IS NULL AND cand.projected_at < $2)
     LIMIT $3
-    FOR UPDATE OF cand SKIP LOCKED
+), removed AS (
+    DELETE FROM trusted_note_discovery_candidates t
+    USING eligible e CROSS JOIN LATERAL (
+        SELECT cand.event_id
+        FROM trusted_note_discovery_candidates cand
+        WHERE cand.event_id = e.event_id
+          AND ((cand.min_hops IS NOT NULL AND cand.projected_at < $1)
+            OR (cand.min_hops IS NULL AND cand.projected_at < $2))
+        LIMIT 1
+        FOR UPDATE OF cand SKIP LOCKED
+    ) c
+    WHERE t.event_id = c.event_id
+    RETURNING 1
 )
-DELETE FROM trusted_note_discovery_candidates t
-USING candidates c
-WHERE t.event_id = c.event_id
+SELECT (SELECT count(*) FROM eligible)::bigint AS attempted,
+       (SELECT count(*) FROM removed)::bigint AS deleted
 `
 
 type PurgeStaleTrustedNoteDiscoveryCandidatesParams struct {
@@ -468,26 +479,41 @@ type PurgeStaleTrustedNoteDiscoveryCandidatesParams struct {
 	RowLimit        int32
 }
 
-func (q *Queries) PurgeStaleTrustedNoteDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedNoteDiscoveryCandidatesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeStaleTrustedNoteDiscoveryCandidates, arg.TrustedBefore, arg.UntrustedBefore, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type PurgeStaleTrustedNoteDiscoveryCandidatesRow struct {
+	Attempted int64
+	Deleted   int64
 }
 
-const purgeStaleTrustedProfileDiscoveryCandidates = `-- name: PurgeStaleTrustedProfileDiscoveryCandidates :execrows
-WITH candidates AS (
+func (q *Queries) PurgeStaleTrustedNoteDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedNoteDiscoveryCandidatesParams) (PurgeStaleTrustedNoteDiscoveryCandidatesRow, error) {
+	row := q.db.QueryRow(ctx, purgeStaleTrustedNoteDiscoveryCandidates, arg.TrustedBefore, arg.UntrustedBefore, arg.RowLimit)
+	var i PurgeStaleTrustedNoteDiscoveryCandidatesRow
+	err := row.Scan(&i.Attempted, &i.Deleted)
+	return i, err
+}
+
+const purgeStaleTrustedProfileDiscoveryCandidates = `-- name: PurgeStaleTrustedProfileDiscoveryCandidates :one
+WITH eligible AS MATERIALIZED (
     SELECT cand.pubkey
     FROM trusted_profile_discovery_candidates cand
     WHERE (cand.min_hops IS NOT NULL AND cand.projected_at < $1)
        OR (cand.min_hops IS NULL AND cand.projected_at < $2)
     LIMIT $3
-    FOR UPDATE OF cand SKIP LOCKED
+), removed AS (
+    DELETE FROM trusted_profile_discovery_candidates t
+    USING eligible e CROSS JOIN LATERAL (
+        SELECT cand.pubkey
+        FROM trusted_profile_discovery_candidates cand
+        WHERE cand.pubkey = e.pubkey
+          AND ((cand.min_hops IS NOT NULL AND cand.projected_at < $1)
+            OR (cand.min_hops IS NULL AND cand.projected_at < $2))
+        LIMIT 1
+        FOR UPDATE OF cand SKIP LOCKED
+    ) c
+    WHERE t.pubkey = c.pubkey
+    RETURNING 1
 )
-DELETE FROM trusted_profile_discovery_candidates t
-USING candidates c
-WHERE t.pubkey = c.pubkey
+SELECT (SELECT count(*) FROM eligible)::bigint AS attempted,
+       (SELECT count(*) FROM removed)::bigint AS deleted
 `
 
 type PurgeStaleTrustedProfileDiscoveryCandidatesParams struct {
@@ -496,12 +522,16 @@ type PurgeStaleTrustedProfileDiscoveryCandidatesParams struct {
 	RowLimit        int32
 }
 
-func (q *Queries) PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedProfileDiscoveryCandidatesParams) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeStaleTrustedProfileDiscoveryCandidates, arg.TrustedBefore, arg.UntrustedBefore, arg.RowLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type PurgeStaleTrustedProfileDiscoveryCandidatesRow struct {
+	Attempted int64
+	Deleted   int64
+}
+
+func (q *Queries) PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedProfileDiscoveryCandidatesParams) (PurgeStaleTrustedProfileDiscoveryCandidatesRow, error) {
+	row := q.db.QueryRow(ctx, purgeStaleTrustedProfileDiscoveryCandidates, arg.TrustedBefore, arg.UntrustedBefore, arg.RowLimit)
+	var i PurgeStaleTrustedProfileDiscoveryCandidatesRow
+	err := row.Scan(&i.Attempted, &i.Deleted)
+	return i, err
 }
 
 const purgeSupersededReplaceableEvents = `-- name: PurgeSupersededReplaceableEvents :execrows
