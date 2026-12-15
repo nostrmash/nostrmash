@@ -4,7 +4,11 @@
 import argparse
 from datetime import datetime, timezone
 import json
+import math
+import os
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 GB = 10**9
 STATE = ("normal", "watch", "hold", "protect", "emergency")
@@ -58,6 +62,10 @@ def evaluate(data, now, previous=None):
         elif available <= reserve or available - drain <= reserve:
             level = 3
 
+    if (not fresh(sample.get("history_at"), now, 300)
+            or not fresh(sample.get("growth_at"), now, 300)):
+        reasons.append("history-unverified")
+
     if not fresh(sample.get("database_at"), now, 300):
         reasons.append("database-telemetry-stale")
         db_level = None
@@ -82,11 +90,19 @@ def evaluate(data, now, previous=None):
 
     if not fresh(budget.get("reviewed_at"), now, 3600):
         reasons.append("budget-stale")
+    if not fresh(budget.get("reservations_at"), now, 90):
+        reasons.append("reservation-inventory-stale")
     overlapping = 0
+    seen = set()
     for reservation in reservations:
         overlapping += whole_bytes(reservation, "remaining_peak_bytes")
-        if not reservation.get("owner") or not fresh(reservation.get("heartbeat_at"), now, 90):
+        identifier = reservation.get("id")
+        if (not isinstance(identifier, str) or not identifier or identifier in seen
+                or reservation.get("mount_id") != budget["mount_id"]
+                or not reservation.get("owner") or not fresh(reservation.get("heartbeat_at"), now, 90)):
             reasons.append("reservation-unreconciled")
+        if isinstance(identifier, str):
+            seen.add(identifier)
     if len(reservations) > 1:
         reasons.append("overlapping-heavy-operations")
 
@@ -119,7 +135,8 @@ def evaluate(data, now, previous=None):
                         and db_level is not None and db_level <= (0, 0, 1, 3, 4)[prior_level]):
                     recovery_since = now.isoformat()
                     prior_since = previous.get("recovery_since")
-                    if fresh(previous.get("evaluated_at"), now, 90) and prior_since:
+                    if (fresh(previous.get("evaluated_at"), now, 90)
+                            and fresh(prior_since, datetime.fromisoformat(previous["evaluated_at"]), 24 * 3600)):
                         recovery_since = prior_since
                     elapsed = (now - datetime.fromisoformat(recovery_since)).total_seconds()
                     if elapsed >= 900 and (prior_level != 4 or budget.get("emergency_exit_approved") is True):
@@ -142,7 +159,9 @@ def evaluate(data, now, previous=None):
         "recovery_since": recovery_since,
         "operating_margin_bytes": margin,
         "operation": operation["class"],
+        "evaluation_ok": True,
         "would_admit": not reasons,
+        "start_permission": False,
         "reasons": list(dict.fromkeys(reasons)),
         "essential_work": ("continue within existing limits" if level < 3 else
                            "safe drain only" if level == 3 else "incident recovery only"),
@@ -151,19 +170,91 @@ def evaluate(data, now, previous=None):
     }
 
 
+
+def instant(prometheus, expression, now):
+    query = urlencode({"query": expression, "time": now.timestamp(), "timeout": "2500ms"})
+    with urlopen(f"{prometheus.rstrip('/')}/api/v1/query?{query}", timeout=3) as response:
+        payload = json.loads(response.read(65537))
+    series = payload["data"]
+    if (payload["status"] != "success" or payload.get("warnings")
+            or series["resultType"] != "vector" or len(series["result"]) != 1):
+        raise ValueError("ambiguous or unavailable Prometheus sample")
+    value = float(series["result"][0]["value"][1])
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("invalid Prometheus value")
+    return value
+
+
+def collect_root(data, prometheus, now, query=instant):
+    """Refresh the existing root gauges and verify their identity locally."""
+    collector = data["collector"]
+    # This producer publishes root availability. Other mounts need their own
+    # fixture and policy. Match the root device and each declared workload path.
+    root = Path("/")
+    device = root.stat().st_dev
+    mount_id = f"{os.major(device)}:{os.minor(device)}"
+    paths = collector["workload_paths"]
+    if (mount_id != data["budget"]["mount_id"]
+            or set(paths) != {"postgres", "meili"}
+            or any(not Path(p).is_absolute() or Path(p).stat().st_dev != device for p in paths.values())):
+        raise ValueError("root and workload mount identities do not match")
+    usage = os.statvfs(root)
+    available = usage.f_bavail * usage.f_frsize
+
+    gauge = "nostrmash_host_available_bytes"
+    def read(expression):
+        return query(prometheus, expression, now)
+
+    live = read(gauge)
+    source_at = read(f"timestamp({gauge})")
+    prior = read(f"{gauge} offset 7d")
+    prior_at = read(f"timestamp({gauge} offset 7d)")
+    # The existing exporter scrapes every 30 seconds. Require 95% sample
+    # coverage on both horizons and a matched endpoint at either end.
+    if (abs(live - available) > GB or not 0 <= now.timestamp() - source_at <= 90
+            or not 0 <= now.timestamp() - 7 * 86400 - prior_at <= 90
+            or read(f"count_over_time({gauge}[24h])") < 2736
+            or read(f"count_over_time({gauge}[7d])") < 19152):
+        raise ValueError("root history is stale, incomplete or inconsistent")
+
+    data["sample"].update(
+        mount_id=mount_id,
+        filesystem_at=now.isoformat(),
+        available_bytes=available,
+        recent_comparable_low_bytes=int(read(f"min_over_time({gauge}[24h])")),
+        history_at=now.isoformat(),
+        growth_at=now.isoformat(),
+    )
+    data["budget"]["growth_bytes_per_day"] = max(
+        whole_bytes(data["budget"], "growth_bytes_per_day"),
+        math.ceil((prior - live) / 7),
+    )
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("observation", type=Path)
     parser.add_argument("--previous", type=Path, help="previous shadow evaluation for hysteresis")
+    parser.add_argument("--collect-root", metavar="PROMETHEUS_URL",
+                        help="refresh root free bytes, daily low and weekly growth")
     args = parser.parse_args()
+    previous = None
     try:
-        load = lambda path: json.loads(path.read_text(encoding="utf-8"))
-        decision = evaluate(load(args.observation), datetime.now(timezone.utc),
-                            load(args.previous) if args.previous else None)
-    except (OSError, KeyError, TypeError, ValueError) as err:
-        parser.error(str(err))
+        data = json.loads(args.observation.read_text(encoding="utf-8"))
+        previous = json.loads(args.previous.read_text(encoding="utf-8")) if args.previous else None
+        now = datetime.now(timezone.utc)
+        if args.collect_root:
+            collect_root(data, args.collect_root, now)
+        decision = evaluate(data, now, previous)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError):
+        previous_state = previous.get("state") if isinstance(previous, dict) else None
+        state = previous_state if previous_state in ("protect", "emergency") else "hold"
+        print(json.dumps({"mode": "shadow", "state": state, "evaluation_ok": False,
+                          "would_admit": False, "start_permission": False,
+                          "reasons": ["invalid-or-unavailable-observation"]}))
+        return 2
     print(json.dumps(decision, indent=2))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,9 +1,12 @@
 import runpy
+from unittest.mock import patch
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-evaluate = runpy.run_path(Path(__file__).with_name("storage-pressure-shadow.py"))["evaluate"]
+guard = runpy.run_path(Path(__file__).with_name("storage-pressure-shadow.py"))
+evaluate = guard["evaluate"]
+collect_root = guard["collect_root"]
 NOW = datetime(2026, 12, 15, 10, 11, tzinfo=timezone.utc)
 GB = 10**9
 
@@ -12,13 +15,14 @@ def observed(at=NOW, low=180):
     return {
         "sample": dict(
             filesystem_at=at.isoformat(), database_at=at.isoformat(), shared_at=at.isoformat(),
+            history_at=at.isoformat(), growth_at=at.isoformat(),
             mount_id="root", available_bytes=max(180, low) * GB,
             recent_comparable_low_bytes=int(low * GB), database_level=0, database_bytes=403 * GB,
             retained_wal_bytes=6 * GB, visible_temp_bytes=0, generated_wal_bytes_per_second=2_000_000,
             meili_bytes=35 * GB, other_shared_bytes=43 * GB,
         ),
         "budget": dict(
-            mount_id="root", reviewed_at=at.isoformat(), recovery_reserve_bytes=100 * GB,
+            mount_id="root", reviewed_at=at.isoformat(), reservations_at=at.isoformat(), recovery_reserve_bytes=100 * GB,
             growth_bytes_per_day=4_760_000_000, horizon_days=7,
             drain_bytes=2 * GB, ordinary_incremental_peak_bytes=3 * GB, recovery_clearance_bytes=5 * GB,
             retained_wal_ceiling_bytes=8 * GB, visible_temp_ceiling_bytes=3 * GB,
@@ -45,7 +49,7 @@ class StoragePressureShadowTests(unittest.TestCase):
         data["operation"]["additional_peak_bytes"] = 42 * GB
         self.assertFalse(evaluate(data, NOW)["would_admit"])
         data["operation"]["additional_peak_bytes"] = GB
-        data["budget"]["reservations"] = [dict(owner="ops", heartbeat_at=NOW.isoformat(), remaining_peak_bytes=2 * GB)]
+        data["budget"]["reservations"] = [dict(id="r1", mount_id="root", owner="ops", heartbeat_at=NOW.isoformat(), remaining_peak_bytes=2 * GB)]
         result = evaluate(data, NOW)
         self.assertIn("heavy-operation-already-reserved", result["reasons"])
         data["budget"]["reservations"][0]["heartbeat_at"] = (NOW - timedelta(seconds=91)).isoformat()
@@ -67,6 +71,44 @@ class StoragePressureShadowTests(unittest.TestCase):
                 decision = evaluate(data, NOW)
                 self.assertFalse(decision["would_admit"])
                 self.assertIn(reason, decision["reasons"])
+
+    def test_stale_history_and_distinct_reservation_identity(self):
+        data = observed()
+        data["budget"].pop("reservations_at")
+        data["sample"]["growth_at"] = (NOW - timedelta(seconds=301)).isoformat()
+        r = dict(id="r1", mount_id="root", owner="ops", heartbeat_at=NOW.isoformat(),
+                 remaining_peak_bytes=2 * GB)
+        data["budget"]["reservations"] = [r, r.copy()]
+        result = evaluate(data, NOW)
+        for reason in ("history-unverified", "reservation-inventory-stale", "reservation-unreconciled", "overlapping-heavy-operations"):
+            self.assertIn(reason, result["reasons"])
+        self.assertTrue(result["evaluation_ok"])
+        self.assertFalse(result["start_permission"])
+        self.assertFalse(result["would_admit"])
+
+    def test_root_collector_checks_mount_and_span(self):
+        import os
+        from types import SimpleNamespace
+        data = observed()
+        device = Path("/").stat().st_dev
+        data["budget"]["mount_id"] = f"{os.major(device)}:{os.minor(device)}"
+        data["collector"] = {"workload_paths": {"postgres": "/", "meili": "/"}}
+        gauge = "nostrmash_host_available_bytes"
+        answers = {gauge: 180 * GB, f"timestamp({gauge})": NOW.timestamp(),
+                   f"{gauge} offset 7d": 250 * GB,
+                   f"timestamp({gauge} offset 7d)": NOW.timestamp() - 7 * 86400,
+                   f"count_over_time({gauge}[7d])": 20160, f"count_over_time({gauge}[24h])": 2880,
+                   f"min_over_time({gauge}[24h])": 175 * GB}
+        def query(_, expression, __):
+            return answers[expression]
+        with patch("os.statvfs", return_value=SimpleNamespace(f_bavail=180 * GB, f_frsize=1)):
+            collect_root(data, "http://local", NOW, query=query)
+            self.assertEqual(175 * GB, data["sample"]["recent_comparable_low_bytes"])
+            self.assertEqual(10 * GB, data["budget"]["growth_bytes_per_day"])
+            self.assertFalse(evaluate(data, NOW)["start_permission"])
+            answers[f"count_over_time({gauge}[7d])"] = 100
+            with self.assertRaises(ValueError):
+                collect_root(data, "http://local", NOW, query=query)
 
     def test_independent_pg_brakes(self):
         for key, amount, reason in (
