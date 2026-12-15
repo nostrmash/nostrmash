@@ -20,17 +20,18 @@ import (
 const bootstrapReserve = 100_000_000_000
 
 type bootstrapPlan struct {
-	Epoch        string    `json:"epoch"`
-	Relay        string    `json:"relay"`
-	Kinds        []int     `json:"kinds"`
-	StartsAt     time.Time `json:"starts_at"`
-	ExpiresAt    time.Time `json:"expires_at"`
-	MaxAttempts  int       `json:"max_attempts"`
-	MountPath    string    `json:"mount_path"`
-	MountID      string    `json:"mount_id"`
-	MaxDiskBytes uint64    `json:"max_disk_bytes"`
-	MinAvailable uint64    `json:"min_available_bytes"`
-	Observation  string    `json:"observation_path"`
+	Epoch          string    `json:"epoch"`
+	Relay          string    `json:"relay"`
+	Kinds          []int     `json:"kinds"`
+	StartsAt       time.Time `json:"starts_at"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	MaxAttempts    int       `json:"max_attempts"`
+	MountPath      string    `json:"mount_path"`
+	MountID        string    `json:"mount_id"`
+	MaxDiskBytes   uint64    `json:"max_disk_bytes"`
+	MinAvailable   uint64    `json:"min_available_bytes"`
+	Observation    string    `json:"observation_path"`
+	StateDirectory string    `json:"state_directory"`
 }
 
 func readBootstrapJSON(path string, value any) error {
@@ -58,12 +59,14 @@ func readBootstrapJSON(path string, value any) error {
 func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error {
 	if cfg.Runtime.Mode != "live" || len(cfg.Relay.URLs) != 1 || cfg.Relay.URLs[0] != p.Relay ||
 		cfg.Relay.LiveBootstrapLookbackSeconds > 300 || cfg.TrustGate.Mode != "trusted_only" ||
+		slices.Contains(cfg.Relay.Disabled, p.Relay) ||
 		cfg.Backfill.Enabled || cfg.RelayRegistry.Enabled || cfg.TrustFetch.Enabled ||
 		cfg.TrustPrioritization.Enabled || cfg.ContactCrawl.Enabled ||
 		cfg.AuthorMetadataDiscovery.Enabled || cfg.AccountObservation.Enabled || cfg.Shared.MigrateOnBoot {
 		return errors.New("bootstrap requires only the selected relay and a prepared schema")
 	}
 	if p.Epoch == "" || p.MountID == "" || !filepath.IsAbs(p.MountPath) || !filepath.IsAbs(p.Observation) ||
+		!filepath.IsAbs(p.StateDirectory) ||
 		p.MaxAttempts < 1 || p.MaxAttempts > 10000 || p.StartsAt.IsZero() || p.StartsAt.After(now) ||
 		!p.ExpiresAt.After(now) || p.ExpiresAt.Sub(p.StartsAt) > 15*time.Minute ||
 		p.MaxDiskBytes == 0 || p.MaxDiskBytes > 1_000_000_000 || p.MinAvailable < bootstrapReserve {
@@ -133,8 +136,7 @@ func (p bootstrapPlan) checkObservation(now time.Time) error {
 // A persistent directory is shared by all bootstrap runs for this dataset.
 // A restart may consume a new, explicitly allocated plan; it cannot re-spend
 // the previous plan, even when its in-flight admission outcome is unknown.
-func claimBootstrapPlan(path string) (func(), error) {
-	dirPath := filepath.Dir(path)
+func claimBootstrapPlan(dirPath, planName string) (func(), error) {
 	dir, err := os.Open(dirPath)
 	if err != nil {
 		return nil, err
@@ -143,7 +145,7 @@ func claimBootstrapPlan(path string) (func(), error) {
 		dir.Close()
 		return nil, fmt.Errorf("bootstrap already active or lock unavailable: %w", err)
 	}
-	marker, err := os.OpenFile(path+".started", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	marker, err := os.OpenFile(filepath.Join(dirPath, planName+".started"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		dir.Close()
 		return nil, fmt.Errorf("claim bootstrap plan once: %w", err)
@@ -178,6 +180,10 @@ func openBootstrapWindow(ctx context.Context, cfg config.IngestorConfig, path st
 	if err := readBootstrapJSON(path, &plan); err != nil {
 		return fail(fmt.Errorf("load bootstrap plan: %w", err))
 	}
+	control := filepath.Dir(path)
+	if filepath.Clean(plan.StateDirectory) == control || filepath.Dir(plan.Observation) != control {
+		return fail(errors.New("bootstrap requires separate control and marker directories"))
+	}
 	now := time.Now()
 	if err := plan.validate(cfg, now); err != nil {
 		return fail(err)
@@ -192,7 +198,7 @@ func openBootstrapWindow(ctx context.Context, cfg config.IngestorConfig, path st
 	if err := plan.checkObservation(now); err != nil {
 		return fail(err)
 	}
-	release, err := claimBootstrapPlan(path)
+	release, err := claimBootstrapPlan(plan.StateDirectory, filepath.Base(path))
 	if err != nil {
 		return fail(err)
 	}

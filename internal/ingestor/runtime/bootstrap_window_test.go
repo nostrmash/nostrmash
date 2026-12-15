@@ -14,21 +14,21 @@ import (
 
 func TestBootstrapReplayRequiresAnUnspentPlanAndAnIdleEpoch(t *testing.T) {
 	dir := t.TempDir()
-	first, second := filepath.Join(dir, "first.json"), filepath.Join(dir, "second.json")
-	release, err := claimBootstrapPlan(first)
+	first, second := "first.json", "second.json"
+	release, err := claimBootstrapPlan(dir, first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newRelease, err := claimBootstrapPlan(second); err == nil {
+	if newRelease, err := claimBootstrapPlan(dir, second); err == nil {
 		newRelease()
 		t.Fatal("concurrent plan claimed the same epoch directory")
 	}
 	release()
-	if newRelease, err := claimBootstrapPlan(first); err == nil {
+	if newRelease, err := claimBootstrapPlan(dir, first); err == nil {
 		newRelease()
 		t.Fatal("restart reused an already spent plan")
 	}
-	release, err = claimBootstrapPlan(second)
+	release, err = claimBootstrapPlan(dir, second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestBootstrapPlanRejectsAdditionalCollectorsAndLargerLimits(t *testing.T) {
 	}
 	p := bootstrapPlan{Epoch: "new", Relay: cfg.Relay.URLs[0], StartsAt: now.Add(-time.Second),
 		ExpiresAt: now.Add(time.Minute), Kinds: []int{0, 1}, MaxAttempts: 10000, MountPath: "/", MountID: "8:1",
-		MaxDiskBytes: 1_000_000_000, MinAvailable: bootstrapReserve, Observation: "/bootstrap/sample.json"}
+		MaxDiskBytes: 1_000_000_000, MinAvailable: bootstrapReserve, Observation: "/bootstrap/sample.json", StateDirectory: "/bootstrap-state"}
 	if err := p.validate(cfg, now); err != nil {
 		t.Fatal(err)
 	}
