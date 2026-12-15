@@ -98,6 +98,11 @@ jobs:
             psql -X -h localhost -U nostrmash -d storage_v2_bench -v ON_ERROR_STOP=1 -f "benchmarks/storage/$fixture.sql"
           done
 
+      - name: Compare relay provenance in the application schema
+        env:
+          RUN_RELAY_DICTIONARY_PROBE: "1"
+        run: go test ./internal/store -run '^TestRelayDictionary(UpgradeAndConcurrentAliases|ApplicationProbe)$' -count=1 -v -timeout=90s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
