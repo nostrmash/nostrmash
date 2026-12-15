@@ -110,6 +110,65 @@ class StoragePressureShadowTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 collect_root(data, "http://local", NOW, query=query)
 
+    def test_epoch_holds_heavy_work_and_requires_fresh_bounded_bootstrap_inputs(self):
+        data = observed()
+        data["epoch"] = dict(id="epoch-2", started_at=(NOW - timedelta(hours=2)).isoformat())
+        data["sample"]["epoch_id"] = "epoch-2"
+        self.assertIn("dataset-epoch-bootstrap-only", evaluate(data, NOW)["reasons"])
+        data["operation"] = {"class": "bootstrap", "additional_peak_bytes": GB}
+        data["budget"].update(visible_temp_ceiling_bytes=2**30,
+                              wal_rate_ceiling_bytes_per_second=27_000_000)
+        decision = evaluate(data, NOW)
+        self.assertEqual([], decision["reasons"])
+        self.assertTrue(decision["bootstrap_window"])
+        self.assertTrue(decision["would_admit"])
+        self.assertFalse(decision["start_permission"])
+        data["sample"]["epoch_id"] = "epoch-1"
+        data["operation"]["additional_peak_bytes"] = GB + 1
+        data["budget"]["drain_bytes"] = 0
+        data["budget"]["wal_rate_ceiling_bytes_per_second"] += 1
+        self.assertTrue({"dataset-epoch-unverified", "bootstrap-peak-outside-budget",
+                         "bootstrap-budget-incomplete", "bootstrap-telemetry-ceiling-outside-budget"}
+                        <= set(evaluate(data, NOW)["reasons"]))
+
+    def test_new_epoch_restarts_recovery_timer_without_clearing_pressure(self):
+        data = observed()
+        data["epoch"] = dict(id="epoch-2", started_at=(NOW - timedelta(hours=2)).isoformat())
+        data["sample"]["epoch_id"] = "epoch-2"
+        data["operation"] = {"class": "bootstrap", "additional_peak_bytes": GB}
+        data["budget"].update(visible_temp_ceiling_bytes=2**30,
+                              wal_rate_ceiling_bytes_per_second=27_000_000)
+        previous = dict(mount_id="root", epoch_id="epoch-1", state="protect",
+                        evaluated_at=(NOW - timedelta(seconds=30)).isoformat(),
+                        recovery_since=(NOW - timedelta(minutes=16)).isoformat())
+        decision = evaluate(data, NOW, previous)
+        self.assertEqual("protect", decision["state"])
+        self.assertEqual(NOW.isoformat(), decision["recovery_since"])
+
+    def test_collector_does_not_consult_old_epoch_during_bootstrap(self):
+        import os
+        from types import SimpleNamespace
+        data = observed()
+        started = NOW - timedelta(seconds=300)
+        data["epoch"] = dict(id="epoch-2", started_at=started.isoformat())
+        device = Path("/").stat().st_dev
+        data["budget"]["mount_id"] = f"{os.major(device)}:{os.minor(device)}"
+        data["collector"] = {"workload_paths": {"postgres": "/", "meili": "/"}}
+        gauge = "nostrmash_host_available_bytes"
+        answers = {gauge: 180 * GB, f"timestamp({gauge})": NOW.timestamp() - 3,
+                   f"count_over_time({gauge}[300s])": 10,
+                   f"min_over_time({gauge}[300s])": 175 * GB}
+        def query(_, expression, __):
+            return answers[expression]
+        with patch("os.statvfs", return_value=SimpleNamespace(f_bavail=180 * GB, f_frsize=1)):
+            collect_root(data, "http://local", NOW, query=query)
+            self.assertEqual(175 * GB, data["sample"]["recent_comparable_low_bytes"])
+            self.assertEqual(4_760_000_000, data["budget"]["growth_bytes_per_day"])
+            self.assertNotIn("epoch_id", data["sample"])
+            answers[f"timestamp({gauge})"] = started.timestamp() - 1
+            with self.assertRaises(ValueError):
+                collect_root(data, "http://local", NOW, query=query)
+
     def test_independent_pg_brakes(self):
         for key, amount, reason in (
             ("database_level", 4, "pressure-hold"),

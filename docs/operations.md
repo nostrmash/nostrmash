@@ -1118,14 +1118,19 @@ The advisory evaluator runs from the reviewed operator worksheet.
 ```sh
 python3 scripts/ops/storage-pressure-shadow.py observation.json
 python3 scripts/ops/storage-pressure-shadow.py observation.json --previous last-decision.json
+python3 scripts/ops/storage-pressure-shadow.py observation.json --collect-root http://localhost:9090
 ```
 
 | JSON object | Inputs |
 | --- | --- |
-| `sample` | `mount_id`, `filesystem_at`, `database_at`, `shared_at`, `history_at`, `growth_at`, `available_bytes`, `recent_comparable_low_bytes`, `database_bytes`, `database_level`, `retained_wal_bytes`, `visible_temp_bytes`, `generated_wal_bytes_per_second`, `meili_bytes`, `other_shared_bytes` |
-| `budget` | Matching `mount_id`, `reviewed_at`, `reservations_at`, `recovery_reserve_bytes`, `growth_bytes_per_day`, `horizon_days`, `ordinary_incremental_peak_bytes`, `drain_bytes`, `recovery_clearance_bytes`, `retained_wal_ceiling_bytes`, `visible_temp_ceiling_bytes`, `wal_rate_ceiling_bytes_per_second`, `reservations` |
+| `sample` | `mount_id`, `filesystem_at`, `database_at`, `shared_at`, `history_at`, `growth_at`, `history_at`, `growth_at`, `available_bytes`, `recent_comparable_low_bytes`, `database_bytes`, `database_level`, `retained_wal_bytes`, `visible_temp_bytes`, `generated_wal_bytes_per_second`, `meili_bytes`, `other_shared_bytes` |
+| `budget` | Matching `mount_id`, `reviewed_at`, `reservations_at`, `reservations_at`, `recovery_reserve_bytes`, `growth_bytes_per_day`, `horizon_days`, `ordinary_incremental_peak_bytes`, `drain_bytes`, `recovery_clearance_bytes`, `retained_wal_ceiling_bytes`, `visible_temp_ceiling_bytes`, `wal_rate_ceiling_bytes_per_second`, `reservations` |
 | `budget.reservations` | Outstanding heavy operations with distinct `id`, matching `mount_id`, `owner`, `heartbeat_at` and `remaining_peak_bytes`. Record the inventory observation time even when empty. Use an empty array after checking scheduled and active work. |
-| `operation` | `class` chosen from maintenance, deployment, rebuild, backup, search_reindex or pilot. `additional_peak_bytes` includes extra copies, sorting, incremental retained WAL, rollback, peak backup and residues. |
+| `operation` | `class` chosen from maintenance, deployment, rebuild, backup, search_reindex, pilot or bootstrap. `additional_peak_bytes` includes extra copies, sorting, incremental retained WAL, rollback, peak backup and residues. |
+
+Run the collector on the host. Supply absolute PostgreSQL and Meilisearch data paths under `collector.workload_paths.postgres` and `collector.workload_paths.meili`. Use the host-reachable address of the existing Prometheus. The collector refreshes root identity and observed growth. Keep database and shared-consumer inputs independently measured.
+
+After an authorized dataset reset, record its immutable `epoch.id` and UTC `epoch.started_at` in the operator worksheet and label the independently verified inputs with `sample.epoch_id`. Keep historical Prometheus data. For the first seven days plus the scrape matching allowance, use only post-cutover free-space samples and allow only the `bootstrap` class to pass shadow admission. Review a conservative growth allowance of at least 1 GB/day, nonzero ordinary work and drain budgets, and one batch with at most 1 GB additional peak bytes. Set independent ceilings no wider than 8 GB retained WAL, 1 GiB visible temporary files and 27 MB/s WAL generation. Include other temporary objects in the batch peak, keep the 100 GB reserve, and use tighter validated limits where applicable. Refresh reservations and verify the owner-approved batch and work fences separately. Prior pressure remains subject to recovery hysteresis across the epoch boundary.
 
 Timestamps must be ISO 8601 with a timezone. Use integer bytes and round growth upward. The sampled temp files exclude separate temporary relations, so include these in the measured peak allowance. Allocation already on disk is reflected in filesystem availability. Budget additional overlapping growth once. An unknown value requires an independent check. Compare with the last result to rehearse hysteresis. An advisory result never launches or cancels an operation. Use the existing serialized release procedure and verify ongoing holds before dispatch.
 

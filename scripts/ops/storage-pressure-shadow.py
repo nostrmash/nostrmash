@@ -11,8 +11,9 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 GB = 10**9
+WEEK_SECONDS = 7 * 86400
 STATE = ("normal", "watch", "hold", "protect", "emergency")
-HEAVY_WORK = ("maintenance", "deployment", "rebuild", "backup", "search_reindex", "pilot")
+HEAVY_WORK = ("maintenance", "deployment", "rebuild", "backup", "search_reindex", "pilot", "bootstrap")
 
 
 def whole_bytes(record, key):
@@ -29,9 +30,32 @@ def fresh(at, now, max_age):
     return observed.tzinfo is not None and 0 <= (now - observed).total_seconds() <= max_age
 
 
+def dataset_epoch(data, now):
+    epoch = data.get("epoch")
+    if epoch is None:
+        return None, None, False
+    epoch_id = epoch["id"]
+    started = datetime.fromisoformat(epoch["started_at"])
+    if (not isinstance(epoch_id, str) or not epoch_id.strip()
+            or started.tzinfo is None or started > now):
+        raise ValueError("invalid dataset epoch")
+    # Leave room for the matched, possibly 90-second-old comparison scrape.
+    bootstrap = (now - started).total_seconds() < WEEK_SECONDS + 90
+    return epoch_id, started, bootstrap
+
+
+def samples_in_epoch(sample, epoch_id, started):
+    if sample.get("epoch_id") != epoch_id:
+        return False
+    return all(isinstance(sample.get(key), str)
+               and (at := datetime.fromisoformat(sample[key])).tzinfo is not None
+               and at >= started for key in ("filesystem_at", "history_at", "growth_at",
+                                               "database_at", "shared_at"))
+
 def evaluate(data, now, previous=None):
     """Report what the policy would do. This function has no runtime consumers."""
     sample = data["sample"]
+    epoch_id, epoch_started, bootstrap = dataset_epoch(data, now)
     budget = data["budget"]
     reserve = max(100 * GB, whole_bytes(budget, "recovery_reserve_bytes"))
     operation = data["operation"]
@@ -50,6 +74,23 @@ def evaluate(data, now, previous=None):
     reservations = budget["reservations"]
     if not isinstance(reservations, list):
         raise ValueError("reservations must be an array")
+
+    if epoch_id is not None and not samples_in_epoch(sample, epoch_id, epoch_started):
+        reasons.append("dataset-epoch-unverified")
+    if bootstrap and operation["class"] != "bootstrap":
+        reasons.append("dataset-epoch-bootstrap-only")
+    if operation["class"] == "bootstrap":
+        if epoch_id is None:
+            reasons.append("dataset-epoch-required")
+        if not 0 < candidate_peak <= GB:
+            reasons.append("bootstrap-peak-outside-budget")
+        if growth_per_day < GB or not drain or not whole_bytes(budget, "ordinary_incremental_peak_bytes"):
+            reasons.append("bootstrap-budget-incomplete")
+        for key, maximum in (("retained_wal_ceiling_bytes", 8 * GB),
+                             ("visible_temp_ceiling_bytes", 2**30),
+                             ("wal_rate_ceiling_bytes_per_second", 27_000_000)):
+            if not 0 < whole_bytes(budget, key) <= maximum:
+                reasons.append("bootstrap-telemetry-ceiling-outside-budget")
 
     if (not fresh(sample.get("filesystem_at"), now, 90)
             or not budget.get("mount_id") or sample.get("mount_id") != budget["mount_id"]):
@@ -135,7 +176,8 @@ def evaluate(data, now, previous=None):
                         and db_level is not None and db_level <= (0, 0, 1, 3, 4)[prior_level]):
                     recovery_since = now.isoformat()
                     prior_since = previous.get("recovery_since")
-                    if (fresh(previous.get("evaluated_at"), now, 90)
+                    if (previous.get("epoch_id") == epoch_id
+                            and fresh(previous.get("evaluated_at"), now, 90)
                             and fresh(prior_since, datetime.fromisoformat(previous["evaluated_at"]), 24 * 3600)):
                         recovery_since = prior_since
                     elapsed = (now - datetime.fromisoformat(recovery_since)).total_seconds()
@@ -156,6 +198,8 @@ def evaluate(data, now, previous=None):
         "evaluated_at": now.isoformat(),
         "mount_id": budget["mount_id"],
         "state": STATE[level],
+        "epoch_id": epoch_id,
+        "bootstrap_window": bootstrap,
         "recovery_since": recovery_since,
         "operating_margin_bytes": margin,
         "operation": operation["class"],
@@ -188,6 +232,7 @@ def instant(prometheus, expression, now):
 def collect_root(data, prometheus, now, query=instant):
     """Refresh the existing root gauges and verify their identity locally."""
     collector = data["collector"]
+    _, started, bootstrap = dataset_epoch(data, now)
     # This producer publishes root availability. Other mounts need their own
     # fixture and policy. Match the root device and each declared workload path.
     root = Path("/")
@@ -207,28 +252,42 @@ def collect_root(data, prometheus, now, query=instant):
 
     live = read(gauge)
     source_at = read(f"timestamp({gauge})")
-    prior = read(f"{gauge} offset 7d")
-    prior_at = read(f"timestamp({gauge} offset 7d)")
-    # The existing exporter scrapes every 30 seconds. Require 95% sample
-    # coverage on both horizons and a matched endpoint at either end.
-    if (abs(live - available) > GB or not 0 <= now.timestamp() - source_at <= 90
-            or not 0 <= now.timestamp() - 7 * 86400 - prior_at <= 90
-            or read(f"count_over_time({gauge}[24h])") < 2736
-            or read(f"count_over_time({gauge}[7d])") < 19152):
-        raise ValueError("root history is stale, incomplete or inconsistent")
+    if abs(live - available) > GB or not 0 <= now.timestamp() - source_at <= 90:
+        raise ValueError("root scrape is stale or inconsistent")
+    growth = whole_bytes(data["budget"], "growth_bytes_per_day")
+    if bootstrap:
+        if source_at < started.timestamp():
+            raise ValueError("root scrape predates dataset epoch")
+        elapsed = int((now - started).total_seconds())
+        if elapsed < 1:
+            raise ValueError("dataset epoch has no elapsed observation window")
+        window = f"{elapsed}s"
+        required_samples = max(1, math.ceil((elapsed // 30) * 0.95))
+        if read(f"count_over_time({gauge}[{window}])") < required_samples:
+            raise ValueError("root epoch history is incomplete")
+    else:
+        window = "7d"
+        prior = read(f"{gauge} offset 7d")
+        prior_at = read(f"timestamp({gauge} offset 7d)")
+        # The existing exporter scrapes every 30 seconds. Require 95% sample
+        # coverage on both horizons and a matched endpoint at either end.
+        if (not 0 <= now.timestamp() - WEEK_SECONDS - prior_at <= 90
+                or (started is not None and prior_at < started.timestamp())
+                or read(f"count_over_time({gauge}[24h])") < 2736
+                or read(f"count_over_time({gauge}[7d])") < 19152):
+            raise ValueError("root history is stale, incomplete or outside the epoch")
+        growth = max(growth, math.ceil((prior - live) / 7))
 
     data["sample"].update(
         mount_id=mount_id,
         filesystem_at=now.isoformat(),
         available_bytes=available,
-        recent_comparable_low_bytes=int(read(f"min_over_time({gauge}[7d])")),
+        recent_comparable_low_bytes=int(read(f"min_over_time({gauge}[{window}])")),
         history_at=now.isoformat(),
         growth_at=now.isoformat(),
     )
-    data["budget"]["growth_bytes_per_day"] = max(
-        whole_bytes(data["budget"], "growth_bytes_per_day"),
-        math.ceil((prior - live) / 7),
-    )
+    data["budget"]["growth_bytes_per_day"] = growth
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
