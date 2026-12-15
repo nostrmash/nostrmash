@@ -1,0 +1,10 @@
+# Pre-launch storage comparisons
+
+Use disposable PostgreSQL 18.7 and a fresh database named `storage_v2_bench`. Execute each file once with `psql -X -v ON_ERROR_STOP=1 -d storage_v2_bench -f FILE`. The scripts generate synthetic data, create their own schemas, request checkpoints and measure cluster-level WAL. The input sizes are intentionally small. Schedule exclusive use of the test instance for WAL and timing comparison.
+
+- `claim-keys.sql` separates projection code changes from validated 32-byte binary event keys. It tests equality of key and timestamp state, ages three layouts through seven fixed-population reversal/retry cycles, and checks a bounded mixed text/binary orphan lookup. Its single warm read plans are screening results. Concurrent claims, real orphan cursors and skewed claim counts need separate validation.
+- `relay-keys.sql` uses 58 exact relay labels and deterministic time ties. It checks row equality and first relay selection using string tie-breaks through the dictionary. It screens a subset of index shapes, an earlier-observation update cohort and one relay participant lookup. Trigger, conflict and sustained read-path experiments remain separate.
+- `trust-publication.sql` compares full rewrite with a keyed merge on a fully changing 50,000-row publication. Both preserve timestamps and all selected fields. Repeat with low and mixed change proportions before selecting a rewrite strategy.
+- Run `benchmarks/social-graph/edge-density.sql` as documented in its header to measure the same index definition again after nine churn cycles.
+
+Use measurements as screening evidence. They exclude sustained production growth, backup, epoch cutover, cross-service compatibility and current operational headroom.
