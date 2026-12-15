@@ -94,7 +94,7 @@ jobs:
           RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
         run: |
           bash scripts/ops/rehearse-protected-cutover.sh
-          go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
+          bash scripts/ops/rehearse-cutover-services.sh
 
       - name: Compare repeated dirty mark WAL
         env:
