@@ -1107,6 +1107,30 @@ If projections are suspect after restore, rebuild them. If canonical raw storage
 
 For release-time schema change risk decisions, follow [migrations.md](migrations.md) and [../RELEASE.md](../RELEASE.md) together.
 
+## Physical storage pressure
+
+Use actual filesystem available bytes from the mount that contains the workload. The DB ratio tracks database allocation. It omits separate retained WAL, spill files, Meilisearch and other shared consumers. At level 4, new hydration is denied by the existing level-3 behavior and the worker can run existing retention. Candidate intake still follows its configured gate. Check the physical alerts and running jobs independently.
+
+For a proposed deployment, maintenance operation, rebuild, backup or pilot, use the existing host exporter and bounded local PostgreSQL observations. Refresh available bytes, trailing comparable low, measured growth and drain, retained WAL, temp spill, shared consumers and every active reservation. Confirm the mount identity and coverage. The usual minimum operating reserve is 100 GB. Retain the greater proven recovery allowance and the applicable SGI gates.
+
+The advisory evaluator runs from the reviewed operator worksheet.
+
+```sh
+python3 scripts/ops/storage-pressure-shadow.py observation.json
+python3 scripts/ops/storage-pressure-shadow.py observation.json --previous last-decision.json
+```
+
+| JSON object | Inputs |
+| --- | --- |
+| `sample` | `mount_id`, `filesystem_at`, `database_at`, `shared_at`, `available_bytes`, `recent_comparable_low_bytes`, `database_bytes`, `database_level`, `retained_wal_bytes`, `visible_temp_bytes`, `generated_wal_bytes_per_second`, `meili_bytes`, `other_shared_bytes` |
+| `budget` | Matching `mount_id`, `reviewed_at`, `recovery_reserve_bytes`, `growth_bytes_per_day`, `horizon_days`, `ordinary_incremental_peak_bytes`, `drain_bytes`, `recovery_clearance_bytes`, `retained_wal_ceiling_bytes`, `visible_temp_ceiling_bytes`, `wal_rate_ceiling_bytes_per_second`, `reservations` |
+| `budget.reservations` | Outstanding heavy operations with `owner`, `heartbeat_at` and `remaining_peak_bytes`. Use an empty array after checking scheduled and active work. |
+| `operation` | `class` chosen from maintenance, deployment, rebuild, backup, search_reindex or pilot. `additional_peak_bytes` includes extra copies, sorting, incremental retained WAL, rollback, peak backup and residues. |
+
+Timestamps must be ISO 8601 with a timezone. Use integer bytes and round growth upward. The sampled temp files exclude separate temporary relations, so include these in the measured peak allowance. Allocation already on disk is reflected in filesystem availability. Budget additional overlapping growth once. An unknown value requires an independent check. Compare with the last result to rehearse hysteresis. An advisory result never launches or cancels an operation. Use the existing serialized release procedure and verify ongoing holds before dispatch.
+
+If the reserve is threatened, confirm with a host read, stop new heavy starts, identify the largest changing consumers and active reservations, and page the operator. Prioritize accepted-event integrity and safe drain. Use verified rollback or independent recovery capacity if the margin cannot be restored. Keep the reservation until server-side drain and cleanup have been observed. Never remove PostgreSQL files from the filesystem. Check message receipt, acknowledgement, ingestion progress, readiness and actual available bytes before returning one lane to service.
+
 ## Storage reclamation
 
 Retention loops DELETE rows, but Postgres does not return that space to the

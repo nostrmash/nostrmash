@@ -308,7 +308,7 @@ func configEnvDocsShared() []EnvVarDoc {
 			Runtimes:     []string{"api", "ingestor", "trust_worker", "worker"},
 			Required:     false,
 			DefaultValue: "98",
-			Description:  "Percent at which candidate-expanding ingest is paused and the gate is forced trusted_only (level 4).",
+			Description:  "Database ratio that reports level 4. Ingest retains its configured gate and candidate-loop behavior.",
 		},
 		{
 			Name:         "STORAGE_PRESSURE_RUN_INTERVAL",
