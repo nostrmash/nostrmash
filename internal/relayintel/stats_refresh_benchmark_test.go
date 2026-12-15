@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -307,6 +308,10 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 			t.Fatal(err)
 		}
 	}
+	var finishSampling func() tempDirSample
+	if os.Getenv("RELAY_INTEL_REFRESH_BENCH_SAMPLE_TEMP") == "1" {
+		finishSampling = sampleRelayTempDirectory(t, ctx, pool)
+	}
 	started := time.Now()
 	adoption, declarers := refreshAdoptionSQL, refreshDeclarersSQL
 	var rankingArgs, declarerArgs []any
@@ -348,6 +353,13 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 	explainStatsRefreshBenchmark(t, ctx, tx, "declarers",
 		"CREATE TEMP TABLE relay_benchmark_declarers ON COMMIT DROP AS "+declarers, declarerArgs...)
 	t.Logf("combined phase time %s", time.Since(started).Round(time.Millisecond))
+	if finishSampling != nil {
+		peak := finishSampling()
+		if peak.reads == 0 || peak.err != nil {
+			t.Fatalf("no reliable temporary-file samples: %v", peak.err)
+		}
+		t.Logf("combined default temp directory sampled peak=%d bytes from %d observations", peak.bytes, peak.reads)
+	}
 
 	// Ignore timestamps and harmless rounding differences from the order in
 	// which PostgreSQL sums floating-point trust scores.
@@ -364,6 +376,50 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 		t.Fatal(err)
 	}
 	return signature
+}
+
+type tempDirSample struct {
+	bytes int64
+	reads int
+	err   error
+}
+
+// Separate sampled files on disk from cumulative executor block writes.
+// The dedicated fixture owns the PostgreSQL instance and has no competing
+// writers. The temporary relation used to stage memberships is metered above.
+func sampleRelayTempDirectory(t *testing.T, ctx context.Context, pool *pgxpool.Pool) func() tempDirSample {
+	t.Helper()
+	sampling, cancel := context.WithCancel(ctx)
+	var peak tempDirSample
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			var total int64
+			err := pool.QueryRow(sampling, "SELECT coalesce(sum(size),0)::bigint FROM pg_ls_tmpdir()").Scan(&total)
+			if err != nil {
+				if sampling.Err() == nil {
+					peak.err = err
+				}
+				return
+			}
+			peak.bytes = max(peak.bytes, total)
+			peak.reads++
+			select {
+			case <-sampling.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	stop := func() tempDirSample {
+		cancel()
+		wg.Wait()
+		return peak
+	}
+	t.Cleanup(func() { stop() })
+	return stop
 }
 
 func explainStatsRefreshBenchmark(t *testing.T, ctx context.Context, tx pgx.Tx, phase, query string, args ...any) {
