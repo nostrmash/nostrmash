@@ -242,6 +242,11 @@ func (w *bootstrapWindow) wrap(handler relay.MessageHandler) relay.MessageHandle
 		if err := json.Unmarshal(payload, &event); err != nil || event.Kind == nil || !slices.Contains(w.plan.Kinds, *event.Kind) {
 			return errors.New("event is outside the bootstrap filter")
 		}
-		return handler(ctx, relayURL, payload)
+		err := handler(ctx, relayURL, payload)
+		if err != nil {
+			w.log.Warn("ingest_bootstrap_stopped", "reason", "handler_error")
+			w.cancel()
+		}
+		return err
 	}
 }

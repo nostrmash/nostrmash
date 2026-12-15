@@ -52,12 +52,14 @@ func TestBootstrapBudgetStopsBeforeAnotherHandlerWrite(t *testing.T) {
 		epoch      string
 		at         time.Time
 		bytes      uint64
+		failWrite  bool
 		wantWrites int
 	}{
-		{"valid with an upper bound", "new", now, 110, 2},
-		{"mount exhausted", "new", now, 100, 0},
-		{"stale", "new", now.Add(-46 * time.Second), 110, 0},
-		{"previous epoch", "old", now, 110, 0},
+		{"valid with an upper bound", "new", now, 110, false, 2},
+		{"write error", "new", now, 110, true, 1},
+		{"mount exhausted", "new", now, 100, false, 0},
+		{"stale", "new", now.Add(-46 * time.Second), 110, false, 0},
+		{"previous epoch", "old", now, 110, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeSample(tc.epoch, tc.at)
@@ -68,6 +70,9 @@ func TestBootstrapBudgetStopsBeforeAnotherHandlerWrite(t *testing.T) {
 			writes := 0
 			handle := w.wrap(func(context.Context, string, []byte) error {
 				writes++
+				if tc.failWrite {
+					return fmt.Errorf("fixture write failure")
+				}
 				return nil
 			})
 			for range 3 {
