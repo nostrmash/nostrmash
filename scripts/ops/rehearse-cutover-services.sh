@@ -88,7 +88,8 @@ if [[ -n "${CUTOVER_EXPLORER_DIR:-}" ]]; then
   start=$SECONDS
   (
     cd "$CUTOVER_EXPLORER_DIR"
-    PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:18080 +      pnpm exec playwright test e2e/cutover-backend.spec.ts --grep 'truthful cold search'
+    export PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:18080
+    pnpm exec playwright test e2e/cutover-backend.spec.ts --grep 'truthful cold search'
   )
   echo "Rendered Explorer empty-search verification elapsed $((SECONDS-start)) seconds."
 fi
@@ -114,7 +115,8 @@ if [[ -n "${CUTOVER_EXPLORER_DIR:-}" ]]; then
   [[ "$event_id" =~ ^[0-9a-f]{64}$ ]]
   (
     cd "$CUTOVER_EXPLORER_DIR"
-    CUTOVER_REHEARSAL_EVENT_ID="$event_id" PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:18080 +      pnpm exec playwright test e2e/cutover-backend.spec.ts --grep 'after search recovery'
+    export CUTOVER_REHEARSAL_EVENT_ID="$event_id" PLAYWRIGHT_API_BASE_URL=http://127.0.0.1:18080
+    pnpm exec playwright test e2e/cutover-backend.spec.ts --grep 'after search recovery'
   )
   echo "Rendered Explorer search recovery verification elapsed $((SECONDS-start)) seconds."
 fi
