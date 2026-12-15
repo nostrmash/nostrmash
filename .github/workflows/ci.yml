@@ -92,7 +92,9 @@ jobs:
       - name: Rehearse bounded bootstrap in isolation
         env:
           RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
-        run: go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
+        run: |
+          bash scripts/ops/rehearse-protected-cutover.sh
+          go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 
       - name: Run tests with coverage profile
         run: |
