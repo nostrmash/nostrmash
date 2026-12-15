@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +18,9 @@ import (
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
-	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/meili"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -62,9 +64,13 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES ($1)", pubkey); err != nil {
 		t.Fatal(err)
 	}
-	const relayURL = "wss://rehearsal.invalid"
+	server := rehearsalRelay(t, untrusted, note, note)
+	defer server.Close()
+	relayURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	cfg := config.IngestorConfig{
-		Relay: config.RelayConfig{ActiveFilterGroup: "default_v1",
+		Runtime: config.IngestorRuntimeConfig{Mode: "live"},
+		Relay: config.RelayConfig{ActiveFilterGroup: "default_v1", URLs: []string{relayURL}, Allowlist: []string{relayURL},
+			LiveBootstrapLookbackSeconds: 30, LiveResumeOverlapSeconds: 10,
 			FilterGroups: map[string]config.FilterGroup{"default_v1": {Kinds: []int{1}}}},
 		TrustGate: config.IngestorTrustGateConfig{Mode: "trusted_only"},
 	}
@@ -86,16 +92,16 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 		Relay: relayURL, Kinds: []int{1}, digest: "synthetic-ticket", StartsAt: start, MaxAttempts: 4,
 		MinAccepted: 1, MinAcceptedPercent: 50, MaxWALBytes: 100, DrainWALBytes: 10,
 		Observation: filepath.Join(t.TempDir(), "sample.json")}
-	tracker, err := live.NewCheckpointTracker(slog.Default(), r.eventStore, plan.checkpointGroup(), time.Hour)
+	markers := t.TempDir()
+	release, err := claimBootstrapPlan(markers, plan.TicketID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.processor.SetCheckpointWriter(tracker)
-	release, err := claimBootstrapPlan(t.TempDir(), plan.TicketID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
 	runCtx, halt := context.WithCancelCause(ctx)
 	defer halt(nil)
 	w := bootstrapWindow{plan: plan, cancel: halt, log: slog.Default(),
@@ -106,20 +112,35 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	admissions := time.Now()
-	handle := w.wrap(handlerWithPool(r.processor.Handle, jobs.WorkerPoolLive))
-	for _, raw := range [][]byte{untrusted, note, note} {
-		if err := handle(runCtx, relayURL, raw); err != nil {
-			t.Fatal(err)
+	done := make(chan error, 1)
+	go func() { done <- runLifecycle(runCtx, slog.Default(), cfg, pool, r, &w) }()
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for r.processor.Snapshot().Duplicate != 1 {
+		select {
+		case <-poll.C:
+		case err := <-done:
+			t.Fatalf("ingest stopped before the controlled interruption: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
 		}
 	}
 	if err := os.Remove(plan.Observation); err != nil {
 		t.Fatal(err)
 	}
-	if err := handle(runCtx, relayURL, note); err == nil || context.Cause(runCtx) == nil {
-		t.Fatal("observer interruption must stop admissions")
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "bootstrap observation unavailable") {
+			t.Fatalf("observer interruption must stop relay intake: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	if err := tracker.FlushAll(ctx); err != nil {
-		t.Fatal(err)
+	release()
+	release = nil
+	if replay, err := claimBootstrapPlan(markers, plan.TicketID); err == nil {
+		replay()
+		t.Fatal("interrupted bootstrap ticket was accepted a second time")
 	}
 	counters := r.processor.Snapshot()
 	if counters.Valid != 1 || counters.Duplicate != 1 || counters.Gated != 1 || w.attempts != 3 {
@@ -192,6 +213,41 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	}
 	t.Logf("elapsed=%v postgres_schema_bytes=%d cluster_wal_bytes=%d visible_pg_temp_at_end=%d",
 		time.Since(start), allocation, wal, temp)
+}
+
+// Send signed inputs from a hermetic Nostr relay. Keep the connection idle
+// after EOSE so the resource monitor must stop the real lifecycle on its own.
+func rehearsalRelay(t *testing.T, events ...[]byte) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		socket, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer socket.Close()
+		if err := socket.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+			t.Error(err)
+			return
+		}
+		var req []json.RawMessage
+		if err := socket.ReadJSON(&req); err != nil || len(req) < 3 || string(req[0]) != `"REQ"` {
+			t.Errorf("expected a bootstrap subscription: %v", err)
+			return
+		}
+		for _, raw := range events {
+			if err := socket.WriteJSON([]any{"EVENT", req[1], json.RawMessage(raw)}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+		if err := socket.WriteJSON([]any{"EOSE", req[1]}); err != nil {
+			t.Error(err)
+			return
+		}
+		_, _, _ = socket.ReadMessage()
+	}))
 }
 
 func rehearseRedisNamespaces(t *testing.T, ctx context.Context, token string) {
