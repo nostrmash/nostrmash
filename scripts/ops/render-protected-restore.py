@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Turn a verified protected-config JSON stream into an atomic rehearsal import."""
+"""Turn a verified protected-config JSON stream into an atomic import."""
 
+import argparse
 import csv
 import json
 import sys
@@ -17,7 +18,7 @@ KEYS = {
 MAX_SIZE = 32768
 
 
-def render(stream, output):
+def render(stream, output, *, cutover_schema_173=False):
     raw = stream.read(MAX_SIZE + 1)
     if len(raw) > MAX_SIZE:
         raise ValueError("protected config exceeds the intended export size")
@@ -39,13 +40,36 @@ def render(stream, output):
 BEGIN;
 SET LOCAL statement_timeout = '4s';
 SET LOCAL lock_timeout = '150ms';
-SET LOCAL search_path = pg_temp,public;
-DO $$ BEGIN
+SET LOCAL search_path = pg_temp,public;""",
+        file=output,
+    )
+    if cutover_schema_173:
+        print(
+            """DO $$ BEGIN
+    IF current_database() <> 'postgres'
+        OR (SELECT max(migration_id) FROM public.schema_migrations_audit)
+            IS DISTINCT FROM 'migrations/000173_qualified_audience_publication.sql'
+        OR EXISTS (SELECT FROM public.events LIMIT 1)
+        OR NOT EXISTS (
+            SELECT FROM public.qualified_audience_publication
+            WHERE singleton AND phase = 'disabled' AND invalidated
+        ) THEN
+        RAISE EXCEPTION 'expected the fresh schema-173 cutover database with qualification invalidated';
+    END IF;
+END $$;""",
+            file=output,
+        )
+    else:
+        print(
+            """DO $$ BEGIN
     IF current_database() <> 'nm_recovery_rehearsal' THEN
         RAISE EXCEPTION 'expected disposable rehearsal database';
     END IF;
-END $$;
-CREATE TEMP TABLE protected_input (doc jsonb NOT NULL) ON COMMIT DROP;
+END $$;""",
+            file=output,
+        )
+    print(
+        """CREATE TEMP TABLE protected_input (doc jsonb NOT NULL) ON COMMIT DROP;
 COPY protected_input FROM STDIN (FORMAT CSV);""",
         file=output,
     )
@@ -56,7 +80,7 @@ COPY protected_input FROM STDIN (FORMAT CSV);""",
         print(
             f"""DO $$ BEGIN
     IF EXISTS (SELECT FROM public.{name}) THEN
-        RAISE EXCEPTION 'rehearsal requires empty protected relation';
+        RAISE EXCEPTION 'restore requires empty protected relation';
     END IF;
     INSERT INTO public.{name} SELECT * FROM {source};
     IF EXISTS ((SELECT * FROM public.{name}) EXCEPT ALL (SELECT * FROM {source}))
@@ -71,7 +95,11 @@ SELECT '{name}', count(*) FROM public.{name};""",
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--approved-empty-schema-173", action="store_true",
+                        help="render for the separately authorized fresh production database after its exact preflight")
+    args = parser.parse_args()
     try:
-        render(sys.stdin.buffer, sys.stdout)
+        render(sys.stdin.buffer, sys.stdout, cutover_schema_173=args.approved_empty_schema_173)
     except (ValueError, KeyError, TypeError, AttributeError):
         sys.exit("Protected config rejected. Verify the approved export version and protected relations.")
