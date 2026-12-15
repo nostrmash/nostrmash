@@ -128,7 +128,10 @@ jobs:
         run: make configdoc-check
 
       - name: Verify storage pressure advisory policy
-        run: python3 -m unittest discover -s scripts/ops -p test_storage_pressure_shadow.py
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_storage_pressure_shadow.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_ingest_bootstrap.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_render_protected_restore.py'
 
       - name: Verify sqlc generated code is up to date
         run: make sqlc-check
