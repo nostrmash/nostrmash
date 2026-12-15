@@ -298,38 +298,44 @@ func stageRelayStatsInput(ctx context.Context, tx pgx.Tx, excludePubkey string) 
 	return nil
 }
 
+// Keep endpoint display fields out of the largest per-author grouping.
+// The minimum over all declared endpoint metadata is the same as the
+// minimum over the per-author minima for that endpoint and role.
 const refreshRankingsSQL = `
+WITH metadata AS (
+	SELECT url_key, role, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type
+	FROM pg_temp.relay_stats_input
+	GROUP BY url_key, role
+), ranking AS (
+	SELECT base.url_key, base.role,
+	       count(*) AS distinct_users,
+	       COALESCE(sum(LEAST(GREATEST(ts.score, 0), 1)), 0) AS trust_weighted,
+	       count(*) FILTER (WHERE active.pubkey IS NOT NULL) AS active_users,
+	       count(*) FILTER (WHERE base.modern) AS modern_users,
+	       count(*) FILTER (WHERE base.legacy) AS legacy_users
+	FROM (
+		SELECT url_key, role, pubkey,
+		       bool_or(declaration_source = 'modern') AS modern,
+		       bool_or(declaration_source = 'legacy') AS legacy
+		FROM pg_temp.relay_stats_input
+		GROUP BY url_key, role, pubkey
+	) base
+	LEFT JOIN trust_scores_global ts ON ts.pubkey = base.pubkey
+	LEFT JOIN (
+		SELECT DISTINCT pubkey FROM author_activity_daily
+		WHERE activity_date >= CURRENT_DATE - 30 AND post_count > 0
+	) active ON active.pubkey = base.pubkey
+	GROUP BY base.url_key, base.role
+)
 INSERT INTO relay_role_stats (
 	url_key, role, endpoint_url, endpoint_type,
 	distinct_users, trust_weighted, active_users,
 	modern_users, legacy_users, net_user_delta_7d, computed_at
 )
-SELECT
-	base.url_key,
-	base.role,
-	min(base.endpoint_url),
-	min(base.endpoint_type),
-	count(*),
-	COALESCE(sum(LEAST(GREATEST(ts.score, 0), 1)), 0),
-	count(*) FILTER (WHERE active.pubkey IS NOT NULL),
-	count(*) FILTER (WHERE base.modern),
-	count(*) FILTER (WHERE base.legacy),
-	0,
-	now()
-FROM (
-	SELECT url_key, role, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type, pubkey,
-	       bool_or(declaration_source = 'modern') AS modern,
-	       bool_or(declaration_source = 'legacy') AS legacy
-	FROM pg_temp.relay_stats_input
-	GROUP BY url_key, role, pubkey
-) base
-LEFT JOIN trust_scores_global ts ON ts.pubkey = base.pubkey
-LEFT JOIN (
-	SELECT DISTINCT pubkey
-	FROM author_activity_daily
-	WHERE activity_date >= CURRENT_DATE - 30 AND post_count > 0
-) active ON active.pubkey = base.pubkey
-GROUP BY base.url_key, base.role
+SELECT ranking.url_key, ranking.role, metadata.endpoint_url, metadata.endpoint_type,
+       ranking.distinct_users, ranking.trust_weighted, ranking.active_users,
+       ranking.modern_users, ranking.legacy_users, 0, now()
+FROM ranking JOIN metadata USING (url_key, role)
 `
 
 const refreshAdoptionSQL = `

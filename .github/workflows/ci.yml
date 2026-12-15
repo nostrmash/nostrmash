@@ -96,6 +96,13 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 
+      - name: Compare relay ranking sort width
+        env:
+          RELAY_INTEL_REFRESH_BENCH: "1"
+          RELAY_INTEL_REFRESH_BENCH_ACCOUNTS: "12000"
+          RELAY_INTEL_REFRESH_BENCH_WORK_MEM: "2MB"
+        run: go test ./internal/relayintel -run '^TestRelayStatsRefreshBenchmark$' -count=1 -v -timeout=90s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci

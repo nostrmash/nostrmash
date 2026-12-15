@@ -69,8 +69,8 @@ func TestRelayStatsRefreshBenchmark(t *testing.T) {
 	WHERE activity_date >= CURRENT_DATE - 30 AND post_count > 0
 ) active ON active.pubkey = base.pubkey
 `
-	baseline := strings.Replace(refreshRankingsSQL, activityJoin, "", 1)
-	if baseline == refreshRankingsSQL {
+	baseline := strings.Replace(controlRankingsSQL, activityJoin, "", 1)
+	if baseline == controlRankingsSQL {
 		t.Fatal("baseline comparison could not identify the active-author join")
 	}
 	baseline = strings.Replace(baseline, "count(*) FILTER (WHERE active.pubkey IS NOT NULL)", `count(*) FILTER (WHERE EXISTS (
@@ -87,8 +87,9 @@ func TestRelayStatsRefreshBenchmark(t *testing.T) {
 		stage    bool
 	}{
 		{name: "previous", rankings: baseline},
-		{name: "active_authors_once", rankings: refreshRankingsSQL},
-		{name: "reuse_memberships", rankings: refreshRankingsSQL, stage: true},
+		{name: "active_authors_once", rankings: controlRankingsSQL},
+		{name: "reuse_memberships", rankings: controlRankingsSQL, stage: true},
+		{name: "narrow_rankings", rankings: refreshRankingsSQL, stage: true},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			signature := measureStatsRefreshBenchmark(t, ctx, pool, variant.rankings, variant.stage)
@@ -125,6 +126,40 @@ func TestRelayStatsRefreshBenchmark(t *testing.T) {
 
 	})
 }
+
+const controlRankingsSQL = `
+INSERT INTO relay_role_stats (
+	url_key, role, endpoint_url, endpoint_type,
+	distinct_users, trust_weighted, active_users,
+	modern_users, legacy_users, net_user_delta_7d, computed_at
+)
+SELECT
+	base.url_key,
+	base.role,
+	min(base.endpoint_url),
+	min(base.endpoint_type),
+	count(*),
+	COALESCE(sum(LEAST(GREATEST(ts.score, 0), 1)), 0),
+	count(*) FILTER (WHERE active.pubkey IS NOT NULL),
+	count(*) FILTER (WHERE base.modern),
+	count(*) FILTER (WHERE base.legacy),
+	0,
+	now()
+FROM (
+	SELECT url_key, role, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type, pubkey,
+	       bool_or(declaration_source = 'modern') AS modern,
+	       bool_or(declaration_source = 'legacy') AS legacy
+	FROM pg_temp.relay_stats_input
+	GROUP BY url_key, role, pubkey
+) base
+LEFT JOIN trust_scores_global ts ON ts.pubkey = base.pubkey
+LEFT JOIN (
+	SELECT DISTINCT pubkey
+	FROM author_activity_daily
+	WHERE activity_date >= CURRENT_DATE - 30 AND post_count > 0
+) active ON active.pubkey = base.pubkey
+GROUP BY base.url_key, base.role
+`
 
 const statsBenchmarkExcluded = "0000000000000000000000000000000000000000000000000000000000989681"
 
@@ -266,6 +301,11 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 		SET LOCAL effective_cache_size = '20GB';
 	`); err != nil {
 		t.Fatal(err)
+	}
+	if workMem := os.Getenv("RELAY_INTEL_REFRESH_BENCH_WORK_MEM"); workMem != "" {
+		if _, err := tx.Exec(ctx, "SELECT set_config('work_mem',$1,true)", workMem); err != nil {
+			t.Fatal(err)
+		}
 	}
 	started := time.Now()
 	adoption, declarers := refreshAdoptionSQL, refreshDeclarersSQL
