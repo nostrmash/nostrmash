@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -116,6 +117,13 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 		Relay: relayURL, Kinds: []int{1}, digest: "synthetic-ticket", StartsAt: start, MaxAttempts: 4,
 		MinAccepted: 1, MinAcceptedPercent: 50, MaxWALBytes: 100, DrainWALBytes: 10,
 		Observation: filepath.Join(t.TempDir(), "sample.json")}
+	var stopObserver func()
+	var restartObserver func() func()
+	if sharedRelease {
+		restartObserver = configureRehearsalObserver(t, ctx, pool, &plan)
+		stopObserver = restartObserver()
+		defer func() { stopObserver() }()
+	}
 	markers := t.TempDir()
 	release, err := claimBootstrapPlan(markers, plan.TicketID)
 	if err != nil {
@@ -130,10 +138,12 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	defer halt(nil)
 	w := bootstrapWindow{plan: plan, cancel: halt, log: slog.Default(),
 		available: func() (uint64, error) { return bootstrapReserve + 1_000_000_000, nil }}
-	sample := fmt.Sprintf(`{"epoch":%q,"ticket_id":%q,"ticket_sha256":%q,"postgres_system_id":"1","observed_at":%q,"retained_wal_bytes":0,"visible_temp_bytes":0,"wal_bytes_per_second":0,"cumulative_wal_bytes":0,"hold":false}`,
-		plan.Epoch, plan.TicketID, plan.digest, time.Now().UTC().Format(time.RFC3339Nano))
-	if err := os.WriteFile(plan.Observation, []byte(sample), 0600); err != nil {
-		t.Fatal(err)
+	if !sharedRelease {
+		sample := fmt.Sprintf(`{"epoch":%q,"ticket_id":%q,"ticket_sha256":%q,"postgres_system_id":"1","observed_at":%q,"retained_wal_bytes":0,"visible_temp_bytes":0,"wal_bytes_per_second":0,"cumulative_wal_bytes":0,"hold":false}`,
+			plan.Epoch, plan.TicketID, plan.digest, time.Now().UTC().Format(time.RFC3339Nano))
+		if err := os.WriteFile(plan.Observation, []byte(sample), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	admissions := time.Now()
 	done := make(chan error, 1)
@@ -148,6 +158,31 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+	if sharedRelease {
+		var beforeRestart uint64
+		if err := pool.QueryRow(ctx, "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint").Scan(&beforeRestart); err != nil {
+			t.Fatal(err)
+		}
+		stopObserver()
+		// Supply a fresh post-restart sample before the preceding observation
+		// expires. The active ingestor must count WAL from its original ticket.
+		stopObserver = restartObserver()
+		var observed struct {
+			CumulativeWAL uint64 `json:"cumulative_wal_bytes"`
+		}
+		raw, err := os.ReadFile(plan.Observation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &observed); err != nil {
+			t.Fatal(err)
+		}
+		if minimum := beforeRestart - plan.WALBaseline; minimum == 0 || observed.CumulativeWAL < minimum {
+			t.Fatalf("restarted observer lost ticket WAL: minimum=%d sampled=%d", minimum, observed.CumulativeWAL)
+		}
+		t.Logf("real observer restart retained cumulative ticket WAL: %d bytes", observed.CumulativeWAL)
+		stopObserver()
 	}
 	if err := os.Remove(plan.Observation); err != nil {
 		t.Fatal(err)
@@ -262,6 +297,85 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 	}
 	t.Logf("elapsed=%v postgres_schema_bytes=%d cluster_wal_bytes=%d visible_pg_temp_at_end=%d",
 		time.Since(start), allocation, wal, temp)
+}
+
+// Exercise the shipped collector against the disposable PostgreSQL container.
+// The HTTP fixture supplies only the seven non-PostgreSQL control readings.
+func configureRehearsalObserver(t *testing.T, ctx context.Context, pool *pgxpool.Pool, plan *bootstrapPlan) func() func() {
+	t.Helper()
+	container, script := os.Getenv("CUTOVER_POSTGRES_CONTAINER"), os.Getenv("CUTOVER_OBSERVER_SCRIPT")
+	if container == "" || !filepath.IsAbs(script) {
+		t.Fatal("the coordinated rehearsal requires the ephemeral container and observer script")
+	}
+	if err := pool.QueryRow(ctx, `SELECT system_identifier::text,
+		pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint FROM pg_control_system()`).
+		Scan(&plan.PGSystemID, &plan.WALBaseline); err != nil {
+		t.Fatal(err)
+	}
+	plan.ExpiresAt = plan.StartsAt.Add(time.Minute)
+	plan.MaxWALBytes = 100_000_000
+	plan.DrainWALBytes = 10_000_000
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	plan.digest = hex.EncodeToString(sum[:])
+	planPath := filepath.Join(filepath.Dir(plan.Observation), "plan.json")
+	if err := os.WriteFile(planPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[{"value":[0,"0"]}]}}`)
+	}))
+	t.Cleanup(metrics.Close)
+	checks := make([]map[string]any, 0, 7)
+	for _, name := range []string{"cpu", "memory", "disk_io", "queue_age", "queue_depth", "api_errors", "background_idle"} {
+		checks = append(checks, map[string]any{"name": name, "query": "vector(0)", "age_query": "vector(0)", "max": 0, "max_age_seconds": 10})
+	}
+	settings, err := json.Marshal(map[string]any{"prometheus": metrics.URL, "checks": checks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checksPath := filepath.Join(filepath.Dir(plan.Observation), "checks.json")
+	if err := os.WriteFile(checksPath, settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	return func() func() {
+		t.Helper()
+		launched := time.Now()
+		observing, cancel := context.WithCancel(ctx)
+		cmd := exec.CommandContext(observing, "python3", script, planPath, checksPath, container, plan.Observation)
+		done := make(chan error, 1)
+		go func() {
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				err = fmt.Errorf("%w: %s", err, output)
+			}
+			done <- err
+			close(done)
+		}()
+		stop := func() { cancel(); <-done }
+		t.Cleanup(stop)
+		wait, expire := context.WithTimeout(ctx, 10*time.Second)
+		defer expire()
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			info, err := os.Stat(plan.Observation)
+			if err == nil && info.ModTime().After(launched) && plan.checkObservation(time.Now()) == nil {
+				return stop
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("rehearsal observer exited before producing a valid sample: %v", err)
+			case <-wait.Done():
+				t.Fatal("rehearsal observer did not publish a fresh ticket sample")
+			case <-tick.C:
+			}
+		}
+	}
 }
 
 func verifyCutoverHTTP(t *testing.T, ctx context.Context, path, eventID string) {

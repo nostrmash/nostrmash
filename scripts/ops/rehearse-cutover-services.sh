@@ -7,6 +7,7 @@ if [[ "${GITHUB_ACTIONS:-}" != "true" ||
       "${TEST_DATABASE_URL:-}" != "postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable" ||
       "${TEST_REDIS_URL:-}" != "redis://localhost:6379/0" ||
       "${TEST_MEILI_URL:-}" != "http://localhost:7700" ||
+      ! "${CUTOVER_POSTGRES_CONTAINER:-}" =~ ^[0-9a-f]{64}$ ||
       ! "${CUTOVER_REDIS_CONTAINER:-}" =~ ^[0-9a-f]{64}$ ]]; then
   echo "Use only the dedicated ephemeral hosted services." >&2
   exit 1
@@ -22,6 +23,7 @@ export WORKER_CONCURRENCY=1 WORKER_LIVE_CONCURRENCY=1 WORKER_BACKFILL_CONCURRENC
 export API_RELAY_FALLBACK_ENABLED=false RELAY_REGISTRY_ENABLED=false INGESTOR_CONTACT_CRAWL_ENABLED=false
 export MEILI_ENABLED=true MEILI_URL="$TEST_MEILI_URL" MEILI_MASTER_KEY="${TEST_MEILI_MASTER_KEY:?synthetic local Meilisearch key}"
 export RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL=1 RUN_COLOCATED_CUTOVER=1
+export CUTOVER_OBSERVER_SCRIPT="$PWD/scripts/ops/observe-ingest-bootstrap.py"
 old_key="nm-rehearsal-old:trust:active_snapshot"
 scratch="$(mktemp -d)"
 pids=()
