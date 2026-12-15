@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,11 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := fmt.Sprintf("nmrehearsal%d", start.UnixNano())
+	if sharedRelease {
+		// Native search may short-circuit an opaque alphanumeric token as
+		// an obvious miss. Use ordinary indexed words for this surface.
+		token = "forest recovery rehearsal"
+	}
 	pubkey, id, note := rehearsalSignedNote(t, 1, start.Unix(), token)
 	_, _, untrusted := rehearsalSignedNote(t, 2, start.Unix(), "untrusted bootstrap fixture")
 	if !sharedRelease {
@@ -240,7 +246,7 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 		t.Fatalf("search replay returned %d results; err=%v", len(results), err)
 	}
 	if sharedRelease {
-		for _, path := range []string{"/api/v1/events/" + id, "/primal/v1/events/" + id, "/api/v1/search/notes?q=" + token} {
+		for _, path := range []string{"/api/v1/events/" + id, "/primal/v1/events/" + id, "/api/v1/search/notes?sort=latest&q=" + url.QueryEscape(token)} {
 			verifyCutoverHTTP(t, ctx, path, id)
 		}
 	}
