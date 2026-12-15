@@ -96,6 +96,11 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 
+      - name: Compare repeated dirty mark WAL
+        env:
+          RUN_COALESCING_PROBE: "1"
+        run: go test ./internal/derivation -run '^Test(DirtyMarkCoalescesOnlyBeforeClaim|PendingMarkWALProbe)$' -count=1 -v -timeout=90s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
