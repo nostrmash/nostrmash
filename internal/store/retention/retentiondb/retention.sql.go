@@ -455,6 +455,7 @@ WITH candidates AS (
     WHERE (cand.min_hops IS NOT NULL AND cand.projected_at < $1)
        OR (cand.min_hops IS NULL AND cand.projected_at < $2)
     LIMIT $3
+    FOR UPDATE OF cand SKIP LOCKED
 )
 DELETE FROM trusted_note_discovery_candidates t
 USING candidates c
@@ -482,6 +483,7 @@ WITH candidates AS (
     WHERE (cand.min_hops IS NOT NULL AND cand.projected_at < $1)
        OR (cand.min_hops IS NULL AND cand.projected_at < $2)
     LIMIT $3
+    FOR UPDATE OF cand SKIP LOCKED
 )
 DELETE FROM trusted_profile_discovery_candidates t
 USING candidates c

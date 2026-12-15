@@ -75,6 +75,67 @@ func TestPurgeStaleTrustedDiscoveryCandidates(t *testing.T) {
 	}
 }
 
+func TestPurgeStaleTrustedDiscoveryCandidatesSkipsRowsBeingRefreshed(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+
+	ref := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	before := ref.Add(-time.Hour)
+	for _, id := range []string{"refreshing", "still_stale", "unlocked"} {
+		insertNoteCandidate(t, ctx, pool, id, nil, before.Add(-time.Hour))
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trusted_profile_discovery_candidates (pubkey, projected_at)
+		VALUES ('refreshing', $1), ('unlocked', $1)
+	`, before.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	refresh, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refresh.Rollback(ctx)
+	if _, err := refresh.Exec(ctx, `
+		UPDATE trusted_note_discovery_candidates SET projected_at = $1 WHERE event_id = 'refreshing'
+	`, ref); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refresh.Exec(ctx, `
+		SELECT 1 FROM trusted_note_discovery_candidates WHERE event_id = 'still_stale' FOR UPDATE
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refresh.Exec(ctx, `
+		UPDATE trusted_profile_discovery_candidates SET projected_at = $1 WHERE pubkey = 'refreshing'
+	`, ref); err != nil {
+		t.Fatal(err)
+	}
+
+	store := NewPostgresStore(pool)
+	bounded, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	deleted, err := store.PurgeStaleTrustedDiscoveryCandidates(bounded, before, before, 100)
+	if err != nil || deleted != 2 {
+		t.Fatalf("purge during refresh = (%d, %v), want deletion of both unlocked rows", deleted, err)
+	}
+	if err := refresh.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err = store.PurgeStaleTrustedDiscoveryCandidates(ctx, before, before, 100)
+	if err != nil || deleted != 1 {
+		t.Fatalf("purge after refresh = (%d, %v), want deletion of the row still stale", deleted, err)
+	}
+	var freshNotes, freshProfiles int
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT count(*) FROM trusted_note_discovery_candidates WHERE event_id = 'refreshing'),
+		       (SELECT count(*) FROM trusted_profile_discovery_candidates WHERE pubkey = 'refreshing')
+	`).Scan(&freshNotes, &freshProfiles); err != nil || freshNotes != 1 || freshProfiles != 1 {
+		t.Fatalf("retained refreshed note/profile = (%d, %d, %v), want one each", freshNotes, freshProfiles, err)
+	}
+}
+
 func TestPurgeIdleAccountStates(t *testing.T) {
 	ctx := context.Background()
 	dbURL := testDatabaseURL(t)
