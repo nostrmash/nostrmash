@@ -4,7 +4,10 @@ Use disposable PostgreSQL 18.7 and a fresh database named `storage_v2_bench`. Ex
 
 - `claim-keys.sql` separates projection code changes from validated 32-byte binary event keys. It tests equality of key and timestamp state, ages three layouts through seven fixed-population reversal/retry cycles, and checks a bounded mixed text/binary orphan lookup. Its single warm read plans are screening results. Concurrent claims, real orphan cursors and skewed claim counts need separate validation.
 - `relay-keys.sql` uses 58 exact relay labels and deterministic time ties. It checks row equality and first relay selection using string tie-breaks through the dictionary. It screens a subset of index shapes, an earlier-observation update cohort and one relay participant lookup. Trigger, conflict and sustained read-path experiments remain separate.
+- `event-vector.sql` isolates the stored canonical text vector from the signed event fields using a 30,000-row synthetic load and checks canonical field equality. It has no application schema changes.
 - `trust-publication.sql` compares full rewrite with a keyed merge on a fully changing 50,000-row publication. Both preserve timestamps and all selected fields. Repeat with low and mixed change proportions before selecting a rewrite strategy.
 - Run `benchmarks/social-graph/edge-density.sql` as documented in its header to measure the same index definition again after nine churn cycles.
 
 Use measurements as screening evidence. They exclude sustained production growth, backup, epoch cutover, cross-service compatibility and current operational headroom.
+
+The Go sighting benchmark in `internal/store` adds a 65% cached / 33% fresh / 2% ordinary duplicate sensitivity. Run `go test ./internal/store -run '^$' -bench '^BenchmarkCanonicalSightings$/^(new|sampled_mix)$' -benchtime=1000x -cpu=4` against a disposable cluster. Retain the broader mixed and contention checks.
