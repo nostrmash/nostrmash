@@ -85,19 +85,25 @@ func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error 
 }
 
 func (p bootstrapPlan) available() (uint64, error) {
-	var mount unix.Stat_t
-	if err := unix.Stat(p.MountPath, &mount); err != nil {
+	file, err := os.Open(p.MountPath)
+	if err != nil {
 		return 0, err
 	}
-	device := uint64(mount.Dev)
+	defer file.Close()
+	fd := int(file.Fd())
+	var mount unix.Stat_t
+	if err := unix.Fstat(fd, &mount); err != nil {
+		return 0, err
+	}
+	device := uint64(mount.Dev) //nolint:unconvert // Darwin's Stat_t.Dev is int32.
 	if fmt.Sprintf("%d:%d", unix.Major(device), unix.Minor(device)) != p.MountID {
 		return 0, errors.New("bootstrap filesystem identity changed")
 	}
 	var fs unix.Statfs_t
-	if err := unix.Statfs(p.MountPath, &fs); err != nil {
+	if err := unix.Fstatfs(fd, &fs); err != nil {
 		return 0, err
 	}
-	return uint64(fs.Bavail) * uint64(fs.Bsize), nil
+	return fs.Bavail * uint64(fs.Bsize), nil
 }
 
 func (p bootstrapPlan) checkObservation(now time.Time) error {
