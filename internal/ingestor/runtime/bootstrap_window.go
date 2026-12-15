@@ -1,0 +1,235 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
+	"golang.org/x/sys/unix"
+)
+
+const bootstrapReserve = 100_000_000_000
+
+type bootstrapPlan struct {
+	Epoch        string    `json:"epoch"`
+	Relay        string    `json:"relay"`
+	Kinds        []int     `json:"kinds"`
+	StartsAt     time.Time `json:"starts_at"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	MaxAttempts  int       `json:"max_attempts"`
+	MountPath    string    `json:"mount_path"`
+	MountID      string    `json:"mount_id"`
+	MaxDiskBytes uint64    `json:"max_disk_bytes"`
+	MinAvailable uint64    `json:"min_available_bytes"`
+	Observation  string    `json:"observation_path"`
+}
+
+func readBootstrapJSON(path string, value any) error {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return errors.New("invalid bootstrap file")
+	}
+	decoder := json.NewDecoder(io.LimitReader(f, 4097))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("unexpected bootstrap file contents")
+	}
+	return nil
+}
+
+func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error {
+	if cfg.Runtime.Mode != "live" || len(cfg.Relay.URLs) != 1 || cfg.Relay.URLs[0] != p.Relay ||
+		cfg.Relay.LiveBootstrapLookbackSeconds > 300 || cfg.TrustGate.Mode != "trusted_only" ||
+		cfg.Backfill.Enabled || cfg.RelayRegistry.Enabled || cfg.TrustFetch.Enabled ||
+		cfg.TrustPrioritization.Enabled || cfg.ContactCrawl.Enabled ||
+		cfg.AuthorMetadataDiscovery.Enabled || cfg.AccountObservation.Enabled || cfg.Shared.MigrateOnBoot {
+		return errors.New("bootstrap requires only the selected relay and a prepared schema")
+	}
+	if p.Epoch == "" || p.MountID == "" || !filepath.IsAbs(p.MountPath) || !filepath.IsAbs(p.Observation) ||
+		p.MaxAttempts < 1 || p.MaxAttempts > 10000 || p.StartsAt.IsZero() || p.StartsAt.After(now) ||
+		!p.ExpiresAt.After(now) || p.ExpiresAt.Sub(p.StartsAt) > 15*time.Minute ||
+		p.MaxDiskBytes == 0 || p.MaxDiskBytes > 1_000_000_000 || p.MinAvailable < bootstrapReserve {
+		return errors.New("invalid bounded bootstrap plan")
+	}
+	configured, err := ResolveLiveKinds(cfg.Relay)
+	if err != nil {
+		return err
+	}
+	if len(p.Kinds) == 0 || !slices.IsSorted(p.Kinds) || len(slices.Compact(slices.Clone(p.Kinds))) != len(p.Kinds) {
+		return errors.New("bootstrap requires unique sorted event kinds")
+	}
+	for _, kind := range p.Kinds {
+		if !slices.Contains(configured, kind) || config.IsCensusKind(kind) {
+			return errors.New("bootstrap event kind is outside the configured live filter")
+		}
+	}
+	return nil
+}
+
+func (p bootstrapPlan) available() (uint64, error) {
+	var mount unix.Stat_t
+	if err := unix.Stat(p.MountPath, &mount); err != nil {
+		return 0, err
+	}
+	device := uint64(mount.Dev)
+	if fmt.Sprintf("%d:%d", unix.Major(device), unix.Minor(device)) != p.MountID {
+		return 0, errors.New("bootstrap filesystem identity changed")
+	}
+	var fs unix.Statfs_t
+	if err := unix.Statfs(p.MountPath, &fs); err != nil {
+		return 0, err
+	}
+	return uint64(fs.Bavail) * uint64(fs.Bsize), nil
+}
+
+func (p bootstrapPlan) checkObservation(now time.Time) error {
+	// Pointers on input fields distinguish zero from unavailable telemetry.
+	var wire struct {
+		Epoch       string    `json:"epoch"`
+		ObservedAt  time.Time `json:"observed_at"`
+		RetainedWAL *uint64   `json:"retained_wal_bytes"`
+		VisibleTemp *uint64   `json:"visible_temp_bytes"`
+		WALRate     *uint64   `json:"wal_bytes_per_second"`
+		Hold        *bool     `json:"hold"`
+	}
+	if err := readBootstrapJSON(p.Observation, &wire); err != nil {
+		return errors.New("bootstrap observation unavailable")
+	}
+	if wire.Epoch != p.Epoch || wire.ObservedAt.Before(p.StartsAt) || wire.ObservedAt.After(now) ||
+		now.Sub(wire.ObservedAt) > 45*time.Second || wire.RetainedWAL == nil ||
+		wire.VisibleTemp == nil || wire.WALRate == nil || wire.Hold == nil {
+		return errors.New("bootstrap observation stale or incomplete")
+	}
+	if *wire.Hold || *wire.RetainedWAL >= 8_000_000_000 || *wire.VisibleTemp >= 1<<30 || *wire.WALRate >= 27_000_000 {
+		return errors.New("bootstrap resource budget exhausted")
+	}
+	return nil
+}
+
+// A persistent directory is shared by all bootstrap runs for this dataset.
+// A restart may consume a new, explicitly allocated plan; it cannot re-spend
+// the previous plan, even when its in-flight admission outcome is unknown.
+func claimBootstrapPlan(path string) (func(), error) {
+	dirPath := filepath.Dir(path)
+	dir, err := os.Open(dirPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		dir.Close()
+		return nil, fmt.Errorf("bootstrap already active or lock unavailable: %w", err)
+	}
+	marker, err := os.OpenFile(path+".started", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		dir.Close()
+		return nil, fmt.Errorf("claim bootstrap plan once: %w", err)
+	}
+	if err := marker.Close(); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	if err := dir.Sync(); err != nil {
+		dir.Close()
+		return nil, fmt.Errorf("persist bootstrap plan claim: %w", err)
+	}
+	return func() { dir.Close() }, nil
+}
+
+type bootstrapWindow struct {
+	plan      bootstrapPlan
+	floor     uint64
+	attempts  int
+	lastCheck time.Time
+	cancel    context.CancelFunc
+	log       *slog.Logger
+	available func() (uint64, error)
+}
+
+func openBootstrapWindow(ctx context.Context, cfg config.IngestorConfig, path string, log *slog.Logger) (context.Context, *bootstrapWindow, func(), error) {
+	fail := func(err error) (context.Context, *bootstrapWindow, func(), error) { return ctx, nil, nil, err }
+	var plan bootstrapPlan
+	if !filepath.IsAbs(path) {
+		return fail(errors.New("bootstrap plan path must be absolute"))
+	}
+	if err := readBootstrapJSON(path, &plan); err != nil {
+		return fail(fmt.Errorf("load bootstrap plan: %w", err))
+	}
+	now := time.Now()
+	if err := plan.validate(cfg, now); err != nil {
+		return fail(err)
+	}
+	available, err := plan.available()
+	if err != nil {
+		return fail(err)
+	}
+	if available < plan.MinAvailable || available-plan.MinAvailable < plan.MaxDiskBytes {
+		return fail(errors.New("bootstrap cannot reserve its full disk budget"))
+	}
+	if err := plan.checkObservation(now); err != nil {
+		return fail(err)
+	}
+	release, err := claimBootstrapPlan(path)
+	if err != nil {
+		return fail(err)
+	}
+	runCtx, cancel := context.WithDeadline(ctx, plan.ExpiresAt)
+	window := &bootstrapWindow{plan: plan, floor: available - plan.MaxDiskBytes, cancel: cancel, log: log, available: plan.available}
+	return runCtx, window, func() { cancel(); release() }, nil
+}
+
+// The single relay manager calls this synchronously. Spend a slot before any
+// handler write. Duplicate, invalid, and rejected messages spend slots too.
+func (w *bootstrapWindow) wrap(handler relay.MessageHandler) relay.MessageHandler {
+	return func(ctx context.Context, relayURL string, payload []byte) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		now := time.Now()
+		if now.Sub(w.lastCheck) >= time.Second {
+			available, err := w.available()
+			if err != nil || available <= w.floor {
+				w.log.Warn("ingest_bootstrap_stopped", "reason", "filesystem_budget")
+				w.cancel()
+				return errors.New("bootstrap filesystem budget exhausted or unavailable")
+			}
+			if err := w.plan.checkObservation(now); err != nil {
+				w.log.Warn("ingest_bootstrap_stopped", "reason", "observation")
+				w.cancel()
+				return err
+			}
+			w.lastCheck = now
+		}
+		w.attempts++
+		if w.attempts >= w.plan.MaxAttempts {
+			defer func() {
+				w.log.Info("ingest_bootstrap_stopped", "reason", "attempt_budget", "attempts", w.attempts)
+				w.cancel()
+			}()
+		}
+		var event struct {
+			Kind *int `json:"kind"`
+		}
+		if err := json.Unmarshal(payload, &event); err != nil || event.Kind == nil || !slices.Contains(w.plan.Kinds, *event.Kind) {
+			return errors.New("event is outside the bootstrap filter")
+		}
+		return handler(ctx, relayURL, payload)
+	}
+}

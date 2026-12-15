@@ -78,6 +78,7 @@ Do not hand-edit this file.
 | `INGESTOR_BACKFILL_PAGE_LIMIT` | `ingestor` | optional | `500` | Page size used by backfill fetches. |
 | `INGESTOR_BACKFILL_SINCE` | `ingestor` | optional | `-` | Optional inclusive lower timestamp bound for backfill. |
 | `INGESTOR_BACKFILL_UNTIL` | `ingestor` | optional | `-` | Optional inclusive upper timestamp bound for backfill. |
+| `INGESTOR_BOOTSTRAP_PLAN` | `ingestor` | optional | `-` | Absolute path to a one-shot, operator-issued live bootstrap plan. |
 | `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `20` | Pubkeys fetched per contact-list crawl cycle. |
 | `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist. |
 | `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue. |

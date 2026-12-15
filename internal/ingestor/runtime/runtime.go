@@ -75,6 +75,16 @@ type runner struct {
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
 	crawl := cfg.ContactCrawl
 	metrics.SetContactListCrawlConfig(crawl.Enabled, crawl.Interval, crawl.BatchSize, crawl.SeedBatch, crawl.MaxHops, crawl.MaxPending, crawl.MaxRelaysPerPubkey)
+	var window *bootstrapWindow
+	if cfg.Runtime.BootstrapPlan != "" {
+		runCtx, bootstrap, release, err := openBootstrapWindow(ctx, cfg, cfg.Runtime.BootstrapPlan, log)
+		if err != nil {
+			log.Error("ingest_bootstrap_unavailable", "error", err)
+			return fmt.Errorf("ingest bootstrap: %w", err)
+		}
+		defer release()
+		ctx, window = runCtx, bootstrap
+	}
 	pool, shutdown, err := BootstrapRuntime(ctx, log, cfg, build)
 	if err != nil {
 		return err
@@ -85,7 +95,10 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	if err != nil {
 		return err
 	}
-	return runLifecycle(ctx, log, cfg, pool, runner)
+	if window != nil {
+		runner.kinds = window.plan.Kinds
+	}
+	return runLifecycle(ctx, log, cfg, pool, runner, window)
 }
 
 func BootstrapRuntime(
@@ -187,6 +200,7 @@ func runLifecycle(
 	cfg config.IngestorConfig,
 	pool *pgxpool.Pool,
 	runner runner,
+	window *bootstrapWindow,
 ) error {
 	var (
 		checkpointTracker *live.CheckpointTracker
@@ -451,6 +465,14 @@ func runLifecycle(
 		relayHealth.Set(reconciler.RelayHealth)
 		log.Info("relay_reconciler_started", "fallback_relay_count", len(prioritizedRelays))
 	} else {
+		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
+		censusKinds := config.CensusKinds()
+		var readLimit int64
+		if window != nil {
+			readLimit = 256 << 10
+			censusKinds = nil
+			handler = window.wrap(handler)
+		}
 		relayManager, err := relay.NewManager(
 			relay.Config{
 				Relays:         prioritizedRelays,
@@ -465,11 +487,12 @@ func runLifecycle(
 			relay.NostrConnector{
 				Log:           log,
 				Kinds:         runner.kinds,
-				CensusKinds:   config.CensusKinds(),
+				CensusKinds:   censusKinds,
+				ReadLimit:     readLimit,
 				FilterGroup:   cfg.Relay.ActiveFilterGroup,
 				SinceResolver: sinceResolver,
 			},
-			handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive),
+			handler,
 			log,
 		)
 		if err != nil {

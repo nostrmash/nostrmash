@@ -10,6 +10,8 @@ import (
 // IngestorRuntimeConfig owns ingestor-only runtime switches.
 type IngestorRuntimeConfig struct {
 	Mode string
+	// BootstrapPlan optionally gates the single live relay with an explicit one-shot operator plan.
+	BootstrapPlan string
 	// DedupCacheSize bounds the in-memory LRU of recently persisted event
 	// IDs consulted before validation on the live hot path. 0 disables.
 	DedupCacheSize int
@@ -144,6 +146,7 @@ func LoadIngestor() (IngestorConfig, error) {
 		Shared: shared,
 		Runtime: IngestorRuntimeConfig{
 			Mode:           strings.ToLower(strings.TrimSpace(getEnv("INGESTOR_MODE", "live"))),
+			BootstrapPlan:  strings.TrimSpace(getEnv("INGESTOR_BOOTSTRAP_PLAN", "")),
 			DedupCacheSize: dedupCacheSize,
 			DropBridged:    getEnvBool("INGESTOR_DROP_BRIDGED", true),
 		},
