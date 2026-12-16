@@ -32,15 +32,10 @@ import (
 // out-of-band, naturally coalescing bursts (N events affecting the
 // same pubkey collapse into a single recompute per sweeper cycle).
 //
-// On conflict we DO UPDATE SET marked_at = now(). The CAS in
-// finalizePendingProfileStatsClaim relies on marked_at advancing
-// during a sweeper rebuild to detect re-marks: a producer that fires
-// while the sweeper is mid-rebuild bumps marked_at; phase 3 then
-// observes marked_at != captured-at-claim and leaves the row in place
-// (clearing only the claim) so the next sweeper cycle re-rebuilds.
-// The previous DO NOTHING semantics silently dropped re-marks during
-// claims, which could lose updates in long quiet periods where no
-// further event for the pubkey arrived to re-mark it.
+// A pending, unclaimed row already represents all source changes up to
+// its next rebuild. Preserve its queue position. A claimed row must
+// advance marked_at so the finalizer leaves a follow-up rebuild, even if
+// a slow producer or clock adjustment would otherwise repeat a timestamp.
 //
 // The row-level lock taken by ON CONFLICT DO UPDATE is held only for
 // this single-statement transaction (autocommit via pool.Exec), so
@@ -124,7 +119,9 @@ func (h *Handlers) MarkProfileStatsDirty(ctx context.Context, eventID string) er
 	if _, err := h.pool.Exec(ctx, `
 		INSERT INTO pending_profile_stats_recomputes (pubkey)
 		SELECT unnest($1::text[])
-		ON CONFLICT (pubkey) DO UPDATE SET marked_at = now()
+		ON CONFLICT (pubkey) DO UPDATE
+		SET marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
 	`, pubkeys); err != nil {
 		return fmt.Errorf("mark profile stats dirty: %w", err)
 	}

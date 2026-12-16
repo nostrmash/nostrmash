@@ -18,6 +18,7 @@ type NostrConnector struct {
 	Log           *slog.Logger
 	Kinds         []int
 	CensusKinds   []int
+	ReadLimit     int64
 	FilterGroup   string
 	SinceResolver SinceResolver
 }
@@ -85,6 +86,9 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 		}
 	}
 
+	if c.ReadLimit > 0 {
+		conn.SetReadLimit(c.ReadLimit)
+	}
 	wsConn := newWSRelayConnection(conn)
 	go wsConn.readLoop(subID, since)
 

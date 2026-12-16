@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: postgres:18.7
         env:
           POSTGRES_USER: nostrmash
           POSTGRES_PASSWORD: nostrmash
@@ -24,7 +24,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7
+        image: redis:7.4.7
         ports:
           - 6379:6379
         options: >-
@@ -33,9 +33,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       meilisearch:
-        image: getmeili/meilisearch:v1.10
+        image: getmeili/meilisearch:v1.56.0
         env:
-          MEILI_MASTER_KEY: nostrmash-ci
+          MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
           MEILI_NO_ANALYTICS: "true"
         ports:
           - 7700:7700
@@ -44,7 +44,7 @@ jobs:
       TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable
       TEST_REDIS_URL: redis://localhost:6379/0
       TEST_MEILI_URL: http://localhost:7700
-      TEST_MEILI_MASTER_KEY: nostrmash-ci
+      TEST_MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
 
     steps:
       - name: Checkout
@@ -89,6 +89,42 @@ jobs:
       - name: Run vulnerability check
         run: make vulncheck
 
+      - name: Rehearse bounded bootstrap in isolation
+        env:
+          RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
+          CUTOVER_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          bash scripts/ops/rehearse-protected-cutover.sh
+          bash scripts/ops/rehearse-cutover-services.sh
+
+      - name: Verify the continuous ingest observer against the disposable schema
+        env:
+          ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import runpy
+          import tempfile
+          ops = runpy.run_path('scripts/ops/observe-continuous-ingest.py')
+          with tempfile.TemporaryDirectory() as directory:
+              sender = Path(directory)
+              meili = sender / 'dedicated-search'
+              meili.mkdir()
+              observation = ops['capture'](dict(mount_id=ops['identity'](sender),
+                  postgres_container=os.environ['ADMISSION_TEST_POSTGRES'], meili_path=str(meili)), sender)
+              assert observation['qualification_held'] is True
+              tables = {name for family in ops['FAMILIES'].values() for name in family}
+              assert tables == set(observation['tables'])
+              assert all(type(count) is int and count >= 0 for count in observation['tables'].values())
+          PY
+
+      - name: Compare repeated dirty mark WAL
+        env:
+          RUN_COALESCING_PROBE: "1"
+        run: go test ./internal/derivation -run '^Test(DirtyMarkCoalescesOnlyBeforeClaim|PendingMarkWALProbe)$' -count=1 -v -timeout=90s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
@@ -126,6 +162,14 @@ jobs:
 
       - name: Verify configuration docs are up to date
         run: make configdoc-check
+
+      - name: Verify storage pressure advisory policy
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_storage_pressure_shadow.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_ingest_bootstrap.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_render_protected_restore.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_restore_meili_index_settings.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_check_bootstrap_family_budget.py'
 
       - name: Verify sqlc generated code is up to date
         run: make sqlc-check

@@ -9,9 +9,8 @@ import (
 )
 
 // StoragePressureLevel is the discrete escalation level derived from the
-// database-size-to-capacity ratio. Higher levels trigger more aggressive
-// (and more product-impacting) defensive actions. Canonical trusted/tracked
-// data is never touched by any level.
+// database-size-to-capacity ratio. The worker uses it for retention and
+// the existing hydration readers use it to refuse new runs.
 type StoragePressureLevel int
 
 const (
@@ -24,15 +23,13 @@ const (
 	PressureAggressive StoragePressureLevel = 2
 	// PressureDisableHydration: refuse new on-demand hydration runs.
 	PressureDisableHydration StoragePressureLevel = 3
-	// PressurePauseCandidate: pause candidate-expanding ingest loops and flip
-	// the gate to trusted_only. Open bootstrap kinds and canonical
-	// trusted/tracked writes continue.
+	// PressurePauseCandidate retains the level-4 name for configuration
+	// compatibility. It reports critical pressure without changing the ingest gate.
 	PressurePauseCandidate StoragePressureLevel = 4
 )
 
 // StoragePressureConfig owns the storage governor knobs. It is part of
-// SharedConfig because both the worker (which runs the governor and retention
-// loops) and the ingestor (which reacts to PausCandidate) need it.
+// SharedConfig because the worker, API and hydration path share its levels.
 //
 // Defaults are inert: with CapacityBytes == 0 the governor only observes the
 // ratio (reported as 0) and takes no defensive action, so shipping this is
