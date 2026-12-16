@@ -115,6 +115,7 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 	compareHydrationPoints(t, ctx, pool, cohorts[len(cohorts)-1])
 	compareWarmHydrationBatches(t, ctx, pool, cohorts)
 	compareDiskColdHydration(t, ctx, pool, cohorts)
+	compareConcurrentHydration(t, ctx, pool, cohorts)
 }
 
 func signedCodecCohort(t *testing.T, revision int) []agedEvent {
