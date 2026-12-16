@@ -64,6 +64,10 @@ type StoredEventsBoundary struct {
 	SeenAt time.Time
 }
 
+func (b StoredEventsBoundary) Valid() bool {
+	return b.Since >= 0 && !b.SeenAt.IsZero() && b.Since <= b.SeenAt.Unix()
+}
+
 type storedEventsSink interface {
 	RecordStoredEvents(context.Context, string, StoredEventsBoundary) error
 }
