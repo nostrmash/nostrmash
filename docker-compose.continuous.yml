@@ -1,6 +1,17 @@
 # Add this overlay for an epoch-managed static live ingest lane. The named host
 # directory must be on the verified data filesystem and contain only telemetry.
 services:
+  api:
+    environment:
+      TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      API_VERSIONED_AUDIENCE_ENABLED: "false"
+      # Persistent hydration is a separate writer and must share the admission budget.
+      API_RELAY_FALLBACK_ENABLED: "false"
+  trust_worker:
+    environment:
+      TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      TRUST_ENABLE_COMPACT_RANKING: "true"
+      TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: "false"
   ingestor:
     environment:
       NOSTRMASH_DATASET_EPOCH: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}

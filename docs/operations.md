@@ -198,6 +198,10 @@ Purges raw deletion events (kind `5`) after their derivation completes. The dist
 
 ### Fresh database bootstrap
 
+For an epoch-managed deployment, render `docker-compose.coolify.yml` with `docker-compose.continuous.yml` after the reviewed bounded bootstrap. Persist `NOSTRMASH_DATASET_EPOCH`, the verified filesystem and PostgreSQL identities, the read-only observer directory and the approved relay list in the deployment configuration. The API and trust worker use the epoch as their Redis prefix. The overlay holds audience publication, qualification shadow, persistent fallback, backfill and contact-list crawling and keeps Compact PageRank enabled. Keep the existing worker limits and protected configuration in the saved deployment settings. Check the rendered configuration and image revision, and confirm the observer can hold and resume intake, before restoring automatic deployments.
+
+For a standalone installation using the unguarded mode:
+
 1. Deploy with `INGESTOR_TRUST_GATE_MODE=open`.
 2. Snapshot starts as seeds only; trusted set grows as kind-3 contact lists ingest.
 3. Flip to `trusted_only` only when `trusted_set_loaded=1` and size reflects your expected subgraph.

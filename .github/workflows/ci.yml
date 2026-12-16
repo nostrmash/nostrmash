@@ -120,6 +120,44 @@ jobs:
               assert all(type(count) is int and count >= 0 for count in observation['tables'].values())
           PY
 
+      - name: Verify guarded Compose redeployment preserves the dataset epoch and feature holds
+        env:
+          NOSTRMASH_DATASET_EPOCH: synthetic-current
+          TRUST_REDIS_KEY_PREFIX: synthetic-previous
+          NOSTRMASH_DATA_MOUNT_ID: '8:1'
+          NOSTRMASH_PG_SYSTEM_ID: '42'
+          NOSTRMASH_CONTINUOUS_CONTROL_DIR: /tmp/synthetic-admission-directory
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          TRUST_REDIS_URL: ${{ env.TEST_REDIS_URL }}
+          ADMIN_BEARER_TOKEN: synthetic-token
+          INGESTOR_RELAY_URLS: wss://relay.invalid
+          INGESTOR_RELAY_ALLOWLIST: wss://relay.invalid
+          INGESTOR_CONTACT_CRAWL_ENABLED: 'true'
+          INGESTOR_BACKFILL_ENABLED: 'true'
+          API_VERSIONED_AUDIENCE_ENABLED: 'true'
+          TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: 'true'
+        run: |
+          docker compose -f docker-compose.coolify.yml config --format json > "$RUNNER_TEMP/compose-base.json"
+          docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --format json > "$RUNNER_TEMP/compose-guarded.json"
+          python3 -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          for name in ('base', 'guarded'):
+              services = json.loads((Path(os.environ['RUNNER_TEMP']) / f'compose-{name}.json').read_text())['services']
+              assert all(services[role]['environment']['TRUST_REDIS_KEY_PREFIX'] == 'synthetic-current'
+                         for role in ('api', 'trust_worker'))
+              assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
+          api, trust, ingest = (services[role] for role in ('api', 'trust_worker', 'ingestor'))
+          assert api['environment']['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
+          assert api['environment']['API_RELAY_FALLBACK_ENABLED'] == 'false'
+          assert trust['environment']['TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW'] == 'false'
+          assert trust['environment']['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
+          assert all(ingest['environment'][flag] == 'false'
+                     for flag in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_BACKFILL_ENABLED', 'RELAY_REGISTRY_ENABLED'))
+          assert any(mount.get('read_only') and mount.get('target') == '/run/nostrmash/continuous'
+                     for mount in ingest['volumes'])
+          PY
+
       - name: Compare repeated dirty mark WAL
         env:
           RUN_COALESCING_PROBE: "1"
