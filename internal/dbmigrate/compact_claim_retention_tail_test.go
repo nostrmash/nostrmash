@@ -106,14 +106,14 @@ func probeClaimRetentionTails(t *testing.T, ctx context.Context, legacy, compact
 		for offset := range 2 {
 			idx := (i + offset) % 2
 			pool := []*pgxpool.Pool{legacy, compact}[idx]
-			for _, cmd := range [][]string{
-				{"docker", "stop", "-t", "5", container},
-				{"sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"},
-				{"docker", "start", container},
-			} {
-				if out, err := exec.CommandContext(ctx, cmd[0], cmd[1:]...).CombinedOutput(); err != nil {
-					t.Fatalf("restart disposable database: %v: %s", err, out)
-				}
+			if out, err := exec.CommandContext(ctx, "docker", "stop", "-t", "5", container).CombinedOutput(); err != nil {
+				t.Fatalf("stop disposable database: %v: %s", err, out)
+			}
+			if out, err := exec.CommandContext(ctx, "sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches").CombinedOutput(); err != nil {
+				t.Fatalf("drop disposable filesystem cache: %v: %s", err, out)
+			}
+			if out, err := exec.CommandContext(ctx, "docker", "start", container).CombinedOutput(); err != nil {
+				t.Fatalf("start disposable database: %v: %s", err, out)
 			}
 			legacy.Reset()
 			compact.Reset()
