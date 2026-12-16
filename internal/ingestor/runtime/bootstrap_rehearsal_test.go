@@ -341,12 +341,17 @@ func rehearseRedisNamespaces(t *testing.T, ctx context.Context, token string) {
 
 func rehearsalSignedNote(t *testing.T, seed byte, createdAt int64, content string) (pubkey, id string, raw []byte) {
 	t.Helper()
+	return rehearsalSignedEvent(t, seed, createdAt, 1, content)
+}
+
+func rehearsalSignedEvent(t *testing.T, seed byte, createdAt int64, kind int, content string) (pubkey, id string, raw []byte) {
+	t.Helper()
 	key := make([]byte, 32)
 	key[31] = seed
 	priv, pub := btcec.PrivKeyFromBytes(key)
 	pubkey = hex.EncodeToString(schnorr.SerializePubKey(pub))
 	tags := [][]string{{"t", "rehearsal"}}
-	canonical, err := json.Marshal([]any{0, pubkey, createdAt, 1, tags, content})
+	canonical, err := json.Marshal([]any{0, pubkey, createdAt, kind, tags, content})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +362,7 @@ func rehearsalSignedNote(t *testing.T, seed byte, createdAt int64, content strin
 		t.Fatal(err)
 	}
 	raw, err = json.Marshal(map[string]any{"id": id, "pubkey": pubkey, "created_at": createdAt,
-		"kind": 1, "tags": tags, "content": content, "sig": hex.EncodeToString(signature.Serialize())})
+		"kind": kind, "tags": tags, "content": content, "sig": hex.EncodeToString(signature.Serialize())})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -467,6 +467,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Description:  "EOSE wait timeout for relay probes.",
 		},
 		{
+			Name:         "RELAY_REGISTRY_PROBING_ACTIVE_PER_CYCLE",
+			Runtimes:     []string{"worker"},
+			Required:     false,
+			DefaultValue: "0",
+			Description:  "Probe slots reserved for active and pinned relays per cycle. Zero keeps a combined live and probation pool.",
+		},
+		{
 			Name:         "RELAY_REGISTRY_PROBING_MAX_PARALLEL",
 			Runtimes:     []string{"worker"},
 			Required:     false,

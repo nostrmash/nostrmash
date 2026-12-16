@@ -1,12 +1,29 @@
 # Coolify validates bind sources before Compose substitutes environment variables.
 # The production observer writes only telemetry to this existing directory.
 services:
+  api:
+    environment:
+      NOSTRMASH_PROFILE_ADMISSION_SOCKET: ${NOSTRMASH_PROFILE_ADMISSION_SOCKET:-}
+    volumes:
+      - type: bind
+        source: /data/nostrmash-cutover-eca49f6/continuous-live/profile-admission
+        target: /run/nostrmash/profile-admission
+        read_only: true
+        bind:
+          create_host_path: false
   ingestor:
+    environment:
+      NOSTRMASH_PROFILE_ADMISSION_SOCKET: ${NOSTRMASH_PROFILE_ADMISSION_SOCKET:-}
     volumes:
       - type: bind
         source: /data/nostrmash-cutover-eca49f6/continuous-live/control
         target: /run/nostrmash/continuous
         read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data/nostrmash-cutover-eca49f6/continuous-live/profile-admission
+        target: /run/nostrmash/profile-admission
         bind:
           create_host_path: false
 

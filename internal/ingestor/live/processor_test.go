@@ -1,6 +1,7 @@
 package live
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -77,6 +78,43 @@ func TestProcessorHandle_OverlapReplayDuplicateCheckpointSafety(t *testing.T) {
 	}
 }
 
+func TestRequestedProfileObservation(t *testing.T) {
+	t.Parallel()
+	fake := &fakeStore{canonicalOutcomes: []bool{true, false}}
+	processor, err := NewProcessor(silentLogger(), fake, nostr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoints := &checkpointRecorder{}
+	processor.SetCheckpointWriter(checkpoints)
+	const createdAt int64 = 1700000100
+	payload := signedEventPayload(t, 0, createdAt, [][]string{})
+	event := nostr.ParseAndValidate(payload, nostr.Options{})
+	if !event.Valid() {
+		t.Fatalf("invalid fixture: %v", event.Err)
+	}
+	received := time.Now().Add(-time.Second)
+	earlier := received.Add(-time.Hour)
+	if err := processor.HandleProfileObservation(t.Context(), "wss://relay.one", payload, received, event.Event.Pubkey, "other-event", createdAt); err == nil {
+		t.Fatal("wrong signed event ID was accepted")
+	}
+	if fake.canonicalWrites != 0 || len(fake.invalidWrites) != 0 || checkpoints.calls != 0 {
+		t.Fatal("mismatched lookup changed durable state")
+	}
+	for i, observedAt := range []time.Time{received, earlier} {
+		if err := processor.HandleProfileObservation(t.Context(), "wss://relay.one", payload, observedAt, event.Event.Pubkey, event.Event.ID, createdAt); err != nil {
+			t.Fatal(err)
+		}
+		if fake.canonicalWrites != i+1 || fake.lastRelay != "wss://relay.one" || !fake.lastSeenAt.Equal(observedAt) ||
+			!bytes.Equal(fake.lastEvent.RawJSON, event.RawJSON) || fake.lastEvent.Sig != event.Event.Sig {
+			t.Fatal("original signature, provenance, or earlier receipt did not reach canonical admission")
+		}
+	}
+	if len(fake.provenanceWrites) != 0 || checkpoints.calls != 0 {
+		t.Fatal("lookup replay used the live duplicate shortcut or advanced subscription coverage")
+	}
+}
+
 const validEventFixture = `{
   "kind": 1,
   "created_at": 1700000000,
@@ -95,6 +133,9 @@ type fakeStore struct {
 	canonicalWrites   int
 	invalidWrites     []model.InvalidEvent
 	provenanceWrites  []string
+	lastRelay         string
+	lastSeenAt        time.Time
+	lastEvent         model.Event
 }
 
 func (f *fakeStore) InsertCanonicalEventWithResult(
@@ -109,6 +150,7 @@ func (f *fakeStore) InsertCanonicalEventWithResult(
 		inserted = f.canonicalOutcomes[f.canonicalWrites]
 	}
 	f.canonicalWrites++
+	f.lastRelay, f.lastSeenAt, f.lastEvent = relayURL, relaySeenAt, event
 	return store.CanonicalInsertResult{EventInserted: inserted}, nil
 }
 
