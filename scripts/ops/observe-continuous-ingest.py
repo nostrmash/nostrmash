@@ -235,7 +235,10 @@ def capture(budget, directory):
            WHEN name <> 'applied_stat_deltas' THEN pg_total_relation_size(to_regclass('public.'||name))
            WHEN to_regclass('public.applied_stat_delta_keys') IS NOT NULL THEN
                pg_total_relation_size(to_regclass('public.applied_stat_delta_keys')) +
-               pg_total_relation_size(to_regclass('public.stat_delta_projection_codes'))
+               pg_total_relation_size(to_regclass('public.stat_delta_projection_codes')) +
+               COALESCE(pg_total_relation_size(to_regclass('public.applied_stat_deltas_legacy')), 0) +
+               CASE WHEN (SELECT relkind FROM pg_class WHERE oid=to_regclass('public.applied_stat_deltas')) = 'r'
+                    THEN pg_total_relation_size(to_regclass('public.applied_stat_deltas')) ELSE 0 END
            WHEN (SELECT relkind FROM pg_class WHERE oid=to_regclass('public.applied_stat_deltas')) = 'r' THEN
                pg_total_relation_size(to_regclass('public.applied_stat_deltas')) END)
            FROM unnest(ARRAY[{names}]) AS name));"""
