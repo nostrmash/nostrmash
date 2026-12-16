@@ -108,8 +108,14 @@ func TestPersistFallbackProfileEnqueuesCanonicalJobs(t *testing.T) {
 		t.Fatalf("unexpected idempotency key: got %q want %q", got[0].key, wantKey)
 	}
 
-	if _, err := s.GetProfileByPubkey(ctx, pp.Pubkey); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("profile projection was written outside derivation: %v", err)
+	var projected bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM profiles_latest WHERE pubkey=$1)", pp.Pubkey).
+		Scan(&projected); err != nil || projected {
+		t.Fatalf("profile projection was written outside derivation: projected=%t, err=%v", projected, err)
+	}
+	profile, err := s.GetProfileByPubkey(ctx, pp.Pubkey)
+	if err != nil || profile.MetadataEventID != id {
+		t.Fatalf("the canonical profile must be readable before derivation: event=%q, err=%v", profile.MetadataEventID, err)
 	}
 	stored, err := s.GetEventRawByID(ctx, id)
 	if err != nil || !nostr.ParseAndValidate(stored, nostr.Options{}).Valid() {
