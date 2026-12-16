@@ -41,7 +41,7 @@ func probeClaimRetentionTails(t *testing.T, ctx context.Context, legacy, compact
 		claimRecoveryExec(t, ctx, pool, `
 			INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
 			SELECT DISTINCT event_id,repeat('b',64),1,0,repeat('a',128),'','{}'::jsonb
-			FROM applied_stat_deltas WHERE left(event_id,2) <> 'a7';
+			FROM applied_stat_deltas WHERE right(event_id,2) <> 'a7';
 			ANALYZE events;
 		`)
 	}
