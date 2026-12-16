@@ -1,0 +1,79 @@
+name: V2 guarded hydration socket mounts
+
+on:
+  push:
+    branches: [codex/v2-hydration-socket-rehearsal]
+
+permissions:
+  contents: read
+
+jobs:
+  mounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CANDIDATE_SHA: 742412da4dfde701f3e7dfb4414a434a0463312c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: probe
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/resource-efficiency-v2/signed-fallback-profiles
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: candidate/go.mod
+          cache-dependency-path: candidate/go.sum
+      - name: Compile the real socket client and listener
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          install -D probe/scripts/release/testdata/profile-socket/main.go candidate/scripts/release/testdata/profile-socket/main.go
+          cd candidate
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/profile-socket-probe" ./scripts/release/testdata/profile-socket
+      - name: Rehearse read-only API mount and ingestor restart
+        run: |
+          set -euo pipefail
+          state="$RUNNER_TEMP/nom-profile-admission"
+          server="nm-profile-socket-$GITHUB_RUN_ID"
+          socket="/run/nostrmash/profile-admission"
+          probe="$RUNNER_TEMP/profile-socket-probe"
+          trap 'docker rm -f "$server" >/dev/null 2>&1 || true' EXIT
+          sudo install -d -o 65534 -g 65534 -m 0700 "$state"
+          docker pull alpine:3.25
+          limits=(--network none --cpus .25 --memory 96m --pids-limit 32 --read-only)
+          binary=(--mount "type=bind,src=$probe,dst=/profile-socket-probe,readonly")
+          bind=(type=bind,src="$state",dst="$socket")
+          start_listener() {
+            docker run --detach --name "$server" --user 65534:65534 \
+              "${limits[@]}" "${binary[@]}" --mount "${bind[0]}" \
+              alpine:3.25 /profile-socket-probe serve
+            for pass in $(seq 1 15); do
+              if docker exec "$server" test -S "$socket/profile.sock"; then return; fi
+              sleep 1
+            done
+            docker logs "$server"
+            return 1
+          }
+          api_request() {
+            docker run --rm --user "$1" "${limits[@]}" "${binary[@]}" --mount "${bind[0]},readonly" \
+              alpine:3.25 /profile-socket-probe request
+          }
+          start_listener
+          api_request 65534:65534
+          if api_request 65533:65533; then
+            echo "Unrelated UID unexpectedly accessed the private profile socket"
+            exit 1
+          fi
+          docker kill "$server"
+          docker rm "$server"
+          sudo test -S "$state/profile.sock"
+          start_listener
+          api_request 65534:65534
+          docker stop --time 5 "$server"
+          docker rm "$server"
+          sudo test ! -e "$state/profile.sock"
+          echo "The restricted API mount and original socket client recovered after an abrupt ingestor stop."
