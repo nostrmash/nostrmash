@@ -23,6 +23,9 @@ WAL_LIMIT = 8 * GB
 TEMP_LIMIT = 1 << 30
 WAL_RATE = 27_000_000
 PENDING_LIMIT = 10
+QUEUE_RECOVERY_LOW_WATERMARK = PENDING_LIMIT // 2
+QUEUE_HOLD = "outstanding-derivation"
+REQUIRED_HEALTHY_OBSERVATIONS = 3
 FAMILIES = {
     "canonical": ("events",),
     "claims": ("applied_stat_deltas",),
@@ -93,7 +96,7 @@ def evaluate(budget, sample, previous):
         if not 0 < seconds <= 12 or not 0 <= change < WAL_RATE * seconds:
             holds.append("generated-wal")
     if sample["pending"] >= PENDING_LIMIT:
-        holds.append("outstanding-derivation")
+        holds.append(QUEUE_HOLD)
     if not sample["qualification_held"]:
         holds.append("qualification-fence")
     for name, tables in FAMILIES.items():
@@ -147,28 +150,61 @@ def capture(budget, directory):
                 meili_bytes=int(blocks.stdout.split()[0]), monotonic=mono, observed_at=at)
 
 
+class AdmissionRecovery:
+    def __init__(self):
+        self.healthy = 0
+        self.resource_healthy = 0
+        self.queue_recovery = False
+
+    def observe(self, holds, pending):
+        if holds == [QUEUE_HOLD]:
+            self.resource_healthy += 1
+            self.healthy = 0
+            self.queue_recovery = True
+            return False
+        if holds:
+            self.healthy = 0
+            self.resource_healthy = 0
+            self.queue_recovery = False
+            return False
+
+        self.healthy += 1
+        self.resource_healthy += 1
+        # A confirmed drain can reopen intake while the other safeguards
+        # already have an uninterrupted run of healthy observations.
+        if (self.queue_recovery
+                and self.resource_healthy >= REQUIRED_HEALTHY_OBSERVATIONS
+                and pending <= QUEUE_RECOVERY_LOW_WATERMARK):
+            self.healthy = REQUIRED_HEALTHY_OBSERVATIONS
+        if self.healthy >= REQUIRED_HEALTHY_OBSERVATIONS:
+            self.queue_recovery = False
+            return True
+        return False
+
+
 def run(budget, output, reader_gid):
     previous = None
-    healthy = 0
+    recovery = AdmissionRecovery()
     last_status = None
     while True:
         at = datetime.now(timezone.utc)
+        pending = None
         try:
             sample = capture(budget, output.parent)
             holds, warnings = evaluate(budget, sample, previous)
             previous = sample
             at = sample["observed_at"]
+            pending = sample["pending"]
         except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
             previous = None
             holds, warnings = ["measurement-unavailable"], []
-        healthy = healthy + 1 if not holds else 0
-        allow = healthy >= 3
+        allow = recovery.observe(holds, pending)
         PUBLISH(output, reader_gid, dict(epoch=budget["epoch"], mount_id=budget["mount_id"],
                 postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat(), allow=allow))
         status = (allow, holds, warnings)
         if status != last_status:
             report = dict(allow=allow, holds=holds, warnings=warnings)
-            if "outstanding-derivation" in holds:
+            if QUEUE_HOLD in holds:
                 report["outstanding_queues_capped_at"] = PENDING_LIMIT
                 report["outstanding_queues"] = sample["outstanding_queues"]
             print(json.dumps(report), flush=True)

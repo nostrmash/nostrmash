@@ -12,6 +12,7 @@ observer = runpy.run_path(str(Path(__file__).with_name("observe-continuous-inges
 FAMILIES = observer["FAMILIES"]
 evaluate = observer["evaluate"]
 validate_budget = observer["validate_budget"]
+AdmissionRecovery = observer["AdmissionRecovery"]
 
 
 class ContinuousIngestObservationTest(unittest.TestCase):
@@ -76,6 +77,36 @@ class ContinuousIngestObservationTest(unittest.TestCase):
                 sample = observer["capture"](budget, directory)
         self.assertEqual(sample["pending"], 10)
         self.assertEqual(sample["outstanding_queues"], counts)
+
+    def test_queue_drain_reopens_at_low_watermark_with_healthy_resources(self):
+        recovery = AdmissionRecovery()
+        self.assertFalse(recovery.observe([], 0))
+        self.assertFalse(recovery.observe([], 0))
+        self.assertTrue(recovery.observe([], 0))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
+        self.assertFalse(recovery.observe([], 9))
+        self.assertTrue(recovery.observe([], 5))
+        self.assertTrue(recovery.observe([], 9))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
+
+    def test_queue_between_watermarks_keeps_existing_recovery(self):
+        recovery = AdmissionRecovery()
+        self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
+        self.assertFalse(recovery.observe([], 6))
+        self.assertFalse(recovery.observe([], 6))
+        self.assertTrue(recovery.observe([], 6))
+
+    def test_unavailable_or_unsafe_resources_require_fresh_confirmation(self):
+        for unsafe in ("measurement-unavailable", "generated-wal", "qualification-fence"):
+            with self.subTest(unsafe=unsafe):
+                recovery = AdmissionRecovery()
+                for _ in range(3):
+                    recovery.observe([], 0)
+                self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
+                self.assertFalse(recovery.observe([unsafe, "outstanding-derivation"], 10))
+                self.assertFalse(recovery.observe([], 0))
+                self.assertFalse(recovery.observe([], 0))
+                self.assertTrue(recovery.observe([], 0))
 
 
 if __name__ == "__main__":
