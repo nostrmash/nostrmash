@@ -260,8 +260,8 @@ func probeColdClaimPlan(t *testing.T, ctx context.Context, name string, pool *pg
 			Reads int `json:"Shared Read Blocks"`
 		}
 		Plan struct {
-			Rows  int `json:"Actual Rows"`
-			Reads int `json:"Shared Read Blocks"`
+			Rows  float64 `json:"Actual Rows"`
+			Reads int     `json:"Shared Read Blocks"`
 		}
 	}
 	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 || plan[0].Plan.Rows != 1 {
