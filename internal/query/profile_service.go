@@ -85,7 +85,7 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 			fallbackSpan.End(nil)
 			observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultHit, time.Since(started))
 			s.persistFallbackProfile(ctx, profile)
-			return profile, nil
+			return profile.Profile, nil
 		}
 		if budgetCtx.Err() != nil {
 			break
@@ -144,7 +144,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 		defer cancel()
 
 		remaining := append([]string(nil), allowedPubkeys...)
-		fallbackProfiles := make(map[string]Profile, len(allowedPubkeys))
+		fallbackProfiles := make(map[string]readmodel.ObservedProfile, len(allowedPubkeys))
 		var lastErr error
 		for attempt := 0; attempt < maxAttempts && len(remaining) > 0; attempt++ {
 			observeFallbackAttemptByEntity(fallbackEntityProfile)
@@ -190,7 +190,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 				observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultHit, time.Since(started))
 			}
 			for pubkey, profile := range fallbackProfiles {
-				profilesByPubkey[pubkey] = profile
+				profilesByPubkey[pubkey] = profile.Profile
 				s.persistFallbackProfile(ctx, profile)
 			}
 		}
@@ -253,7 +253,7 @@ func (s Service) GetProfilePublicSummary(ctx context.Context, pubkey string) (ou
 	return out, nil
 }
 
-func (s profileService) persistFallbackProfile(_ context.Context, profile Profile) {
+func (s profileService) persistFallbackProfile(_ context.Context, profile readmodel.ObservedProfile) {
 	if s.persister == nil {
 		return
 	}

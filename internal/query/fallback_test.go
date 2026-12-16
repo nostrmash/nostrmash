@@ -167,17 +167,17 @@ func TestGetProfile_LocalMissRelaySuccess(t *testing.T) {
 		},
 	}, ServiceOptions{
 		FallbackReader: fakeFallbackReader{
-			fetchProfilesByPubkeysFn: func(_ context.Context, pubkeys []string) (map[string]Profile, error) {
+			fetchProfilesByPubkeysFn: func(_ context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
 				if len(pubkeys) != 1 || pubkeys[0] != "pk-1" {
 					t.Fatalf("unexpected pubkeys for fallback: %#v", pubkeys)
 				}
-				return map[string]Profile{
-					"pk-1": {
+				return map[string]readmodel.ObservedProfile{
+					"pk-1": {Profile: readmodel.Profile{
 						Pubkey:            "pk-1",
 						MetadataEventID:   "meta-1",
 						MetadataCreatedAt: 100,
 						ProfileJSON:       json.RawMessage(`{"name":"alice"}`),
-					},
+					}},
 				}, nil
 			},
 		},
@@ -200,8 +200,8 @@ func TestGetProfiles_LocalMissRelayMissPreservesMissing(t *testing.T) {
 		},
 	}, ServiceOptions{
 		FallbackReader: fakeFallbackReader{
-			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
-				return map[string]Profile{}, nil
+			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
+				return map[string]readmodel.ObservedProfile{}, nil
 			},
 		},
 	})
@@ -226,14 +226,14 @@ func TestGetProfiles_LocalMissRelayPartialSuccessPreservesMissing(t *testing.T) 
 		},
 	}, ServiceOptions{
 		FallbackReader: fakeFallbackReader{
-			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
-				return map[string]Profile{
-					"pk-1": {
+			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
+				return map[string]readmodel.ObservedProfile{
+					"pk-1": {Profile: readmodel.Profile{
 						Pubkey:            "pk-1",
 						MetadataEventID:   "meta-1",
 						MetadataCreatedAt: 123,
 						ProfileJSON:       json.RawMessage(`{"name":"one"}`),
-					},
+					}},
 				}, nil
 			},
 		},
@@ -288,7 +288,7 @@ func TestGetProfile_TrustedOnlyUntrustedDirectBlockedWhenDisabled(t *testing.T) 
 		},
 	}, ServiceOptions{
 		FallbackReader: fakeFallbackReader{
-			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
+			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
 				t.Fatalf("fallback should be denied for untrusted direct lookup when direct exception disabled")
 				return nil, nil
 			},
@@ -431,7 +431,7 @@ func TestGetProfile_FallbackMetricsEmitError(t *testing.T) {
 		},
 	}, ServiceOptions{
 		FallbackReader: fakeFallbackReader{
-			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
+			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
 				return nil, errors.New("dial relay wss://relay.example: i/o timeout")
 			},
 		},
