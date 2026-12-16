@@ -60,6 +60,53 @@ func TestFilterRequestedValidatedEvents_RejectsInvalidAndMismatchedIDs(t *testin
 	}
 }
 
+func TestFetchEventObservationsByIDsPreservesSignedReceipt(t *testing.T) {
+	priv, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed := buildSignedEvent(t, priv, 1700000030, 1, "original note")
+	signed["extensions"] = map[string]string{"source": "fixture"}
+	id := signed["id"].(string)
+	expected, err := json.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrequested := buildSignedEvent(t, priv, 1700000040, 1, "other note")
+	invalid := mustDecodeJSONMap(t, readNostrFixture(t, "invalid/bad_signature.json"))
+	relay := newProfileRelayServer(t, []map[string]any{signed, signed, unrequested, invalid})
+	defer relay.Close()
+	discordant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		_ = conn.WriteJSON([]any{"EVENT", "different-subscription", signed})
+	}))
+	defer discordant.Close()
+	url := wsURLForServer(relay)
+	client := NewClient([]string{url, wsURLForServer(discordant)}, time.Second, 2)
+	start := time.Now()
+	observed, err := client.FetchEventObservationsByIDs(t.Context(), []string{
+		id, invalid["id"].(string), strings.Repeat("a", 64), strings.Repeat("b", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipts := observed[id]
+	if len(observed) != 1 || len(receipts) != 1 {
+		t.Fatalf("expected one attributable, validated receipt: %+v", observed)
+	}
+	if got := receipts[0]; got.RelayURL != url || got.ObservedAt.Before(start) || string(got.RawJSON) != string(expected) {
+		t.Fatalf("receipt changed relay, observation time or original payload: %+v", got)
+	}
+}
+
 func TestQueryRelay_CollectsEventsUntilEOSE(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

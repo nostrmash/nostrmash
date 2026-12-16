@@ -233,6 +233,55 @@ func (c *Client) FetchEventsByIDs(ctx context.Context, ids []string) (map[string
 	return filterRequestedValidatedEvents(events, requestedSet, c.log), nil
 }
 
+// FetchEventObservationsByIDs returns attributable signed receipts for exact
+// requested IDs. A relay response on another subscription can be usable for
+// an existing read-only lookup, but cannot prove a receipt for persistence.
+func (c *Client) FetchEventObservationsByIDs(ctx context.Context, ids []string) (map[string][]readmodel.RelayEventObservation, error) {
+	requested := normalizeStrings(ids)
+	observations := make(map[string][]readmodel.RelayEventObservation)
+	if !c.Enabled() || len(requested) == 0 {
+		return observations, nil
+	}
+	page, err := c.collectRelayPages(ctx, c.EventRelays(), map[string]any{"ids": requested}, len(requested), c.maxFanout)
+	if err != nil {
+		return nil, err
+	}
+	requestedSet := make(map[string]struct{}, len(requested))
+	for _, id := range requested {
+		requestedSet[id] = struct{}{}
+	}
+	type receiptKey struct{ eventID, relayURL string }
+	first := make(map[receiptKey]readmodel.RelayEventObservation, len(page.events))
+	for _, receipt := range page.events {
+		if receipt.RelayURL == "" || receipt.ObservedAt.IsZero() {
+			continue
+		}
+		event, _, err := validateFetchedEvent(receipt.RawJSON)
+		if err != nil {
+			continue
+		}
+		if _, ok := requestedSet[event.ID]; !ok {
+			continue
+		}
+		key := receiptKey{eventID: event.ID, relayURL: receipt.RelayURL}
+		if previous, ok := first[key]; !ok || receipt.ObservedAt.Before(previous.ObservedAt) {
+			first[key] = receipt
+		}
+	}
+	for key, receipt := range first {
+		observations[key.eventID] = append(observations[key.eventID], receipt)
+	}
+	for _, receipts := range observations {
+		slices.SortFunc(receipts, func(a, b readmodel.RelayEventObservation) int {
+			if chronological := a.ObservedAt.Compare(b.ObservedAt); chronological != 0 {
+				return chronological
+			}
+			return strings.Compare(a.RelayURL, b.RelayURL)
+		})
+	}
+	return observations, nil
+}
+
 // FetchEventsByAuthor fetches recent events authored by one pubkey from the
 // configured event relays. Results are validated, filtered to the requested
 // author and kinds, and deduplicated by event id. Used by the query-layer
