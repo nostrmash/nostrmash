@@ -144,10 +144,21 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	if dockerID == "" {
 		return
 	}
-	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(dockerID) {
+	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || legacy.Config().ConnConfig.Host != "localhost" ||
+		!regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(dockerID) {
 		t.Fatal("cold probe is limited to the dedicated ephemeral hosted service")
 	}
-	cold := make([][]time.Duration, len(variants))
+	defer func() {
+		recovery, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if output, err := exec.CommandContext(recovery, "docker", "start", dockerID).CombinedOutput(); err != nil {
+			t.Errorf("restore hosted PostgreSQL after the cold probe: %v: %s", err, output)
+		}
+	}()
+	type coldReaderTimings struct {
+		prepare, firstRead, total []time.Duration
+	}
+	cold := make([]coldReaderTimings, len(variants))
 	for trial := range 8 {
 		for _, offset := range []int{0, 1} {
 			idx := (trial + offset) % len(variants)
@@ -175,19 +186,38 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 			stop()
-			current := time.Now()
-			var stamp time.Time
-			if err := v.pool.QueryRow(ctx, v.lookup, claimProbeArgs(keys[trial*53], v.pool == compact)...).Scan(&stamp); err != nil {
-				t.Fatal(err)
-			}
-			cold[idx] = append(cold[idx], time.Since(current))
+			args := claimProbeArgs(keys[trial*53], v.pool == compact)
+			preparation, firstRead := probeColdClaimRead(t, ctx, v.pool, v.lookup, args)
+			cold[idx].prepare = append(cold[idx].prepare, preparation)
+			cold[idx].firstRead = append(cold[idx].firstRead, firstRead)
+			cold[idx].total = append(cold[idx].total, preparation+firstRead)
 		}
 	}
 	for i, v := range variants {
-		slices.Sort(cold[i])
-		t.Logf("%s cold disk and buffer point samples=%v (screening sample, eight independent restarts)", v.name, cold[i])
+		t.Logf("%s cold prepare=%v first execution=%v total=%v (paired samples from eight independent restarts)",
+			v.name, cold[i].prepare, cold[i].firstRead, cold[i].total)
 	}
+}
 
+func probeColdClaimRead(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lookup string, args []any) (time.Duration, time.Duration) {
+	t.Helper()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	const statement = "claim_probe_point"
+	at := time.Now()
+	if _, err := conn.Conn().Prepare(ctx, statement, lookup); err != nil {
+		t.Fatal(err)
+	}
+	preparation := time.Since(at)
+	at = time.Now()
+	var stamp time.Time
+	if err := conn.QueryRow(ctx, statement, args...).Scan(&stamp); err != nil {
+		t.Fatal(err)
+	}
+	return preparation, time.Since(at)
 }
 
 func requireClaimFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, cohort int) {
