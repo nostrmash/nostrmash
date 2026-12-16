@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nostrmash/nostrmash/internal/store/canonicalcodec"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -16,7 +15,7 @@ func compareConcurrentHydration(t *testing.T, ctx context.Context, pool *pgxpool
 	t.Helper()
 	const readers, batches, batchSize = 3, 32, 32
 	writes := signedCodecCohort(t, len(cohorts))
-	for _, layout := range []hydrationLayout{hydrationOriginal, hydrationChecked} {
+	for _, layout := range []hydrationLayout{hydrationOriginal, hydrationChecked, hydrationText} {
 		start := make(chan struct{})
 		group, workload := errgroup.WithContext(ctx)
 		var elapsed [readers][]time.Duration
@@ -70,22 +69,22 @@ func compareConcurrentHydration(t *testing.T, ctx context.Context, pool *pgxpool
 }
 
 func insertConcurrentFixtureEvent(ctx context.Context, pool *pgxpool.Pool, row agedEvent, layout hydrationLayout) error {
-	e := row.event
-	if layout == hydrationOriginal {
-		_, err := pool.Exec(ctx, `
-			INSERT INTO codec_original(id,pubkey,sig,created_at,kind,content,raw_json,cohort,first_seen_at,inserted_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-		`, e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content, e.RawJSON, row.cohort, e.FirstSeenAt, e.InsertedAt)
-		return err
-	}
-	p, err := canonicalcodec.Pack(e)
+	values, err := fixtureWriteValues(row, layout)
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `
-		INSERT INTO codec_packed(id,pubkey,sig,created_at,kind,content,residual,cohort,first_seen_at,inserted_at,flags)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-	`, p.ID, p.Pubkey, p.Signature, p.CreatedAt, p.Kind, p.Content, p.Residual,
-		row.cohort, e.FirstSeenAt, e.InsertedAt, int16(p.Mask))
+	var sql string
+	switch layout {
+	case hydrationOriginal:
+		sql = `INSERT INTO codec_original(id,pubkey,sig,created_at,kind,content,raw_json,cohort,first_seen_at,inserted_at)
+		       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`
+	case hydrationText:
+		sql = `INSERT INTO codec_text(id,pubkey,sig,created_at,kind,content,residual,cohort,first_seen_at,inserted_at,flags)
+		       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+	default:
+		sql = `INSERT INTO codec_packed(id,pubkey,sig,created_at,kind,content,residual,cohort,first_seen_at,inserted_at,flags)
+		       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`
+	}
+	_, err = pool.Exec(ctx, sql, values...)
 	return err
 }

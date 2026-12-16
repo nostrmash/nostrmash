@@ -99,10 +99,22 @@ func TestCanonicalCodecMatchesStoredSignedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	row.Mask, row.Kind = uint16(mask), int(kind)
+	residual, textMask, err := canonicalcodec.PackResidual(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := e
+	if err := pool.QueryRow(ctx, "SELECT $1::jsonb", residual).Scan(&text.RawJSON); err != nil {
+		t.Fatal(err)
+	}
+	readText := func() (model.Event, error) {
+		return canonicalcodec.ReconstructTextCheckedRow(text, textMask)
+	}
+
 	for _, read := range []struct {
 		name        string
 		reconstruct func() (model.Event, error)
-	}{{"validated JSON", row.Reconstruct}, {"checked JSONB", row.ReconstructCheckedRow}} {
+	}{{"validated JSON", row.Reconstruct}, {"checked JSONB", row.ReconstructCheckedRow}, {"text keys and checked JSONB", readText}} {
 		t.Run(read.name, func(t *testing.T) {
 			decoded, err := read.reconstruct()
 			if err != nil {

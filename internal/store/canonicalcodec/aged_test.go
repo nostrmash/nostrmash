@@ -44,6 +44,9 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 		    ALTER COLUMN sig TYPE bytea USING convert_to(sig,'UTF8'),
 		    ADD COLUMN flags smallint NOT NULL;
 		ALTER TABLE codec_packed RENAME COLUMN raw_json TO residual;
+		CREATE TABLE codec_text (LIKE codec_original INCLUDING ALL);
+		ALTER TABLE codec_text ADD COLUMN flags smallint NOT NULL;
+		ALTER TABLE codec_text RENAME COLUMN raw_json TO residual;
 		ALTER TABLE codec_packed
 		    ADD CONSTRAINT packed_residual_no_overlap CHECK ((flags & 63) = 0 OR (
 		        jsonb_typeof(residual) = 'object'
@@ -53,6 +56,15 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 		        AND ((flags & 8) = 0 OR NOT (residual ? 'created_at'))
 		        AND ((flags & 16) = 0 OR NOT (residual ? 'kind'))
 		        AND ((flags & 32) = 0 OR NOT (residual ? 'content'))));
+		ALTER TABLE codec_text
+		    ADD CONSTRAINT text_residual_no_overlap CHECK (flags BETWEEN 0 AND 63 AND (
+		        flags = 0 OR (jsonb_typeof(residual) = 'object'
+		        AND ((flags & 1) = 0 OR NOT (residual ? 'id'))
+		        AND ((flags & 2) = 0 OR NOT (residual ? 'pubkey'))
+		        AND ((flags & 4) = 0 OR NOT (residual ? 'sig'))
+		        AND ((flags & 8) = 0 OR NOT (residual ? 'created_at'))
+		        AND ((flags & 16) = 0 OR NOT (residual ? 'kind'))
+		        AND ((flags & 32) = 0 OR NOT (residual ? 'content')))));
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -65,10 +77,11 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 	}
 	for _, layout := range []struct {
 		name, table string
-		packed      bool
+		layout      hydrationLayout
 	}{
-		{"original", "codec_original", false},
-		{"packed", "codec_packed", true},
+		{"original", "codec_original", hydrationOriginal},
+		{"packed", "codec_packed", hydrationPacked},
+		{"text residual", "codec_text", hydrationText},
 	} {
 		var startLSN string
 		if _, err := pool.Exec(ctx, "CHECKPOINT"); err != nil {
@@ -87,19 +100,14 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 			}
 			rows := make([][]any, 0, len(input))
 			for _, item := range input {
-				e := item.event
-				if !layout.packed {
-					rows = append(rows, []any{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content, e.RawJSON, item.cohort, e.FirstSeenAt, e.InsertedAt})
-					continue
-				}
-				p, err := canonicalcodec.Pack(e)
+				record, err := fixtureWriteValues(item, layout.layout)
 				if err != nil {
 					t.Fatal(err)
 				}
-				rows = append(rows, []any{p.ID, p.Pubkey, p.Signature, p.CreatedAt, p.Kind, p.Content, p.Residual, item.cohort, e.FirstSeenAt, e.InsertedAt, int16(p.Mask)})
+				rows = append(rows, record)
 			}
 			columns := []string{"id", "pubkey", "sig", "created_at", "kind", "content", "raw_json", "cohort", "first_seen_at", "inserted_at"}
-			if layout.packed {
+			if layout.layout != hydrationOriginal {
 				columns[6] = "residual"
 				columns = append(columns, "flags")
 			}
@@ -116,6 +124,20 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 	compareWarmHydrationBatches(t, ctx, pool, cohorts)
 	compareDiskColdHydration(t, ctx, pool, cohorts)
 	compareConcurrentHydration(t, ctx, pool, cohorts)
+}
+
+func fixtureWriteValues(item agedEvent, layout hydrationLayout) ([]any, error) {
+	e := item.event
+	switch layout {
+	case hydrationOriginal:
+		return []any{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content, e.RawJSON, item.cohort, e.FirstSeenAt, e.InsertedAt}, nil
+	case hydrationText:
+		residual, flags, err := canonicalcodec.PackResidual(e)
+		return []any{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content, residual, item.cohort, e.FirstSeenAt, e.InsertedAt, int16(flags)}, err
+	default:
+		p, err := canonicalcodec.Pack(e)
+		return []any{p.ID, p.Pubkey, p.Signature, p.CreatedAt, p.Kind, p.Content, p.Residual, item.cohort, e.FirstSeenAt, e.InsertedAt, int16(p.Mask)}, err
+	}
 }
 
 func signedCodecCohort(t *testing.T, revision int) []agedEvent {
@@ -179,9 +201,10 @@ const (
 	hydrationOriginal hydrationLayout = iota
 	hydrationPacked
 	hydrationChecked
+	hydrationText
 )
 
-var layoutNames = [...]string{"original", "packed", "packed checked JSONB"}
+var layoutNames = [...]string{"original", "packed", "packed checked JSONB", "text residual"}
 
 func compareHydrationPoints(t *testing.T, ctx context.Context, pool *pgxpool.Pool, events []agedEvent) {
 	t.Helper()
@@ -224,6 +247,12 @@ func hydratePoint(ctx context.Context, pool *pgxpool.Pool, id string, layout hyd
 		err := pool.QueryRow(ctx, "SELECT raw_json FROM codec_original WHERE id=$1", mode, id).Scan(&raw)
 		return raw, err
 	}
+	if layout == hydrationText {
+		event, err := scanTextResidual(pool.QueryRow(ctx, `
+			SELECT id,pubkey,sig,created_at,kind,content,residual,flags FROM codec_text WHERE id=$1
+		`, mode, id))
+		return event.RawJSON, err
+	}
 	var p canonicalcodec.Packed
 	var kind int32
 	var flags int16
@@ -243,6 +272,17 @@ func hydratePoint(ctx context.Context, pool *pgxpool.Pool, id string, layout hyd
 	return event.RawJSON, nil
 }
 
+func scanTextResidual(row pgx.Row) (model.Event, error) {
+	var e model.Event
+	var kind int32
+	var flags int16
+	if err := row.Scan(&e.ID, &e.Pubkey, &e.Sig, &e.CreatedAt, &kind, &e.Content, &e.RawJSON, &flags); err != nil {
+		return model.Event{}, err
+	}
+	e.Kind = int(kind)
+	return canonicalcodec.ReconstructTextCheckedRow(e, uint16(flags))
+}
+
 func (layout hydrationLayout) reconstruct(p canonicalcodec.Packed) (model.Event, error) {
 	if layout == hydrationChecked {
 		return p.ReconstructCheckedRow()
@@ -252,7 +292,7 @@ func (layout hydrationLayout) reconstruct(p canonicalcodec.Packed) (model.Event,
 
 func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpool.Pool, cohorts [][]agedEvent) {
 	t.Helper()
-	var durations [3][]time.Duration
+	var durations [len(layoutNames)][]time.Duration
 	const batchSize = 32
 	for i := range 40 {
 		ids := make([]string, 0, batchSize)
@@ -286,7 +326,12 @@ func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, layout 
 	query := `SELECT e.id,e.raw_json FROM unnest($1::text[]) WITH ORDINALITY AS req(id,i)
 	          JOIN codec_original e ON e.id=req.id ORDER BY req.i`
 	var keys any = ids
-	if layout != hydrationOriginal {
+	switch layout {
+	case hydrationText:
+		query = `SELECT e.id,e.pubkey,e.sig,e.created_at,e.kind,e.content,e.residual,e.flags
+		         FROM unnest($1::text[]) WITH ORDINALITY AS req(id,i)
+		         JOIN codec_text e ON e.id=req.id ORDER BY req.i`
+	case hydrationChecked, hydrationPacked:
 		query = `SELECT e.id,e.pubkey,e.sig,e.created_at,e.kind,e.content,e.residual,e.flags
 		         FROM unnest($1::bytea[]) WITH ORDINALITY AS req(id,i)
 		         JOIN codec_packed e ON e.id=req.id ORDER BY req.i`
@@ -305,7 +350,14 @@ func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, layout 
 	for rows.Next() {
 		var id string
 		var raw []byte
-		if layout != hydrationOriginal {
+		switch layout {
+		case hydrationText:
+			e, err := scanTextResidual(rows)
+			if err != nil {
+				return nil, err
+			}
+			id, raw = e.ID, e.RawJSON
+		case hydrationChecked, hydrationPacked:
 			var p canonicalcodec.Packed
 			var kind int32
 			var flags int16
@@ -318,8 +370,10 @@ func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, layout 
 				return nil, err
 			}
 			id, raw = e.ID, e.RawJSON
-		} else if err := rows.Scan(&id, &raw); err != nil {
-			return nil, err
+		default:
+			if err := rows.Scan(&id, &raw); err != nil {
+				return nil, err
+			}
 		}
 		if len(raw) == 0 {
 			return nil, fmt.Errorf("empty hydrated event %q", id)

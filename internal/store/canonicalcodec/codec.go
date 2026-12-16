@@ -142,27 +142,37 @@ func Pack(e model.Event) (Packed, error) {
 		ID: id, Pubkey: pubkey, Signature: sig, CreatedAt: e.CreatedAt, Kind: e.Kind,
 		Content: e.Content, Mask: idBit | pubkeyBit | sigBit,
 	}
+	residual, mask, err := PackResidual(e)
+	if err != nil {
+		return Packed{}, err
+	}
+	out.Residual, out.Mask = residual, out.Mask|mask
+	return out, nil
+}
+
+// PackResidual removes only duplicate fields without converting identifier keys.
+// It returns the lossless JSONB residue and a mask of the omitted fields.
+func PackResidual(e model.Event) (json.RawMessage, uint16, error) {
 	raw := bytes.TrimSpace(e.RawJSON)
 	if len(raw) == 0 || raw[0] != '{' {
 		if !json.Valid(raw) {
-			return Packed{}, errors.New("invalid canonical JSON")
+			return nil, 0, errors.New("invalid canonical JSON")
 		}
-		out.Residual = bytes.Clone(raw)
-		return out, nil
+		return bytes.Clone(raw), 0, nil
 	}
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &object); err != nil {
-		return Packed{}, err
+		return nil, 0, err
 	}
+	var mask uint16
 	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content}) {
 		if f.matchesJSON(object[f.name]) {
 			delete(object, f.name)
-			out.Mask |= 1 << i
+			mask |= 1 << i
 		}
 	}
-	var err error
-	out.Residual, err = json.Marshal(object)
-	return out, err
+	residual, err := json.Marshal(object)
+	return residual, mask, err
 }
 
 // Reconstruct returns the structured event and its complete raw logical JSON.
@@ -222,19 +232,29 @@ func (p Packed) ReconstructCheckedRow() (model.Event, error) {
 	if err != nil {
 		return model.Event{}, err
 	}
-	if p.Mask&residualMask == 0 {
-		e.RawJSON = bytes.Clone(p.Residual)
+	e.RawJSON = p.Residual
+	return ReconstructTextCheckedRow(e, p.Mask&residualMask)
+}
+
+// ReconstructTextCheckedRow restores a constraint-checked JSONB residue
+// using the supplied structured fields, with identifiers already in text.
+func ReconstructTextCheckedRow(e model.Event, mask uint16) (model.Event, error) {
+	if mask&^residualMask != 0 {
+		return model.Event{}, errors.New("invalid canonical residual flags")
+	}
+	if mask == 0 {
+		e.RawJSON = bytes.Clone(e.RawJSON)
 		return e, nil
 	}
-	object := bytes.TrimSpace(p.Residual)
+	object := bytes.TrimSpace(e.RawJSON)
 	if len(object) < 2 || object[0] != '{' || object[len(object)-1] != '}' {
 		return model.Event{}, errors.New("invalid residual object in canonical codec")
 	}
 	raw := make([]byte, 0, len(object)+len(e.Content)+len(e.ID)+len(e.Pubkey)+len(e.Sig)+96)
 	raw = append(raw, '{')
 	raw = append(raw, bytes.TrimSpace(object[1:len(object)-1])...)
-	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, p.CreatedAt, p.Kind, p.Content}) {
-		if p.Mask&(1<<i) == 0 {
+	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content}) {
+		if mask&(1<<i) == 0 {
 			continue
 		}
 		if len(raw) > 1 {

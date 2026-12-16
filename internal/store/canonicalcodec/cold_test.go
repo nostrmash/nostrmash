@@ -33,8 +33,8 @@ func compareDiskColdHydration(t *testing.T, ctx context.Context, pool *pgxpool.P
 		}
 	}()
 
-	layouts := []hydrationLayout{hydrationOriginal, hydrationChecked}
-	var timings [2][2][]time.Duration
+	layouts := [...]hydrationLayout{hydrationOriginal, hydrationChecked, hydrationText}
+	var timings [len(layouts)][2][]time.Duration
 	for trial := range 3 {
 		for offset := range layouts {
 			i := (trial + offset) % len(layouts)
