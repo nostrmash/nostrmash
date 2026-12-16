@@ -95,6 +95,59 @@ func TestGuardedReconcilerKeepsBaselineAndReplacesBoundedCandidates(t *testing.T
 	assertRelays(seed)
 }
 
+type rejectingLiveConnector struct {
+	reconcilerFakeConnector
+	rejected string
+}
+
+func (f *rejectingLiveConnector) Connect(ctx context.Context, relayURL string) (Connection, error) {
+	conn, err := f.reconcilerFakeConnector.Connect(ctx, relayURL)
+	if relayURL == f.rejected {
+		close(conn.(*reconcilerFakeConn).msgs)
+	}
+	return conn, err
+}
+
+func TestGuardedReconcilerCoolsFailedSubscriptionAndAdmitsReplacement(t *testing.T) {
+	ctx := t.Context()
+	const seed, rejected, replacement = "wss://seed.example", "wss://first.example", "wss://second.example"
+	provider := &fakeDesiredSetProvider{urls: []string{rejected, replacement}}
+	connector := &rejectingLiveConnector{rejected: rejected}
+	r := NewReconciler(slog.Default(), connector, nil, nil, provider, ReconcilerConfig{
+		Guarded: true, DynamicSlots: 1, FallbackURLs: []string{seed},
+		ConnectConfig: Config{InitialBackoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond},
+	})
+	defer r.drainAll()
+	r.reconcileOnce(ctx)
+	r.mu.Lock()
+	first := r.managers[rejected]
+	r.mu.Unlock()
+	if first == nil {
+		t.Fatal("the highest scored candidate was not attempted")
+	}
+	select {
+	case <-first.done:
+	case <-time.After(time.Second):
+		t.Fatal("candidate kept reconnecting after repeated failed subscriptions")
+	}
+	r.reconcileOnce(ctx)
+	r.reconcileOnce(ctx)
+	got := r.Snapshot()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{replacement, seed}) {
+		t.Fatalf("managed relays = %v, want the replacement and configured seed", got)
+	}
+	attempts := 0
+	for _, url := range connector.ConnectedURLs() {
+		if url == rejected {
+			attempts++
+		}
+	}
+	if attempts != dynamicFailureLimit {
+		t.Fatalf("attempted the failing candidate %d times", attempts)
+	}
+}
+
 func TestReconciler_AddsDesiredRelays(t *testing.T) {
 	provider := &fakeDesiredSetProvider{urls: []string{"wss://relay1.example.com", "wss://relay2.example.com"}}
 	connector := &reconcilerFakeConnector{}
