@@ -96,3 +96,37 @@ func TestProbeOKRelaySetIncludesHealthyRelaysOutsideTheLiveSet(t *testing.T) {
 		t.Fatalf("probe-ok = %#v", got)
 	}
 }
+
+func TestGuardedLiveSelectionPrefersUntriedRelaysOverRepeatedFailures(t *testing.T) {
+	pool, ctx := setupRelayRegistryPool(t)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO relay_registry (
+			url_key, normalized_url, admission_state, manual_policy, score,
+			last_probe_status, last_eose_ok, last_probe_at
+		) VALUES
+			('pinned', 'wss://pinned.example', 'pinned', 'pinned', 10, 'ok', true, now()),
+			('failed', 'wss://failed.example', 'active', 'none', 900, 'ok', true, now()),
+			('different-group', 'wss://different.example', 'active', 'none', 800, 'ok', true, now()),
+			('known-progress', 'wss://progress.example', 'active', 'none', 700, 'ok', true, now()),
+			('untried', 'wss://untried.example', 'active', 'none', 50, 'ok', true, now()),
+			('stale-probe', 'wss://stale.example', 'active', 'none', 9000, 'ok', true, now() - interval '31 minutes'),
+			('blocked', 'wss://blocked.example', 'active', 'blocked', 9000, 'ok', true, now());
+		INSERT INTO ingest_checkpoints (
+			relay_url, mode, filter_group, status, last_progress_at, last_error_at, reconnect_count
+		) VALUES
+			('wss://failed.example', 'live', 'default_v1', 'disconnected', NULL, now(), 17),
+			('wss://different.example', 'live', 'other', 'disconnected', NULL, now(), 17),
+			('wss://progress.example', 'live', 'default_v1', 'disconnected', now(), now(), 17);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	s := relayregistry.NewStore(pool)
+	got, err := s.ListGuardedLiveRelays(ctx, "default_v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"wss://pinned.example", "wss://different.example", "wss://progress.example", "wss://untried.example", "wss://failed.example"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}
