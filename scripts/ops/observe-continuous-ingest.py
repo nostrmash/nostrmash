@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,18 @@ PENDING_LIMIT = 10
 QUEUE_RECOVERY_LOW_WATERMARK = PENDING_LIMIT // 2
 QUEUE_HOLD = "outstanding-derivation"
 REQUIRED_HEALTHY_OBSERVATIONS = 3
+MAX_QUEUE_SAMPLE_ROWS = 512
+QUEUE_GROUPS = {
+    "foreground": ("derivation", "search"),
+    "author-analytics": ("author_analytics",),
+    "profile-statistics": ("profile_statistics",),
+}
+QUEUE_SOURCES = {
+    "derivation": ("jobs", "created_at", "WHERE status IN ('pending','running')"),
+    "search": ("pending_meilisearch_syncs", "marked_at", ""),
+    "author_analytics": ("pending_author_analytics_recomputes", "marked_at", ""),
+    "profile_statistics": ("pending_profile_stats_recomputes", "marked_at", ""),
+}
 FAMILIES = {
     "canonical": ("events",),
     "claims": ("applied_stat_deltas",),
@@ -72,6 +85,46 @@ def validate_budget(budget):
         byte_value(family, "outstanding_and_peak_bytes", minimum=1, maximum=ceiling)
     for key in ("graph_edges", "graph_history"):
         byte_value(budget["families"][key], "outstanding_and_peak_bytes", minimum=350_000_000)
+    if "queue_budgets" in budget:
+        limits = budget["queue_budgets"]
+        if not isinstance(limits, dict) or set(limits) != set(QUEUE_GROUPS):
+            raise ValueError("the queue review must cover all workloads")
+        for limit in limits.values():
+            high = byte_value(limit, "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
+            byte_value(limit, "low", maximum=high - 1)
+            byte_value(limit, "max_age_seconds", minimum=1)
+
+
+class WorkloadQueues:
+    def __init__(self, limits):
+        self.limits = limits
+        self.paused = set()
+
+    def observe(self, sample):
+        counts = sample["outstanding_queues"]
+        ages = sample["oldest_queue_seconds"]
+        paused = set()
+        holds = []
+        below_low = True
+        for group, queues in QUEUE_GROUPS.items():
+            limit = self.limits[group]
+            depth = sum(byte_value(counts, queue, maximum=limit["high"]) for queue in queues)
+            age = max(ages[queue] for queue in queues)
+            if not math.isfinite(age) or age < 0:
+                raise ValueError("invalid queue age")
+            below_low = below_low and depth <= limit["low"]
+            if age >= limit["max_age_seconds"]:
+                reason = "age"
+            elif depth >= limit["high"]:
+                reason = "depth"
+            elif group in self.paused and depth > limit["low"]:
+                reason = "drain"
+            else:
+                continue
+            paused.add(group)
+            holds.append(f"queue-{group}-{reason}")
+        self.paused = paused
+        return holds, below_low
 
 
 def evaluate(budget, sample, previous):
@@ -95,7 +148,7 @@ def evaluate(budget, sample, previous):
         change = sample["wal_position"] - previous["wal_position"]
         if not 0 < seconds <= 12 or not 0 <= change < WAL_RATE * seconds:
             holds.append("generated-wal")
-    if sample["pending"] >= PENDING_LIMIT:
+    if "queue_budgets" not in budget and sample["pending"] >= PENDING_LIMIT:
         holds.append(QUEUE_HOLD)
     if not sample["qualification_held"]:
         holds.append("qualification-fence")
@@ -108,6 +161,27 @@ def evaluate(budget, sample, previous):
         if forecast >= family["ceiling_bytes"]:
             holds.append(f"family-{name}")
     return holds, warnings
+
+
+def queue_query(budget):
+    limits = budget.get("queue_budgets")
+    if limits is None:
+        entries = [
+            f"'{queue}',(SELECT count(*) FROM (SELECT 1 FROM {table} {predicate} LIMIT {PENDING_LIMIT}) q)"
+            for queue, (table, _, predicate) in QUEUE_SOURCES.items()
+        ]
+        return "'outstanding_queues',json_build_object(" + ",".join(entries) + ")"
+    entries = []
+    for group, queues in QUEUE_GROUPS.items():
+        cap = byte_value(limits[group], "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
+        for queue in queues:
+            table, stamp, predicate = QUEUE_SOURCES[queue]
+            entries.append(
+                f"'{queue}',(SELECT json_build_array(count(*), GREATEST(0, "
+                f"extract(epoch FROM now()-min({stamp})))) "
+                f"FROM (SELECT {stamp} FROM {table} {predicate} LIMIT {cap}) q)"
+            )
+    return "'queue_samples',json_build_object(" + ",".join(entries) + ")"
 
 
 def identity(directory):
@@ -129,11 +203,7 @@ def capture(budget, directory):
         'retained_wal',(SELECT coalesce(sum(size),0) FROM pg_ls_waldir()),
         'temporary_bytes',(SELECT coalesce(sum(f.size),0) FROM pg_tablespace t
            CROSS JOIN LATERAL pg_ls_tmpdir(t.oid) f WHERE t.spcname <> 'pg_global'),
-        'outstanding_queues',json_build_object(
-            'derivation',(SELECT count(*) FROM (SELECT id FROM jobs WHERE status IN ('pending','running') LIMIT {PENDING_LIMIT}) p),
-            'search',(SELECT count(*) FROM (SELECT 1 FROM pending_meilisearch_syncs LIMIT {PENDING_LIMIT}) p),
-            'author_analytics',(SELECT count(*) FROM (SELECT 1 FROM pending_author_analytics_recomputes LIMIT {PENDING_LIMIT}) p),
-            'profile_statistics',(SELECT count(*) FROM (SELECT 1 FROM pending_profile_stats_recomputes LIMIT {PENDING_LIMIT}) p)),
+        {queue_query(budget)},
         'qualification_held',(SELECT phase='disabled' AND invalidated FROM qualified_audience_publication WHERE singleton),
         'tables',(SELECT json_object_agg(name,pg_total_relation_size(to_regclass('public.'||name)))
            FROM unnest(ARRAY[{names}]) AS name));"""
@@ -145,6 +215,10 @@ def capture(budget, directory):
     pg = subprocess.run(command, capture_output=True, text=True, timeout=3, check=True)
     blocks = subprocess.run(["ionice", "-c3", "du", "-sxB1", "--", str(meili)], capture_output=True, text=True, timeout=3, check=True)
     sample = json.loads(pg.stdout)
+    if "queue_budgets" in budget:
+        queue_samples = sample.pop("queue_samples")
+        sample["outstanding_queues"] = {name: counts[0] for name, counts in queue_samples.items()}
+        sample["oldest_queue_seconds"] = {name: counts[1] for name, counts in queue_samples.items()}
     sample["pending"] = sum(sample["outstanding_queues"].values())
     return dict(sample, mount_id=mount, free=fs.f_bavail * fs.f_frsize,
                 meili_bytes=int(blocks.stdout.split()[0]), monotonic=mono, observed_at=at)
@@ -156,8 +230,8 @@ class AdmissionRecovery:
         self.resource_healthy = 0
         self.queue_recovery = False
 
-    def observe(self, holds, pending):
-        if holds == [QUEUE_HOLD]:
+    def observe(self, holds, below_low):
+        if holds and all(is_queue_hold(reason) for reason in holds):
             self.resource_healthy += 1
             self.healthy = 0
             self.queue_recovery = True
@@ -174,7 +248,7 @@ class AdmissionRecovery:
         # already have an uninterrupted run of healthy observations.
         if (self.queue_recovery
                 and self.resource_healthy >= REQUIRED_HEALTHY_OBSERVATIONS
-                and pending <= QUEUE_RECOVERY_LOW_WATERMARK):
+                and below_low):
             self.healthy = REQUIRED_HEALTHY_OBSERVATIONS
         if self.healthy >= REQUIRED_HEALTHY_OBSERVATIONS:
             self.queue_recovery = False
@@ -182,31 +256,43 @@ class AdmissionRecovery:
         return False
 
 
+def is_queue_hold(reason):
+    return reason == QUEUE_HOLD or reason.startswith("queue-")
+
+
 def run(budget, output, reader_gid):
     previous = None
     recovery = AdmissionRecovery()
+    workload_queues = WorkloadQueues(budget["queue_budgets"]) if "queue_budgets" in budget else None
     last_status = None
     while True:
         at = datetime.now(timezone.utc)
-        pending = None
+        below_low = False
         try:
             sample = capture(budget, output.parent)
             holds, warnings = evaluate(budget, sample, previous)
+            if workload_queues is None:
+                below_low = sample["pending"] <= QUEUE_RECOVERY_LOW_WATERMARK
+            elif holds != ["resource-identity"]:
+                queue_holds, below_low = workload_queues.observe(sample)
+                holds.extend(queue_holds)
             previous = sample
             at = sample["observed_at"]
-            pending = sample["pending"]
         except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
             previous = None
             holds, warnings = ["measurement-unavailable"], []
-        allow = recovery.observe(holds, pending)
+        allow = recovery.observe(holds, below_low)
         PUBLISH(output, reader_gid, dict(epoch=budget["epoch"], mount_id=budget["mount_id"],
                 postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat(), allow=allow))
         status = (allow, holds, warnings)
         if status != last_status:
             report = dict(allow=allow, holds=holds, warnings=warnings)
-            if QUEUE_HOLD in holds:
-                report["outstanding_queues_capped_at"] = PENDING_LIMIT
+            if any(is_queue_hold(reason) for reason in holds):
                 report["outstanding_queues"] = sample["outstanding_queues"]
+                if workload_queues is None:
+                    report["outstanding_queues_capped_at"] = PENDING_LIMIT
+                else:
+                    report["oldest_queue_seconds"] = sample["oldest_queue_seconds"]
             print(json.dumps(report), flush=True)
             last_status = status
         time.sleep(4)

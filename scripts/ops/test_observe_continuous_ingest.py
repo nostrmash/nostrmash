@@ -13,6 +13,12 @@ FAMILIES = observer["FAMILIES"]
 evaluate = observer["evaluate"]
 validate_budget = observer["validate_budget"]
 AdmissionRecovery = observer["AdmissionRecovery"]
+WorkloadQueues = observer["WorkloadQueues"]
+REVIEWED_QUEUES = {
+    "foreground": dict(low=5, high=10, max_age_seconds=20),
+    "author-analytics": dict(low=5, high=10, max_age_seconds=240),
+    "profile-statistics": dict(low=20, high=100, max_age_seconds=240),
+}
 
 
 class ContinuousIngestObservationTest(unittest.TestCase):
@@ -80,33 +86,71 @@ class ContinuousIngestObservationTest(unittest.TestCase):
 
     def test_queue_drain_reopens_at_low_watermark_with_healthy_resources(self):
         recovery = AdmissionRecovery()
-        self.assertFalse(recovery.observe([], 0))
-        self.assertFalse(recovery.observe([], 0))
-        self.assertTrue(recovery.observe([], 0))
-        self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
-        self.assertFalse(recovery.observe([], 9))
-        self.assertTrue(recovery.observe([], 5))
-        self.assertTrue(recovery.observe([], 9))
-        self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
+        self.assertFalse(recovery.observe([], True))
+        self.assertFalse(recovery.observe([], True))
+        self.assertTrue(recovery.observe([], True))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+        self.assertFalse(recovery.observe([], False))
+        self.assertTrue(recovery.observe([], True))
+        self.assertTrue(recovery.observe([], False))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], False))
 
     def test_queue_between_watermarks_keeps_existing_recovery(self):
         recovery = AdmissionRecovery()
-        self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
-        self.assertFalse(recovery.observe([], 6))
-        self.assertFalse(recovery.observe([], 6))
-        self.assertTrue(recovery.observe([], 6))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+        self.assertFalse(recovery.observe([], False))
+        self.assertFalse(recovery.observe([], False))
+        self.assertTrue(recovery.observe([], False))
 
     def test_unavailable_or_unsafe_resources_require_fresh_confirmation(self):
         for unsafe in ("measurement-unavailable", "generated-wal", "qualification-fence"):
             with self.subTest(unsafe=unsafe):
                 recovery = AdmissionRecovery()
                 for _ in range(3):
-                    recovery.observe([], 0)
-                self.assertFalse(recovery.observe(["outstanding-derivation"], 10))
-                self.assertFalse(recovery.observe([unsafe, "outstanding-derivation"], 10))
-                self.assertFalse(recovery.observe([], 0))
-                self.assertFalse(recovery.observe([], 0))
-                self.assertTrue(recovery.observe([], 0))
+                    recovery.observe([], True)
+                self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+                self.assertFalse(recovery.observe([unsafe, "outstanding-derivation"], False))
+                self.assertFalse(recovery.observe([], True))
+                self.assertFalse(recovery.observe([], True))
+                self.assertTrue(recovery.observe([], True))
+
+    def test_workload_budget_fences_foreground_and_profile_independently(self):
+        state = WorkloadQueues(REVIEWED_QUEUES)
+        counts = dict(derivation=1, search=1, author_analytics=1, profile_statistics=32)
+        ages = dict(derivation=1, search=4, author_analytics=50, profile_statistics=160)
+        sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages)
+        budget = dict(self.budget, queue_budgets=REVIEWED_QUEUES)
+        validate_budget(budget)
+        self.assertEqual(evaluate(budget, dict(self.sample, pending=35), self.previous), ([], []))
+        self.assertEqual(state.observe(sample), ([], False))
+        counts.update(derivation=9, profile_statistics=100)
+        self.assertEqual(state.observe(sample), (["queue-foreground-depth", "queue-profile-statistics-depth"], False))
+        counts.update(derivation=1, profile_statistics=21)
+        self.assertEqual(state.observe(sample), (["queue-profile-statistics-drain"], False))
+        counts["profile_statistics"] = 20
+        self.assertEqual(state.observe(sample), ([], True))
+
+    def test_worker_stall_holds_at_low_depth_until_old_work_drains(self):
+        state = WorkloadQueues(REVIEWED_QUEUES)
+        queues = dict(derivation=0, search=0, author_analytics=0, profile_statistics=1)
+        ages = dict(derivation=0, search=0, author_analytics=0, profile_statistics=240)
+        sample = dict(outstanding_queues=queues, oldest_queue_seconds=ages)
+        self.assertEqual(state.observe(sample), (["queue-profile-statistics-age"], True))
+        ages["profile_statistics"] = 0
+        queues["profile_statistics"] = 0
+        self.assertEqual(state.observe(sample), ([], True))
+        del ages["search"]
+        with self.assertRaises(KeyError):
+            state.observe(sample)
+
+    def test_reviewed_workload_limits_and_query_caps(self):
+        budget = dict(self.budget, queue_budgets=deepcopy(REVIEWED_QUEUES))
+        query = observer["queue_query"](budget)
+        self.assertIn("FROM pending_profile_stats_recomputes  LIMIT 100", query)
+        self.assertIn("FROM pending_meilisearch_syncs  LIMIT 10", query)
+        budget["queue_budgets"]["profile-statistics"]["low"] = 100
+        with self.assertRaises(ValueError):
+            validate_budget(budget)
 
 
 if __name__ == "__main__":
