@@ -301,21 +301,7 @@ func runLifecycle(
 		}
 		spawn("profile_lookup_admission", func(c context.Context) {
 			defer release()
-			err := hydration.ServeProfileAdmission(c, listener, func(request context.Context, observation hydration.ProfileObservation) error {
-				url, err := relayurl.Normalize(observation.Receipt.RelayURL, relayurl.NormalizeOptions{RequireTLS: true})
-				if err != nil {
-					return err
-				}
-				if err := relayurl.Validate(url, relayurl.ValidateOptions{}); err != nil {
-					return err
-				}
-				handle := handlerWithPool(func(write context.Context, relayURL string, payload []byte) error {
-					return runner.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
-						observation.Pubkey, observation.EventID, observation.CreatedAt)
-				}, jobs.WorkerPoolLive)
-				admit := runner.admission.wrapLane(handle, func(string) string { return "hydration" })
-				return admit(request, url, observation.Receipt.RawJSON)
-			})
+			err := hydration.ServeProfileAdmission(c, listener, runner.admitProfileObservation)
 			if err != nil && c.Err() == nil {
 				log.Error("profile_lookup_admission_failed", "error", err)
 			}
@@ -686,6 +672,22 @@ func ResolveBuildVersion(appVersion, buildVersion string) string {
 // enqueued while persisting an event are routed to the supplied worker pool.
 // This lets live ingest bypass historical backlog by writing into a separate
 // queue lane.
+func (r runner) admitProfileObservation(ctx context.Context, observation hydration.ProfileObservation) error {
+	url, err := relayurl.Normalize(observation.Receipt.RelayURL, relayurl.NormalizeOptions{RequireTLS: true})
+	if err != nil {
+		return err
+	}
+	if err := relayurl.Validate(url, relayurl.ValidateOptions{}); err != nil {
+		return err
+	}
+	handle := handlerWithPool(func(write context.Context, relayURL string, payload []byte) error {
+		return r.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
+			observation.Pubkey, observation.EventID, observation.CreatedAt)
+	}, jobs.WorkerPoolLive)
+	admit := r.admission.wrapLane(handle, func(string) string { return "hydration" })
+	return admit(ctx, url, observation.Receipt.RawJSON)
+}
+
 func handlerWithPool(
 	handler func(ctx context.Context, relayURL string, payload []byte) error,
 	workerPool string,
