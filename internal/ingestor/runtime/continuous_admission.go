@@ -20,7 +20,8 @@ const (
 	continuousMinimumFree         = bootstrapReserve + 1_000_000_000
 	continuousMaxRate             = 20
 	continuousMaxWrites           = 4
-	continuousMaxDynamicRelays    = 2
+	continuousMaxDynamicRelays    = 15
+	continuousMaxTotalRelays      = 20
 )
 
 var errContinuousHold = errors.New("continuous live admission held")
@@ -56,6 +57,7 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 	if p.ContinuousRate < 1 || p.ContinuousRate > continuousMaxRate ||
 		p.ContinuousWrites < 1 || p.ContinuousWrites > continuousMaxWrites ||
 		p.DynamicRelaySlots < 0 || p.DynamicRelaySlots > continuousMaxDynamicRelays ||
+		len(cfg.Relay.URLs)+p.DynamicRelaySlots > continuousMaxTotalRelays ||
 		(p.DynamicRelaySlots > 0 && (!cfg.RelayRegistry.Enabled || cfg.RelayRegistry.AllowPrivateNetwork)) {
 		return nil, nil, errors.New("continuous admission rate, in-flight writes or dynamic relay slots exceed the reviewed limits")
 	}
