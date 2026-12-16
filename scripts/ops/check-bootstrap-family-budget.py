@@ -9,6 +9,8 @@ from pathlib import Path
 RESERVE_BYTES = 100_000_000_000
 WARN_BYTES = 750_000_000
 LIMIT_BYTES = 1_000_000_000
+DURABLE_BYTES = 330_000_000_000
+SEARCH_GROWTH_BYTES = 250_000_000
 FAMILIES = {
     "canonical", "claims", "relay", "graph_edges", "graph_lists", "graph_history",
     "expanded_tags", "hashtags", "urls", "references", "profiles", "feed_and_discovery",
@@ -46,6 +48,13 @@ def check(ticket, observations):
     warnings = []
     reasons = []
     projected = {}
+    meili_budget = observations.get("meili_growth_budget")
+    if meili_budget is not None:
+        meili_baseline = byte_count(meili_budget, "physical_baseline_bytes")
+        meili_limit = byte_count(meili_budget, "incremental_limit_bytes")
+        durable_postgres = byte_count(observations, "postgres_allocated_bytes")
+        if meili_baseline == 0 or not 0 < meili_limit <= SEARCH_GROWTH_BYTES or durable_postgres == 0:
+            raise ValueError("invalid measured search baseline, incremental limit or PostgreSQL allocation")
     for name in sorted(families):
         family = families[name]
         allocated = byte_count(family, "allocated_bytes")
@@ -58,6 +67,13 @@ def check(ticket, observations):
         projected[name] = allocated + pending + ticket_growth
         additional += pending + ticket_growth
         outstanding += pending + in_flight
+        if name == "meili" and meili_budget is not None:
+            growth = max(0, allocated - meili_baseline) + pending + ticket_growth
+            if 4 * growth >= 3 * meili_limit:
+                warnings.append(name)
+            if growth >= meili_limit:
+                reasons.append("meili reaches its incremental physical allocation fence")
+            continue
         if projected[name] >= min(WARN_BYTES, migration_limit):
             warnings.append(name)
         if pending + ticket_growth > 0 and projected[name] >= migration_limit:
@@ -68,6 +84,8 @@ def check(ticket, observations):
         reasons.append("outstanding derivation exceeds the reserved drain bytes")
     if additional > maximum:
         reasons.append("new work, outstanding derivation and scratch exceed the ticket")
+    if meili_budget is not None and durable_postgres + families["meili"]["allocated_bytes"] + additional >= DURABLE_BYTES:
+        reasons.append("the ticket would reach the normal durable storage ceiling")
     return {"fits": not reasons, "reasons": reasons, "warning_families": warnings,
             "projected_family_bytes": projected, "projected_ticket_bytes": additional}
 

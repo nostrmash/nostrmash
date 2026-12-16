@@ -45,6 +45,34 @@ class BootstrapFamilyBudgetTest(unittest.TestCase):
         self.families["meili"]["this_ticket_bytes"] = 1
         self.assertFalse(check(self.ticket, self.observed)["fits"])
 
+    def test_explicit_engine_baseline_counts_new_growth_and_all_physical_capacity(self):
+        baseline = 7_509_438_464
+        self.observed["meili_growth_budget"] = dict(physical_baseline_bytes=baseline,
+                                                   incremental_limit_bytes=250_000_000)
+        self.observed["postgres_allocated_bytes"] = 100_000_000_000
+        self.families["meili"].update(allocated_bytes=baseline + 210_000_000,
+                                     outstanding_derivation_bytes=14_000_000,
+                                     this_ticket_bytes=20_000_000)
+        result = check(self.ticket, self.observed)
+        self.assertTrue(result["fits"])
+        self.assertIn("meili", result["warning_families"])
+        self.assertEqual(result["projected_family_bytes"]["meili"], baseline + 244_000_000)
+        self.families["meili"]["this_ticket_bytes"] += 6_000_000
+        self.assertIn("meili reaches its incremental physical allocation fence",
+                      check(self.ticket, self.observed)["reasons"])
+        self.families["meili"]["this_ticket_bytes"] = 1
+        self.observed["postgres_allocated_bytes"] = 322_020_000_000
+        self.assertIn("the ticket would reach the normal durable storage ceiling",
+                      check(self.ticket, self.observed)["reasons"])
+
+    def test_space_below_the_search_baseline_does_not_increase_the_growth_budget(self):
+        self.observed["meili_growth_budget"] = dict(physical_baseline_bytes=7_509_438_464,
+                                                   incremental_limit_bytes=250_000_000)
+        self.observed["postgres_allocated_bytes"] = 100_000_000
+        self.families["meili"].update(allocated_bytes=7_000_000_000, this_ticket_bytes=250_000_000)
+        self.assertIn("meili reaches its incremental physical allocation fence",
+                      check(self.ticket, self.observed)["reasons"])
+
     def test_counts_drain_across_families_and_existing_reservations(self):
         self.observed["available_bytes"] = 105_999_999_999
         self.families["canonical"]["outstanding_derivation_bytes"] = 120_000_000
