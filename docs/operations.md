@@ -198,6 +198,20 @@ Purges raw deletion events (kind `5`) after their derivation completes. The dist
 
 ### Fresh database bootstrap
 
+For an epoch-managed Coolify deployment, set the Compose location to `docker-compose.epoch.yml` after the reviewed bounded bootstrap. It combines `docker-compose.coolify.yml` and `docker-compose.continuous.yml` in a single parsed project. Persist `NOSTRMASH_DATASET_EPOCH`, the verified filesystem and PostgreSQL identities, the read-only observer directory, the approved live relays and registry seeds, and the post-reset `ANALYTICS_WEEKLY_COVERAGE_START`. The API and trust worker use the epoch as their Redis prefix. The overlay holds audience publication, qualification shadow, persistent fallback, backfill and contact-list crawling while keeping Compact PageRank, bounded analytics, search synchronization and registry processing enabled. Keep the existing protected configuration and dedicated service connections in the saved deployment settings. Check the rendered configuration and image revision, and confirm the observer can hold and resume intake, before restoring automatic deployments. [Coolify Compose deployment](https://coolify.io/docs/applications/builds/docker-compose)
+
+For a verified read-only fallback trial, set `NOSTRMASH_BOUNDED_RELAY_FALLBACK=true`. Lookup misses continue to use local data first and only the configured fallback relays for remote requests. At most two lookups run per API instance, with up to three relays each, 256 KiB frames and 1 MiB of received text per relay. Fetched events and profiles are returned through the existing validation path. Plan a separate budget for persistent hydration before enabling its canonical and search writes.
+
+For guarded dynamic live ingestion, `INGESTOR_DYNAMIC_RELAY_SLOTS` adds registry-selected sources to the configured baseline. Start with one slot and review queue age, retained and generated WAL, relay contribution and storage before moving to the second. Review the registry admission cap at the same time. The ingestor reads current registry eligibility and requires successful probe evidence within 30 minutes. It adds at most one dynamic source per reconciliation, drains displaced sources first and keeps the configured baseline on registry failure. Both sources use the same lease and write limits. The dialer resolves and validates a public address before TCP connection and verifies the relay hostname through TLS.
+
+`NOSTRMASH_REGISTRY_MAX_ACTIVE` controls the worker's eligible registry tier. Configured registry seeds without an operator pin count toward that tier. Use a tier wide enough to allow eligible alternatives beyond the live ingestor's configured baseline. The ingestor independently limits registry-selected connections through `INGESTOR_DYNAMIC_RELAY_SLOTS`.
+
+The epoch-managed entrypoint requires `NOSTRMASH_MEILI_VOLUME_NAME`. Use the Docker volume name mounted at `/meili_data` on the serving Meilisearch container. Coolify's rendered name can differ from Compose's generated name. The volume is external so Compose requires the verified existing volume and cannot create an empty replacement.
+
+Stage `NOSTRMASH_LIVE_WORKERS`, `INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND` and `INGESTOR_CONTINUOUS_MAX_WRITES` independently. The defaults of one worker, five attempts per second and one write keep the starting configuration comparable to the prior production baseline. The candidate supports up to 20 attempts per second and four concurrent writes within the current guard. Compare useful commits, per-relay first and later sightings, queue age and search freshness before selecting a sustained setting. A missing or held lease pauses new dials and writes. Connected streams retain a small bounded buffer and may reconnect when a relay closes them. A failed write reconnects its relay from the durable checkpoint. Coverage resumes only after a new successful live boundary on a reconnected stream.
+
+For a standalone installation using the unguarded mode:
+
 1. Deploy with `INGESTOR_TRUST_GATE_MODE=open`.
 2. Snapshot starts as seeds only; trusted set grows as kind-3 contact lists ingest.
 3. Flip to `trusted_only` only when `trusted_set_loaded=1` and size reflects your expected subgraph.
@@ -1111,6 +1125,41 @@ Operationally that means:
 If projections are suspect after restore, rebuild them. If canonical raw storage is suspect, treat that as a data integrity incident.
 
 For release-time schema change risk decisions, follow [migrations.md](migrations.md) and [../RELEASE.md](../RELEASE.md) together.
+
+## Physical storage pressure
+
+Use actual filesystem available bytes from the mount that contains the workload. The DB ratio tracks database allocation. It omits separate retained WAL, spill files, Meilisearch and other shared consumers. At level 4, new hydration is denied by the existing level-3 behavior and the worker can run existing retention. Candidate intake still follows its configured gate. Check the physical alerts and running jobs independently.
+
+For a proposed deployment, maintenance operation, rebuild, backup or pilot, use the existing host exporter and bounded local PostgreSQL observations. Refresh available bytes, trailing comparable low, measured growth and drain, retained WAL, temp spill, shared consumers and every active reservation. Confirm the mount identity and coverage. The usual minimum operating reserve is 100 GB. Retain the greater proven recovery allowance and the applicable SGI gates.
+
+The advisory evaluator runs from the reviewed operator worksheet.
+
+```sh
+python3 scripts/ops/storage-pressure-shadow.py observation.json
+python3 scripts/ops/storage-pressure-shadow.py observation.json --previous last-decision.json
+python3 scripts/ops/storage-pressure-shadow.py observation.json --collect-root http://localhost:9090
+```
+
+| JSON object | Inputs |
+| --- | --- |
+| `sample` | `mount_id`, `filesystem_at`, `database_at`, `shared_at`, `history_at`, `growth_at`, `history_at`, `growth_at`, `available_bytes`, `recent_comparable_low_bytes`, `database_bytes`, `database_level`, `retained_wal_bytes`, `visible_temp_bytes`, `generated_wal_bytes_per_second`, `meili_bytes`, `other_shared_bytes` |
+| `budget` | Matching `mount_id`, `reviewed_at`, `reservations_at`, `reservations_at`, `recovery_reserve_bytes`, `growth_bytes_per_day`, `horizon_days`, `ordinary_incremental_peak_bytes`, `drain_bytes`, `recovery_clearance_bytes`, `retained_wal_ceiling_bytes`, `visible_temp_ceiling_bytes`, `wal_rate_ceiling_bytes_per_second`, `reservations` |
+| `budget.reservations` | Outstanding heavy operations with distinct `id`, matching `mount_id`, `owner`, `heartbeat_at` and `remaining_peak_bytes`. Record the inventory observation time even when empty. Use an empty array after checking scheduled and active work. |
+| `operation` | `class` chosen from maintenance, deployment, rebuild, backup, search_reindex, pilot or bootstrap. `additional_peak_bytes` includes extra copies, sorting, incremental retained WAL, rollback, peak backup and residues. |
+
+Run the collector on the host. Supply absolute PostgreSQL and Meilisearch data paths under `collector.workload_paths.postgres` and `collector.workload_paths.meili`. Use the host-reachable address of the existing Prometheus. The collector refreshes root identity and observed growth. Keep database and shared-consumer inputs independently measured.
+
+After an authorized dataset reset, record its immutable `epoch.id` and UTC `epoch.started_at` in the operator worksheet and label the independently verified inputs with `sample.epoch_id`. Keep historical Prometheus data. For the first seven days plus the scrape matching allowance, use only post-cutover free-space samples and allow only the `bootstrap` class to pass shadow admission. Review a conservative growth allowance of at least 1 GB/day, nonzero ordinary work and drain budgets, and one batch with at most 1 GB additional peak bytes. Set independent ceilings no wider than 8 GB retained WAL, 1 GiB visible temporary files and 27 MB/s WAL generation. Include other temporary objects in the batch peak, keep the 100 GB reserve, and use tighter validated limits where applicable. Refresh reservations and verify the owner-approved batch and work fences separately. Prior pressure remains subject to recovery hysteresis across the epoch boundary.
+
+Timestamps must be ISO 8601 with a timezone. Use integer bytes and round growth upward. The sampled temp files exclude separate temporary relations, so include these in the measured peak allowance. Allocation already on disk is reflected in filesystem availability. Budget additional overlapping growth once. An unknown value requires an independent check. Compare with the last result to rehearse hysteresis. An advisory result never launches or cancels an operation. Use the existing serialized release procedure and verify ongoing holds before dispatch.
+
+For the existing root exporter, run on the host with `--collect-root` and the existing Prometheus address. Set `budget.mount_id` to root's major:minor device number and `collector.workload_paths` to the two approved absolute host mount paths keyed by `postgres` and `meili`. The collector refreshes filesystem availability, rolling 24-hour minimum and matched seven-day growth. It requires fresh endpoints and at least 95% sample coverage at the configured 30-second scrape. It rejects a mismatch between the live metric and local available bytes greater than 1 GB. After a rebuild or storage change verify that the whole reference window is comparable before using it. Supply the timestamped database and shared-storage observations from the existing read-only checks.
+
+Exit status 0 means the evaluator produced a decision, which may be a hold. Malformed or unavailable telemetry at collection yields exit status 2 and a machine-readable hold. `start_permission` is always false. A launch still requires the operations reservation and a final fresh evaluation under the existing single-start procedure. A stale or disputed reservation remains an outstanding hold until the operator verifies drain. Compare the admission record with the SGI permit before any graph action.
+
+For discovery retention, compare batch success and rows deleted with `nostrmash_trusted_candidate_retention_batch_deferred_rows` by note or profile. A sustained nonzero sample with few deletions means the selected candidates need another pass. Check publisher transactions and row-lock waits before increasing the batch or cadence. This gauge describes the latest successful batch and does not count the whole expired population.
+
+If the reserve is threatened, confirm with a host read, stop new heavy starts, identify the largest changing consumers and active reservations, and page the operator. Prioritize accepted-event integrity and safe drain. Use verified rollback or independent recovery capacity if the margin cannot be restored. Keep the reservation until server-side drain and cleanup have been observed. Never remove PostgreSQL files from the filesystem. Check message receipt, acknowledgement, ingestion progress, readiness and actual available bytes before returning one lane to service.
 
 ## Storage reclamation
 

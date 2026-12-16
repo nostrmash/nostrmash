@@ -10,6 +10,17 @@ import (
 // IngestorRuntimeConfig owns ingestor-only runtime switches.
 type IngestorRuntimeConfig struct {
 	Mode string
+	// BootstrapPlan optionally gates the single live relay with an explicit one-shot operator plan.
+	BootstrapPlan string
+	// ContinuousAdmission names an operator-owned, renewable live resource lease.
+	ContinuousAdmission string
+	ContinuousRate      int
+	ContinuousWrites    int
+	DynamicRelaySlots   int
+	DatasetEpoch        string
+	AdmissionMount      string
+	AdmissionMountID    string
+	AdmissionPGSystemID string
 	// DedupCacheSize bounds the in-memory LRU of recently persisted event
 	// IDs consulted before validation on the live hot path. 0 disables.
 	DedupCacheSize int
@@ -139,13 +150,34 @@ func LoadIngestor() (IngestorConfig, error) {
 	if err != nil {
 		return IngestorConfig{}, err
 	}
+	continuousRate, err := getEnvPositiveIntStrict("INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND", 5)
+	if err != nil {
+		return IngestorConfig{}, err
+	}
+	continuousWrites, err := getEnvPositiveIntStrict("INGESTOR_CONTINUOUS_MAX_WRITES", 1)
+	if err != nil {
+		return IngestorConfig{}, err
+	}
+	dynamicSlots, err := getEnvNonNegativeIntStrict("INGESTOR_DYNAMIC_RELAY_SLOTS", 0)
+	if err != nil {
+		return IngestorConfig{}, err
+	}
 
 	cfg := IngestorConfig{
 		Shared: shared,
 		Runtime: IngestorRuntimeConfig{
-			Mode:           strings.ToLower(strings.TrimSpace(getEnv("INGESTOR_MODE", "live"))),
-			DedupCacheSize: dedupCacheSize,
-			DropBridged:    getEnvBool("INGESTOR_DROP_BRIDGED", true),
+			Mode:                strings.ToLower(strings.TrimSpace(getEnv("INGESTOR_MODE", "live"))),
+			BootstrapPlan:       getEnv("INGESTOR_BOOTSTRAP_PLAN", ""),
+			ContinuousAdmission: getEnv("INGESTOR_CONTINUOUS_ADMISSION", ""),
+			ContinuousRate:      continuousRate,
+			ContinuousWrites:    continuousWrites,
+			DynamicRelaySlots:   dynamicSlots,
+			DatasetEpoch:        getEnv("NOSTRMASH_DATASET_EPOCH", ""),
+			AdmissionMount:      getEnv("INGESTOR_ADMISSION_MOUNT", ""),
+			AdmissionMountID:    getEnv("INGESTOR_ADMISSION_MOUNT_ID", ""),
+			AdmissionPGSystemID: getEnv("INGESTOR_ADMISSION_PG_SYSTEM_ID", ""),
+			DedupCacheSize:      dedupCacheSize,
+			DropBridged:         getEnvBool("INGESTOR_DROP_BRIDGED", true),
 		},
 		Relay: RelayConfig{
 			URLs:           parseCSVEnv("INGESTOR_RELAY_URLS"),

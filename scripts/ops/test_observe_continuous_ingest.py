@@ -1,0 +1,66 @@
+from copy import deepcopy
+from pathlib import Path
+import runpy
+import unittest
+
+
+observer = runpy.run_path(str(Path(__file__).with_name("observe-continuous-ingest.py")))
+FAMILIES = observer["FAMILIES"]
+evaluate = observer["evaluate"]
+validate_budget = observer["validate_budget"]
+
+
+class ContinuousIngestObservationTest(unittest.TestCase):
+    def setUp(self):
+        self.budget = dict(epoch="fresh", postgres_container="a1234", postgres_system_id="42", mount_id="8:1",
+                           meili_path="/var/lib/search", meili_baseline_bytes=7_509_438_464,
+                           meili_growth_ceiling_bytes=250_000_000, meili_drain_bytes=30_000_000,
+                           other_reserved_bytes=5_000_000_000,
+                           families={name: dict(outstanding_and_peak_bytes=350_000_000, ceiling_bytes=1_000_000_000)
+                                     for name in FAMILIES})
+        self.sample = dict(postgres_system_id="42", mount_id="8:1", free=560_000_000_000,
+                           pg_bytes=40_000_000, meili_bytes=7_510_438_464, retained_wal=7_331_000_000,
+                           temporary_bytes=0, pending=0, qualification_held=True,
+                           wal_position=50_000_000, monotonic=15,
+                           tables={name: 40_960 for tables in FAMILIES.values() for name in tables})
+        self.previous = dict(self.sample, monotonic=10, wal_position=40_000_000)
+        validate_budget(self.budget)
+
+    def test_meili_fixed_allocation_is_counted_once_and_measured_increment_is_bounded(self):
+        self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], []))
+        self.sample["meili_bytes"] = self.budget["meili_baseline_bytes"] + 220_000_000
+        self.assertIn("meili-incremental-allocation", evaluate(self.budget, self.sample, self.previous)[0])
+        self.sample["pg_bytes"] = 322_000_000_000
+        self.assertIn("durable-ceiling", evaluate(self.budget, self.sample, self.previous)[0])
+
+    def test_family_warning_and_affordable_migration_hold_include_outstanding_capacity(self):
+        self.sample["tables"]["applied_stat_deltas"] = 400_000_000
+        self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], ["claims"]))
+        self.budget["families"]["claims"]["ceiling_bytes"] = 750_000_000
+        self.assertIn("family-claims", evaluate(self.budget, self.sample, self.previous)[0])
+
+    def test_rate_queue_mount_and_pressure_fail_closed(self):
+        for field, value, reason in (
+            ("mount_id", "9:3", "resource-identity"), ("pending", 10, "outstanding-derivation"),
+            ("monotonic", 25, "generated-wal"), ("wal_position", 210_000_000, "generated-wal"),
+            ("free", 105_999_999_999, "physical-reserve"), ("qualification_held", False, "qualification-fence"),
+            ("retained_wal", 8_000_000_000, "retained-wal-or-temp"), ("temporary_bytes", 1 << 30, "retained-wal-or-temp"),
+        ):
+            with self.subTest(field=field):
+                sample = dict(self.sample)
+                sample[field] = value
+                self.assertIn(reason, evaluate(self.budget, sample, self.previous)[0])
+        self.assertIn("no-comparable-wal-sample", evaluate(self.budget, self.sample, None)[0])
+
+    def test_missing_relation_and_missing_family_review_cannot_admit(self):
+        sample = deepcopy(self.sample)
+        sample["tables"]["trusted_profile_discovery_candidates"] = None
+        with self.assertRaises(ValueError):
+            evaluate(self.budget, sample, self.previous)
+        del self.budget["families"]["sql_search"]
+        with self.assertRaises(ValueError):
+            validate_budget(self.budget)
+
+
+if __name__ == "__main__":
+    unittest.main()

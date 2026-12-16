@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 	"github.com/nostrmash/nostrmash/internal/relayvisit"
 )
 
@@ -32,6 +33,7 @@ type ProbeResult struct {
 type ProbeConfig struct {
 	ConnectTimeout time.Duration
 	EOSETimeout    time.Duration
+	PublicOnly     bool
 }
 
 // Prober tests relay health by connecting, subscribing, and waiting for EOSE.
@@ -56,6 +58,10 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 		Proxy:            http.ProxyFromEnvironment,
 		HandshakeTimeout: p.cfg.ConnectTimeout,
 	}
+	if p.cfg.PublicOnly {
+		dialer.Proxy = nil
+		dialer.NetDialContext = relayurl.DialPublic
+	}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
 	metrics.IncRelayProbeDial(metrics.ProbeRegistry, err)
 	if resp != nil && resp.Body != nil {
@@ -66,6 +72,7 @@ func (p *Prober) Probe(ctx context.Context, relayURL string) ProbeResult {
 		return connectFailure(err, connectElapsed)
 	}
 	defer conn.Close()
+	conn.SetReadLimit(256 << 10)
 	session := p.checkBaseline(ctx, conn, connectElapsed)
 	_ = conn.WriteControl(websocket.CloseMessage,
 		websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))

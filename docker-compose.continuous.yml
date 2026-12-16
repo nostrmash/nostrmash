@@ -1,0 +1,87 @@
+# Add this overlay for epoch-managed live ingest. The named host
+# directory must be on the verified data filesystem and contain only telemetry.
+services:
+  api:
+    environment:
+      ANALYTICS_WEEKLY_COVERAGE_START: ${ANALYTICS_WEEKLY_COVERAGE_START:?set the start of observed analytics coverage}
+      TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      API_VERSIONED_AUDIENCE_ENABLED: "false"
+      # Persistent hydration is a separate writer and needs its own admission reservation.
+      API_RELAY_FALLBACK_ENABLED: ${NOSTRMASH_BOUNDED_RELAY_FALLBACK:-false}
+      API_RELAY_FALLBACK_READ_ONLY: "true"
+      API_RELAY_FALLBACK_USE_REGISTRY: "false"
+      API_RELAY_FALLBACK_TIMEOUT: "2s"
+      API_RELAY_FALLBACK_MAX_FANOUT: "3"
+  worker:
+    environment:
+      MEILI_ENABLED: "true"
+      WORKER_CONCURRENCY: ${NOSTRMASH_LIVE_WORKERS:-1}
+      WORKER_AUTHOR_ANALYTICS_SWEEPER_ENABLED: "true"
+      WORKER_AUTHOR_ANALYTICS_SWEEPER_CONCURRENCY: "1"
+      WORKER_AUTHOR_ANALYTICS_SWEEPER_BATCH_SIZE: "10"
+      WORKER_PROFILE_STATS_SWEEPER_ENABLED: "true"
+      WORKER_PROFILE_STATS_SWEEPER_CONCURRENCY: "1"
+      WORKER_PROFILE_STATS_SWEEPER_BATCH_SIZE: "10"
+      WORKER_MEILISEARCH_SWEEPER_ENABLED: "true"
+      WORKER_MEILISEARCH_SWEEPER_CONCURRENCY: "1"
+      WORKER_MEILISEARCH_SWEEPER_BATCH_SIZE: "40"
+      WORKER_MEILISEARCH_SWEEPER_INTERVAL: "10s"
+      RELAY_REGISTRY_ENABLED: "true"
+      RELAY_REGISTRY_SEED_RELAYS: ${RELAY_REGISTRY_SEED_RELAYS:?set the verified registry seeds}
+      RELAY_REGISTRY_DISCOVERY_ENABLED: "true"
+      RELAY_REGISTRY_DISCOVERY_MAX_NEW_CANDIDATES: "2"
+      RELAY_REGISTRY_PROBING_ENABLED: "true"
+      RELAY_REGISTRY_PROBING_COMBINED_OUTBOX: "false"
+      RELAY_REGISTRY_PROBING_MAX_PARALLEL: "1"
+      RELAY_REGISTRY_NIP11_ENABLED: "true"
+      RELAY_REGISTRY_NIP11_MAX_PARALLEL: "1"
+      RELAY_REGISTRY_NIP11_BATCH_SIZE: "7"
+      RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK: "false"
+      RELAY_REGISTRY_ADMISSION_MAX_TOTAL_ACTIVE: ${NOSTRMASH_REGISTRY_MAX_ACTIVE:-7}
+      # Registry candidates include unpinned configured seeds. The ingestor
+      # separately caps non-baseline connections under the renewable lease.
+      RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE: ${NOSTRMASH_REGISTRY_MAX_ACTIVE:-7}
+  trust_worker:
+    environment:
+      TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      TRUST_WORKER_CONCURRENCY: "1"
+      TRUST_ENABLE_COMPACT_RANKING: "true"
+      TRUST_ENABLE_SCORE_COMPUTE: "true"
+      TRUST_ENABLE_REDIS_SYNC: "false"
+      TRUST_ENABLE_NEIGHBORHOODS: "false"
+      TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: "false"
+  ingestor:
+    environment:
+      NOSTRMASH_DATASET_EPOCH: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      INGESTOR_CONTINUOUS_ADMISSION: /run/nostrmash/continuous/admission.json
+      INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND: ${INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND:-5}
+      INGESTOR_CONTINUOUS_MAX_WRITES: ${INGESTOR_CONTINUOUS_MAX_WRITES:-1}
+      INGESTOR_DYNAMIC_RELAY_SLOTS: ${INGESTOR_DYNAMIC_RELAY_SLOTS:-0}
+      INGESTOR_ADMISSION_MOUNT: /run/nostrmash/continuous
+      INGESTOR_ADMISSION_MOUNT_ID: ${NOSTRMASH_DATA_MOUNT_ID:?set the verified filesystem identity}
+      INGESTOR_ADMISSION_PG_SYSTEM_ID: ${NOSTRMASH_PG_SYSTEM_ID:?set the verified PostgreSQL cluster identity}
+      INGESTOR_MODE: live
+      INGESTOR_TRUST_GATE_MODE: trusted_only
+      INGESTOR_BACKFILL_ENABLED: "false"
+      INGESTOR_CONTACT_CRAWL_ENABLED: "false"
+      INGESTOR_TRUST_FETCH_ENABLED: "false"
+      INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED: "false"
+      INGESTOR_ACCOUNT_OBSERVATION_ENABLED: "false"
+      RELAY_REGISTRY_ENABLED: "true"
+      RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK: "false"
+      DATABASE_MAX_CONNS: "5"
+      MIGRATE_ON_BOOT: "false"
+    volumes:
+      - type: bind
+        source: ${NOSTRMASH_CONTINUOUS_CONTROL_DIR:?set the dedicated host telemetry directory}
+        target: /run/nostrmash/continuous
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  meili_data_v2:
+    # Coolify's rendered name can differ from Compose's generated volume name.
+    # Require the verified existing volume and prohibit automatic creation.
+    name: ${NOSTRMASH_MEILI_VOLUME_NAME:?set the verified existing search volume}
+    external: true

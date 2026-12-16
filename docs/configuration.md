@@ -25,6 +25,7 @@ Do not hand-edit this file.
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
 | `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
+| `API_RELAY_FALLBACK_READ_ONLY` | `api` | optional | `false` | Limit concurrent relay fallback and response bytes, and skip persistence of fetched events and profiles. |
 | `API_RELAY_FALLBACK_REFRESH_INTERVAL` | `api` | optional | `5m0s` | How often event fallback relays are refreshed from the relay registry. |
 | `API_RELAY_FALLBACK_TIMEOUT` | `api` | optional | `2s` | Per-relay timeout budget for fallback lookups. |
 | `API_RELAY_FALLBACK_URLS` | `api` | optional | `-` | CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups. |
@@ -78,6 +79,7 @@ Do not hand-edit this file.
 | `INGESTOR_BACKFILL_PAGE_LIMIT` | `ingestor` | optional | `500` | Page size used by backfill fetches. |
 | `INGESTOR_BACKFILL_SINCE` | `ingestor` | optional | `-` | Optional inclusive lower timestamp bound for backfill. |
 | `INGESTOR_BACKFILL_UNTIL` | `ingestor` | optional | `-` | Optional inclusive upper timestamp bound for backfill. |
+| `INGESTOR_BOOTSTRAP_PLAN` | `ingestor` | optional | `-` | Absolute path to a one-shot, operator-issued live bootstrap plan. |
 | `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `20` | Pubkeys fetched per contact-list crawl cycle. |
 | `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist. |
 | `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue. |
@@ -184,7 +186,7 @@ Do not hand-edit this file.
 | `STORAGE_PRESSURE_AGGRESSIVE_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `90` | Percent at which the governor immediately drains existing retention loops (level 2). |
 | `STORAGE_PRESSURE_CAPACITY_BYTES` | `api, ingestor, trust_worker, worker` | optional | `0` | Storage governor capacity budget for the Postgres database in bytes. 0 (default) keeps the governor in observe-only mode (reports ratio/level but takes no defensive action). |
 | `STORAGE_PRESSURE_DISABLE_HYDRATION_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `95` | Percent at which new on-demand hydration runs are refused (level 3). |
-| `STORAGE_PRESSURE_PAUSE_CANDIDATE_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `98` | Percent at which candidate-expanding ingest is paused and the gate is forced trusted_only (level 4). |
+| `STORAGE_PRESSURE_PAUSE_CANDIDATE_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `98` | Database ratio that reports level 4. Ingest retains its configured gate and candidate-loop behavior. |
 | `STORAGE_PRESSURE_RUN_INTERVAL` | `api, ingestor, trust_worker, worker` | optional | `2m0s` | How often the worker storage governor recomputes the pressure level. |
 | `STORAGE_PRESSURE_WARN_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `80` | Database-size-to-capacity percent at which the governor emits a warning (level 1). |
 | `TRUST_CANONICAL_INGEST_MODE` | `api, ingestor, trust_worker, worker` | optional | `open` | Deprecated. Was a config placeholder for canonical ingest policy; not wired to the ingest hot path. Use INGESTOR_TRUST_GATE_MODE on the ingestor instead. |

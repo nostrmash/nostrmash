@@ -25,6 +25,8 @@ type Client struct {
 	timeout       time.Duration
 	maxFanout     int
 	log           *slog.Logger
+	lookupSlots   chan struct{}
+	pageBytes     int
 
 	// dialCooldownUntil tracks relays whose last dial failed. A dead
 	// relay otherwise pins every lookup to the full per-relay timeout,
@@ -45,12 +47,22 @@ type Client struct {
 // enough that a recovered relay rejoins quickly.
 const dialFailureCooldown = 60 * time.Second
 
+const (
+	boundedLookupSlots = 2
+	boundedRelayFanout = 3
+	boundedFrameBytes  = 256 << 10
+	boundedPageBytes   = 1 << 20
+)
+
+var errLookupBusy = errors.New("relay fallback lookup capacity exhausted")
+
 // Config configures a split event/profile fallback client.
 type Config struct {
 	EventURLs   []string
 	ProfileURLs []string
 	Timeout     time.Duration
 	MaxFanout   int
+	Bounded     bool
 }
 
 func NewClient(relays []string, timeout time.Duration, maxFanout int) *Client {
@@ -73,7 +85,7 @@ func NewSplitClient(cfg Config) *Client {
 	if maxFanout <= 0 {
 		maxFanout = max(len(eventRelays), len(profileRelays))
 	}
-	return &Client{
+	client := &Client{
 		profiles:          newProfileLookups(),
 		eventRelays:       eventRelays,
 		profileRelays:     profileRelays,
@@ -83,6 +95,12 @@ func NewSplitClient(cfg Config) *Client {
 		dialCooldownUntil: make(map[string]time.Time),
 		now:               time.Now,
 	}
+	if cfg.Bounded {
+		client.lookupSlots = make(chan struct{}, boundedLookupSlots)
+		client.pageBytes = boundedPageBytes
+		client.maxFanout = min(client.maxFanout, boundedRelayFanout)
+	}
+	return client
 }
 
 // withoutCooledDownRelays drops relays whose last dial failed within the
@@ -412,6 +430,9 @@ type relayPage struct {
 }
 
 func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter map[string]any, maxEvents int, fanout int) (relayPage, error) {
+	if c.lookupSlots != nil && (fanout < 1 || fanout > c.maxFanout) {
+		fanout = c.maxFanout
+	}
 	configured := relays
 	if fanout > 0 && fanout < len(configured) {
 		configured = configured[:fanout]
@@ -422,6 +443,16 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 	}
 	if len(relays) == 0 {
 		return relayPage{}, nil
+	}
+	if c.lookupSlots != nil {
+		select {
+		case c.lookupSlots <- struct{}{}:
+			defer func() { <-c.lookupSlots }()
+		case <-ctx.Done():
+			return relayPage{}, ctx.Err()
+		default:
+			return relayPage{}, errLookupBusy
+		}
 	}
 
 	type relayResult struct {
@@ -443,7 +474,7 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 			}()
 			relayCallCtx, cancel := context.WithTimeout(relayCtx, c.timeout)
 			defer cancel()
-			page, err := queryRelay(relayCallCtx, relayURL, filter, maxEvents)
+			page, err := queryRelay(relayCallCtx, relayURL, filter, maxEvents, c.pageBytes)
 			var dialErr *relayDialError
 			switch {
 			case errors.As(err, &dialErr):
@@ -500,7 +531,7 @@ func (e *relayDialError) Error() string {
 
 func (e *relayDialError) Unwrap() error { return e.err }
 
-func queryRelay(ctx context.Context, relayURL string, filter map[string]any, maxEvents int) (relayPage, error) {
+func queryRelay(ctx context.Context, relayURL string, filter map[string]any, maxEvents, maxBytes int) (relayPage, error) {
 	dialer := websocket.Dialer{}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
 	if resp != nil {
@@ -510,6 +541,9 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 		return relayPage{}, &relayDialError{relayURL: relayURL, err: err}
 	}
 	defer conn.Close()
+	if maxBytes > 0 {
+		conn.SetReadLimit(int64(boundedFrameBytes))
+	}
 
 	// Force-close the connection when the context is cancelled so that
 	// a blocking ReadMessage unblocks immediately instead of waiting
@@ -542,9 +576,14 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 	}
 
 	out := relayPage{events: make([]json.RawMessage, 0, 8)}
+	readBytes := 0
 	for {
 		_, frame, err := conn.ReadMessage()
 		if err != nil {
+			break
+		}
+		readBytes += len(frame)
+		if maxBytes > 0 && readBytes > maxBytes {
 			break
 		}
 		var envelope []json.RawMessage
