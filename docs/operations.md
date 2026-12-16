@@ -198,6 +198,15 @@ Purges raw deletion events (kind `5`) after their derivation completes. The dist
 
 ### Deployment artifact retention
 
+Before a rollout, verify the live image revision using the runtime build marker
+and resolve the serving image to its exact Docker image ID. Give the healthy
+release a distinct rollback tag before replacing Coolify's rolling tag.
+Include the edge image and record the deployment revision and compatible
+schema. A controller cleanup can remove an untagged former image immediately
+after a successful rollout. If the image is already absent, retain the
+verified source revision and existing build or redeployment path in the
+rollback record.
+
 After a successful rollout, inventory deployment artifacts from the production
 host with `scripts/ops/inventory-release-images.py`. Supply the verified data
 mount and exact image IDs for the current release, the last schema-compatible
