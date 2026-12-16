@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import runpy
@@ -55,6 +56,18 @@ class ContinuousIngestObservationTest(unittest.TestCase):
                 load_budget(budget_path, policy_path)
             with self.assertRaises(FileNotFoundError):
                 load_budget(budget_path, Path(temporary) / "missing-policy.json")
+
+    def test_resource_report_accounts_for_reservations_without_changing_hold_protocol(self):
+        at = datetime(2026, 12, 16, 18, 30, tzinfo=timezone.utc)
+        report = observer["resource_report"](self.budget, dict(self.sample, observed_at=at))
+        self.assertEqual(report["observed_at"], at.isoformat())
+        self.assertEqual(report["wal_position_bytes"], self.sample["wal_position"])
+        self.assertEqual(report["retained_wal_bytes"], self.sample["retained_wal"])
+        self.assertEqual(set(report["families"]), set(FAMILIES))
+        self.assertEqual(report["families"]["graph_history"], dict(allocated_bytes=81_920,
+                             committed_bytes=350_081_920, ceiling_bytes=1_000_000_000))
+        self.assertNotIn("allow", report)
+        self.assertNotIn("postgres_system_id", report)
 
     def test_meili_fixed_allocation_is_counted_once_and_measured_increment_is_bounded(self):
         self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], []))
