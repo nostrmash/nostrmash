@@ -21,6 +21,11 @@ type Profile struct {
 	MetadataEventID   string
 	MetadataCreatedAt int64
 	ProfileJSON       json.RawMessage
+}
+
+// ObservedProfile carries signed provenance for a profile fetched from a relay.
+type ObservedProfile struct {
+	Profile
 	RelayObservations []RelayEventObservation `json:"-"`
 }
 

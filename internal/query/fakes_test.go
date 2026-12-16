@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"testing"
 )
 
@@ -120,7 +121,7 @@ func makeRepliesRange(start, end int) []json.RawMessage {
 
 type fakeFallbackReader struct {
 	fetchEventsByIDsFn       func(ctx context.Context, ids []string) (map[string]json.RawMessage, error)
-	fetchProfilesByPubkeysFn func(ctx context.Context, pubkeys []string) (map[string]Profile, error)
+	fetchProfilesByPubkeysFn func(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error)
 }
 
 func (f fakeFallbackReader) FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error) {
@@ -130,9 +131,9 @@ func (f fakeFallbackReader) FetchEventsByIDs(ctx context.Context, ids []string) 
 	return f.fetchEventsByIDsFn(ctx, ids)
 }
 
-func (f fakeFallbackReader) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]Profile, error) {
+func (f fakeFallbackReader) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
 	if f.fetchProfilesByPubkeysFn == nil {
-		return map[string]Profile{}, nil
+		return map[string]readmodel.ObservedProfile{}, nil
 	}
 	return f.fetchProfilesByPubkeysFn(ctx, pubkeys)
 }

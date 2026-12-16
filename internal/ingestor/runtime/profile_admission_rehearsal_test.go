@@ -77,7 +77,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 
 	seen := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	pubkey, id, raw := rehearsalSignedEvent(t, 11, seen.Unix(), 0, `{"name":"guarded profile fixture"}`)
-	profile := readmodel.Profile{Pubkey: pubkey, MetadataEventID: id, MetadataCreatedAt: seen.Unix(),
+	profile := readmodel.ObservedProfile{Profile: readmodel.Profile{Pubkey: pubkey, MetadataEventID: id, MetadataCreatedAt: seen.Unix()},
 		RelayObservations: []readmodel.RelayEventObservation{
 			{RawJSON: raw, RelayURL: "wss://two.example", ObservedAt: seen.Add(time.Second)},
 			{RawJSON: raw, RelayURL: "wss://one.example", ObservedAt: seen},

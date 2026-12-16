@@ -55,7 +55,7 @@ func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
 	}, nil
 }
 
-func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.Profile) error {
+func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) error {
 	select {
 	case c.slot <- struct{}{}:
 		defer func() { <-c.slot }()

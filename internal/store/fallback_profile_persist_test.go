@@ -46,7 +46,7 @@ func TestPersistFallbackProfileEnqueuesCanonicalJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	earliest := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
-	pp := ProfileProjection{Pubkey: pubkey, MetadataEventID: id, MetadataCreatedAt: createdAt}
+	pp := readmodel.ObservedProfile{Profile: readmodel.Profile{Pubkey: pubkey, MetadataEventID: id, MetadataCreatedAt: createdAt}}
 	if err := s.PersistFallbackProfile(ctx, pp); err == nil {
 		t.Fatal("profile without a signed observation was accepted")
 	}

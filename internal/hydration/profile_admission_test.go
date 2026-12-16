@@ -52,7 +52,7 @@ func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 	}
 	now := time.Now()
 	raw := []byte(`{"sig":"original","tags":[["x","repeated"],["x","repeated"]],"extension":{"value":true}}`)
-	profile := readmodel.Profile{Pubkey: "requested", MetadataEventID: "original", MetadataCreatedAt: now.Unix(),
+	profile := readmodel.ObservedProfile{Profile: readmodel.Profile{Pubkey: "requested", MetadataEventID: "original", MetadataCreatedAt: now.Unix()},
 		RelayObservations: []readmodel.RelayEventObservation{
 			{RawJSON: raw, RelayURL: "wss://later.example", ObservedAt: now},
 			{RawJSON: raw, RelayURL: "wss://earlier.example", ObservedAt: now.Add(-time.Hour)},

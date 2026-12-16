@@ -17,7 +17,6 @@ import (
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
-	"github.com/nostrmash/nostrmash/internal/store"
 )
 
 type Client struct {
@@ -356,7 +355,7 @@ func (c *Client) fetchEventsByAuthorRelays(ctx context.Context, pubkey string, k
 	return out, nil
 }
 
-func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[string]store.ProfileProjection, bool, error) {
+func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, bool, error) {
 	page, err := c.collectRelayPages(ctx, c.profileLookupRelays(), map[string]any{
 		"kinds":   []int{0},
 		"authors": pubkeys,
@@ -370,7 +369,7 @@ func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[s
 		requestedSet[pubkey] = struct{}{}
 	}
 
-	winners := make(map[string]store.ProfileProjection, len(pubkeys))
+	winners := make(map[string]readmodel.ObservedProfile, len(pubkeys))
 	for _, observation := range page.events {
 		evt, _, validateErr := validateFetchedEvent(observation.RawJSON)
 		if validateErr != nil {
@@ -412,12 +411,12 @@ func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[s
 			}
 		}
 
-		winner = store.ProfileProjection{
+		winner = readmodel.ObservedProfile{Profile: readmodel.Profile{
 			Pubkey:            pubkey,
 			MetadataEventID:   strings.TrimSpace(evt.ID),
 			MetadataCreatedAt: evt.CreatedAt,
 			ProfileJSON:       profileJSON,
-		}
+		}}
 		if observation.RelayURL != "" {
 			winner.RelayObservations = []readmodel.RelayEventObservation{observation}
 		}

@@ -363,7 +363,6 @@ type ProfileProjection struct {
 	MetadataEventID   string
 	MetadataCreatedAt int64
 	ProfileJSON       json.RawMessage
-	RelayObservations []RelayEventObservation `json:"-"`
 }
 
 const (

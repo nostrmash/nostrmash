@@ -245,9 +245,9 @@ func TestSearchHexIdentifierRelayFallback(t *testing.T) {
 					eventCalls++
 					return map[string]json.RawMessage{key: raw}, nil
 				},
-				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
+				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
 					profileCalls++
-					return map[string]Profile{key: {Pubkey: key}}, nil
+					return map[string]readmodel.ObservedProfile{key: {Profile: readmodel.Profile{Pubkey: key}}}, nil
 				},
 			}})
 			out, err := svc.SearchPrepared(context.Background(), GlobalSearchParams{Query: key, IncludeSuggestions: tc.includeSuggestions})
@@ -314,7 +314,7 @@ func TestSearchHexProfileReadErrorPreservesEventFallback(t *testing.T) {
 		fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
 			return map[string]json.RawMessage{key: json.RawMessage(`{"kind":1}`)}, nil
 		},
-		fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]Profile, error) {
+		fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
 			t.Error("profile read error triggered relay fallback")
 			return nil, nil
 		},

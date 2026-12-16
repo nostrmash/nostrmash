@@ -16,7 +16,7 @@ import (
 // PersistFallbackProfile stores an observed signed kind-0 event using the
 // canonical writer. Normal derivation selects the winner and updates its
 // profile and search projections.
-func (s *PostgresStore) PersistFallbackProfile(ctx context.Context, pp ProfileProjection) error {
+func (s *PostgresStore) PersistFallbackProfile(ctx context.Context, pp readmodel.ObservedProfile) error {
 	if s == nil || s.pool == nil {
 		return errors.New("store is not initialized")
 	}

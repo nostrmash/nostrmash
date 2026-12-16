@@ -199,7 +199,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			}
 			profilePersister = client
 		} else {
-			profilePersister = query.AdaptFallbackProfilePersister(queryStore)
+			profilePersister = queryStore
 			eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
 		}
 	}
