@@ -119,9 +119,9 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 		<-release
 		return nil
 	})
-	second := guard.wrap(func(context.Context, string, []byte) error {
+	second := guard.wrapLane(func(context.Context, string, []byte) error {
 		return nil
-	})
+	}, func(string) string { return "hydration" })
 	firstResult, secondResult := make(chan error, 1), make(chan error, 1)
 	attempts <- time.Now()
 	go func() { firstResult <- first(ctx, "relay-one", nil) }()

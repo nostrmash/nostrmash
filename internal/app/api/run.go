@@ -19,6 +19,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/api_primal"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/hydration"
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/meili"
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -146,7 +147,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			ProfileURLs: cfg.RelayFallback.ProfileURLs,
 			Timeout:     cfg.RelayFallback.Timeout,
 			MaxFanout:   maxFanout,
-			Bounded:     cfg.RelayFallback.ReadOnly,
+			Bounded:     cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "",
 		})
 		fallbackReader = lookupClient
 		log.Info(
@@ -191,8 +192,16 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
 	if !cfg.RelayFallback.ReadOnly {
-		profilePersister = query.AdaptFallbackProfilePersister(queryStore)
-		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
+		if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
+			client, err := hydration.NewProfileAdmissionClient(path)
+			if err != nil {
+				return err
+			}
+			profilePersister = client
+		} else {
+			profilePersister = query.AdaptFallbackProfilePersister(queryStore)
+			eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
+		}
 	}
 	queryOptions := query.ServiceOptions{
 		FallbackReader:                  query.AdaptFallbackReader(fallbackReader),

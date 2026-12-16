@@ -17,6 +17,8 @@ type SharedConfig struct {
 	Observability   ObservabilityConfig
 	TrustPolicy     TrustPolicyConfig
 	StoragePressure StoragePressureConfig
+	// ProfileAdmissionSocket is shared only by the API and continuous ingestor.
+	ProfileAdmissionSocket string
 	// MigrateOnBoot controls whether this process applies pending schema
 	// migrations during startup (the default) or merely waits until another
 	// process — e.g. the one-shot cmd/migrate binary run as a pre-deploy
@@ -73,9 +75,10 @@ func loadSharedConfig(serviceName string) (SharedConfig, error) {
 			MetricsAddr: strings.TrimSpace(getEnv("METRICS_ADDR", ":9090")),
 			DebugAddr:   strings.TrimSpace(getEnv("DEBUG_ADDR", "")),
 		},
-		TrustPolicy:     trustPolicy,
-		StoragePressure: storagePressure,
-		MigrateOnBoot:   getEnvBool("MIGRATE_ON_BOOT", true),
+		TrustPolicy:            trustPolicy,
+		StoragePressure:        storagePressure,
+		MigrateOnBoot:          getEnvBool("MIGRATE_ON_BOOT", true),
+		ProfileAdmissionSocket: strings.TrimSpace(os.Getenv("NOSTRMASH_PROFILE_ADMISSION_SOCKET")),
 	}
 	if cfg.ServiceName == "" {
 		return SharedConfig{}, fmt.Errorf("service name is required")

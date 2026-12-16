@@ -31,6 +31,13 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Deployment environment label.",
 		},
 		{
+			Name:         "NOSTRMASH_PROFILE_ADMISSION_SOCKET",
+			Runtimes:     []string{"api", "ingestor"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Absolute Unix socket path in a private directory shared by the API and continuous ingestor for signed profile lookup admission. The API relay fallback must also allow persistence. Event and thread lookups stay read-only in this mode.",
+		},
+		{
 			Name:         "METRICS_ADDR",
 			Runtimes:     []string{"ingestor", "trust_worker", "worker"},
 			Required:     false,
