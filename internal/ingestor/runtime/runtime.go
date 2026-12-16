@@ -536,7 +536,9 @@ func runLifecycle(
 			reconcileCfg.DynamicSlots = cfg.Runtime.DynamicRelaySlots
 			reconcileCfg.AwaitDial = runner.admission.await
 			if cfg.Runtime.DynamicRelaySlots > 0 {
-				provider = relay.DesiredSetFunc(registry.ListGuardedLiveRelays)
+				provider = relay.DesiredSetFunc(func(ctx context.Context) ([]string, error) {
+					return registry.ListGuardedLiveRelays(ctx, checkpointGroup)
+				})
 			}
 		} else {
 			provider = registry
