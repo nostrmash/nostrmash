@@ -1,0 +1,40 @@
+name: WAL compression benchmark
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/wal-compression-bench.yml'
+      - 'benchmarks/storage/wal-compression.sql'
+
+permissions:
+  contents: read
+
+jobs:
+  wal-compression:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: wal_compression_bench
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d wal_compression_bench"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare full-page WAL compression on isolated PostgreSQL
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U nostrmash \
+            -d wal_compression_bench < benchmarks/storage/wal-compression.sql | tee wal-compression.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wal-compression-evidence
+          path: wal-compression.txt
+          retention-days: 7
