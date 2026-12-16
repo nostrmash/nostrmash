@@ -101,6 +101,7 @@ jobs:
       - name: Rehearse signed canonical reconstruction
         env:
           RUN_CANONICAL_AGED_PROBE: "1"
+          CANONICAL_COLD_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: go test ./internal/store/canonicalcodec -run '^TestCanonicalCodec' -bench '^BenchmarkCanonicalCodec$' -benchtime=10000x -count=1 -v
 
       - name: Run tests with coverage profile

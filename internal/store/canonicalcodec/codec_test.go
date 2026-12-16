@@ -22,13 +22,18 @@ import (
 func signedEvent(tb testing.TB, text string) (model.Event, [][]string) {
 	tb.Helper()
 	const createdAt int64 = 1796083200
-	priv, pub := btcec.PrivKeyFromBytes([]byte(strings.Repeat("a", 32)))
-	pubkey := hex.EncodeToString(schnorr.SerializePubKey(pub))
 	tags := [][]string{{"t", "fixture"}, {"client", "", "third"}, {"t", "fixture"}}
+	return signedFixtureEvent(tb, []byte(strings.Repeat("a", 32)), createdAt, 1, text, tags), tags
+}
+
+func signedFixtureEvent(tb testing.TB, key []byte, createdAt int64, kind int, text string, tags [][]string) model.Event {
+	tb.Helper()
+	priv, pub := btcec.PrivKeyFromBytes(key)
+	pubkey := hex.EncodeToString(schnorr.SerializePubKey(pub))
 	var canonical bytes.Buffer
 	enc := json.NewEncoder(&canonical)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode([]any{0, pubkey, createdAt, 1, tags, text}); err != nil {
+	if err := enc.Encode([]any{0, pubkey, createdAt, kind, tags, text}); err != nil {
 		tb.Fatal(err)
 	}
 	digest := sha256.Sum256(bytes.TrimSuffix(canonical.Bytes(), []byte{'\n'}))
@@ -39,14 +44,14 @@ func signedEvent(tb testing.TB, text string) (model.Event, [][]string) {
 	id, sig := hex.EncodeToString(digest[:]), hex.EncodeToString(signature.Serialize())
 	wire, err := json.Marshal(map[string]any{
 		"id": id, "pubkey": pubkey, "sig": sig, "created_at": createdAt,
-		"kind": 1, "content": text, "tags": tags, "ext": []any{"", nil, map[string]any{"n": 123}},
+		"kind": kind, "content": text, "tags": tags, "ext": []any{"", nil, map[string]any{"n": 123}},
 	})
 	if err != nil {
 		tb.Fatal(err)
 	}
 	stamp := time.Unix(createdAt, 0).UTC()
-	return model.Event{ID: id, Pubkey: pubkey, Sig: sig, CreatedAt: createdAt, Kind: 1,
-		Content: text, RawJSON: wire, FirstSeenAt: stamp, InsertedAt: stamp}, tags
+	return model.Event{ID: id, Pubkey: pubkey, Sig: sig, CreatedAt: createdAt, Kind: kind,
+		Content: text, RawJSON: wire, FirstSeenAt: stamp, InsertedAt: stamp}
 }
 
 func TestCanonicalCodecMatchesStoredSignedEvent(t *testing.T) {

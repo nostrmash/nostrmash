@@ -2,6 +2,7 @@ package canonicalcodec_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"slices"
@@ -26,33 +27,32 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 	if os.Getenv("RUN_CANONICAL_AGED_PROBE") != "1" {
 		t.Skip("run on the disposable hosted database before other database tests")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "canonical codec aged"), "canonical_codec_aged")
 	if err := store.Migrate(ctx, pool, "canonical-codec-aged"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-		CREATE TABLE codec_original (
-		    id text PRIMARY KEY, pubkey text NOT NULL, sig text NOT NULL,
-		    created_at bigint NOT NULL, kind integer NOT NULL, content text NOT NULL, raw_json jsonb NOT NULL,
-		    cohort integer NOT NULL);
-		CREATE TABLE codec_packed (
-		    id bytea PRIMARY KEY, pubkey bytea NOT NULL, sig bytea NOT NULL,
-		    created_at bigint NOT NULL, kind integer NOT NULL, content text NOT NULL, residual jsonb NOT NULL,
-		    cohort integer NOT NULL, flags smallint NOT NULL,
-		    CONSTRAINT packed_residual_no_overlap CHECK ((flags & 63) = 0 OR (
+		CREATE TABLE codec_original (LIKE events INCLUDING ALL);
+		ALTER TABLE codec_original DROP COLUMN IF EXISTS content_tsv;
+		ALTER TABLE codec_original ADD COLUMN cohort integer NOT NULL;
+		CREATE TABLE codec_packed (LIKE codec_original INCLUDING ALL);
+		ALTER TABLE codec_packed
+		    ALTER COLUMN id TYPE bytea USING convert_to(id,'UTF8'),
+		    ALTER COLUMN pubkey TYPE bytea USING convert_to(pubkey,'UTF8'),
+		    ALTER COLUMN sig TYPE bytea USING convert_to(sig,'UTF8'),
+		    ADD COLUMN flags smallint NOT NULL;
+		ALTER TABLE codec_packed RENAME COLUMN raw_json TO residual;
+		ALTER TABLE codec_packed
+		    ADD CONSTRAINT packed_residual_no_overlap CHECK ((flags & 63) = 0 OR (
 		        jsonb_typeof(residual) = 'object'
 		        AND ((flags & 1) = 0 OR NOT (residual ? 'id'))
 		        AND ((flags & 2) = 0 OR NOT (residual ? 'pubkey'))
 		        AND ((flags & 4) = 0 OR NOT (residual ? 'sig'))
 		        AND ((flags & 8) = 0 OR NOT (residual ? 'created_at'))
 		        AND ((flags & 16) = 0 OR NOT (residual ? 'kind'))
-		        AND ((flags & 32) = 0 OR NOT (residual ? 'content')))));
-		CREATE INDEX ON codec_original(pubkey,created_at DESC,id);
-		CREATE INDEX ON codec_packed(pubkey,created_at DESC,id);
-		CREATE INDEX ON codec_original(kind,created_at DESC,id);
-		CREATE INDEX ON codec_packed(kind,created_at DESC,id);
+		        AND ((flags & 32) = 0 OR NOT (residual ? 'content'))));
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -61,15 +61,7 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 	// them before measuring so signing time is excluded from storage costs.
 	cohorts := make([][]agedEvent, 9)
 	for revision := range cohorts {
-		for i := range 192 {
-			n := i%66 + 1
-			content := fmt.Sprintf("revision %d note %d ", revision, i)
-			for k := range n {
-				content += fmt.Sprintf("%08x belongs to a synthetic discussion. ", i*613+k*k*157)
-			}
-			e, _ := signedEvent(t, content)
-			cohorts[revision] = append(cohorts[revision], agedEvent{e, int32(revision % 4)})
-		}
+		cohorts[revision] = signedCodecCohort(t, revision)
 	}
 	for _, layout := range []struct {
 		name, table string
@@ -97,16 +89,16 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 			for _, item := range input {
 				e := item.event
 				if !layout.packed {
-					rows = append(rows, []any{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content, e.RawJSON, item.cohort})
+					rows = append(rows, []any{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content, e.RawJSON, item.cohort, e.FirstSeenAt, e.InsertedAt})
 					continue
 				}
 				p, err := canonicalcodec.Pack(e)
 				if err != nil {
 					t.Fatal(err)
 				}
-				rows = append(rows, []any{p.ID, p.Pubkey, p.Signature, p.CreatedAt, p.Kind, p.Content, p.Residual, item.cohort, int16(p.Mask)})
+				rows = append(rows, []any{p.ID, p.Pubkey, p.Signature, p.CreatedAt, p.Kind, p.Content, p.Residual, item.cohort, e.FirstSeenAt, e.InsertedAt, int16(p.Mask)})
 			}
-			columns := []string{"id", "pubkey", "sig", "created_at", "kind", "content", "raw_json", "cohort"}
+			columns := []string{"id", "pubkey", "sig", "created_at", "kind", "content", "raw_json", "cohort", "first_seen_at", "inserted_at"}
 			if layout.packed {
 				columns[6] = "residual"
 				columns = append(columns, "flags")
@@ -122,6 +114,62 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 
 	compareHydrationPoints(t, ctx, pool, cohorts[len(cohorts)-1])
 	compareWarmHydrationBatches(t, ctx, pool, cohorts)
+	compareDiskColdHydration(t, ctx, pool, cohorts)
+}
+
+func signedCodecCohort(t *testing.T, revision int) []agedEvent {
+	t.Helper()
+	cohort := make([]agedEvent, 0, 192)
+	for i := range 192 {
+		timestamp := int64(1796083200 + revision*43200 + i/2)
+		author := i % 53
+		if i%6 == 0 {
+			author = i % 3
+		}
+		key := sha256.Sum256(fmt.Appendf(nil, "fixture author %d", author))
+		note := fmt.Sprintf("revision %d event %d ", revision, i)
+		tags := [][]string{{"t", "fixture"}, {"client", "", "third"}, {"t", "fixture"}}
+		var kind int
+		payload := note
+		switch bucket := (i*17 + revision*7) % 100; {
+		case bucket < 42:
+			kind = 0
+			payload = fmt.Sprintf(`{"name":"fixture-%d","about":%q}`, author, note)
+		case bucket < 83:
+			kind = 1
+			var content strings.Builder
+			content.WriteString(note)
+			for j := range i%93 + 1 {
+				fmt.Fprintf(&content, "%08x belongs to a synthetic discussion. ", i*613+j*j*157)
+			}
+			payload = content.String()
+		case bucket < 88:
+			kind, payload = 3, ""
+			contacts := 2
+			if i%9 == 0 {
+				contacts = 185
+			}
+			if i%31 == 0 {
+				contacts = 944
+			}
+			for j := range contacts {
+				tagKey := sha256.Sum256(fmt.Appendf(nil, "fixture contact %d %d", i%11, j))
+				tags = append(tags, []string{"p", fmt.Sprintf("%x", tagKey)})
+			}
+		case bucket < 94:
+			kind, payload = 7, "+"
+			target := sha256.Sum256(fmt.Appendf(nil, "fixture target %d %d", revision, i))
+			tags = append(tags, []string{"e", fmt.Sprintf("%x", target)})
+		default:
+			kind, payload = 10002, ""
+			tags = append(tags, []string{"r", "wss://fixture.example", "read"})
+		}
+		e := signedFixtureEvent(t, key[:], timestamp, kind, payload, tags)
+		e.FirstSeenAt = e.FirstSeenAt.Add(time.Duration(i%57) * time.Minute)
+		e.InsertedAt = e.FirstSeenAt
+		cohort = append(cohort, agedEvent{event: e, cohort: int32(revision % 4)})
+	}
+	return cohort
 }
 
 type hydrationLayout uint8
@@ -153,7 +201,7 @@ func compareHydrationPoints(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 				layout := hydrationLayout((i + shift) % len(layoutNames))
 				started := time.Now()
 				raw, err := hydratePoint(ctx, pool, item.event.ID, layout, modes[phase].mode)
-				if err != nil || !strings.Contains(string(raw), "synthetic discussion") {
+				if err != nil || len(raw) == 0 {
 					t.Fatalf("%s %s point hydration error=%v", layoutNames[layout], modes[phase].name, err)
 				}
 				timings[phase][layout] = append(timings[phase][layout], time.Since(started))
