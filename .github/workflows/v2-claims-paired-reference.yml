@@ -1,0 +1,49 @@
+name: V2 paired claim reference diagnosis
+
+on:
+  push:
+    branches: [codex/v2-claims-paired-reference]
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOMAXPROCS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: e8c2899cc28ac8f55e470b3d9fa72eaf3c71f77e
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 5c07c97bceceb6a13deb68ae4e61fe6a8e194a55
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: base/go.mod
+          cache-dependency-path: base/go.sum
+      - name: Alternate same-runner reference benchmarks
+        run: |
+          set -euo pipefail
+          for version in base candidate; do
+            (cd "$version" && go test -c -o "$RUNNER_TEMP/$version-derivation" ./internal/derivation)
+          done
+          for trial in 0 1 2 3 4 5; do
+            if (( trial % 2 == 0 )); then order=(base candidate); else order=(candidate base); fi
+            for version in "${order[@]}"; do
+              printf '%s trial=%d\n' "$version" "$trial"
+              "$RUNNER_TEMP/$version-derivation" -test.run '^$' -test.bench '^BenchmarkDeriveEventReferences$' \
+                -test.benchtime 500ms -test.benchmem
+            done
+          done | tee "$RUNNER_TEMP/paired-reference.log"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: paired-reference
+          path: ${{ runner.temp }}/paired-reference.log
+          retention-days: 7
