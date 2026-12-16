@@ -2,7 +2,7 @@ name: V2 compact claims SQL generation
 
 on:
   push:
-    branches: [codex/v2-claims-paired-reference]
+    branches: [codex/v2-claims-sqlc-check]
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 867d06635e3fb859d6fb84ae3157b7020971598a
+          ref: 8e9fba752d4384a3f8b8b6d6aed303bd0454a8b0
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
