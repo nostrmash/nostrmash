@@ -218,7 +218,6 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 				t.Fatalf("start hosted PostgreSQL service: %v: %s", err, out)
 			}
 			legacy.Reset()
-			compact.Reset()
 			projectionCode.Reset()
 			startup, stop := context.WithTimeout(ctx, 10*time.Second)
 			for err := v.pool.Ping(startup); err != nil; err = v.pool.Ping(startup) {
