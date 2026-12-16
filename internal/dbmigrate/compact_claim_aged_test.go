@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/statdelta"
@@ -156,10 +157,10 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		}
 	}()
 	type coldReaderTimings struct {
-		prepare, firstRead, total []time.Duration
+		prepare, firstRead, total, singleRoundTrip []time.Duration
 	}
 	cold := make([]coldReaderTimings, len(variants))
-	for trial := range 8 {
+	for trial := range 12 {
 		for _, offset := range []int{0, 1} {
 			idx := (trial + offset) % len(variants)
 			v := variants[idx]
@@ -186,7 +187,11 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 			stop()
-			args := claimProbeArgs(keys[trial*53], v.pool == compact)
+			args := claimProbeArgs(keys[trial*53%len(keys)], v.pool == compact)
+			if trial%3 == 1 {
+				cold[idx].singleRoundTrip = append(cold[idx].singleRoundTrip, probeColdClaimSingleRoundTrip(t, ctx, v.pool, v.lookup, args))
+				continue
+			}
 			preparation, firstRead := probeColdClaimRead(t, ctx, v.pool, v.lookup, args)
 			cold[idx].prepare = append(cold[idx].prepare, preparation)
 			cold[idx].firstRead = append(cold[idx].firstRead, firstRead)
@@ -194,8 +199,8 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		}
 	}
 	for i, v := range variants {
-		t.Logf("%s cold prepare=%v first execution=%v total=%v (paired samples from eight independent restarts)",
-			v.name, cold[i].prepare, cold[i].firstRead, cold[i].total)
+		t.Logf("%s cold prepare=%v first execution=%v total=%v single_round_trip=%v (independent restarts)",
+			v.name, cold[i].prepare, cold[i].firstRead, cold[i].total, cold[i].singleRoundTrip)
 	}
 }
 
@@ -218,6 +223,25 @@ func probeColdClaimRead(t *testing.T, ctx context.Context, pool *pgxpool.Pool, l
 		t.Fatal(err)
 	}
 	return preparation, time.Since(at)
+}
+
+// The unnamed extended protocol combines parse, bind and execute in one
+// round trip. It tests whether a first lookup needs the named statement's
+// extra preparation exchange while keeping the same schema and parameters.
+func probeColdClaimSingleRoundTrip(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lookup string, args []any) time.Duration {
+	t.Helper()
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	var stamp time.Time
+	parameters := append([]any{pgx.QueryExecModeExec}, args...)
+	at := time.Now()
+	if err := conn.QueryRow(ctx, lookup, parameters...).Scan(&stamp); err != nil {
+		t.Fatal(err)
+	}
+	return time.Since(at)
 }
 
 func requireClaimFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statement string, cohort int) {
