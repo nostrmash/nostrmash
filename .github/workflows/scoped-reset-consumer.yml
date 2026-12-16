@@ -16,11 +16,15 @@ jobs:
           POSTGRES_PASSWORD: nostrmash
           POSTGRES_DB: nostrmash
         ports: [5432:5432]
-        options: --health-cmd 'pg_isready -U nostrmash -d nostrmash' --health-interval 5s --health-timeout 3s --health-retries 10
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s --health-timeout 3s --health-retries 10
       redis:
         image: redis:7.4.7
         ports: [6379:6379]
-        options: --health-cmd 'redis-cli ping' --health-interval 5s --health-timeout 3s --health-retries 10
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
       meilisearch:
         image: getmeili/meilisearch:v1.56.0
         env:
@@ -35,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
           persist-credentials: false
       - name: Confirm the application tree matches #167
         run: git diff --exit-code eca49f6aee37a46e37869a9f00b5c145e4f3fab0 HEAD -- cmd internal migrations go.mod go.sum sqlc.yaml Dockerfile docker-compose.coolify.yml docker-compose.bootstrap.yml
