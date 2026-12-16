@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 12
     env:
       GOMAXPROCS: '2'
+      EXPECTED_CANDIDATE: 742412da4dfde701f3e7dfb4414a434a0463312c
     steps:
       - name: Checkout the current production integration base
         uses: actions/checkout@v7
@@ -23,7 +24,7 @@ jobs:
       - name: Checkout the measured hydration candidate
         uses: actions/checkout@v7
         with:
-          ref: 5500e671aa383bc4cedd95e9e6c6f2f44f6299ff
+          ref: refs/heads/resource-efficiency-v2/signed-fallback-profiles
           path: candidate
           persist-credentials: false
       - uses: actions/setup-go@v7
@@ -34,6 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
           benchmarks=(
             'derivation:BenchmarkDeriveEventReferences'
             'query:BenchmarkServiceGetUserInfos'
