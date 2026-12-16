@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,43 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/config"
 )
+
+func TestContinuousRelayEnvelopeIncludesConfiguredFloor(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.IngestorConfig{
+		Runtime: config.IngestorRuntimeConfig{
+			Mode: "live", ContinuousAdmission: filepath.Join(dir, "admission.json"),
+			ContinuousRate: 10, ContinuousWrites: 1, DynamicRelaySlots: 13,
+			DatasetEpoch: "new", AdmissionMount: dir, AdmissionMountID: "8:1", AdmissionPGSystemID: "42",
+		},
+		TrustGate:     config.IngestorTrustGateConfig{Mode: "trusted_only"},
+		Relay:         config.RelayConfig{RequireTLS: true},
+		RelayRegistry: config.RelayRegistryConfig{Enabled: true},
+	}
+	for i := range 7 {
+		url := fmt.Sprintf("wss://seed-%d.example", i)
+		cfg.Relay.URLs = append(cfg.Relay.URLs, url)
+		cfg.Relay.Allowlist = append(cfg.Relay.Allowlist, url)
+	}
+	_, closeGuard, err := openContinuousAdmission(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeGuard()
+	cfg.Runtime.DynamicRelaySlots = 14
+	_, closeGuard, err = openContinuousAdmission(cfg)
+	if err == nil {
+		closeGuard()
+		t.Fatal("configured sources plus live dynamic slots exceeded the 20-relay ceiling")
+	}
+	cfg.Relay.URLs = cfg.Relay.URLs[:4]
+	cfg.Runtime.DynamicRelaySlots = 16
+	_, closeGuard, err = openContinuousAdmission(cfg)
+	if err == nil {
+		closeGuard()
+		t.Fatal("dynamic slots exceeded the independent 15-relay ceiling")
+	}
+}
 
 func writeContinuousLease(t *testing.T, path string, lease continuousLease) {
 	t.Helper()

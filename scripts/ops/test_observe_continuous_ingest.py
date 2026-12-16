@@ -1,7 +1,11 @@
 from copy import deepcopy
+import json
 from pathlib import Path
 import runpy
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 
 observer = runpy.run_path(str(Path(__file__).with_name("observe-continuous-ingest.py")))
@@ -60,6 +64,18 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         del self.budget["families"]["sql_search"]
         with self.assertRaises(ValueError):
             validate_budget(self.budget)
+
+    def test_capture_preserves_the_combined_queue_count_and_reports_its_parts(self):
+        counts = dict(derivation=3, search=2, author_analytics=0, profile_statistics=5)
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            budget = dict(self.budget, mount_id=observer["identity"](directory), meili_path=temporary)
+            postgres = CompletedProcess([], 0, stdout=json.dumps(dict(outstanding_queues=counts)))
+            meili = CompletedProcess([], 0, stdout="7509438464\tfixture\n")
+            with patch("subprocess.run", side_effect=[postgres, meili]):
+                sample = observer["capture"](budget, directory)
+        self.assertEqual(sample["pending"], 10)
+        self.assertEqual(sample["outstanding_queues"], counts)
 
 
 if __name__ == "__main__":

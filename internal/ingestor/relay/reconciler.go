@@ -20,6 +20,11 @@ type DesiredSetFunc func(context.Context) ([]string, error)
 
 func (f DesiredSetFunc) GetDesiredActiveRelays(ctx context.Context) ([]string, error) { return f(ctx) }
 
+const (
+	dynamicFailureLimit = 3
+	dynamicCooldown     = 10 * time.Minute
+)
+
 // Reconciler dynamically adds and removes relay connections to match a desired set,
 // without requiring full restart of the relay manager.
 type Reconciler struct {
@@ -37,6 +42,7 @@ type Reconciler struct {
 
 	mu           sync.Mutex
 	managers     map[string]*managedRelay
+	cooling      map[string]time.Time
 	fallbackURLs []string
 	healthy      int
 }
@@ -91,6 +97,7 @@ func NewReconciler(
 		dynamicSlots:  cfg.DynamicSlots,
 		awaitDial:     cfg.AwaitDial,
 		managers:      make(map[string]*managedRelay),
+		cooling:       make(map[string]time.Time),
 		fallbackURLs:  cfg.FallbackURLs,
 	}
 }
@@ -216,6 +223,14 @@ func (r *Reconciler) reconcileOnce(ctx context.Context) {
 }
 
 func (r *Reconciler) guardedDesired(candidates []string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	for url, until := range r.cooling {
+		if !until.After(now) {
+			delete(r.cooling, url)
+		}
+	}
 	urls := append([]string(nil), r.fallbackURLs...)
 	remaining := r.dynamicSlots
 	for _, candidate := range candidates {
@@ -225,6 +240,9 @@ func (r *Reconciler) guardedDesired(candidates []string) []string {
 		url, err := relayurl.Normalize(candidate, relayurl.NormalizeOptions{RequireTLS: true})
 		if err != nil || relayurl.Validate(url, relayurl.ValidateOptions{}) != nil ||
 			slices.Contains(r.connectConfig.DisabledRelays, url) || slices.Contains(urls, url) {
+			continue
+		}
+		if _, cooling := r.cooling[url]; cooling {
 			continue
 		}
 		urls = append(urls, url)
@@ -253,6 +271,8 @@ func (r *Reconciler) startRelayLocked(parentCtx context.Context, relayURL string
 
 func (r *Reconciler) runSingleRelay(ctx context.Context, relayURL string) {
 	backoff := newBoundedBackoff(r.connectConfig.InitialBackoff, r.connectConfig.MaxBackoff)
+	dynamic := r.guarded && !slices.Contains(r.fallbackURLs, relayURL)
+	consecutiveFailures := 0
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -268,47 +288,62 @@ func (r *Reconciler) runSingleRelay(ctx context.Context, relayURL string) {
 		connectCtx, cancel := context.WithTimeout(ctx, r.connectConfig.ConnectTimeout)
 		conn, err := r.connector.Connect(connectCtx, relayURL)
 		cancel()
+		failedBeforeUse := true
 		if err != nil {
 			r.reportStatus(ctx, relayURL, StateErrored, err.Error())
-			wait := backoff.Next()
-			if ok := sleepContext(ctx, wait); !ok {
+		} else {
+			if !r.guarded {
+				backoff.Reset()
+			}
+			r.reportStatus(ctx, relayURL, StateHealthy, "")
+			r.addHealthy(1)
+			failedBeforeUse = r.streamMessages(ctx, relayURL, conn, backoff)
+			r.addHealthy(-1)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if failedBeforeUse && dynamic {
+			consecutiveFailures++
+			if consecutiveFailures == dynamicFailureLimit {
+				r.mu.Lock()
+				r.cooling[relayURL] = time.Now().Add(dynamicCooldown)
+				r.mu.Unlock()
+				metrics.IncRelayReconcilerAction("cooldown")
+				r.log.Info("relay_reconciler_candidate_cooled", "relay_url", relayURL, "duration", dynamicCooldown.String())
 				return
 			}
-			continue
+		} else {
+			consecutiveFailures = 0
 		}
-
-		if !r.guarded {
-			backoff.Reset()
-		}
-		r.reportStatus(ctx, relayURL, StateHealthy, "")
-		r.addHealthy(1)
-		r.streamMessages(ctx, relayURL, conn, backoff)
-		r.addHealthy(-1)
-
-		if ctx.Err() != nil {
+		if !sleepContext(ctx, backoff.Next()) {
 			return
 		}
 	}
 }
 
-func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn Connection, backoff *boundedBackoff) {
+// streamMessages reports an endpoint failure before the primary subscription
+// made progress. Handler errors and cancellation do not count against a relay.
+func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn Connection, backoff *boundedBackoff) bool {
 	defer conn.Close()
 
 	coverage := relayCoverage{sink: r.statusSink, log: r.log, url: relayURL}
+	usable := false
 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case message, ok := <-conn.Messages():
 			if !ok {
 				r.reportStatus(ctx, relayURL, StateErrored, "connection_closed")
-				wait := backoff.Next()
-				sleepContext(ctx, wait)
-				return
+				return !usable
 			}
 			if message.StoredEvents != nil {
-				backoff.Reset()
+				if message.StoredEvents.Valid() {
+					backoff.Reset()
+					usable = true
+				}
 				recordStoredEvents(ctx, r.statusSink, r.log, relayURL, *message.StoredEvents)
 				coverage.start(*message.StoredEvents)
 				continue
@@ -322,12 +357,12 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 					)
 					if r.guarded {
 						// Resume from the last successful checkpoint on this relay.
-						_ = conn.Close()
-						sleepContext(ctx, backoff.Next())
-						return
+						return false
 					}
+					continue
 				}
 			}
+			usable = usable || !message.PrimaryAt.IsZero()
 			coverage.progress(ctx, message.PrimaryAt)
 		case err, ok := <-conn.Done():
 			if !ok || err != nil {
@@ -337,9 +372,7 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 				}
 				r.reportStatus(ctx, relayURL, StateErrored, errStr)
 			}
-			wait := backoff.Next()
-			sleepContext(ctx, wait)
-			return
+			return !usable
 		}
 	}
 }

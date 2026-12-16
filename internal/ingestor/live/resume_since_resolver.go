@@ -55,28 +55,36 @@ func (r *ResumeSinceResolver) ResolveSince(
 	if err != nil {
 		return relay.SinceResolution{}, fmt.Errorf("load live checkpoint: %w", err)
 	}
+	now := r.nowFn().UTC().Unix()
 	if checkpoint != nil && checkpoint.Since != nil {
-		since := *checkpoint.Since - r.overlapSeconds
-		if since < 0 {
-			since = 0
+		strategy := "checkpoint"
+		since := max(0, *checkpoint.Since) - r.overlapSeconds
+		if bound := checkpointClockBound(*checkpoint, now); *checkpoint.Since > bound {
+			// A historical cursor can be ahead of the actual observation.
+			// Start at a bounded distance before the last local progress.
+			strategy = "checkpoint_clock_recovery"
+			since = max(0, bound) - max(r.bootstrapLookbackSeconds, r.overlapSeconds)
 		}
 		return relay.SinceResolution{
-			Since:                    since,
-			Strategy:                 "checkpoint",
+			Since:                    max(0, since),
+			Strategy:                 strategy,
 			CheckpointSince:          checkpoint.Since,
 			BootstrapLookbackSeconds: r.bootstrapLookbackSeconds,
 			OverlapSeconds:           r.overlapSeconds,
 		}, nil
 	}
 
-	since := r.nowFn().UTC().Unix() - r.bootstrapLookbackSeconds
-	if since < 0 {
-		since = 0
-	}
 	return relay.SinceResolution{
-		Since:                    since,
+		Since:                    max(0, max(0, now)-r.bootstrapLookbackSeconds),
 		Strategy:                 "bootstrap_lookback",
 		BootstrapLookbackSeconds: r.bootstrapLookbackSeconds,
 		OverlapSeconds:           r.overlapSeconds,
 	}, nil
+}
+
+func checkpointClockBound(checkpoint model.IngestCheckpoint, now int64) int64 {
+	if progress := checkpoint.LastProgressAt; progress != nil && !progress.IsZero() {
+		return min(now, progress.Unix())
+	}
+	return now
 }

@@ -5,3 +5,4 @@ include:
   - path:
       - docker-compose.coolify.yml
       - docker-compose.continuous.yml
+      - docker-compose.coolify-epoch-bind.yml

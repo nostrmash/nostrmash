@@ -22,6 +22,10 @@ type analyticsCoverageSink interface {
 }
 
 func (c *relayCoverage) start(boundary StoredEventsBoundary) {
+	if !boundary.Valid() {
+		c.fail()
+		return
+	}
 	c.from = boundary.SeenAt
 }
 

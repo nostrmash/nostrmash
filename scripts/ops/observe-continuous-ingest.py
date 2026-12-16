@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish renewable admission for the epoch-managed static live ingestor."""
+"""Publish renewable admission for the epoch-managed live ingestor."""
 
 import argparse
 from datetime import datetime, timezone
@@ -126,10 +126,11 @@ def capture(budget, directory):
         'retained_wal',(SELECT coalesce(sum(size),0) FROM pg_ls_waldir()),
         'temporary_bytes',(SELECT coalesce(sum(f.size),0) FROM pg_tablespace t
            CROSS JOIN LATERAL pg_ls_tmpdir(t.oid) f WHERE t.spcname <> 'pg_global'),
-        'pending',(SELECT count(*) FROM (SELECT id FROM jobs WHERE status IN ('pending','running') LIMIT {PENDING_LIMIT}) p)
-           +(SELECT count(*) FROM (SELECT 1 FROM pending_meilisearch_syncs LIMIT {PENDING_LIMIT}) p)
-           +(SELECT count(*) FROM (SELECT 1 FROM pending_author_analytics_recomputes LIMIT {PENDING_LIMIT}) p)
-           +(SELECT count(*) FROM (SELECT 1 FROM pending_profile_stats_recomputes LIMIT {PENDING_LIMIT}) p),
+        'outstanding_queues',json_build_object(
+            'derivation',(SELECT count(*) FROM (SELECT id FROM jobs WHERE status IN ('pending','running') LIMIT {PENDING_LIMIT}) p),
+            'search',(SELECT count(*) FROM (SELECT 1 FROM pending_meilisearch_syncs LIMIT {PENDING_LIMIT}) p),
+            'author_analytics',(SELECT count(*) FROM (SELECT 1 FROM pending_author_analytics_recomputes LIMIT {PENDING_LIMIT}) p),
+            'profile_statistics',(SELECT count(*) FROM (SELECT 1 FROM pending_profile_stats_recomputes LIMIT {PENDING_LIMIT}) p)),
         'qualification_held',(SELECT phase='disabled' AND invalidated FROM qualified_audience_publication WHERE singleton),
         'tables',(SELECT json_object_agg(name,pg_total_relation_size(to_regclass('public.'||name)))
            FROM unnest(ARRAY[{names}]) AS name));"""
@@ -140,7 +141,9 @@ def capture(budget, directory):
     mono = time.monotonic()
     pg = subprocess.run(command, capture_output=True, text=True, timeout=3, check=True)
     blocks = subprocess.run(["ionice", "-c3", "du", "-sxB1", "--", str(meili)], capture_output=True, text=True, timeout=3, check=True)
-    return dict(json.loads(pg.stdout), mount_id=mount, free=fs.f_bavail * fs.f_frsize,
+    sample = json.loads(pg.stdout)
+    sample["pending"] = sum(sample["outstanding_queues"].values())
+    return dict(sample, mount_id=mount, free=fs.f_bavail * fs.f_frsize,
                 meili_bytes=int(blocks.stdout.split()[0]), monotonic=mono, observed_at=at)
 
 
@@ -164,7 +167,11 @@ def run(budget, output, reader_gid):
                 postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat(), allow=allow))
         status = (allow, holds, warnings)
         if status != last_status:
-            print(json.dumps(dict(allow=allow, holds=holds, warnings=warnings)), flush=True)
+            report = dict(allow=allow, holds=holds, warnings=warnings)
+            if "outstanding-derivation" in holds:
+                report["outstanding_queues_capped_at"] = PENDING_LIMIT
+                report["outstanding_queues"] = sample["outstanding_queues"]
+            print(json.dumps(report), flush=True)
             last_status = status
         time.sleep(4)
 

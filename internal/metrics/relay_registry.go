@@ -67,7 +67,7 @@ func registerRelayRegistryMetrics() {
 	relayReconcilerActions = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_relay_reconciler_actions_total",
-			Help: "Reconciler relay add/remove actions.",
+			Help: "Reconciler relay additions, removals and cooldowns.",
 		},
 		[]string{"action"},
 	)

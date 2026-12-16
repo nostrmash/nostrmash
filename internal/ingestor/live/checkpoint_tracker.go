@@ -88,7 +88,10 @@ func (t *CheckpointTracker) MarkEventProcessed(
 
 	t.mu.Lock()
 	state := t.ensureRelayStateLocked(relayURL)
-	if state.checkpoint.Since == nil || createdAt > *state.checkpoint.Since {
+	if since := state.checkpoint.Since; since != nil && *since > checkpointClockBound(state.checkpoint, now.Unix()) {
+		state.checkpoint.Since = nil
+	}
+	if createdAt <= now.Unix() && (state.checkpoint.Since == nil || createdAt > *state.checkpoint.Since) {
 		state.checkpoint.Since = ptrInt64(createdAt)
 	}
 	if eventID != "" {
@@ -155,7 +158,7 @@ func (t *CheckpointTracker) RecordStoredEvents(ctx context.Context, relayURL str
 	if relayURL == "" {
 		return fmt.Errorf("relay url is required")
 	}
-	if boundary.Since < 0 || boundary.SeenAt.IsZero() || boundary.Since > boundary.SeenAt.Unix() {
+	if !boundary.Valid() {
 		return fmt.Errorf("invalid stored events boundary")
 	}
 	t.mu.Lock()
