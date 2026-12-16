@@ -25,6 +25,8 @@ func TestAnalyticsRelayCoverageRejectsReplayAndFailedConnections(t *testing.T) {
 	sink := &coverageRecorder{}
 	c := relayCoverage{sink: sink, log: slog.Default()}
 	c.progress(t.Context(), now.Add(-time.Minute))
+	c.start(StoredEventsBoundary{Since: now.Unix() + 900, SeenAt: now})
+	c.progress(t.Context(), now.Add(time.Second))
 	c.start(StoredEventsBoundary{Since: now.Unix() - 86400, SeenAt: now})
 	c.progress(t.Context(), time.Time{})
 	c.progress(t.Context(), now.Add(time.Second))
