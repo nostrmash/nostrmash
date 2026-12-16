@@ -120,41 +120,7 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 		}
 	}
 
-	var points [2][]time.Duration
-	current := cohorts[len(cohorts)-1]
-	for i, item := range current {
-		for offset := range 2 {
-			layout := (i + offset) % 2
-			id := item.event.ID
-			start := time.Now()
-			if layout == 0 {
-				var raw []byte
-				if err := pool.QueryRow(ctx, "SELECT raw_json FROM codec_original WHERE id=$1", id).Scan(&raw); err != nil || len(raw) == 0 {
-					t.Fatalf("original fixture hydration err=%v", err)
-				}
-			} else {
-				var p canonicalcodec.Packed
-				var kind int32
-				var flags int16
-				if err := pool.QueryRow(ctx, `
-					SELECT id,pubkey,sig,created_at,kind,content,residual,flags FROM codec_packed WHERE id=$1
-				`, canonicalcodec.LookupID(id)).Scan(&p.ID, &p.Pubkey, &p.Signature, &p.CreatedAt, &kind, &p.Content, &p.Residual, &flags); err != nil {
-					t.Fatal(err)
-				}
-				p.Kind, p.Mask = int(kind), uint16(flags)
-				e, err := p.Reconstruct()
-				if err != nil || e.ID != id || !strings.Contains(string(e.RawJSON), "synthetic discussion") {
-					t.Fatalf("packed fixture hydration err=%v", err)
-				}
-			}
-			points[layout] = append(points[layout], time.Since(start))
-		}
-	}
-	for i, samples := range points {
-		slices.Sort(samples)
-		t.Logf("%s warm point samples=%d p95=%v p99=%v", []string{"original", "packed"}[i], len(samples),
-			samples[len(samples)*95/100-1], samples[len(samples)*99/100-1])
-	}
+	compareHydrationPoints(t, ctx, pool, cohorts[len(cohorts)-1])
 	compareWarmHydrationBatches(t, ctx, pool, cohorts)
 }
 
@@ -165,6 +131,75 @@ const (
 	hydrationPacked
 	hydrationChecked
 )
+
+var layoutNames = [...]string{"original", "packed", "packed checked JSONB"}
+
+func compareHydrationPoints(t *testing.T, ctx context.Context, pool *pgxpool.Pool, events []agedEvent) {
+	t.Helper()
+	modes := []struct {
+		name string
+		mode pgx.QueryExecMode
+	}{
+		{"cached statement", pgx.QueryExecModeCacheStatement},
+		// Isolate planning and binding on the same warm pages. This mode does
+		// not measure disk or operating system cache cold starts.
+		{"fresh plan", pgx.QueryExecModeExec},
+	}
+	var timings [2][len(layoutNames)][]time.Duration
+	for i, item := range events {
+		for offset := range timings {
+			phase := (i + offset) % len(timings)
+			for shift := range layoutNames {
+				layout := hydrationLayout((i + shift) % len(layoutNames))
+				started := time.Now()
+				raw, err := hydratePoint(ctx, pool, item.event.ID, layout, modes[phase].mode)
+				if err != nil || !strings.Contains(string(raw), "synthetic discussion") {
+					t.Fatalf("%s %s point hydration error=%v", layoutNames[layout], modes[phase].name, err)
+				}
+				timings[phase][layout] = append(timings[phase][layout], time.Since(started))
+			}
+		}
+	}
+	for phase, result := range timings {
+		for layout, samples := range result {
+			slices.Sort(samples)
+			t.Logf("%s %s point samples=%d p95=%v p99=%v", layoutNames[layout], modes[phase].name, len(samples),
+				samples[len(samples)*95/100-1], samples[len(samples)*99/100-1])
+		}
+	}
+}
+
+func hydratePoint(ctx context.Context, pool *pgxpool.Pool, id string, layout hydrationLayout, mode pgx.QueryExecMode) ([]byte, error) {
+	if layout == hydrationOriginal {
+		var raw []byte
+		err := pool.QueryRow(ctx, "SELECT raw_json FROM codec_original WHERE id=$1", mode, id).Scan(&raw)
+		return raw, err
+	}
+	var p canonicalcodec.Packed
+	var kind int32
+	var flags int16
+	if err := pool.QueryRow(ctx, `
+		SELECT id,pubkey,sig,created_at,kind,content,residual,flags FROM codec_packed WHERE id=$1::bytea
+	`, mode, canonicalcodec.LookupID(id)).Scan(&p.ID, &p.Pubkey, &p.Signature, &p.CreatedAt, &kind, &p.Content, &p.Residual, &flags); err != nil {
+		return nil, err
+	}
+	p.Kind, p.Mask = int(kind), uint16(flags)
+	event, err := layout.reconstruct(p)
+	if err != nil {
+		return nil, err
+	}
+	if event.ID != id {
+		return nil, fmt.Errorf("hydrated a different event")
+	}
+	return event.RawJSON, nil
+}
+
+func (layout hydrationLayout) reconstruct(p canonicalcodec.Packed) (model.Event, error) {
+	if layout == hydrationChecked {
+		return p.ReconstructCheckedRow()
+	}
+	return p.Reconstruct()
+}
 
 func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpool.Pool, cohorts [][]agedEvent) {
 	t.Helper()
@@ -193,7 +228,7 @@ func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	for i, samples := range durations {
 		slices.Sort(samples)
-		t.Logf("%s warm batch=%d samples=%d p95=%v p99=%v", []string{"original", "packed", "packed checked JSONB"}[i], batchSize,
+		t.Logf("%s warm batch=%d samples=%d p95=%v p99=%v", layoutNames[i], batchSize,
 			len(samples), samples[len(samples)*95/100-1], samples[len(samples)-1])
 	}
 }
@@ -229,11 +264,7 @@ func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, layout 
 				return nil, err
 			}
 			p.Kind, p.Mask = int(kind), uint16(flags)
-			reconstruct := p.Reconstruct
-			if layout == hydrationChecked {
-				reconstruct = p.ReconstructCheckedRow
-			}
-			e, err := reconstruct()
+			e, err := layout.reconstruct(p)
 			if err != nil {
 				return nil, err
 			}
