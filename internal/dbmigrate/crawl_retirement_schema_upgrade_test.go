@@ -16,7 +16,8 @@ func TestCrawlRetirementSchemaKeepsOrdinaryPurgeAndQualificationState(t *testing
 	if err := dbmigrate.MigrateMatching(ctx, pool, "173-fixture", func(name string) bool { return name < "000174_" }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "INSERT INTO replaceable_event_purge(event_id,created_at) VALUES ('ordinary', 1)"); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO replaceable_event_purge(event_id,created_at) VALUES ('ordinary', 1);
+		UPDATE qualified_audience_publication SET invalidated=true WHERE singleton`); err != nil {
 		t.Fatal(err)
 	}
 	var before uint32
