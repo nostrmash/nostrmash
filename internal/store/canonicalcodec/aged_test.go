@@ -40,7 +40,15 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 		CREATE TABLE codec_packed (
 		    id bytea PRIMARY KEY, pubkey bytea NOT NULL, sig bytea NOT NULL,
 		    created_at bigint NOT NULL, kind integer NOT NULL, content text NOT NULL, residual jsonb NOT NULL,
-		    cohort integer NOT NULL, flags smallint NOT NULL);
+		    cohort integer NOT NULL, flags smallint NOT NULL,
+		    CONSTRAINT packed_residual_no_overlap CHECK ((flags & 63) = 0 OR (
+		        jsonb_typeof(residual) = 'object'
+		        AND ((flags & 1) = 0 OR NOT (residual ? 'id'))
+		        AND ((flags & 2) = 0 OR NOT (residual ? 'pubkey'))
+		        AND ((flags & 4) = 0 OR NOT (residual ? 'sig'))
+		        AND ((flags & 8) = 0 OR NOT (residual ? 'created_at'))
+		        AND ((flags & 16) = 0 OR NOT (residual ? 'kind'))
+		        AND ((flags & 32) = 0 OR NOT (residual ? 'content')))));
 		CREATE INDEX ON codec_original(pubkey,created_at DESC,id);
 		CREATE INDEX ON codec_packed(pubkey,created_at DESC,id);
 		CREATE INDEX ON codec_original(kind,created_at DESC,id);
@@ -150,9 +158,17 @@ func TestCanonicalCodecAgedProbe(t *testing.T) {
 	compareWarmHydrationBatches(t, ctx, pool, cohorts)
 }
 
+type hydrationLayout uint8
+
+const (
+	hydrationOriginal hydrationLayout = iota
+	hydrationPacked
+	hydrationChecked
+)
+
 func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpool.Pool, cohorts [][]agedEvent) {
 	t.Helper()
-	var durations [2][]time.Duration
+	var durations [3][]time.Duration
 	const batchSize = 32
 	for i := range 40 {
 		ids := make([]string, 0, batchSize)
@@ -160,10 +176,10 @@ func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpoo
 			active := cohorts[len(cohorts)-1-j%4]
 			ids = append(ids, active[(i*batchSize+j)%len(active)].event.ID)
 		}
-		for offset := range 2 {
-			layout := (i + offset) % 2
+		for offset := range durations {
+			layout := hydrationLayout((i + offset) % len(durations))
 			started := time.Now()
-			got, err := hydrateBatch(ctx, pool, ids, layout == 1)
+			got, err := hydrateBatch(ctx, pool, ids, layout)
 			if err != nil || len(got) != len(ids) {
 				t.Fatalf("batch hydration returned %d of %d; err=%v", len(got), len(ids), err)
 			}
@@ -177,16 +193,16 @@ func compareWarmHydrationBatches(t *testing.T, ctx context.Context, pool *pgxpoo
 	}
 	for i, samples := range durations {
 		slices.Sort(samples)
-		t.Logf("%s warm batch=%d samples=%d p95=%v p99=%v", []string{"original", "packed"}[i], batchSize,
+		t.Logf("%s warm batch=%d samples=%d p95=%v p99=%v", []string{"original", "packed", "packed checked JSONB"}[i], batchSize,
 			len(samples), samples[len(samples)*95/100-1], samples[len(samples)-1])
 	}
 }
 
-func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, packed bool) ([]string, error) {
+func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, layout hydrationLayout) ([]string, error) {
 	query := `SELECT e.id,e.raw_json FROM unnest($1::text[]) WITH ORDINALITY AS req(id,i)
 	          JOIN codec_original e ON e.id=req.id ORDER BY req.i`
 	var keys any = ids
-	if packed {
+	if layout != hydrationOriginal {
 		query = `SELECT e.id,e.pubkey,e.sig,e.created_at,e.kind,e.content,e.residual,e.flags
 		         FROM unnest($1::bytea[]) WITH ORDINALITY AS req(id,i)
 		         JOIN codec_packed e ON e.id=req.id ORDER BY req.i`
@@ -205,7 +221,7 @@ func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, packed 
 	for rows.Next() {
 		var id string
 		var raw []byte
-		if packed {
+		if layout != hydrationOriginal {
 			var p canonicalcodec.Packed
 			var kind int32
 			var flags int16
@@ -213,7 +229,11 @@ func hydrateBatch(ctx context.Context, pool *pgxpool.Pool, ids []string, packed 
 				return nil, err
 			}
 			p.Kind, p.Mask = int(kind), uint16(flags)
-			e, err := p.Reconstruct()
+			reconstruct := p.Reconstruct
+			if layout == hydrationChecked {
+				reconstruct = p.ReconstructCheckedRow
+			}
+			e, err := reconstruct()
 			if err != nil {
 				return nil, err
 			}

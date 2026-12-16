@@ -94,19 +94,26 @@ func TestCanonicalCodecMatchesStoredSignedEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	row.Mask, row.Kind = uint16(mask), int(kind)
-	decoded, err := row.Reconstruct()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decoded.ID != e.ID || decoded.Pubkey != e.Pubkey || decoded.Sig != e.Sig || decoded.Content != e.Content {
-		t.Fatal("decoded canonical columns changed")
-	}
-	var equal bool
-	if err := pool.QueryRow(ctx, "SELECT $1::jsonb=$2::jsonb", stored, decoded.RawJSON).Scan(&equal); err != nil || !equal {
-		t.Fatalf("logical JSONB equality=%v err=%v", equal, err)
-	}
-	if result := nostr.ParseAndValidate(decoded.RawJSON, nostr.Options{}); result.Err != nil {
-		t.Fatalf("reconstructed event does not validate: %v", result.Err)
+	for _, read := range []struct {
+		name        string
+		reconstruct func() (model.Event, error)
+	}{{"validated JSON", row.Reconstruct}, {"checked JSONB", row.ReconstructCheckedRow}} {
+		t.Run(read.name, func(t *testing.T) {
+			decoded, err := read.reconstruct()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if decoded.ID != e.ID || decoded.Pubkey != e.Pubkey || decoded.Sig != e.Sig || decoded.Content != e.Content {
+				t.Fatal("decoded canonical columns changed")
+			}
+			var equal bool
+			if err := pool.QueryRow(ctx, "SELECT $1::jsonb=$2::jsonb", stored, decoded.RawJSON).Scan(&equal); err != nil || !equal {
+				t.Fatalf("logical JSONB equality=%v err=%v", equal, err)
+			}
+			if result := nostr.ParseAndValidate(decoded.RawJSON, nostr.Options{}); result.Err != nil {
+				t.Fatalf("reconstructed event does not validate: %v", result.Err)
+			}
+		})
 	}
 }
 
@@ -174,6 +181,14 @@ func BenchmarkCanonicalCodec(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			if _, err := packed.Reconstruct(); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("hydrate-checked-jsonb", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := packed.ReconstructCheckedRow(); err != nil {
 				b.Fatal(err)
 			}
 		}

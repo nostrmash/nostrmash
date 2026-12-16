@@ -158,6 +158,32 @@ func (p Packed) Reconstruct() (model.Event, error) {
 	if p.Mask&^knownMask != 0 || !json.Valid(p.Residual) {
 		return model.Event{}, errors.New("invalid canonical codec state")
 	}
+	e, err := p.unpack()
+	if err != nil {
+		return model.Event{}, err
+	}
+	if p.Mask&residualMask == 0 {
+		e.RawJSON = bytes.Clone(p.Residual)
+		return e, nil
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(p.Residual, &object); err != nil || object == nil {
+		return model.Event{}, errors.New("invalid residual object in canonical codec")
+	}
+	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, p.CreatedAt, p.Kind, p.Content}) {
+		if p.Mask&(1<<i) == 0 {
+			continue
+		}
+		if _, exists := object[f.name]; exists {
+			return model.Event{}, errors.New("canonical codec stores a field in two places")
+		}
+		object[f.name] = f.raw
+	}
+	e.RawJSON, err = json.Marshal(object)
+	return e, err
+}
+
+func (p Packed) unpack() (model.Event, error) {
 	id, err := unpackID(p.ID, p.Mask&idBinary != 0)
 	if err != nil {
 		return model.Event{}, err
@@ -170,24 +196,43 @@ func (p Packed) Reconstruct() (model.Event, error) {
 	if err != nil {
 		return model.Event{}, err
 	}
-	e := model.Event{ID: id, Pubkey: pubkey, Sig: sig, CreatedAt: p.CreatedAt, Kind: p.Kind, Content: p.Content}
+	return model.Event{ID: id, Pubkey: pubkey, Sig: sig, CreatedAt: p.CreatedAt, Kind: p.Kind, Content: p.Content}, nil
+}
+
+// ReconstructCheckedRow uses a PostgreSQL JSONB row from a layout that enforces
+// the absence of every omitted key in its residual. Use Reconstruct for inputs
+// without that storage constraint. JSONB has no object member order contract.
+func (p Packed) ReconstructCheckedRow() (model.Event, error) {
+	if p.Mask&^knownMask != 0 {
+		return model.Event{}, errors.New("invalid canonical codec flags")
+	}
+	e, err := p.unpack()
+	if err != nil {
+		return model.Event{}, err
+	}
 	if p.Mask&residualMask == 0 {
 		e.RawJSON = bytes.Clone(p.Residual)
 		return e, nil
 	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(p.Residual, &object); err != nil || object == nil {
+	object := bytes.TrimSpace(p.Residual)
+	if len(object) < 2 || object[0] != '{' || object[len(object)-1] != '}' {
 		return model.Event{}, errors.New("invalid residual object in canonical codec")
 	}
-	for i, f := range fieldsOf(eventFields{id, pubkey, sig, p.CreatedAt, p.Kind, p.Content}) {
+	raw := make([]byte, 0, len(object)+len(e.Content)+len(e.ID)+len(e.Pubkey)+len(e.Sig)+96)
+	raw = append(raw, '{')
+	raw = append(raw, bytes.TrimSpace(object[1:len(object)-1])...)
+	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, p.CreatedAt, p.Kind, p.Content}) {
 		if p.Mask&(1<<i) == 0 {
 			continue
 		}
-		if _, exists := object[f.name]; exists {
-			return model.Event{}, errors.New("canonical codec stores a field in two places")
+		if len(raw) > 1 {
+			raw = append(raw, ',')
 		}
-		object[f.name] = f.raw
+		raw = append(raw, '"')
+		raw = append(raw, f.name...)
+		raw = append(raw, '"', ':')
+		raw = append(raw, f.raw...)
 	}
-	e.RawJSON, err = json.Marshal(object)
-	return e, err
+	e.RawJSON = append(raw, '}')
+	return e, nil
 }
