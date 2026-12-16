@@ -37,6 +37,25 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         self.previous = dict(self.sample, monotonic=10, wal_position=40_000_000)
         validate_budget(self.budget)
 
+    def test_pinned_queue_policy_survives_restart_and_rejects_host_drift(self):
+        policy_path = Path(__file__).with_name("continuous-ingest-queue-policy.json")
+        load_budget = observer["load_budget"]
+        with TemporaryDirectory() as temporary:
+            budget_path = Path(temporary) / "budget.json"
+            budget_path.write_text(json.dumps(self.budget))
+            first = load_budget(budget_path, policy_path)
+            self.assertEqual(first, load_budget(budget_path, policy_path))
+            self.assertEqual(first["queue_budgets"]["search"], dict(high=20, low=5, max_age_seconds=20))
+            for name in ("epoch", "mount_id", "postgres_system_id", "families"):
+                self.assertEqual(first[name], self.budget[name])
+            budget_path.write_text(json.dumps(first))
+            self.assertEqual(first, load_budget(budget_path, policy_path))
+            budget_path.write_text(json.dumps(dict(self.budget, queue_budgets=REVIEWED_QUEUES)))
+            with self.assertRaisesRegex(ValueError, "disagree"):
+                load_budget(budget_path, policy_path)
+            with self.assertRaises(FileNotFoundError):
+                load_budget(budget_path, Path(temporary) / "missing-policy.json")
+
     def test_meili_fixed_allocation_is_counted_once_and_measured_increment_is_bounded(self):
         self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], []))
         self.sample["meili_bytes"] = self.budget["meili_baseline_bytes"] + 220_000_000

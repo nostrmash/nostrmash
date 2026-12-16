@@ -78,6 +78,19 @@ def queue_groups(limits):
     return QUEUE_GROUPS
 
 
+def load_budget(budget_path, queue_policy_path=None):
+    budget = json.loads(budget_path.read_text())
+    if queue_policy_path is not None:
+        policy = json.loads(queue_policy_path.read_text())
+        if not isinstance(policy, dict) or policy.keys() != QUEUE_GROUPS_WITH_SEPARATE_SEARCH.keys():
+            raise ValueError("a pinned queue policy must cover each independent workload")
+        if "queue_budgets" in budget and budget["queue_budgets"] != policy:
+            raise ValueError("host queue budgets disagree with the pinned policy")
+        budget["queue_budgets"] = policy
+    validate_budget(budget)
+    return budget
+
+
 def validate_budget(budget):
     if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", budget["postgres_container"])
             or not re.fullmatch(r"[0-9]{1,20}", budget["postgres_system_id"])
@@ -315,10 +328,10 @@ def main():
     parser.add_argument("budget", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--reader-gid", type=int, required=True)
+    parser.add_argument("--queue-policy", type=Path, help="versioned independent queue budgets")
     args = parser.parse_args()
     try:
-        budget = json.loads(args.budget.read_text())
-        validate_budget(budget)
+        budget = load_budget(args.budget, args.queue_policy)
         with args.output.with_name(args.output.name + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             run(budget, args.output, args.reader_gid)
