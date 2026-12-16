@@ -44,7 +44,7 @@ def inspect_all():
     return images, containers
 
 
-def classify_images(images, containers, retained_ids, reviewed_tags):
+def classify_images(images, containers, retained_ids, reviewed_tags, reviewed_digests=frozenset()):
     by_id = {image["id"]: image for image in images}
     by_tag = {tag: image["id"] for image in images for tag in image["tags"] or []}
     if missing := retained_ids - by_id.keys():
@@ -53,6 +53,12 @@ def classify_images(images, containers, retained_ids, reviewed_tags):
         raise ValueError("Reviewed tags are missing: " + ", ".join(sorted(missing)))
     if any(not PROGRAMME_TAG.fullmatch(tag) for tag in reviewed_tags):
         raise ValueError("Reviewed tags must identify explicit NostrMash programme images")
+    present_digests = {digest for image in images for digest in image["digests"] or []}
+    if missing := reviewed_digests - present_digests:
+        raise ValueError("Reviewed repository digests are missing: " + ", ".join(sorted(missing)))
+    if any(not digest.startswith("nostrmash@") or not IMAGE_ID.fullmatch(digest.removeprefix("nostrmash@"))
+           for digest in reviewed_digests):
+        raise ValueError("Reviewed repository digests must identify exact NostrMash images")
 
     layer_uses = collections.Counter(
         digest for image in images for digest in set(image["layers"] or [])
@@ -69,7 +75,7 @@ def classify_images(images, containers, retained_ids, reviewed_tags):
             disposition = "retained_by_release_policy"
         elif references:
             disposition = "retained_by_container_reference"
-        elif digests or not tags or any(tag not in reviewed_tags for tag in tags):
+        elif set(digests) - reviewed_digests or not tags or set(tags) - reviewed_tags:
             disposition = "retained_pending_reference_or_ownership_review"
         else:
             disposition = "eligible_for_individual_removal_review"
@@ -93,13 +99,15 @@ def main():
                         help="Exact current, rollback or staged image ID, repeatable")
     parser.add_argument("--review-tag", action="append", default=[],
                         help="Individually reviewed obsolete programme tag, repeatable")
+    parser.add_argument("--review-digest", action="append", default=[],
+                        help="Individually reviewed same-repository digest, repeatable")
     args = parser.parse_args()
     retained = set(args.retain_image)
     if any(not IMAGE_ID.fullmatch(image_id) for image_id in retained):
         parser.error("--retain-image requires an exact sha256 image ID")
     try:
         images, containers = inspect_all()
-        records = classify_images(images, containers, retained, set(args.review_tag))
+        records = classify_images(images, containers, retained, set(args.review_tag), set(args.review_digest))
         mount = os.statvfs(args.mount)
         docker_summary = [json.loads(line) for line in docker("system", "df", "--format", "{{json .}}").splitlines()]
     except (OSError, ValueError, subprocess.SubprocessError) as error:

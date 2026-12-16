@@ -46,6 +46,15 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "explicit NostrMash"):
             INVENTORY.classify_images([image("unrelated", "postgres:18")], {}, set(), {"postgres:18"})
 
+    def test_digest_requires_explicit_same_repository_review(self):
+        digest = "nostrmash@sha256:" + "a" * 64
+        tag = "nostrmash:v2-retired"
+        images = [image("retired", tag, digests=[digest])]
+        implicit, = INVENTORY.classify_images(images, {}, set(), {tag})
+        explicit, = INVENTORY.classify_images(images, {}, set(), {tag}, {digest})
+        self.assertEqual(implicit["disposition"], "retained_pending_reference_or_ownership_review")
+        self.assertEqual(explicit["disposition"], "eligible_for_individual_removal_review")
+
 
 if __name__ == "__main__":
     unittest.main()

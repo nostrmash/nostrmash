@@ -206,9 +206,11 @@ deployment configuration and protected recovery material.
 
 The inventory checks running and stopped container references and all image
 aliases. Only give `--review-tag` for explicitly identified superseded NostrMash
-programme tags. A candidate with an alias outside this set, a recorded registry
-reference or a retained image ID stays protected. Before a separate removal
-decision, check Coolify's deployment history and the current rollback procedure.
+programme tags. Supply `--review-digest` only for an individually verified
+NostrMash repository reference. A candidate with an unreviewed alias or digest,
+an external repository alias or a retained image ID stays protected. Before a
+separate removal decision, check Coolify's deployment history and the current
+rollback procedure.
 Repeat the inventory after the rollout completes and no build is in progress.
 Resolve additions at the next successful rollout review rather than retaining
 every intermediate build.
