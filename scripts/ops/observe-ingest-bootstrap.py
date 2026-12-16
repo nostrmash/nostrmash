@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -95,21 +96,25 @@ def observe(plan, digest, checks, container, output, reader_gid, observer):
         ))
 
     query = partial(observer["query_value"], checks["prometheus"])
+    state = dict(retained_wal_bytes=0, visible_temp_bytes=0, wal_bytes_per_second=0, cumulative_wal_bytes=0)
     try:
         previous = pg_sample(container)
         while datetime.now(timezone.utc) < expiry:
             time.sleep(3)
-            if observer["evaluate"](checks["checks"], query):
+            failed = observer["evaluate"](checks["checks"], query)
+            if failed:
+                print("Bootstrap resource checks held: " + ", ".join(sorted(set(failed) & CHECKS)), file=sys.stderr)
                 return 1
             current = pg_sample(container)
             state = usage(previous, current, start_wal, budget - drain, cluster)
             write(state)
             if state["hold"]:
+                print("Bootstrap PostgreSQL resource budget held: " + json.dumps(state, sort_keys=True), file=sys.stderr)
                 return 1
             previous = current
         return 0
     finally:
-        write(dict(retained_wal_bytes=0, visible_temp_bytes=0, wal_bytes_per_second=0, cumulative_wal_bytes=0, hold=True))
+        write(dict(state, hold=True))
 
 
 def main():
