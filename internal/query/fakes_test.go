@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"testing"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func mustNewService(tb testing.TB, reader Reader) Service {
