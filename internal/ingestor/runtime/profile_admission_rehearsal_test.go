@@ -6,9 +6,12 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/hydration"
@@ -47,8 +50,10 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	cfg.Runtime.ContinuousAdmission = filepath.Join(dir, "lease.json")
 	cfg.Runtime.DatasetEpoch, cfg.Runtime.AdmissionMountID, cfg.Runtime.AdmissionPGSystemID = "fresh", "8:1", "42"
 	attempts := make(chan time.Time, 3)
+	var free atomic.Uint64
+	free.Store(continuousMinimumFree)
 	r.admission = &continuousAdmission{config: cfg.Runtime, attempts: attempts,
-		slot: make(chan struct{}, 1), available: func() (uint64, error) { return continuousMinimumFree, nil }}
+		slot: make(chan struct{}, 1), available: func() (uint64, error) { return free.Load(), nil }}
 	lease := continuousLease{"fresh", "8:1", "42", time.Now(), &hold}
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
 	path := filepath.Join(dir, "p.sock")
@@ -77,17 +82,33 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 			{RawJSON: raw, RelayURL: "wss://two.example", ObservedAt: seen.Add(time.Second)},
 			{RawJSON: raw, RelayURL: "wss://one.example", ObservedAt: seen},
 		}}
-	short, stop := context.WithTimeout(ctx, 200*time.Millisecond)
-	err = r.admitProfileObservation(short, hydration.ProfileObservation{
+	receipt := hydration.ProfileObservation{
 		Pubkey: pubkey, EventID: id, CreatedAt: seen.Unix(), Receipt: profile.RelayObservations[1],
-	})
-	stop()
-	if err == nil {
-		t.Fatal("a held resource lease allowed a profile write")
 	}
-	if _, err := r.eventStore.GetEventRawByID(ctx, id); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("held lookup changed canonical state: %v", err)
+	checkDenied := func(reason string) {
+		t.Helper()
+		short, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer stop()
+		if err := r.admitProfileObservation(short, receipt); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("%s allowed or returned an unexpected admission result: %v", reason, err)
+		}
+		if _, err := r.eventStore.GetEventRawByID(ctx, id); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s changed canonical state: %v", reason, err)
+		}
 	}
+	checkDenied("held lease")
+	lease.Allow, lease.ObservedAt = &allow, time.Now().Add(-time.Minute)
+	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
+	checkDenied("expired observer lease")
+	if err := os.Remove(cfg.Runtime.ContinuousAdmission); err != nil {
+		t.Fatal(err)
+	}
+	checkDenied("missing observer lease")
+	lease.ObservedAt = time.Now()
+	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
+	free.Store(continuousMinimumFree - 1)
+	checkDenied("exhausted disk budget")
+	free.Store(continuousMinimumFree)
 
 	lease.Allow, lease.ObservedAt = &allow, time.Now()
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
@@ -121,11 +142,46 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	if !same || projected || !observed.Equal(seen) || jobs != 1 || checkpoints != 0 {
 		t.Fatalf("canonical parity=%t projected=%t first=%s jobs=%d checkpoints=%d", same, projected, observed, jobs, checkpoints)
 	}
-	if err := derivation.NewHandlers(pool).DeriveEventBundle(ctx, id); err != nil {
+	search := &hydrationSearchRecorder{offline: true}
+	worker := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{MeiliClient: search})
+	if err := worker.DeriveEventBundle(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	var winner string
 	if err := pool.QueryRow(ctx, "SELECT metadata_event_id FROM profiles_latest WHERE pubkey=$1", pubkey).Scan(&winner); err != nil || winner != id {
 		t.Fatalf("derivation projected %q for %q: %v", winner, id, err)
 	}
+	if synced, picked, err := worker.DrainPendingProfileMeilisearchSyncBatch(ctx, 10); synced != 0 || picked != 1 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("search interruption synced=%d picked=%d err=%v", synced, picked, err)
+	}
+	if _, err := r.eventStore.GetEventRawByID(ctx, id); err != nil {
+		t.Fatalf("search interruption hid the local canonical event: %v", err)
+	}
+	recovered := &hydrationSearchRecorder{}
+	worker = derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{MeiliClient: recovered})
+	if synced, picked, err := worker.DrainPendingProfileMeilisearchSyncBatch(ctx, 10); synced != 1 || picked != 1 || err != nil {
+		t.Fatalf("search recovery synced=%d picked=%d err=%v", synced, picked, err)
+	}
+	if !slices.Equal(recovered.eventIDs, []string{id}) {
+		t.Fatalf("search retried the wrong canonical event: %v", recovered.eventIDs)
+	}
+}
+
+type hydrationSearchRecorder struct {
+	offline  bool
+	eventIDs []string
+}
+
+func (s *hydrationSearchRecorder) Enabled() bool { return true }
+
+func (s *hydrationSearchRecorder) SyncEvent(ctx context.Context, pool *pgxpool.Pool, id string) error {
+	return s.SyncEventsBatch(ctx, pool, []string{id})
+}
+
+func (s *hydrationSearchRecorder) SyncEventsBatch(_ context.Context, _ *pgxpool.Pool, ids []string) error {
+	if s.offline {
+		return context.DeadlineExceeded
+	}
+	s.eventIDs = append(s.eventIDs, ids...)
+	return nil
 }
