@@ -151,8 +151,12 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT metadata_event_id FROM profiles_latest WHERE pubkey=$1", pubkey).Scan(&winner); err != nil || winner != id {
 		t.Fatalf("derivation projected %q for %q: %v", winner, id, err)
 	}
-	if synced, picked, err := worker.DrainPendingProfileMeilisearchSyncBatch(ctx, 10); synced != 0 || picked != 1 || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("search interruption synced=%d picked=%d err=%v", synced, picked, err)
+	if synced, _, err := worker.DrainPendingProfileMeilisearchSyncBatch(ctx, 10); synced != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("search interruption synced=%d err=%v", synced, err)
+	}
+	var queued bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pending_meilisearch_syncs WHERE event_id=$1)", id).Scan(&queued); err != nil || !queued {
+		t.Fatalf("search interruption lost the queue entry: queued=%t err=%v", queued, err)
 	}
 	if _, err := r.eventStore.GetEventRawByID(ctx, id); err != nil {
 		t.Fatalf("search interruption hid the local canonical event: %v", err)
