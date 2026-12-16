@@ -89,6 +89,14 @@ jobs:
       - name: Run vulnerability check
         run: make vulncheck
 
+      - name: Compare follower cursor index density under list replacement
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" createdb -U nostrmash social_graph_density_bench
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -U nostrmash -d social_graph_density_bench \
+            < benchmarks/social-graph/edge-index-density.sql
+
       - name: Rehearse bounded bootstrap in isolation
         env:
           RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
