@@ -13,8 +13,8 @@ scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 
 start=$SECONDS
-go run ./cmd/migrate
-echo "Migration command including startup and compilation elapsed $((SECONDS-start)) seconds."
+go test ./internal/dbmigrate -run '^TestPrepareProtectedRestoreRehearsalAt173$' -count=1
+echo "Historical schema-173 fixture including startup and compilation elapsed $((SECONDS-start)) seconds."
 
 python3 - "$scratch" <<'PY'
 import json
@@ -66,3 +66,7 @@ start=$SECONDS
 restore "$scratch/valid.json"
 echo "Fence plus atomic recovery confirmed, successful restore elapsed $((SECONDS-start)) seconds."
 expect_refusal "$scratch/valid.json" 'restore requires empty protected relation'
+
+# The recovery artifact is intentionally schema-173. The subsequent service
+# rehearsal runs the actual candidate release against the restored records.
+go run ./cmd/migrate
