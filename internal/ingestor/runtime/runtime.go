@@ -301,9 +301,13 @@ func runLifecycle(
 		}
 		spawn("profile_lookup_admission", func(c context.Context) {
 			defer release()
-			// Profile lookup may use up to 10% of attempt capacity over time.
+			// Profile and direct event lookup share up to 10% of attempt capacity.
 			receiptInterval := 10 * time.Second / time.Duration(cfg.Runtime.ContinuousRate)
-			err := hydration.ServeProfileAdmission(c, listener, receiptInterval, runner.admitProfileObservation)
+			var admitEvent func(context.Context, hydration.EventObservation) error
+			if cfg.Shared.EventAdmissionEnabled {
+				admitEvent = runner.admitEventObservation
+			}
+			err := hydration.ServeLookupAdmission(c, listener, receiptInterval, runner.admitProfileObservation, admitEvent)
 			if err != nil && c.Err() == nil {
 				log.Error("profile_lookup_admission_failed", "error", err)
 			}
@@ -677,19 +681,35 @@ func ResolveBuildVersion(appVersion, buildVersion string) string {
 // This lets live ingest bypass historical backlog by writing into a separate
 // queue lane.
 func (r runner) admitProfileObservation(ctx context.Context, observation hydration.ProfileObservation) error {
-	url, err := relayurl.Normalize(observation.Receipt.RelayURL, relayurl.NormalizeOptions{RequireTLS: true})
+	return r.admitLookupObservation(ctx, observation.Receipt.RelayURL, observation.Receipt.RawJSON,
+		func(write context.Context, relayURL string, payload []byte) error {
+			return r.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
+				observation.Pubkey, observation.EventID, observation.CreatedAt)
+		})
+}
+
+func (r runner) admitEventObservation(ctx context.Context, observation hydration.EventObservation) error {
+	if len(r.kinds) == 0 {
+		return errors.New("event lookup admission requires configured event kinds")
+	}
+	return r.admitLookupObservation(ctx, observation.Receipt.RelayURL, observation.Receipt.RawJSON,
+		func(write context.Context, relayURL string, payload []byte) error {
+			return r.processor.HandleEventObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
+				observation.EventID, r.kinds...)
+		})
+}
+
+func (r runner) admitLookupObservation(ctx context.Context, relayURL string, raw []byte, handler func(context.Context, string, []byte) error) error {
+	url, err := relayurl.Normalize(relayURL, relayurl.NormalizeOptions{RequireTLS: true})
 	if err != nil {
 		return err
 	}
 	if err := relayurl.Validate(url, relayurl.ValidateOptions{}); err != nil {
 		return err
 	}
-	handle := handlerWithPool(func(write context.Context, relayURL string, payload []byte) error {
-		return r.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
-			observation.Pubkey, observation.EventID, observation.CreatedAt)
-	}, jobs.WorkerPoolLive)
+	handle := handlerWithPool(handler, jobs.WorkerPoolLive)
 	admit := r.admission.wrapLane(handle, func(string) string { return "hydration" })
-	return admit(ctx, url, observation.Receipt.RawJSON)
+	return admit(ctx, url, raw)
 }
 
 func handlerWithPool(

@@ -233,12 +233,12 @@ func (c *Client) FetchEventsByIDs(ctx context.Context, ids []string) (map[string
 	return filterRequestedValidatedEvents(events, requestedSet, c.log), nil
 }
 
-// FetchEventObservationsByIDs returns attributable signed receipts for exact
-// requested IDs. A relay response on another subscription can be usable for
-// an existing read-only lookup, but cannot prove a receipt for persistence.
-func (c *Client) FetchEventObservationsByIDs(ctx context.Context, ids []string) (map[string][]readmodel.RelayEventObservation, error) {
+// FetchObservedEventsByIDs returns validated events and attributable receipts.
+// The read-only response can still use a valid signed event whose delivery
+// could not be tied to the requested relay subscription.
+func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (map[string]readmodel.ObservedEvent, error) {
 	requested := normalizeStrings(ids)
-	observations := make(map[string][]readmodel.RelayEventObservation)
+	observations := make(map[string]readmodel.ObservedEvent)
 	if !c.Enabled() || len(requested) == 0 {
 		return observations, nil
 	}
@@ -253,14 +253,17 @@ func (c *Client) FetchEventObservationsByIDs(ctx context.Context, ids []string) 
 	type receiptKey struct{ eventID, relayURL string }
 	first := make(map[receiptKey]readmodel.RelayEventObservation, len(page.events))
 	for _, receipt := range page.events {
-		if receipt.RelayURL == "" || receipt.ObservedAt.IsZero() {
-			continue
-		}
-		event, _, err := validateFetchedEvent(receipt.RawJSON)
+		event, raw, err := validateFetchedEvent(receipt.RawJSON)
 		if err != nil {
 			continue
 		}
 		if _, ok := requestedSet[event.ID]; !ok {
+			continue
+		}
+		if _, ok := observations[event.ID]; !ok {
+			observations[event.ID] = readmodel.ObservedEvent{RawJSON: raw}
+		}
+		if receipt.RelayURL == "" || receipt.ObservedAt.IsZero() {
 			continue
 		}
 		key := receiptKey{eventID: event.ID, relayURL: receipt.RelayURL}
@@ -269,15 +272,21 @@ func (c *Client) FetchEventObservationsByIDs(ctx context.Context, ids []string) 
 		}
 	}
 	for key, receipt := range first {
-		observations[key.eventID] = append(observations[key.eventID], receipt)
+		observation := observations[key.eventID]
+		observation.RelayObservations = append(observation.RelayObservations, receipt)
+		observations[key.eventID] = observation
 	}
-	for _, receipts := range observations {
-		slices.SortFunc(receipts, func(a, b readmodel.RelayEventObservation) int {
+	for id, observation := range observations {
+		slices.SortFunc(observation.RelayObservations, func(a, b readmodel.RelayEventObservation) int {
 			if chronological := a.ObservedAt.Compare(b.ObservedAt); chronological != 0 {
 				return chronological
 			}
 			return strings.Compare(a.RelayURL, b.RelayURL)
 		})
+		if len(observation.RelayObservations) > 0 {
+			observation.RawJSON = observation.RelayObservations[0].RawJSON
+			observations[id] = observation
+		}
 	}
 	return observations, nil
 }

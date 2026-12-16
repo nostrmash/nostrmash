@@ -21,4 +21,4 @@ jobs:
           go-version: '1.26.12'
           cache: true
       - name: Validate signed receipt attribution and admission
-        run: go test ./internal/relaylookup ./internal/ingestor/live -run 'TestFetchEventObservationsByIDsPreservesSignedReceipt|TestRequested(Event|Profile)Observation' -count=1
+        run: go test ./internal/hydration ./internal/relaylookup ./internal/ingestor/live -run 'TestLookupRoutesShareReceiptQuota|TestFetchEventObservationsByIDsPreservesSignedReceipt|TestRequested(Event|Profile)Observation' -count=1

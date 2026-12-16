@@ -15,7 +15,8 @@ func (s Service) GetEventActionCounts(ctx context.Context, eventID string) (Acti
 func (s Service) GetEventByID(ctx context.Context, id string) (raw json.RawMessage, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.get_event_by_id")
 	defer func() { span.End(err) }()
-	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: s.fallbackPolicy()}.GetEventByID(ctx, id)
+	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister,
+		guardedLookup: s.guardedEventLookup, policy: s.fallbackPolicy()}.GetEventByID(ctx, id)
 }
 
 func (s Service) GetEventBatch(ctx context.Context, ids []string) (out map[string]json.RawMessage, err error) {

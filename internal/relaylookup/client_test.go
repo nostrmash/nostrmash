@@ -92,18 +92,23 @@ func TestFetchEventObservationsByIDsPreservesSignedReceipt(t *testing.T) {
 	url := wsURLForServer(relay)
 	client := NewClient([]string{url, wsURLForServer(discordant)}, time.Second, 2)
 	start := time.Now()
-	observed, err := client.FetchEventObservationsByIDs(t.Context(), []string{
+	observed, err := client.FetchObservedEventsByIDs(t.Context(), []string{
 		id, invalid["id"].(string), strings.Repeat("a", 64), strings.Repeat("b", 64),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipts := observed[id]
+	receipts := observed[id].RelayObservations
 	if len(observed) != 1 || len(receipts) != 1 {
 		t.Fatalf("expected one attributable, validated receipt: %+v", observed)
 	}
 	if got := receipts[0]; got.RelayURL != url || got.ObservedAt.Before(start) || string(got.RawJSON) != string(expected) {
 		t.Fatalf("receipt changed relay, observation time or original payload: %+v", got)
+	}
+	readOnly := NewClient([]string{wsURLForServer(discordant)}, time.Second, 1)
+	response, err := readOnly.FetchObservedEventsByIDs(t.Context(), []string{id})
+	if err != nil || len(response[id].RawJSON) == 0 || len(response[id].RelayObservations) != 0 {
+		t.Fatalf("unattributed signed event lost its read-only response: %+v, %v", response, err)
 	}
 }
 

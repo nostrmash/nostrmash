@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -258,6 +259,7 @@ type requestedProfile struct {
 type requestedObservation struct {
 	eventID string
 	profile *requestedProfile
+	kinds   []int
 }
 
 // HandleProfileObservation applies normal canonical admission to a signed
@@ -272,8 +274,8 @@ func (p *Processor) HandleProfileObservation(ctx context.Context, relayURL strin
 
 // HandleEventObservation accepts an exact-ID lookup through normal canonical
 // admission. Its caller must acquire the shared lease and write slot.
-func (p *Processor) HandleEventObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, eventID string) error {
-	return p.handleObservation(ctx, relayURL, payload, seenAt, requestedObservation{eventID: eventID})
+func (p *Processor) HandleEventObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, eventID string, kinds ...int) error {
+	return p.handleObservation(ctx, relayURL, payload, seenAt, requestedObservation{eventID: eventID, kinds: kinds})
 }
 
 func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
@@ -303,6 +305,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		if profile := lookup.profile; profile != nil && (result.Event.Kind != 0 ||
 			result.Event.Pubkey != profile.pubkey || result.Event.CreatedAt != profile.createdAt) {
 			return errors.New("signed observation does not match the requested profile")
+		}
+		if len(lookup.kinds) > 0 && !slices.Contains(lookup.kinds, result.Event.Kind) {
+			return errors.New("signed observation is outside the configured event kinds")
 		}
 	}
 	if result.Valid() {

@@ -191,12 +191,28 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
+	var guardedEventLookup func(context.Context, string) (json.RawMessage, error)
 	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
 		client, err := hydration.NewProfileAdmissionClient(path)
 		if err != nil {
 			return err
 		}
 		profilePersister = client
+		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
+			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
+				observations, err := lookupClient.FetchObservedEventsByIDs(ctx, []string{eventID})
+				if err != nil {
+					return nil, err
+				}
+				observation := observations[eventID]
+				if len(observation.RelayObservations) > 0 {
+					if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
+						log.Debug("event_lookup_admission_delayed", "error", err)
+					}
+				}
+				return observation.RawJSON, nil
+			}
+		}
 	} else if !cfg.RelayFallback.ReadOnly {
 		profilePersister = queryStore
 		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
@@ -205,6 +221,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		FallbackReader:                  query.AdaptFallbackReader(fallbackReader),
 		FallbackProfilePersister:        profilePersister,
 		FallbackEventPersister:          eventPersister,
+		GuardedEventLookup:              guardedEventLookup,
 		FallbackFetchTrustMode:          cfg.Shared.TrustPolicy.FallbackFetchMode,
 		FallbackFetchMinimumScore:       cfg.Shared.TrustPolicy.MinimumScore,
 		FallbackFetchMaxHops:            cfg.Shared.TrustPolicy.MaxHops,

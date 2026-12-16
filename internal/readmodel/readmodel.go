@@ -37,6 +37,12 @@ type RelayEventObservation struct {
 	ObservedAt time.Time
 }
 
+// ObservedEvent carries the usable read response and its attributable receipts.
+type ObservedEvent struct {
+	RawJSON           json.RawMessage
+	RelayObservations []RelayEventObservation
+}
+
 // HashtagSuggestion is a lightweight hashtag suggestion entry.
 type HashtagSuggestion struct {
 	Hashtag       string `json:"hashtag"`

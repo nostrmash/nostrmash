@@ -34,7 +34,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	cfg := config.IngestorConfig{
 		Runtime: config.IngestorRuntimeConfig{Mode: "live"},
 		Relay: config.RelayConfig{ActiveFilterGroup: "default_v1",
-			FilterGroups: map[string]config.FilterGroup{"default_v1": {Kinds: []int{0}}}},
+			FilterGroups: map[string]config.FilterGroup{"default_v1": {Kinds: []int{0, 1}}}},
 		TrustGate: config.IngestorTrustGateConfig{Mode: "trusted_only"},
 	}
 	r, err := buildRunner(slog.Default(), cfg, pool)
@@ -69,7 +69,9 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	go func() { stopped <- hydration.ServeProfileAdmission(ctx, listener, 0, r.admitProfileObservation) }()
+	go func() {
+		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, r.admitEventObservation)
+	}()
 	client, err := hydration.NewProfileAdmissionClient(path)
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +170,63 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	}
 	if !slices.Equal(recovered.eventIDs, []string{id}) {
 		t.Fatalf("search retried the wrong canonical event: %v", recovered.eventIDs)
+	}
+
+	noteAuthor, noteID, noteRaw := rehearsalSignedEvent(t, 11, seen.Unix()+1, 1, "guarded exact note")
+	noteReceipts := []readmodel.RelayEventObservation{
+		{RawJSON: noteRaw, RelayURL: "wss://two.example", ObservedAt: seen.Add(time.Second)},
+		{RawJSON: noteRaw, RelayURL: "wss://one.example", ObservedAt: seen},
+	}
+	if err := r.trustedSet.Refresh(ctx, &fakeTrustedLoader{pubkeys: []string{noteAuthor}}); err != nil {
+		t.Fatal(err)
+	}
+	lease.Allow, lease.ObservedAt = &hold, time.Now()
+	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
+	short, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+	err = client.PersistFallbackEventObservations(short, noteID, noteReceipts)
+	stop()
+	if err == nil {
+		t.Fatal("event lookup reported success while the same lease held live intake")
+	}
+	if _, err := r.eventStore.GetEventRawByID(ctx, noteID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("held event lookup changed storage: %v", err)
+	}
+	lease.Allow, lease.ObservedAt = &allow, time.Now()
+	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
+	for range 3 {
+		attempts <- time.Now()
+	}
+	if err := client.PersistFallbackEventObservations(ctx, id, noteReceipts[:1]); err == nil {
+		t.Fatal("event lookup accepted a different signed event")
+	}
+	if err := client.PersistFallbackEventObservations(ctx, noteID, noteReceipts); err != nil {
+		t.Fatal(err)
+	}
+	var sameNote bool
+	if err := pool.QueryRow(ctx, `
+		SELECT raw_json=$1::jsonb,
+		       (SELECT seen_at FROM event_relays WHERE event_id=$2 AND is_first_seen),
+		       (SELECT count(*) FROM jobs WHERE idempotency_key LIKE '%:'||$2),
+		       (SELECT count(*) FROM ingest_checkpoints)
+		FROM events WHERE id=$2
+	`, noteRaw, noteID).Scan(&sameNote, &observed, &jobs, &checkpoints); err != nil {
+		t.Fatal(err)
+	}
+	if !sameNote || !observed.Equal(seen) || jobs != 1 || checkpoints != 0 {
+		t.Fatalf("note parity=%t first=%s jobs=%d checkpoints=%d", sameNote, observed, jobs, checkpoints)
+	}
+	worker = derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{MeiliClient: &hydrationSearchRecorder{offline: true}})
+	if err := worker.DeriveEventBundle(ctx, noteID); err != nil {
+		t.Fatal(err)
+	}
+	if synced, _, err := worker.DrainPendingNoteMeilisearchSyncBatch(ctx, 10); synced != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("note search interruption synced=%d err=%v", synced, err)
+	}
+	recovered.eventIDs = nil
+	worker = derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{MeiliClient: recovered})
+	if synced, picked, err := worker.DrainPendingNoteMeilisearchSyncBatch(ctx, 10); synced != 1 || picked != 1 || err != nil ||
+		!slices.Equal(recovered.eventIDs, []string{noteID}) {
+		t.Fatalf("note search recovery synced=%d picked=%d ids=%v err=%v", synced, picked, recovered.eventIDs, err)
 	}
 }
 
