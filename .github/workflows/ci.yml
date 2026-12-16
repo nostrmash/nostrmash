@@ -10,8 +10,9 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     services:
+      # Use the public Docker Hub cache with manifests verified against upstream.
       postgres:
-        image: postgres:18.7
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
         env:
           POSTGRES_USER: nostrmash
           POSTGRES_PASSWORD: nostrmash
@@ -24,7 +25,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7.4.7
+        image: mirror.gcr.io/library/redis:7.4.7@sha256:976ab0f0939b78c06d802bcd3bea44c5142ea9a756a57b861e08819817f768c8
         ports:
           - 6379:6379
         options: >-
@@ -33,7 +34,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       meilisearch:
-        image: getmeili/meilisearch:v1.56.0
+        image: mirror.gcr.io/getmeili/meilisearch:v1.56.0@sha256:1f578fa865f8251894b3bf38d6668d6209a3f451f8f65ab953e129d4c1db5ef4
         env:
           MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
           MEILI_NO_ANALYTICS: "true"
@@ -256,7 +257,9 @@ jobs:
         run: |
           make rules-check
           docker run --rm --network none -v "$PWD/observability:/rules:ro" -w /rules \
-            --entrypoint /bin/promtool prom/prometheus:v3.15.1 test rules tests/actionable-alerts.yml
+            --entrypoint /bin/promtool \
+            mirror.gcr.io/prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2 \
+            test rules tests/actionable-alerts.yml
 
       - name: Test crawler pilot operator tools
         env:
