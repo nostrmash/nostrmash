@@ -206,6 +206,8 @@ For guarded dynamic live ingestion, `INGESTOR_DYNAMIC_RELAY_SLOTS` adds registry
 
 `NOSTRMASH_REGISTRY_MAX_ACTIVE` controls the worker's eligible registry tier. Configured registry seeds without an operator pin count toward that tier. Use a tier wide enough to allow eligible alternatives beyond the live ingestor's configured baseline. The ingestor independently limits registry-selected connections through `INGESTOR_DYNAMIC_RELAY_SLOTS`.
 
+The epoch-managed entrypoint requires `NOSTRMASH_MEILI_VOLUME_NAME`. Use the Docker volume name mounted at `/meili_data` on the serving Meilisearch container. Coolify's rendered name can differ from Compose's generated name. The volume is external so Compose requires the verified existing volume and cannot create an empty replacement.
+
 Stage `NOSTRMASH_LIVE_WORKERS`, `INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND` and `INGESTOR_CONTINUOUS_MAX_WRITES` independently. The defaults of one worker, five attempts per second and one write keep the starting configuration comparable to the prior production baseline. The candidate supports up to 20 attempts per second and four concurrent writes within the current guard. Compare useful commits, per-relay first and later sightings, queue age and search freshness before selecting a sustained setting. A missing or held lease pauses new dials and writes. Connected streams retain a small bounded buffer and may reconnect when a relay closes them. A failed write reconnects its relay from the durable checkpoint. Coverage resumes only after a new successful live boundary on a reconnected stream.
 
 For a standalone installation using the unguarded mode:
