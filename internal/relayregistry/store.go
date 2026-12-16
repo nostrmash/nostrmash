@@ -427,18 +427,26 @@ func (s *Store) GetDesiredActiveRelays(ctx context.Context) ([]string, error) {
 }
 
 // ListGuardedLiveRelays uses current eligibility and fresh probe evidence.
-// Historical desired-set snapshots can outlive an eviction or a worker outage.
-func (s *Store) ListGuardedLiveRelays(ctx context.Context) ([]string, error) {
+// A relay that repeatedly failed in the real subscription with no checkpoint
+// progress is tried after other eligible relays with the same manual priority.
+// The checkpoint evidence survives ingestor restarts.
+func (s *Store) ListGuardedLiveRelays(ctx context.Context, filterGroup string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT normalized_url
-		FROM relay_registry
-		WHERE admission_state IN ('active', 'pinned')
-		  AND manual_policy NOT IN ('blocked', 'drained')
-		  AND last_probe_status = 'ok' AND last_eose_ok IS TRUE
-		  AND last_probe_at >= now() - interval '30 minutes'
-		ORDER BY (manual_policy = 'pinned') DESC, score DESC, normalized_url ASC
+		SELECT r.normalized_url
+		FROM relay_registry r
+		LEFT JOIN ingest_checkpoints c
+		  ON c.relay_url = r.normalized_url AND c.mode = 'live' AND c.filter_group = $1
+		WHERE r.admission_state IN ('active', 'pinned')
+		  AND r.manual_policy NOT IN ('blocked', 'drained')
+		  AND r.last_probe_status = 'ok' AND r.last_eose_ok IS TRUE
+		  AND r.last_probe_at >= now() - interval '30 minutes'
+		ORDER BY (r.manual_policy = 'pinned') DESC,
+		         CASE WHEN c.status = 'disconnected' AND c.last_error_at IS NOT NULL
+		                   AND c.reconnect_count >= 3 AND c.last_progress_at IS NULL
+		              THEN 1 ELSE 0 END,
+		         r.score DESC, r.normalized_url ASC
 		LIMIT 64
-	`)
+	`, filterGroup)
 	if err != nil {
 		return nil, fmt.Errorf("list guarded live relays: %w", err)
 	}
