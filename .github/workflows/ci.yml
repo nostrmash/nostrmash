@@ -139,6 +139,11 @@ jobs:
         run: |
           docker compose -f docker-compose.coolify.yml config --format json > "$RUNNER_TEMP/compose-base.json"
           docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --format json > "$RUNNER_TEMP/compose-guarded.json"
+          docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
+          if env -u NOSTRMASH_DATASET_EPOCH docker compose -f docker-compose.epoch.yml config --quiet; then
+            echo 'The epoch-managed Compose file must require an explicit dataset epoch.' >&2
+            exit 1
+          fi
           python3 -B - <<'PY'
           import json, os
           from pathlib import Path
@@ -147,6 +152,8 @@ jobs:
               assert all(services[role]['environment']['TRUST_REDIS_KEY_PREFIX'] == 'synthetic-current'
                          for role in ('api', 'trust_worker'))
               assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
+          included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())['services']
+          assert included == services
           api, trust, ingest = (services[role] for role in ('api', 'trust_worker', 'ingestor'))
           assert api['environment']['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
           assert api['environment']['API_RELAY_FALLBACK_ENABLED'] == 'false'
