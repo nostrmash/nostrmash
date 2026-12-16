@@ -1817,8 +1817,13 @@ type RelayWindowSnapshot struct {
 }
 
 type ReplaceableEventPurge struct {
-	EventID   string
-	CreatedAt int64
+	EventID               string
+	CreatedAt             int64
+	CrawlRetireWalBytes   pgtype.Int8
+	CrawlRetireReservedAt pgtype.Timestamptz
+	CrawlRetireSpentAt    pgtype.Timestamptz
+	CrawlRetireAttempts   int32
+	CrawlRetireOversized  bool
 }
 
 type ReplaceableState struct {
