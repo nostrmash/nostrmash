@@ -5,8 +5,10 @@ services:
     environment:
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
       API_VERSIONED_AUDIENCE_ENABLED: "false"
-      # Persistent hydration is a separate writer and must share the admission budget.
-      API_RELAY_FALLBACK_ENABLED: "false"
+      # Persistent hydration is a separate writer and needs its own admission reservation.
+      API_RELAY_FALLBACK_ENABLED: ${NOSTRMASH_BOUNDED_RELAY_FALLBACK:-false}
+      API_RELAY_FALLBACK_READ_ONLY: "true"
+      API_RELAY_FALLBACK_USE_REGISTRY: "false"
   trust_worker:
     environment:
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}

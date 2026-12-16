@@ -25,6 +25,7 @@ Do not hand-edit this file.
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
 | `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
+| `API_RELAY_FALLBACK_READ_ONLY` | `api` | optional | `false` | Limit concurrent relay fallback and response bytes, and skip persistence of fetched events and profiles. |
 | `API_RELAY_FALLBACK_REFRESH_INTERVAL` | `api` | optional | `5m0s` | How often event fallback relays are refreshed from the relay registry. |
 | `API_RELAY_FALLBACK_TIMEOUT` | `api` | optional | `2s` | Per-relay timeout budget for fallback lookups. |
 | `API_RELAY_FALLBACK_URLS` | `api` | optional | `-` | CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups. |

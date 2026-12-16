@@ -134,6 +134,7 @@ jobs:
           INGESTOR_RELAY_ALLOWLIST: wss://relay.invalid
           INGESTOR_CONTACT_CRAWL_ENABLED: 'true'
           INGESTOR_BACKFILL_ENABLED: 'true'
+          NOSTRMASH_BOUNDED_RELAY_FALLBACK: 'true'
           API_VERSIONED_AUDIENCE_ENABLED: 'true'
           TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: 'true'
         run: |
@@ -156,7 +157,9 @@ jobs:
           assert included == services
           api, trust, ingest = (services[role] for role in ('api', 'trust_worker', 'ingestor'))
           assert api['environment']['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
-          assert api['environment']['API_RELAY_FALLBACK_ENABLED'] == 'false'
+          assert api['environment']['API_RELAY_FALLBACK_ENABLED'] == 'true'
+          assert api['environment']['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
+          assert api['environment']['API_RELAY_FALLBACK_USE_REGISTRY'] == 'false'
           assert trust['environment']['TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW'] == 'false'
           assert trust['environment']['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
           assert all(ingest['environment'][flag] == 'false'
