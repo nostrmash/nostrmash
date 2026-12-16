@@ -36,7 +36,9 @@ services:
       RELAY_REGISTRY_NIP11_BATCH_SIZE: "7"
       RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK: "false"
       RELAY_REGISTRY_ADMISSION_MAX_TOTAL_ACTIVE: ${NOSTRMASH_REGISTRY_MAX_ACTIVE:-7}
-      RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE: ${INGESTOR_DYNAMIC_RELAY_SLOTS:-0}
+      # Registry candidates include unpinned configured seeds. The ingestor
+      # separately caps non-baseline connections under the renewable lease.
+      RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE: ${NOSTRMASH_REGISTRY_MAX_ACTIVE:-7}
   trust_worker:
     environment:
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
