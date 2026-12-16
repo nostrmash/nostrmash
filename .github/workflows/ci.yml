@@ -95,6 +95,11 @@ jobs:
           CLAIM_COLD_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: go test ./internal/dbmigrate -run '^TestCompactClaimAgedAllocation$' -count=1 -v -timeout=180s
 
+      - name: Rehearse production-scale claim migration and reverse copy
+        env:
+          RUN_CLAIM_RECOVERY_PROBE: "1"
+        run: go test ./internal/dbmigrate -run '^TestCompactClaimRecovery$' -count=1 -v -timeout=180s
+
       - name: Rehearse bounded bootstrap in isolation
         env:
           RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
