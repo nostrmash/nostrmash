@@ -143,6 +143,31 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             state.observe(sample)
 
+    def test_explicit_search_budget_keeps_search_and_derivation_independent(self):
+        limits = dict(REVIEWED_QUEUES, search=dict(low=5, high=20, max_age_seconds=20))
+        budget = dict(self.budget, queue_budgets=limits)
+        validate_budget(budget)
+        query = observer["queue_query"](budget)
+        self.assertIn("FROM jobs WHERE status IN ('pending','running') LIMIT 10", query)
+        self.assertIn("FROM pending_meilisearch_syncs  LIMIT 20", query)
+        self.assertEqual(query.count("FROM pending_meilisearch_syncs "), 1)
+
+        counts = dict(derivation=1, search=10, author_analytics=0, profile_statistics=0)
+        ages = dict(derivation=1, search=8, author_analytics=0, profile_statistics=0)
+        sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages)
+        state = WorkloadQueues(limits)
+        self.assertEqual(state.observe(sample), ([], False))
+        counts["derivation"] = 10
+        self.assertEqual(state.observe(sample), (["queue-foreground-depth"], False))
+        counts.update(derivation=0, search=20)
+        self.assertEqual(state.observe(sample), (["queue-search-depth"], False))
+        counts["search"] = 6
+        self.assertEqual(state.observe(sample), (["queue-search-drain"], False))
+        counts["search"] = 5
+        self.assertEqual(state.observe(sample), ([], True))
+        ages["search"] = 20
+        self.assertEqual(state.observe(sample), (["queue-search-age"], True))
+
     def test_reviewed_workload_limits_and_query_caps(self):
         budget = dict(self.budget, queue_budgets=deepcopy(REVIEWED_QUEUES))
         query = observer["queue_query"](budget)

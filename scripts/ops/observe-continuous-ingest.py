@@ -33,6 +33,11 @@ QUEUE_GROUPS = {
     "author-analytics": ("author_analytics",),
     "profile-statistics": ("profile_statistics",),
 }
+QUEUE_GROUPS_WITH_SEPARATE_SEARCH = {
+    **QUEUE_GROUPS,
+    "foreground": ("derivation",),
+    "search": ("search",),
+}
 QUEUE_SOURCES = {
     "derivation": ("jobs", "created_at", "WHERE status IN ('pending','running')"),
     "search": ("pending_meilisearch_syncs", "marked_at", ""),
@@ -67,6 +72,12 @@ def byte_value(values, key, *, minimum=0, maximum=None):
     return value
 
 
+def queue_groups(limits):
+    if "search" in limits:
+        return QUEUE_GROUPS_WITH_SEPARATE_SEARCH
+    return QUEUE_GROUPS
+
+
 def validate_budget(budget):
     if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", budget["postgres_container"])
             or not re.fullmatch(r"[0-9]{1,20}", budget["postgres_system_id"])
@@ -87,7 +98,7 @@ def validate_budget(budget):
         byte_value(budget["families"][key], "outstanding_and_peak_bytes", minimum=350_000_000)
     if "queue_budgets" in budget:
         limits = budget["queue_budgets"]
-        if not isinstance(limits, dict) or set(limits) != set(QUEUE_GROUPS):
+        if not isinstance(limits, dict) or limits.keys() != queue_groups(limits).keys():
             raise ValueError("the queue review must cover all workloads")
         for limit in limits.values():
             high = byte_value(limit, "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
@@ -98,6 +109,7 @@ def validate_budget(budget):
 class WorkloadQueues:
     def __init__(self, limits):
         self.limits = limits
+        self.groups = queue_groups(limits)
         self.paused = set()
 
     def observe(self, sample):
@@ -106,7 +118,7 @@ class WorkloadQueues:
         paused = set()
         holds = []
         below_low = True
-        for group, queues in QUEUE_GROUPS.items():
+        for group, queues in self.groups.items():
             limit = self.limits[group]
             depth = sum(byte_value(counts, queue, maximum=limit["high"]) for queue in queues)
             age = max(ages[queue] for queue in queues)
@@ -172,7 +184,7 @@ def queue_query(budget):
         ]
         return "'outstanding_queues',json_build_object(" + ",".join(entries) + ")"
     entries = []
-    for group, queues in QUEUE_GROUPS.items():
+    for group, queues in queue_groups(limits).items():
         cap = byte_value(limits[group], "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
         for queue in queues:
             table, stamp, predicate = QUEUE_SOURCES[queue]
