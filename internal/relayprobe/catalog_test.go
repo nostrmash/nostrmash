@@ -8,15 +8,6 @@ import (
 )
 
 func TestCatalogProbeBudget_IsExtra(t *testing.T) {
-	// MaxParallel 5 asks ListRelaysForProbing for 10 rows: 5 live and 5
-	// discovery. The catalog budget must not change that split.
-	baseLimit := 5 * 2
-	live := (baseLimit + 1) / 2
-	discovery := baseLimit - live
-	if live != 5 || discovery != 5 {
-		t.Fatalf("live/discovery split = %d/%d, want 5/5", live, discovery)
-	}
-
 	if got := CatalogProbeBudget(80, 5*time.Minute, time.Hour); got != 7 {
 		t.Fatalf("catalog dials = %d, want 7", got)
 	}

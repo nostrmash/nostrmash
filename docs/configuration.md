@@ -130,6 +130,7 @@ Do not hand-edit this file.
 | `MEILI_URL` | `api, worker` | optional | `-` | Meilisearch endpoint URL (http or https). Required when MEILI_ENABLED=true; for the checked-in Docker Compose stack use http://meilisearch:7700. |
 | `METRICS_ADDR` | `ingestor, trust_worker, worker` | optional | `:9090` | Prometheus metrics listen address for ingestor, worker, and trust_worker. API exposes /metrics on HTTP_ADDR. |
 | `MIGRATE_ON_BOOT` | `api, ingestor, trust_worker, worker` | optional | `true` | Apply pending schema migrations during process startup. Set to false in production so a dedicated pre-deploy step (the cmd/migrate one-shot binary) owns migrations; the process then waits up to 5 minutes for the schema to reach head before failing. Prevents a slow boot-blocking migration from being killed mid-flight by container health checks. |
+| `NOSTRMASH_PROFILE_ADMISSION_SOCKET` | `api, ingestor` | optional | `-` | Opt in to guarded signed profile persistence with an absolute Unix socket path shared only by the API and continuous ingestor. Event and thread fallback stays read-only even with the socket configured. Clear the path to disable profile persistence in the epoch-managed stack. |
 | `PRIMAL_WS_ALLOWED_ORIGINS` | `api` | optional | `-` | CSV allowlist of browser origins for Primal WS. |
 | `PRIMAL_WS_ALLOW_ANY_ORIGIN` | `api` | optional | `false` | Allow all WS origins, bypassing PRIMAL_WS_ALLOWED_ORIGINS validation. |
 | `PRIMAL_WS_MAX_MESSAGE_BYTES` | `api` | optional | `1048576` | Maximum inbound WebSocket message size in bytes. |
@@ -170,6 +171,7 @@ Do not hand-edit this file.
 | `RELAY_REGISTRY_NIP11_INTERVAL` | `worker` | optional | `15m` | How often the worker fetches a batch of stale NIP-11 documents. Go duration. |
 | `RELAY_REGISTRY_NIP11_MAX_PARALLEL` | `worker` | optional | `4` | Maximum parallel NIP-11 document fetches. |
 | `RELAY_REGISTRY_NIP11_TIMEOUT` | `worker` | optional | `8s` | HTTP timeout for one NIP-11 document fetch. Go duration. |
+| `RELAY_REGISTRY_PROBING_ACTIVE_PER_CYCLE` | `worker` | optional | `0` | Probe slots reserved for active and pinned relays per cycle. Zero keeps a combined live and probation pool. |
 | `RELAY_REGISTRY_PROBING_COMBINED_OUTBOX` | `worker` | optional | `false` | Allow a due Registry baseline and a due active outbox probe to share a WebSocket. |
 | `RELAY_REGISTRY_PROBING_ENABLED` | `worker` | optional | `false` | Enable periodic relay health probing. |
 | `RELAY_REGISTRY_PROBING_INTERVAL` | `worker` | optional | `5m` | Interval between probe cycles. |

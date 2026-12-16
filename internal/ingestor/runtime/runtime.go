@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/hydration"
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
@@ -20,6 +21,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 	"github.com/nostrmash/nostrmash/internal/replay"
 	"github.com/nostrmash/nostrmash/internal/runtimebootstrap"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -288,6 +290,24 @@ func runLifecycle(
 	}
 	if runner.admission != nil {
 		spawn("continuous_resource_monitor", runner.admission.monitor)
+	}
+	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
+		if runner.admission == nil {
+			return errors.New("profile lookup admission requires continuous ingestion safeguards")
+		}
+		listener, release, err := hydration.ListenForProfileAdmission(path)
+		if err != nil {
+			return fmt.Errorf("start profile lookup admission: %w", err)
+		}
+		spawn("profile_lookup_admission", func(c context.Context) {
+			defer release()
+			// Profile lookup may use up to 10% of attempt capacity over time.
+			receiptInterval := 10 * time.Second / time.Duration(cfg.Runtime.ContinuousRate)
+			err := hydration.ServeProfileAdmission(c, listener, receiptInterval, runner.admitProfileObservation)
+			if err != nil && c.Err() == nil {
+				log.Error("profile_lookup_admission_failed", "error", err)
+			}
+		})
 	}
 
 	runtimebootstrap.StartMetricsEndpoint(ctx, log, cfg.Shared.Observability.MetricsAddr)
@@ -656,6 +676,22 @@ func ResolveBuildVersion(appVersion, buildVersion string) string {
 // enqueued while persisting an event are routed to the supplied worker pool.
 // This lets live ingest bypass historical backlog by writing into a separate
 // queue lane.
+func (r runner) admitProfileObservation(ctx context.Context, observation hydration.ProfileObservation) error {
+	url, err := relayurl.Normalize(observation.Receipt.RelayURL, relayurl.NormalizeOptions{RequireTLS: true})
+	if err != nil {
+		return err
+	}
+	if err := relayurl.Validate(url, relayurl.ValidateOptions{}); err != nil {
+		return err
+	}
+	handle := handlerWithPool(func(write context.Context, relayURL string, payload []byte) error {
+		return r.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
+			observation.Pubkey, observation.EventID, observation.CreatedAt)
+	}, jobs.WorkerPoolLive)
+	admit := r.admission.wrapLane(handle, func(string) string { return "hydration" })
+	return admit(ctx, url, observation.Receipt.RawJSON)
+}
+
 func handlerWithPool(
 	handler func(ctx context.Context, relayURL string, payload []byte) error,
 	workerPool string,

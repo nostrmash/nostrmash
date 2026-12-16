@@ -161,6 +161,8 @@ jobs:
           docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --format json > "$RUNNER_TEMP/compose-guarded.json"
           docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
           docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
+          NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
+            docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-profile.json"
           if env -u NOSTRMASH_DATASET_EPOCH docker compose -f docker-compose.epoch.yml config --quiet; then
             echo 'The epoch-managed Compose file must require an explicit dataset epoch.' >&2
             exit 1
@@ -183,6 +185,23 @@ jobs:
           guarded_mount, = (mount for mount in services['ingestor']['volumes'] if mount['target'] == observer_target)
           assert guarded_mount['source'] == '/tmp/synthetic-admission-directory'
           guarded_mount['source'] = observer_source
+          profile = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-profile.json').read_text())['services']
+          profile_target = '/run/nostrmash/profile-admission'
+          profile_source = '/data/nostrmash-cutover-eca49f6/continuous-live/profile-admission'
+          for role, service in included['services'].items():
+              mounts = [m for m in service.get('volumes', []) if m['target'] == profile_target]
+              if role in ('api', 'ingestor'):
+                  mount, = mounts
+                  assert mount['source'] == profile_source and mount['bind']['create_host_path'] is False
+                  assert mount.get('read_only', False) == (role == 'api')
+                  assert service['environment'].pop('NOSTRMASH_PROFILE_ADMISSION_SOCKET') == ''
+                  assert profile[role]['environment']['NOSTRMASH_PROFILE_ADMISSION_SOCKET'] == profile_target + '/admit.sock'
+                  service['volumes'].remove(mount)
+                  if not service['volumes'] and 'volumes' not in services[role]:
+                      del service['volumes']
+              else:
+                  assert not mounts
+          assert profile['api']['environment']['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
           assert included['services'] == services
           controller = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-controller.json').read_text())
           observer_mount, = (mount for mount in controller['services']['ingestor']['volumes']

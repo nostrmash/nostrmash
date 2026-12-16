@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -43,9 +44,8 @@ func NewScheduler(
 
 // RunOnce executes a single probe cycle over eligible relays.
 //
-// The live/discovery split from ListRelaysForProbing is unchanged. Catalog
-// targets are an extra slice so keeping popular relays fresh does not steal
-// the discovery budget.
+// Deadline-sensitive active refresh runs before probation, discovery and
+// catalog work. MaxParallel bounds concurrent connections across all pools.
 func (s *Scheduler) RunOnce(ctx context.Context) error {
 	if !s.cfg.Enabled {
 		return nil
@@ -95,7 +95,8 @@ schedule:
 }
 
 func (s *Scheduler) candidates(ctx context.Context) ([]relayregistry.RelayRecord, int, error) {
-	base, err := s.registryStore.ListRelaysForProbing(ctx, s.cfg.MaxParallel*2)
+	dueBefore := time.Now().Add(-s.cfg.Interval)
+	base, err := s.registryStore.ListRelaysForProbing(ctx, s.cfg.ActivePerCycle, s.cfg.MaxParallel, s.cfg.MaxParallel, dueBefore)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -105,6 +106,9 @@ func (s *Scheduler) candidates(ctx context.Context) ([]relayregistry.RelayRecord
 		if err != nil {
 			return nil, 0, err
 		}
+		catalog = slices.DeleteFunc(catalog, func(rec relayregistry.RelayRecord) bool {
+			return rec.LastProbeAt != nil && rec.LastProbeAt.After(dueBefore)
+		})
 	}
 	relays := mergeProbeTargets(base, catalog)
 	return relays, len(relays) - len(base), nil
