@@ -196,6 +196,30 @@ Purges raw deletion events (kind `5`) after their derivation completes. The dist
 - `nostrmash_ingest_trusted_set_age_seconds` — alert if stale (see observability doc).
 - `nostrmash_trust_active_snapshot_age_seconds` — global score freshness (separate from gate snapshot).
 
+### Deployment artifact retention
+
+After a successful rollout, inventory deployment artifacts from the production
+host with `scripts/ops/inventory-release-images.py`. Supply the verified data
+mount and exact image IDs for the current release, the last schema-compatible
+rollback release and any staged release. Keep the corresponding edge image,
+deployment configuration and protected recovery material.
+
+The inventory checks running and stopped container references and all image
+aliases. Only give `--review-tag` for explicitly identified superseded NostrMash
+programme tags. A candidate with an alias outside this set, a recorded registry
+reference or a retained image ID stays protected. Before a separate removal
+decision, check Coolify's deployment history and the current rollback procedure.
+Repeat the inventory after the rollout completes and no build is in progress.
+Resolve additions at the next successful rollout review rather than retaining
+every intermediate build.
+
+Image totals, writable layers, persistent volumes and build cache describe
+different parts of Docker accounting. Shared image layers and build cache can
+overlap. The inventory reports shared layer use without pricing those layers as
+free space. Compare physical available bytes on the same verified mount before
+and after an individual cleanup, and record concurrent database and WAL growth
+when reporting reclaimed space.
+
 ### Fresh database bootstrap
 
 For an epoch-managed Coolify deployment, set the Compose location to `docker-compose.epoch.yml` after the reviewed bounded bootstrap. It combines `docker-compose.coolify.yml` and `docker-compose.continuous.yml` in a single parsed project. Persist `NOSTRMASH_DATASET_EPOCH`, the verified filesystem and PostgreSQL identities, the read-only observer directory, the approved live relays and registry seeds, and the post-reset `ANALYTICS_WEEKLY_COVERAGE_START`. The API and trust worker use the epoch as their Redis prefix. The overlay holds audience publication, qualification shadow, persistent fallback, backfill and contact-list crawling while keeping Compact PageRank, bounded analytics, search synchronization and registry processing enabled. Keep the existing protected configuration and dedicated service connections in the saved deployment settings. Check the rendered configuration and image revision, and confirm the observer can hold and resume intake, before restoring automatic deployments. [Coolify Compose deployment](https://coolify.io/docs/applications/builds/docker-compose)
