@@ -1,4 +1,4 @@
-# Add this overlay for an epoch-managed static live ingest lane. The named host
+# Add this overlay for epoch-managed live ingest. The named host
 # directory must be on the verified data filesystem and contain only telemetry.
 services:
   api:
@@ -13,7 +13,7 @@ services:
   worker:
     environment:
       MEILI_ENABLED: "true"
-      WORKER_CONCURRENCY: "1"
+      WORKER_CONCURRENCY: ${NOSTRMASH_LIVE_WORKERS:-1}
       WORKER_AUTHOR_ANALYTICS_SWEEPER_ENABLED: "true"
       WORKER_AUTHOR_ANALYTICS_SWEEPER_CONCURRENCY: "1"
       WORKER_AUTHOR_ANALYTICS_SWEEPER_BATCH_SIZE: "10"
@@ -34,8 +34,9 @@ services:
       RELAY_REGISTRY_NIP11_ENABLED: "true"
       RELAY_REGISTRY_NIP11_MAX_PARALLEL: "1"
       RELAY_REGISTRY_NIP11_BATCH_SIZE: "7"
-      RELAY_REGISTRY_ADMISSION_MAX_TOTAL_ACTIVE: "7"
-      RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE: "0"
+      RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK: "false"
+      RELAY_REGISTRY_ADMISSION_MAX_TOTAL_ACTIVE: ${NOSTRMASH_REGISTRY_MAX_ACTIVE:-7}
+      RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE: ${INGESTOR_DYNAMIC_RELAY_SLOTS:-0}
   trust_worker:
     environment:
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
@@ -49,6 +50,9 @@ services:
     environment:
       NOSTRMASH_DATASET_EPOCH: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
       INGESTOR_CONTINUOUS_ADMISSION: /run/nostrmash/continuous/admission.json
+      INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND: ${INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND:-5}
+      INGESTOR_CONTINUOUS_MAX_WRITES: ${INGESTOR_CONTINUOUS_MAX_WRITES:-1}
+      INGESTOR_DYNAMIC_RELAY_SLOTS: ${INGESTOR_DYNAMIC_RELAY_SLOTS:-0}
       INGESTOR_ADMISSION_MOUNT: /run/nostrmash/continuous
       INGESTOR_ADMISSION_MOUNT_ID: ${NOSTRMASH_DATA_MOUNT_ID:?set the verified filesystem identity}
       INGESTOR_ADMISSION_PG_SYSTEM_ID: ${NOSTRMASH_PG_SYSTEM_ID:?set the verified PostgreSQL cluster identity}
@@ -59,7 +63,8 @@ services:
       INGESTOR_TRUST_FETCH_ENABLED: "false"
       INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED: "false"
       INGESTOR_ACCOUNT_OBSERVATION_ENABLED: "false"
-      RELAY_REGISTRY_ENABLED: "false"
+      RELAY_REGISTRY_ENABLED: "true"
+      RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK: "false"
       DATABASE_MAX_CONNS: "5"
       MIGRATE_ON_BOOT: "false"
     volumes:

@@ -426,6 +426,34 @@ func (s *Store) GetDesiredActiveRelays(ctx context.Context) ([]string, error) {
 	return urls, nil
 }
 
+// ListGuardedLiveRelays uses current eligibility and fresh probe evidence.
+// Historical desired-set snapshots can outlive an eviction or a worker outage.
+func (s *Store) ListGuardedLiveRelays(ctx context.Context) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT normalized_url
+		FROM relay_registry
+		WHERE admission_state IN ('active', 'pinned')
+		  AND manual_policy NOT IN ('blocked', 'drained')
+		  AND last_probe_status = 'ok' AND last_eose_ok IS TRUE
+		  AND last_probe_at >= now() - interval '30 minutes'
+		ORDER BY (manual_policy = 'pinned') DESC, score DESC, normalized_url ASC
+		LIMIT 64
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list guarded live relays: %w", err)
+	}
+	defer rows.Close()
+	var urls []string
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			return nil, err
+		}
+		urls = append(urls, url)
+	}
+	return urls, rows.Err()
+}
+
 // PublishDesiredSet atomically records a new desired active relay set snapshot.
 func (s *Store) PublishDesiredSet(ctx context.Context, relayURLs []string, source, notes string) error {
 	urlsJSON, err := json.Marshal(relayURLs)

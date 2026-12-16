@@ -138,6 +138,8 @@ jobs:
           INGESTOR_CONTACT_CRAWL_ENABLED: 'true'
           INGESTOR_BACKFILL_ENABLED: 'true'
           NOSTRMASH_BOUNDED_RELAY_FALLBACK: 'true'
+          INGESTOR_DYNAMIC_RELAY_SLOTS: '1'
+          INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND: '10'
           API_VERSIONED_AUDIENCE_ENABLED: 'true'
           TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: 'true'
         run: |
@@ -168,12 +170,15 @@ jobs:
           assert trust['TRUST_ENABLE_NEIGHBORHOODS'] == 'false'
           assert trust['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
           assert worker['WORKER_CONCURRENCY'] == '1' and worker['MEILI_ENABLED'] == 'true'
-          assert worker['RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE'] == '0'
+          assert worker['RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE'] == '1'
           assert worker['RELAY_REGISTRY_DISCOVERY_ENABLED'] == 'true'
           assert all(worker[f'WORKER_{sweeper}_SWEEPER_ENABLED'] == 'true'
                      for sweeper in ('AUTHOR_ANALYTICS', 'PROFILE_STATS', 'MEILISEARCH'))
           assert all(ingest[flag] == 'false'
-                     for flag in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_BACKFILL_ENABLED', 'RELAY_REGISTRY_ENABLED'))
+                     for flag in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_BACKFILL_ENABLED', 'RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK'))
+          assert ingest['RELAY_REGISTRY_ENABLED'] == 'true'
+          assert ingest['INGESTOR_DYNAMIC_RELAY_SLOTS'] == '1'
+          assert ingest['INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND'] == '10'
           assert any(mount.get('read_only') and mount.get('target') == '/run/nostrmash/continuous'
                      for mount in services['ingestor']['volumes'])
           PY

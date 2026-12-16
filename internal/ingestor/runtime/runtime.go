@@ -96,12 +96,12 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	var expectedPGSystemID string
 	var admission *continuousAdmission
 	if cfg.Runtime.ContinuousAdmission != "" {
-		runCtx, guard, release, err := openContinuousAdmission(ctx, cfg)
+		guard, release, err := openContinuousAdmission(cfg)
 		if err != nil {
 			return fmt.Errorf("live admission: %w", err)
 		}
 		defer release()
-		ctx, admission = runCtx, guard
+		admission = guard
 		expectedPGSystemID = cfg.Runtime.AdmissionPGSystemID
 	}
 	if window != nil {
@@ -493,35 +493,44 @@ func runLifecycle(
 		)
 	}
 
-	if cfg.RelayRegistry.Enabled {
-		registryStore := relayregistry.NewStore(pool)
+	if window == nil && (cfg.RelayRegistry.Enabled || runner.admission != nil) {
+		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
+		connector := relay.NostrConnector{
+			Log: log, Kinds: runner.kinds, CensusKinds: config.CensusKinds(),
+			FilterGroup: checkpointGroup, SinceResolver: sinceResolver,
+		}
+		reconcileCfg := relay.ReconcilerConfig{
+			PollInterval: cfg.RelayRegistry.Reconcile.PollInterval,
+			DrainTimeout: cfg.RelayRegistry.Reconcile.DrainTimeout,
+			FallbackURLs: prioritizedRelays,
+			ConnectConfig: relay.Config{
+				ConnectTimeout: cfg.Relay.ConnectTimeout, InitialBackoff: cfg.Relay.InitialBackoff,
+				MaxBackoff: cfg.Relay.MaxBackoff, LagThreshold: cfg.Relay.LagThreshold,
+				DisabledRelays: cfg.Relay.Disabled,
+			},
+		}
+		var provider relay.DesiredSetProvider
+		registry := relayregistry.NewStore(pool)
+		if runner.admission != nil {
+			connector.ReadLimit, connector.PublicOnly, connector.MessageBuffer = continuousFrameLimit, true, 4
+			handler = runner.admission.wrap(handler)
+			reconcileCfg.Guarded = true
+			reconcileCfg.DynamicSlots = cfg.Runtime.DynamicRelaySlots
+			reconcileCfg.AwaitDial = runner.admission.await
+			if cfg.Runtime.DynamicRelaySlots > 0 {
+				provider = relay.DesiredSetFunc(registry.ListGuardedLiveRelays)
+			}
+		} else {
+			provider = registry
+		}
 		reconciler := relay.NewReconciler(
-			log,
-			relay.NostrConnector{
-				Log:           log,
-				Kinds:         runner.kinds,
-				CensusKinds:   config.CensusKinds(),
-				FilterGroup:   cfg.Relay.ActiveFilterGroup,
-				SinceResolver: sinceResolver,
-			},
-			handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive),
-			checkpointTracker,
-			registryStore,
-			relay.ReconcilerConfig{
-				PollInterval: cfg.RelayRegistry.Reconcile.PollInterval,
-				DrainTimeout: cfg.RelayRegistry.Reconcile.DrainTimeout,
-				FallbackURLs: prioritizedRelays,
-				ConnectConfig: relay.Config{
-					ConnectTimeout: cfg.Relay.ConnectTimeout,
-					InitialBackoff: cfg.Relay.InitialBackoff,
-					MaxBackoff:     cfg.Relay.MaxBackoff,
-					LagThreshold:   cfg.Relay.LagThreshold,
-				},
-			},
+			log, connector, handler, checkpointTracker, provider, reconcileCfg,
 		)
 		spawn("relay_reconciler", reconciler.Run)
 		relayHealth.Set(reconciler.RelayHealth)
-		log.Info("relay_reconciler_started", "fallback_relay_count", len(prioritizedRelays))
+		log.Info("relay_reconciler_started", "baseline_relay_count", len(prioritizedRelays),
+			"guarded", reconcileCfg.Guarded, "dynamic_slots", reconcileCfg.DynamicSlots,
+			"attempts_per_second", cfg.Runtime.ContinuousRate, "max_writes", cfg.Runtime.ContinuousWrites)
 	} else {
 		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
 		censusKinds := config.CensusKinds()
@@ -530,10 +539,6 @@ func runLifecycle(
 			readLimit = 256 << 10
 			censusKinds = nil
 			handler = window.wrap(handler)
-		}
-		if runner.admission != nil {
-			readLimit = continuousFrameLimit
-			handler = runner.admission.wrap(handler)
 		}
 		relayManager, err := relay.NewManager(
 			relay.Config{
@@ -609,9 +614,6 @@ func runLifecycle(
 	log.Info("shutdown_complete")
 	if window != nil {
 		return window.result(context.Cause(ctx), final.Valid, final.Duplicate)
-	}
-	if runner.admission != nil && errors.Is(context.Cause(ctx), errContinuousHold) {
-		return errContinuousHold
 	}
 	return nil
 }

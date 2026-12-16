@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"time"
@@ -16,6 +17,9 @@ const (
 	continuousFrameLimit          = 256 << 10
 	continuousWriteTimeout        = 3 * time.Second
 	continuousMinimumFree         = bootstrapReserve + 1_000_000_000
+	continuousMaxRate             = 20
+	continuousMaxWrites           = 4
+	continuousMaxDynamicRelays    = 2
 )
 
 var errContinuousHold = errors.New("continuous live admission held")
@@ -31,38 +35,37 @@ type continuousLease struct {
 type continuousAdmission struct {
 	config    config.IngestorRuntimeConfig
 	available func() (uint64, error)
-	cancel    context.CancelCauseFunc
 	// A single ticker and slot bound attempts and in-flight writes across all
 	// relay connections. Waiting holds the connection's current message in place.
 	attempts <-chan time.Time
 	slot     chan struct{}
 }
 
-func openContinuousAdmission(ctx context.Context, cfg config.IngestorConfig) (context.Context, *continuousAdmission, func(), error) {
+func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, func(), error) {
 	p := cfg.Runtime
 	if p.BootstrapPlan != "" || p.Mode != "live" || cfg.TrustGate.Mode != "trusted_only" ||
 		cfg.Backfill.Enabled || cfg.ContactCrawl.Enabled || cfg.TrustFetch.Enabled ||
-		cfg.AuthorMetadataDiscovery.Enabled || cfg.AccountObservation.Enabled || cfg.RelayRegistry.Enabled ||
+		cfg.AuthorMetadataDiscovery.Enabled || cfg.AccountObservation.Enabled ||
 		cfg.Shared.MigrateOnBoot || len(cfg.Relay.URLs) == 0 || len(cfg.Relay.URLs) > 7 ||
 		!filepath.IsAbs(p.ContinuousAdmission) || !filepath.IsAbs(p.AdmissionMount) ||
-		p.DatasetEpoch == "" || p.AdmissionMountID == "" || p.AdmissionPGSystemID == "" {
-		return ctx, nil, nil, errors.New("continuous admission requires a pinned epoch, mount and cluster with static trusted-only live relays")
+		p.DatasetEpoch == "" || p.AdmissionMountID == "" || p.AdmissionPGSystemID == "" || !cfg.Relay.RequireTLS {
+		return nil, nil, errors.New("continuous admission requires a pinned epoch, mount and cluster and configured TLS relays with trusted-only live ingestion")
+	}
+	if p.ContinuousRate < 1 || p.ContinuousRate > continuousMaxRate ||
+		p.ContinuousWrites < 1 || p.ContinuousWrites > continuousMaxWrites ||
+		p.DynamicRelaySlots < 0 || p.DynamicRelaySlots > continuousMaxDynamicRelays ||
+		(p.DynamicRelaySlots > 0 && (!cfg.RelayRegistry.Enabled || cfg.RelayRegistry.AllowPrivateNetwork)) {
+		return nil, nil, errors.New("continuous admission rate, in-flight writes or dynamic relay slots exceed the reviewed limits")
 	}
 	for _, url := range cfg.Relay.URLs {
 		if !slices.Contains(cfg.Relay.Allowlist, url) || slices.Contains(cfg.Relay.Disabled, url) {
-			return ctx, nil, nil, errors.New("continuous admission relay is disabled or absent from its allowlist")
+			return nil, nil, errors.New("continuous admission relay is disabled or absent from its allowlist")
 		}
 	}
 	mount := bootstrapPlan{MountPath: p.AdmissionMount, MountID: p.AdmissionMountID}
-	guard := &continuousAdmission{config: p, available: mount.available, slot: make(chan struct{}, 1)}
-	if err := guard.check(time.Now()); err != nil {
-		return ctx, nil, nil, err
-	}
-	run, cancel := context.WithCancelCause(ctx)
-	ticker := time.NewTicker(200 * time.Millisecond)
-	guard.cancel = cancel
-	guard.attempts = ticker.C
-	return run, guard, func() { ticker.Stop(); cancel(nil) }, nil
+	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))
+	guard := &continuousAdmission{config: p, available: mount.available, attempts: ticker.C, slot: make(chan struct{}, p.ContinuousWrites)}
+	return guard, ticker.Stop, nil
 }
 
 func (g *continuousAdmission) check(now time.Time) error {
@@ -82,14 +85,37 @@ func (g *continuousAdmission) check(now time.Time) error {
 func (g *continuousAdmission) monitor(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	held := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := g.check(time.Now()); err != nil {
-				g.cancel(err)
-				return
+			next := g.check(time.Now()) != nil
+			if held != next {
+				slog.Info("ingest_continuous_admission_changed", "held", next)
+				held = next
+			}
+		}
+	}
+}
+
+func (g *continuousAdmission) await(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.check(time.Now()) == nil {
+		return nil
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if g.check(time.Now()) == nil {
+				return ctx.Err()
 			}
 		}
 	}
@@ -97,33 +123,36 @@ func (g *continuousAdmission) monitor(ctx context.Context) {
 
 func (g *continuousAdmission) wrap(handler relay.MessageHandler) relay.MessageHandler {
 	return func(ctx context.Context, url string, payload []byte) error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case g.slot <- struct{}{}:
+		for {
+			if err := g.await(ctx); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case g.slot <- struct{}{}:
+			}
+			select {
+			case <-ctx.Done():
+				<-g.slot
+				return ctx.Err()
+			case <-g.attempts:
+			}
+			if ctx.Err() != nil || g.check(time.Now()) != nil {
+				<-g.slot
+				continue
+			}
+			return g.write(ctx, handler, url, payload)
 		}
-		defer func() { <-g.slot }()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-g.attempts:
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := g.check(time.Now()); err != nil {
-			g.cancel(err)
-			return err
-		}
-		write, cancel := context.WithTimeout(ctx, continuousWriteTimeout)
-		defer cancel()
-		err := handler(write, url, payload)
-		if err != nil || errors.Is(write.Err(), context.DeadlineExceeded) {
-			// Stop all relays before later messages could advance checkpoints
-			// past a write with an unknown outcome.
-			g.cancel(errContinuousHold)
-			return errContinuousHold
-		}
+	}
+}
+
+func (g *continuousAdmission) write(ctx context.Context, handler relay.MessageHandler, url string, payload []byte) error {
+	defer func() { <-g.slot }()
+	write, cancel := context.WithTimeout(ctx, continuousWriteTimeout)
+	defer cancel()
+	if err := handler(write, url, payload); err != nil {
 		return err
 	}
+	return write.Err()
 }

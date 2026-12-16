@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
 // NostrConnector dials a relay, sends one live REQ, and streams EVENT payloads.
@@ -19,6 +20,8 @@ type NostrConnector struct {
 	Kinds         []int
 	CensusKinds   []int
 	ReadLimit     int64
+	PublicOnly    bool
+	MessageBuffer int
 	FilterGroup   string
 	SinceResolver SinceResolver
 }
@@ -27,12 +30,19 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 	dialer := websocket.Dialer{
 		Proxy: http.ProxyFromEnvironment,
 	}
+	if c.PublicOnly {
+		dialer.Proxy = nil
+		dialer.NetDialContext = relayurl.DialPublic
+	}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
 	if resp != nil {
 		_ = resp.Body.Close()
 	}
 	if err != nil {
 		return nil, fmt.Errorf("dial websocket: %w", err)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetWriteDeadline(deadline)
 	}
 
 	subID := fmt.Sprintf("nm-live-%d", time.Now().UnixNano())
@@ -89,7 +99,8 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 	if c.ReadLimit > 0 {
 		conn.SetReadLimit(c.ReadLimit)
 	}
-	wsConn := newWSRelayConnection(conn)
+	_ = conn.SetWriteDeadline(time.Time{})
+	wsConn := newWSRelayConnection(conn, c.MessageBuffer)
 	go wsConn.readLoop(subID, since)
 
 	if c.Log != nil {
@@ -120,11 +131,14 @@ type wsRelayConnection struct {
 	closeOnce  sync.Once
 }
 
-func newWSRelayConnection(conn *websocket.Conn) *wsRelayConnection {
+func newWSRelayConnection(conn *websocket.Conn, buffer int) *wsRelayConnection {
+	if buffer <= 0 {
+		buffer = 128
+	}
 	readCtx, cancel := context.WithCancel(context.Background())
 	wsConn := &wsRelayConnection{
 		conn:       conn,
-		msgs:       make(chan Message, 128),
+		msgs:       make(chan Message, buffer),
 		done:       make(chan error, 1),
 		readCtx:    readCtx,
 		cancelRead: cancel,

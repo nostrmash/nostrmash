@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -59,6 +61,38 @@ func (c *reconcilerFakeConn) Close() error {
 	default:
 	}
 	return nil
+}
+
+func TestGuardedReconcilerKeepsBaselineAndReplacesBoundedCandidates(t *testing.T) {
+	ctx := t.Context()
+	seed, first, second, replacement := "wss://seed.example", "wss://first.example", "wss://second.example", "wss://replacement.example"
+	provider := &fakeDesiredSetProvider{urls: []string{
+		seed, "ws://cleartext.example", "wss://127.0.0.1", "wss://blocked.example", first, second,
+	}}
+	r := NewReconciler(slog.Default(), &reconcilerFakeConnector{}, nil, nil, provider, ReconcilerConfig{
+		Guarded: true, DynamicSlots: 2, FallbackURLs: []string{seed},
+		ConnectConfig: Config{DisabledRelays: []string{"wss://blocked.example"}},
+	})
+	defer r.drainAll()
+	assertRelays := func(want ...string) {
+		t.Helper()
+		got := r.Snapshot()
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("current relays = %v, want %v", got, want)
+		}
+	}
+	r.reconcileOnce(ctx)
+	assertRelays(seed, first)
+	r.reconcileOnce(ctx)
+	assertRelays(seed, first, second)
+	provider.SetURLs([]string{second, replacement})
+	r.reconcileOnce(ctx)
+	assertRelays(seed, second, replacement)
+	provider.err = errors.New("registry unavailable")
+	r.reconcileOnce(ctx)
+	assertRelays(seed)
 }
 
 func TestReconciler_AddsDesiredRelays(t *testing.T) {

@@ -14,6 +14,9 @@ type IngestorRuntimeConfig struct {
 	BootstrapPlan string
 	// ContinuousAdmission names an operator-owned, renewable live resource lease.
 	ContinuousAdmission string
+	ContinuousRate      int
+	ContinuousWrites    int
+	DynamicRelaySlots   int
 	DatasetEpoch        string
 	AdmissionMount      string
 	AdmissionMountID    string
@@ -147,6 +150,18 @@ func LoadIngestor() (IngestorConfig, error) {
 	if err != nil {
 		return IngestorConfig{}, err
 	}
+	continuousRate, err := getEnvPositiveIntStrict("INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND", 5)
+	if err != nil {
+		return IngestorConfig{}, err
+	}
+	continuousWrites, err := getEnvPositiveIntStrict("INGESTOR_CONTINUOUS_MAX_WRITES", 1)
+	if err != nil {
+		return IngestorConfig{}, err
+	}
+	dynamicSlots, err := getEnvNonNegativeIntStrict("INGESTOR_DYNAMIC_RELAY_SLOTS", 0)
+	if err != nil {
+		return IngestorConfig{}, err
+	}
 
 	cfg := IngestorConfig{
 		Shared: shared,
@@ -154,6 +169,9 @@ func LoadIngestor() (IngestorConfig, error) {
 			Mode:                strings.ToLower(strings.TrimSpace(getEnv("INGESTOR_MODE", "live"))),
 			BootstrapPlan:       getEnv("INGESTOR_BOOTSTRAP_PLAN", ""),
 			ContinuousAdmission: getEnv("INGESTOR_CONTINUOUS_ADMISSION", ""),
+			ContinuousRate:      continuousRate,
+			ContinuousWrites:    continuousWrites,
+			DynamicRelaySlots:   dynamicSlots,
 			DatasetEpoch:        getEnv("NOSTRMASH_DATASET_EPOCH", ""),
 			AdmissionMount:      getEnv("INGESTOR_ADMISSION_MOUNT", ""),
 			AdmissionMountID:    getEnv("INGESTOR_ADMISSION_MOUNT_ID", ""),

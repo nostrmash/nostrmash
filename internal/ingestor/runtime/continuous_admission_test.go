@@ -63,15 +63,15 @@ func TestContinuousLeaseFailsClosed(t *testing.T) {
 }
 
 func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(context.Background())
-	defer cancel(nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	yes, no := true, false
 	path := filepath.Join(t.TempDir(), "admission.json")
 	attempts := make(chan time.Time, 2)
 	guard := continuousAdmission{
 		config:    config.IngestorRuntimeConfig{ContinuousAdmission: path, DatasetEpoch: "fresh", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"},
 		available: func() (uint64, error) { return continuousMinimumFree, nil },
-		cancel:    cancel, attempts: attempts, slot: make(chan struct{}, 1),
+		attempts:  attempts, slot: make(chan struct{}, 1),
 	}
 	lease := continuousLease{"fresh", "8:1", "42", time.Now(), &yes}
 	writeContinuousLease(t, path, lease)
@@ -82,7 +82,7 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 		return nil
 	})
 	second := guard.wrap(func(context.Context, string, []byte) error {
-		return errors.New("held message reached the writer")
+		return nil
 	})
 	firstResult, secondResult := make(chan error, 1), make(chan error, 1)
 	attempts <- time.Now()
@@ -96,7 +96,16 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 	if err := <-firstResult; err != nil {
 		t.Fatal(err)
 	}
-	if err := <-secondResult; !errors.Is(err, errContinuousHold) || !errors.Is(context.Cause(ctx), errContinuousHold) {
-		t.Fatalf("blocked admission did not stop the runtime: %v", err)
+	select {
+	case err := <-secondResult:
+		t.Fatalf("held intake completed early: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	lease.Allow = &yes
+	lease.ObservedAt = time.Now()
+	writeContinuousLease(t, path, lease)
+	attempts <- time.Now()
+	if err := <-secondResult; err != nil {
+		t.Fatalf("intake did not resume: %v", err)
 	}
 }

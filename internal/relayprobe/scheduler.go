@@ -35,6 +35,7 @@ func NewScheduler(
 		prober: NewProber(ProbeConfig{
 			ConnectTimeout: cfg.TimeoutConnect,
 			EOSETimeout:    cfg.TimeoutEOSE,
+			PublicOnly:     cfg.PublicOnly,
 		}),
 		cfg: cfg,
 	}
