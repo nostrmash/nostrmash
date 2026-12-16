@@ -251,36 +251,59 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 }
 
 type requestedProfile struct {
-	pubkey, eventID string
-	createdAt       int64
+	pubkey    string
+	createdAt int64
+}
+
+type requestedObservation struct {
+	eventID string
+	profile *requestedProfile
 }
 
 // HandleProfileObservation applies normal canonical admission to a signed
 // lookup receipt without advancing a live relay subscription checkpoint.
 // The caller owns the renewable admission lease and consumes its write slot.
 func (p *Processor) HandleProfileObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, pubkey, eventID string, createdAt int64) error {
-	if seenAt.IsZero() || seenAt.After(time.Now()) {
-		return errors.New("invalid profile observation time")
-	}
-	return p.handle(ctx, relayURL, payload, seenAt, nil, &requestedProfile{pubkey, eventID, createdAt})
+	return p.handleObservation(ctx, relayURL, payload, seenAt, requestedObservation{
+		eventID: eventID,
+		profile: &requestedProfile{pubkey: pubkey, createdAt: createdAt},
+	})
 }
 
-func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, profile *requestedProfile) (err error) {
+// HandleEventObservation accepts an exact-ID lookup through normal canonical
+// admission. Its caller must acquire the shared lease and write slot.
+func (p *Processor) HandleEventObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, eventID string) error {
+	return p.handleObservation(ctx, relayURL, payload, seenAt, requestedObservation{eventID: eventID})
+}
+
+func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
+	if seenAt.IsZero() || seenAt.After(time.Now()) {
+		return errors.New("invalid relay observation time")
+	}
+	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup)
+}
+
+func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, lookup *requestedObservation) (err error) {
 	ctx, span := traceutil.StartSpan(ctx, "ingest.live.handle_event",
 		traceutil.KV("relay.url", relayURL),
 	)
 	defer func() {
 		span.End(err)
 	}()
-	if profile == nil {
+	if lookup == nil {
 		if handled, dedupErr := p.handleCachedDuplicate(ctx, relayURL, payload, seenAt, checkpoint); handled {
 			return dedupErr
 		}
 	}
 	result := nostr.ParseAndValidate(payload, p.validateOpts)
-	if profile != nil && (!result.Valid() || result.Event.Kind != 0 || result.Event.ID != profile.eventID ||
-		result.Event.Pubkey != profile.pubkey || result.Event.CreatedAt != profile.createdAt) {
-		return errors.New("signed observation does not match the requested profile")
+	if lookup != nil {
+		if !result.Valid() || result.Event.ID != lookup.eventID {
+			return errors.New("signed observation does not match the requested event")
+		}
+		if profile := lookup.profile; profile != nil && (result.Event.Kind != 0 ||
+			result.Event.Pubkey != profile.pubkey || result.Event.CreatedAt != profile.createdAt) {
+			return errors.New("signed observation does not match the requested profile")
+		}
 	}
 	if result.Valid() {
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
@@ -305,8 +328,8 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					return fmt.Errorf("persist live checkpoint (bridged): %w", err)
 				}
 			}
-			if profile != nil {
-				return errors.New("profile observation was withheld by canonical admission")
+			if lookup != nil {
+				return errors.New("relay observation was withheld by canonical admission")
 			}
 			return nil
 		}
@@ -336,8 +359,8 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					return fmt.Errorf("persist live checkpoint (blocked): %w", err)
 				}
 			}
-			if profile != nil {
-				return errors.New("profile observation was withheld by canonical admission")
+			if lookup != nil {
+				return errors.New("relay observation was withheld by canonical admission")
 			}
 			return nil
 		}
@@ -382,8 +405,8 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 						return fmt.Errorf("persist live checkpoint (gated): %w", err)
 					}
 				}
-				if profile != nil {
-					return errors.New("profile observation was withheld by canonical admission")
+				if lookup != nil {
+					return errors.New("relay observation was withheld by canonical admission")
 				}
 				return nil
 			}
@@ -406,8 +429,8 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					return fmt.Errorf("persist live checkpoint (expired): %w", err)
 				}
 			}
-			if profile != nil {
-				return errors.New("profile observation was withheld by canonical admission")
+			if lookup != nil {
+				return errors.New("relay observation was withheld by canonical admission")
 			}
 			return nil
 		}
@@ -452,8 +475,8 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			metrics.IncIngestOutcome("spam_reply_blocked")
 			return nil
 		}
-		if profile != nil && outcome.SkipRelaySightings {
-			return errors.New("profile observation was withheld by canonical admission")
+		if lookup != nil && outcome.SkipRelaySightings {
+			return errors.New("relay observation was withheld by canonical admission")
 		}
 		if !outcome.SkipRelaySightings {
 			p.dedup.Add(event.ID, event.Pubkey)

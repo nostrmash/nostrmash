@@ -115,6 +115,46 @@ func TestRequestedProfileObservation(t *testing.T) {
 	}
 }
 
+func TestRequestedEventObservationUsesCanonicalAdmission(t *testing.T) {
+	t.Parallel()
+	fake := &fakeStore{canonicalOutcomes: []bool{true, false}}
+	processor, err := NewProcessor(silentLogger(), fake, nostr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoints := &checkpointRecorder{}
+	processor.SetCheckpointWriter(checkpoints)
+	payload := []byte(validEventFixture)
+	event := nostr.ParseAndValidate(payload, nostr.Options{})
+	if !event.Valid() {
+		t.Fatalf("invalid fixture: %v", event.Err)
+	}
+	received := time.Now().Add(-time.Second)
+	if err := processor.HandleEventObservation(t.Context(), "wss://relay.one", payload, received, "other-event"); err == nil {
+		t.Fatal("event lookup accepted a different signed event")
+	}
+	processor.SetTrustGate(TrustGateModeTrustedOnly, &fakeTrustedAuthors{loaded: true}, &fakeTargetChecker{})
+	if err := processor.HandleEventObservation(t.Context(), "wss://relay.one", payload, received, event.Event.ID); err == nil {
+		t.Fatal("event lookup bypassed the canonical trust gate")
+	}
+	if fake.canonicalWrites != 0 || len(fake.invalidWrites) != 0 {
+		t.Fatal("refused lookup changed durable event state")
+	}
+	processor.SetTrustGate(TrustGateModeOpen, nil, nil)
+	for _, observedAt := range []time.Time{received, received.Add(-time.Hour)} {
+		if err := processor.HandleEventObservation(t.Context(), "wss://relay.one", payload, observedAt, event.Event.ID); err != nil {
+			t.Fatal(err)
+		}
+		if fake.lastRelay != "wss://relay.one" || !fake.lastSeenAt.Equal(observedAt) ||
+			!bytes.Equal(fake.lastEvent.RawJSON, event.RawJSON) || fake.lastEvent.Sig != event.Event.Sig {
+			t.Fatal("canonical admission did not receive the signed event and its receipt")
+		}
+	}
+	if fake.canonicalWrites != 2 || checkpoints.calls != 0 {
+		t.Fatal("event lookup did not use canonical replay semantics or advanced live coverage")
+	}
+}
+
 const validEventFixture = `{
   "kind": 1,
   "created_at": 1700000000,
