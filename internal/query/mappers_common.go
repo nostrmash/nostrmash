@@ -28,6 +28,7 @@ func profileFromStore(row readmodel.ProfileProjection) Profile {
 		MetadataEventID:   row.MetadataEventID,
 		MetadataCreatedAt: row.MetadataCreatedAt,
 		ProfileJSON:       row.ProfileJSON,
+		RelayObservations: row.RelayObservations,
 	}
 }
 

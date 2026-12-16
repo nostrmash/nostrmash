@@ -191,7 +191,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
 	if !cfg.RelayFallback.ReadOnly {
-		profilePersister = newMeiliSyncProfilePersister(query.AdaptFallbackProfilePersister(queryStore), meiliClient, pool)
+		profilePersister = query.AdaptFallbackProfilePersister(queryStore)
 		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
 	}
 	queryOptions := query.ServiceOptions{
@@ -535,50 +535,8 @@ func collectStorageMetrics(ctx context.Context, log storageMetricsLogger, pool *
 	}
 }
 
-// meiliSyncProfilePersister wraps a FallbackProfilePersister to also mark the
-// persisted profile for Meilisearch indexing via the worker sweeper's pending
-// queue. Marking (a single-row upsert) replaces the previous inline SyncEvent:
-// inline syncs emitted one-or-two single-document Meilisearch tasks per
-// fallback hit, and at production index sizes each tiny task costs seconds of
-// Meilisearch CPU, which kept the instance saturated. The sweeper drains the
-// queue in large batches within one sweep interval, so search visibility is
-// only marginally delayed.
-type meiliSyncProfilePersister struct {
-	inner query.FallbackProfilePersister
-	meili *meili.Client
-	pool  *pgxpool.Pool
-}
-
-func newMeiliSyncProfilePersister(
-	inner query.FallbackProfilePersister,
-	meili *meili.Client,
-	pool *pgxpool.Pool,
-) query.FallbackProfilePersister {
-	if inner == nil {
-		return nil
-	}
-	return &meiliSyncProfilePersister{inner: inner, meili: meili, pool: pool}
-}
-
-func (p *meiliSyncProfilePersister) PersistFallbackProfile(ctx context.Context, profile query.Profile) error {
-	if err := p.inner.PersistFallbackProfile(ctx, profile); err != nil {
-		return err
-	}
-	if p.meili != nil && p.meili.Enabled() && p.pool != nil && profile.MetadataEventID != "" {
-		started := time.Now()
-		if err := p.meili.MarkEventPendingSync(ctx, p.pool, profile.MetadataEventID); err != nil {
-			metrics.ObserveMeiliSync("profile_fallback", "error", time.Since(started))
-			slog.Warn("meilisearch_sync_failed", "source", "profile_fallback", "event_id", profile.MetadataEventID, "pubkey", profile.Pubkey, "error", err)
-		} else {
-			metrics.ObserveMeiliSync("profile_fallback", "success", time.Since(started))
-		}
-	}
-	return nil
-}
-
 // meiliSyncEventPersister wraps a FallbackEventPersister to also mark the
-// persisted event for Meilisearch indexing via the worker sweeper's pending
-// queue (see meiliSyncProfilePersister for why marking replaced inline sync).
+// persisted event for Meilisearch indexing via the worker sweeper's pending queue.
 type meiliSyncEventPersister struct {
 	inner query.FallbackEventPersister
 	meili *meili.Client

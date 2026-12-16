@@ -468,6 +468,7 @@ func (a readModelFallbackProfilePersisterAdapter) PersistFallbackProfile(ctx con
 		MetadataEventID:   p.MetadataEventID,
 		MetadataCreatedAt: p.MetadataCreatedAt,
 		ProfileJSON:       p.ProfileJSON,
+		RelayObservations: p.RelayObservations,
 	})
 }
 

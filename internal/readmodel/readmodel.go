@@ -21,6 +21,15 @@ type Profile struct {
 	MetadataEventID   string
 	MetadataCreatedAt int64
 	ProfileJSON       json.RawMessage
+	RelayObservations []RelayEventObservation `json:"-"`
+}
+
+// RelayEventObservation is the original signed payload and local receipt
+// time from a specific relay subscription.
+type RelayEventObservation struct {
+	RawJSON    json.RawMessage
+	RelayURL   string
+	ObservedAt time.Time
 }
 
 // HashtagSuggestion is a lightweight hashtag suggestion entry.

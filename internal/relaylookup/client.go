@@ -1,6 +1,7 @@
 package relaylookup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -369,8 +371,8 @@ func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[s
 	}
 
 	winners := make(map[string]store.ProfileProjection, len(pubkeys))
-	for _, raw := range page.events {
-		evt, _, validateErr := validateFetchedEvent(raw)
+	for _, observation := range page.events {
+		evt, _, validateErr := validateFetchedEvent(observation.RawJSON)
 		if validateErr != nil {
 			page.complete = false
 			c.log.Debug("fallback_profile_validation_failed", "error", validateErr)
@@ -385,6 +387,13 @@ func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[s
 		}
 		winner, exists := winners[pubkey]
 		if exists {
+			if evt.ID == winner.MetadataEventID {
+				if observation.RelayURL != "" {
+					winner.RelayObservations = append(winner.RelayObservations, observation)
+					winners[pubkey] = winner
+				}
+				continue
+			}
 			if evt.CreatedAt < winner.MetadataCreatedAt {
 				continue
 			}
@@ -403,12 +412,16 @@ func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[s
 			}
 		}
 
-		winners[pubkey] = store.ProfileProjection{
+		winner = store.ProfileProjection{
 			Pubkey:            pubkey,
 			MetadataEventID:   strings.TrimSpace(evt.ID),
 			MetadataCreatedAt: evt.CreatedAt,
 			ProfileJSON:       profileJSON,
 		}
+		if observation.RelayURL != "" {
+			winner.RelayObservations = []readmodel.RelayEventObservation{observation}
+		}
+		winners[pubkey] = winner
 	}
 	return winners, page.complete, nil
 }
@@ -419,13 +432,20 @@ func (c *Client) collectFromRelays(ctx context.Context, relays []string, filter 
 
 func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, filter map[string]any, maxEvents int, fanout int) ([]json.RawMessage, error) {
 	page, err := c.collectRelayPages(ctx, relays, filter, maxEvents, fanout)
-	return page.events, err
+	if err != nil {
+		return nil, err
+	}
+	events := make([]json.RawMessage, 0, len(page.events))
+	for _, observation := range page.events {
+		events = append(events, observation.RawJSON)
+	}
+	return events, nil
 }
 
 // complete records a matching end-of-stored-events response from every selected
 // relay. Other readers can still use partial event data after a timeout.
 type relayPage struct {
-	events   []json.RawMessage
+	events   []readmodel.RelayEventObservation
 	complete bool
 }
 
@@ -575,13 +595,14 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 		_ = conn.SetReadDeadline(deadline)
 	}
 
-	out := relayPage{events: make([]json.RawMessage, 0, 8)}
+	out := relayPage{events: make([]readmodel.RelayEventObservation, 0, 8)}
 	readBytes := 0
 	for {
 		_, frame, err := conn.ReadMessage()
 		if err != nil {
 			break
 		}
+		received := time.Now().UTC()
 		readBytes += len(frame)
 		if maxBytes > 0 && readBytes > maxBytes {
 			break
@@ -601,9 +622,15 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 			goto done
 		case "EVENT":
 			if len(envelope) >= 3 {
-				rawEvent := json.RawMessage(strings.TrimSpace(string(envelope[2])))
+				rawEvent := bytes.TrimSpace(envelope[2])
 				if len(rawEvent) > 0 {
-					out.events = append(out.events, rawEvent)
+					observation := readmodel.RelayEventObservation{RawJSON: rawEvent}
+					var subscription string
+					if json.Unmarshal(envelope[1], &subscription) == nil && subscription == subID {
+						observation.RelayURL = relayURL
+						observation.ObservedAt = received
+					}
+					out.events = append(out.events, observation)
 				}
 				if maxEvents > 0 && len(out.events) >= maxEvents {
 					goto done

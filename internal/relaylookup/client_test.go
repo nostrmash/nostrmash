@@ -123,7 +123,7 @@ func TestBoundedRelayPagePreservesPartialResults(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			page, err := queryRelay(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget)
-			if err != nil || page.complete || len(page.events) != 1 || string(page.events[0]) != `{"id":"a"}` {
+			if err != nil || page.complete || len(page.events) != 1 || string(page.events[0].RawJSON) != `{"id":"a"}` {
 				t.Fatalf("expected the partial first result, got %v with %v", page, err)
 			}
 		})
@@ -346,6 +346,13 @@ func TestFetchProfilesByPubkeys_SkipsInvalidWrongKindAndWrongPubkey(t *testing.T
 	if winner.MetadataEventID != validTarget["id"].(string) {
 		t.Fatalf("expected valid target event to win")
 	}
+	if len(winner.RelayObservations) != 1 || winner.RelayObservations[0].ObservedAt.IsZero() {
+		t.Fatal("matching signed profile was returned without its relay receipt")
+	}
+	received, _, err := validateFetchedEvent(winner.RelayObservations[0].RawJSON)
+	if err != nil || received.ID != winner.MetadataEventID {
+		t.Fatalf("stored relay receipt differs from the signed profile winner: %v", err)
+	}
 }
 
 func readNostrFixture(t *testing.T, relPath string) json.RawMessage {
@@ -368,15 +375,16 @@ func newProfileRelayServer(t *testing.T, events []map[string]any) *httptest.Serv
 		}
 		defer conn.Close()
 
-		if _, _, err := conn.ReadMessage(); err != nil {
+		var request []json.RawMessage
+		if err := conn.ReadJSON(&request); err != nil || len(request) < 2 {
 			t.Fatalf("read req frame: %v", err)
 		}
 		for _, evt := range events {
-			if err := conn.WriteJSON([]any{"EVENT", "relay-sub", evt}); err != nil {
+			if err := conn.WriteJSON([]any{"EVENT", request[1], evt}); err != nil {
 				t.Fatalf("write event frame: %v", err)
 			}
 		}
-		if err := conn.WriteJSON([]any{"EOSE", "relay-sub"}); err != nil {
+		if err := conn.WriteJSON([]any{"EOSE", request[1]}); err != nil {
 			t.Fatalf("write eose frame: %v", err)
 		}
 	}))
