@@ -788,7 +788,7 @@ WITH bounds AS (
     CROSS JOIN LATERAL (
         SELECT event_id, projection_code, applied_at
         FROM applied_stat_delta_keys WHERE event_id = e.event_id
-        LIMIT 32767
+        LIMIT 32767 -- Maximum number of positive smallint projection codes.
     ) k
     JOIN stat_delta_projection_codes c ON c.code = k.projection_code
     WHERE (k.event_id, c.name) > ((SELECT last_id FROM bounds), (SELECT last_subkey FROM bounds))
