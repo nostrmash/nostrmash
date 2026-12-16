@@ -152,6 +152,7 @@ jobs:
           docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
           docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
           NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
+            NOSTRMASH_EVENT_ADMISSION_ENABLED=true \
             docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-profile.json"
           if env -u NOSTRMASH_DATASET_EPOCH docker compose -f docker-compose.epoch.yml config --quiet; then
             echo 'The epoch-managed Compose file must require an explicit dataset epoch.' >&2
@@ -186,11 +187,14 @@ jobs:
                   assert mount.get('read_only', False) == (role == 'api')
                   assert service['environment'].pop('NOSTRMASH_PROFILE_ADMISSION_SOCKET') == ''
                   assert profile[role]['environment']['NOSTRMASH_PROFILE_ADMISSION_SOCKET'] == profile_target + '/admit.sock'
+                  assert service['environment'].pop('NOSTRMASH_EVENT_ADMISSION_ENABLED') == 'false'
+                  assert profile[role]['environment']['NOSTRMASH_EVENT_ADMISSION_ENABLED'] == 'true'
                   service['volumes'].remove(mount)
                   if not service['volumes'] and 'volumes' not in services[role]:
                       del service['volumes']
               else:
                   assert not mounts
+                  assert 'NOSTRMASH_EVENT_ADMISSION_ENABLED' not in service.get('environment', {})
           assert profile['api']['environment']['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
           assert included['services'] == services
           controller = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-controller.json').read_text())
