@@ -146,6 +146,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			ProfileURLs: cfg.RelayFallback.ProfileURLs,
 			Timeout:     cfg.RelayFallback.Timeout,
 			MaxFanout:   maxFanout,
+			Bounded:     cfg.RelayFallback.ReadOnly,
 		})
 		fallbackReader = lookupClient
 		log.Info(
@@ -187,16 +188,12 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			log.Info("trust_personalized_cache_enabled", "key_prefix", cfg.TrustRedis.KeyPrefix)
 		}
 	}
-	profilePersister := newMeiliSyncProfilePersister(
-		query.AdaptFallbackProfilePersister(queryStore),
-		meiliClient,
-		pool,
-	)
-	eventPersister := newMeiliSyncEventPersister(
-		query.AdaptFallbackEventPersister(queryStore),
-		meiliClient,
-		pool,
-	)
+	var profilePersister query.FallbackProfilePersister
+	var eventPersister query.FallbackEventPersister
+	if !cfg.RelayFallback.ReadOnly {
+		profilePersister = newMeiliSyncProfilePersister(query.AdaptFallbackProfilePersister(queryStore), meiliClient, pool)
+		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
+	}
 	queryOptions := query.ServiceOptions{
 		FallbackReader:                  query.AdaptFallbackReader(fallbackReader),
 		FallbackProfilePersister:        profilePersister,

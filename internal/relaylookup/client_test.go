@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,12 +81,66 @@ func TestQueryRelay_CollectsEventsUntilEOSE(t *testing.T) {
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	got, err := queryRelay(context.Background(), wsURL, map[string]any{"ids": []string{"evt_1"}}, 10)
+	got, err := queryRelay(context.Background(), wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0)
 	if err != nil {
 		t.Fatalf("query relay: %v", err)
 	}
 	if len(got.events) != 1 {
 		t.Fatalf("expected one event from relay, got %d", len(got.events))
+	}
+}
+
+func TestBoundedRelayPagePreservesPartialResults(t *testing.T) {
+	const firstEvent = `["EVENT","test",{"id":"a"}]`
+	for _, tc := range []struct {
+		name    string
+		payload string
+		budget  int
+	}{
+		{"page budget", `{"id":"b"}`, len(firstEvent)},
+		{"frame limit", `{"content":"` + strings.Repeat("x", boundedFrameBytes) + `"}`, boundedPageBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upgrader := websocket.Upgrader{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("upgrade websocket: %v", err)
+					return
+				}
+				defer conn.Close()
+				if _, _, err := conn.ReadMessage(); err != nil {
+					t.Errorf("read subscription: %v", err)
+					return
+				}
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(firstEvent)); err != nil {
+					t.Errorf("write first event: %v", err)
+					return
+				}
+				_ = conn.WriteMessage(websocket.TextMessage, []byte(`["EVENT","test",`+tc.payload+`]`))
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			page, err := queryRelay(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget)
+			if err != nil || page.complete || len(page.events) != 1 || string(page.events[0]) != `{"id":"a"}` {
+				t.Fatalf("expected the partial first result, got %v with %v", page, err)
+			}
+		})
+	}
+}
+
+func TestBoundedRelayClientRejectsLookupAtCapacity(t *testing.T) {
+	client := NewSplitClient(Config{EventURLs: []string{"wss://relay.invalid"}, MaxFanout: 12, Bounded: true})
+	if client.maxFanout != boundedRelayFanout || cap(client.lookupSlots) != boundedLookupSlots {
+		t.Fatal("expected the bounded fanout and lookup capacity")
+	}
+	for range boundedLookupSlots {
+		client.lookupSlots <- struct{}{}
+	}
+	page, err := client.collectRelayPages(context.Background(), client.EventRelays(), nil, 0, 0)
+	if !errors.Is(err, errLookupBusy) || page.complete || len(page.events) != 0 {
+		t.Fatalf("expected a busy lookup without results, got %v with %v", page, err)
 	}
 }
 
