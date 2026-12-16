@@ -60,4 +60,22 @@ func TestInsertCanonicalEventAccumulatesProvenanceAcrossRelays(t *testing.T) {
 	if !relayOneSeenAt.Equal(expectedRelayOneSeenAt) {
 		t.Fatalf("relay one seen_at mismatch: got %s want %s", relayOneSeenAt, expectedRelayOneSeenAt)
 	}
+
+	relayLocation := func() string {
+		t.Helper()
+		var location string
+		if err := pool.QueryRow(ctx, `
+			SELECT ctid::text FROM event_relays WHERE event_id = $1 AND relay_url = $2
+		`, eventID, "wss://relay.one").Scan(&location); err != nil {
+			t.Fatalf("query relay row location: %v", err)
+		}
+		return location
+	}
+	before := relayLocation()
+	if err := store.InsertCanonicalEvent(ctx, event, tags, "wss://relay.one", baseTime); err != nil {
+		t.Fatalf("reinsert relay one later: %v", err)
+	}
+	if after := relayLocation(); after != before {
+		t.Fatalf("unchanged relay observation rewrote the tuple: %s to %s", before, after)
+	}
 }

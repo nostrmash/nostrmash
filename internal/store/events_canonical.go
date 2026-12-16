@@ -194,6 +194,8 @@ func insertCanonicalEventTx(
 		ON CONFLICT (event_id, relay_url) DO UPDATE
 		SET seen_at = LEAST(event_relays.seen_at, EXCLUDED.seen_at),
 		    pubkey = EXCLUDED.pubkey
+		WHERE EXCLUDED.seen_at < event_relays.seen_at
+		   OR event_relays.pubkey IS DISTINCT FROM EXCLUDED.pubkey
 	`,
 		event.ID,
 		relayURL,
