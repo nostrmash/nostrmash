@@ -320,11 +320,13 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 	if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes`); err != nil {
 		t.Fatal(err)
 	}
+	// A missing public-stat baseline requests absolute repair. An existing
+	// unclaimed repair already covers the next graph change.
 	var bobMarked, daveMarked time.Time
 	var bobTuple string
 	if err := pool.QueryRow(ctx, `
-		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at)
-		VALUES ($1, clock_timestamp() - interval '1 minute') RETURNING marked_at, xmin::text
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at, requires_public_stats)
+		VALUES ($1, clock_timestamp() - interval '1 minute', true) RETURNING marked_at, xmin::text
 	`, contactTestKey("bob")).Scan(&bobMarked, &bobTuple); err != nil {
 		t.Fatal(err)
 	}
@@ -348,6 +350,10 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 		t.Fatalf("unclaimed contact-list target was rewritten: marked=%s tuple=%s err=%v", marked, tuple, err)
 	}
 	var repair bool
+	if err := pool.QueryRow(ctx, "SELECT requires_public_stats FROM pending_profile_stats_recomputes WHERE pubkey=$1",
+		contactTestKey("bob")).Scan(&repair); err != nil || !repair {
+		t.Fatalf("pending absolute repair was lost: repair=%t err=%v", repair, err)
+	}
 	if err := pool.QueryRow(ctx, "SELECT marked_at, requires_public_stats FROM pending_profile_stats_recomputes WHERE pubkey=$1",
 		contactTestKey("dave")).Scan(&marked, &repair); err != nil || !marked.After(daveMarked) || !repair {
 		t.Fatalf("claimed contact-list target lost its new generation or repair request: marked=%s repair=%t err=%v", marked, repair, err)
