@@ -143,18 +143,9 @@ const profileStatsClaimLease = 5 * time.Minute
 // claim/rebuild/cleanup pattern as DrainPendingAuthorAnalyticsBatch.
 // See that function's doc comment for the full rationale.
 //
-// Phase 2 here runs BOTH ProjectProfilePublicStats AND
-// ProjectProfileDiscoveryStats inside a single transaction. Phase 1
-// try-locks only the profile_public_stats namespace, and that lock is
-// released when the claim transaction commits. The rebuild then takes
-// the discovery_stats lock in a new transaction. A derive bundle can
-// hold that lock across many pubkeys, so the rebuild must not block
-// on it: a busy lock leaves the claim leased and the batch moves on.
-// A busy skip is not a batch failure.
-//
-// Returns the number of pubkeys whose recompute completed successfully
-// and the first error encountered (if any). On error, the failed
-// pubkey's claim is released so the next sweeper cycle retries it.
+// The claim checks current contention on the locks needed by the rebuild.
+// The rebuild still reacquires them in its own transaction. A lock obtained
+// by another writer between those transactions leaves the claim leased.
 func (h *Handlers) DrainPendingProfileStatsBatch(ctx context.Context, limit int) (int, error) {
 	if h == nil || h.pool == nil {
 		return 0, fmt.Errorf("handlers are not initialized")
@@ -239,7 +230,7 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 	var markedAt time.Time
 	err = tx.QueryRow(ctx, `
 		WITH candidates AS (
-			SELECT p.pubkey, p.marked_at
+			SELECT p.pubkey, p.marked_at, p.requires_public_stats
 			FROM pending_profile_stats_recomputes p
 			LEFT JOIN profile_discovery_stats s ON s.pubkey = p.pubkey
 			WHERE (p.claimed_at IS NULL OR p.claimed_at < now() - $3::interval)
@@ -259,6 +250,12 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 			WHERE pg_try_advisory_xact_lock(
 				hashtextextended(pubkey, 0) # hashtextextended($2, 1)
 			)
+			  AND pg_try_advisory_xact_lock(
+			     hashtextextended(pubkey, 0) # hashtextextended($5, 1)
+			  )
+			  AND CASE WHEN requires_public_stats OR NOT $6::boolean
+			           THEN pg_try_advisory_xact_lock($7::integer, profile_follower_lock_stripe(pubkey))
+			           ELSE true END
 			LIMIT 1
 		)
 		UPDATE pending_profile_stats_recomputes p
@@ -272,6 +269,9 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 		pubkeyLockNamespaceProfilePublicStats,
 		profileStatsClaimLease,
 		h.sweeperRefreshGap.Seconds(),
+		pubkeyLockNamespaceProfileDiscoveryStats,
+		h.incrementalProfilePublicStats,
+		followerStatsLockNamespace,
 	).Scan(&pubkey, &claimToken, &markedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
