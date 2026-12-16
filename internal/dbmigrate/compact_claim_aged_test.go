@@ -2,6 +2,7 @@ package dbmigrate_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,14 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
+type claimProbeLayout uint8
+
+const (
+	claimProbeLegacy claimProbeLayout = iota
+	claimProbeBinary
+	claimProbeProjectionCode
+)
+
 // Small deterministic allocation and warm lookup probe. The migrated tables
 // and indexes are real. The workload and lookup timings are synthetic.
 func TestCompactClaimAgedAllocation(t *testing.T) {
@@ -29,6 +38,7 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	dbURL := dbtest.DatabaseURL(t, "aged claim storage")
 	legacy := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_text_claims")
 	compact := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_binary_claims")
+	projectionCode := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_text_keys_with_codes")
 	before := func(name string) bool { return name < "000176_" }
 	if err := dbmigrate.MigrateMatching(ctx, legacy, "aged-text-claims", before); err != nil {
 		t.Fatal(err)
@@ -36,23 +46,51 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	if err := dbmigrate.Migrate(ctx, compact, "aged-binary-claims"); err != nil {
 		t.Fatal(err)
 	}
+	if err := dbmigrate.Migrate(ctx, projectionCode, "aged-text-keys-with-codes"); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the real code registry and equivalent indexes and foreign key.
+	// This variant changes only the physical event-key representation.
+	if _, err := projectionCode.Exec(ctx, `
+		CREATE TABLE applied_stat_delta_text_keys (
+		    event_key text NOT NULL,
+		    projection_code smallint NOT NULL REFERENCES stat_delta_projection_codes(code),
+		    applied_at timestamptz NOT NULL DEFAULT now(),
+		    PRIMARY KEY (event_key, projection_code)
+		);
+		CREATE INDEX idx_applied_stat_delta_text_keys_applied_at ON applied_stat_delta_text_keys(applied_at);
+		CREATE OR REPLACE VIEW applied_stat_deltas AS
+		SELECT k.event_key AS event_id, c.name AS projection, k.applied_at
+		FROM applied_stat_delta_text_keys k JOIN stat_delta_projection_codes c ON c.code=k.projection_code;
+	`); err != nil {
+		t.Fatal(err)
+	}
+
 	variants := []struct {
 		name, table, write, remove, lookup, retry string
 		pool                                      *pgxpool.Pool
+		layout                                    claimProbeLayout
 	}{
 		{
-			name: "legacy", table: "applied_stat_deltas", pool: legacy,
+			name: "legacy", table: "applied_stat_deltas", pool: legacy, layout: claimProbeLegacy,
 			write:  "INSERT INTO applied_stat_deltas(event_id,projection,applied_at) SELECT event_id,projection,applied_at FROM claim_fixture WHERE cohort=$1 ON CONFLICT DO NOTHING",
 			remove: "DELETE FROM applied_stat_deltas d USING claim_fixture f WHERE f.cohort=$1 AND d.event_id=f.event_id AND d.projection=f.projection",
 			lookup: "SELECT applied_at FROM applied_stat_deltas WHERE event_id=$1 AND projection='profile_public_stats'",
 			retry:  "INSERT INTO applied_stat_deltas(event_id,projection) VALUES($1,'profile_public_stats') ON CONFLICT DO NOTHING",
 		},
 		{
-			name: "compact-bound", table: "applied_stat_delta_keys", pool: compact,
+			name: "compact-bound", table: "applied_stat_delta_keys", pool: compact, layout: claimProbeBinary,
 			write:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code,applied_at) SELECT stat_delta_event_key(f.event_id),c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
 			remove: "DELETE FROM applied_stat_delta_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_key=stat_delta_event_key(f.event_id) AND d.projection_code=c.code",
 			lookup: "SELECT applied_at FROM applied_stat_delta_keys WHERE event_key=$1 AND projection_code=$2",
 			retry:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code) VALUES($1,$2) ON CONFLICT DO NOTHING",
+		},
+		{
+			name: "projection-code-only", table: "applied_stat_delta_text_keys", pool: projectionCode, layout: claimProbeProjectionCode,
+			write:  "INSERT INTO applied_stat_delta_text_keys(event_key,projection_code,applied_at) SELECT f.event_id,c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
+			remove: "DELETE FROM applied_stat_delta_text_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_key=f.event_id AND d.projection_code=c.code",
+			lookup: "SELECT applied_at FROM applied_stat_delta_text_keys WHERE event_key=$1 AND projection_code=$2",
+			retry:  "INSERT INTO applied_stat_delta_text_keys(event_key,projection_code) VALUES($1,$2) ON CONFLICT DO NOTHING",
 		},
 	}
 	for _, variant := range variants {
@@ -133,9 +171,9 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	}
 
 	for trial := range 3 {
-		for _, offset := range []int{0, 1} {
+		for offset := range variants {
 			variant := variants[(trial+offset)%len(variants)]
-			probeClaimReaders(t, ctx, variant.name, variant.pool, variant.lookup, variant.retry, keys, variant.pool == compact)
+			probeClaimReaders(t, ctx, variant.name, variant.pool, variant.lookup, variant.retry, keys, variant.layout)
 		}
 	}
 
@@ -160,8 +198,8 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		prepare, firstRead, total, singleRoundTrip []time.Duration
 	}
 	cold := make([]coldReaderTimings, len(variants))
-	for trial := range 12 {
-		for _, offset := range []int{0, 1} {
+	for trial := range 13 {
+		for offset := range variants {
 			idx := (trial + offset) % len(variants)
 			v := variants[idx]
 			cmd := exec.CommandContext(ctx, "docker", "stop", "-t", "5", dockerID)
@@ -178,6 +216,7 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 			}
 			legacy.Reset()
 			compact.Reset()
+			projectionCode.Reset()
 			startup, stop := context.WithTimeout(ctx, 10*time.Second)
 			for err := v.pool.Ping(startup); err != nil; err = v.pool.Ping(startup) {
 				if startup.Err() != nil {
@@ -187,7 +226,11 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 			stop()
-			args := claimProbeArgs(keys[trial*53%len(keys)], v.pool == compact)
+			args := claimProbeArgs(keys[trial*53%len(keys)], v.layout)
+			if trial == 12 {
+				probeColdClaimPlan(t, ctx, v.name, v.pool, v.lookup, args)
+				continue
+			}
 			if trial%3 == 1 {
 				cold[idx].singleRoundTrip = append(cold[idx].singleRoundTrip, probeColdClaimSingleRoundTrip(t, ctx, v.pool, v.lookup, args))
 				continue
@@ -202,6 +245,31 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		t.Logf("%s cold prepare=%v first execution=%v total=%v single_round_trip=%v (independent restarts)",
 			v.name, cold[i].prepare, cold[i].firstRead, cold[i].total, cold[i].singleRoundTrip)
 	}
+}
+
+func probeColdClaimPlan(t *testing.T, ctx context.Context, name string, pool *pgxpool.Pool, lookup string, args []any) {
+	t.Helper()
+	var raw []byte
+	if err := pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+lookup, args...).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plan []struct {
+		PlanningMS  float64 `json:"Planning Time"`
+		ExecutionMS float64 `json:"Execution Time"`
+		Planning    struct {
+			Reads int `json:"Shared Read Blocks"`
+		}
+		Plan struct {
+			Rows  int `json:"Actual Rows"`
+			Reads int `json:"Shared Read Blocks"`
+		}
+	}
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 || plan[0].Plan.Rows != 1 {
+		t.Fatalf("%s cold explanation did not read the intended row: %s (%v)", name, raw, err)
+	}
+	sample := plan[0]
+	t.Logf("%s cold PostgreSQL plan=%.3fms execute=%.3fms shared_read_blocks planning=%d execution=%d",
+		name, sample.PlanningMS, sample.ExecutionMS, sample.Planning.Reads, sample.Plan.Reads)
 }
 
 func probeColdClaimRead(t *testing.T, ctx context.Context, pool *pgxpool.Pool, lookup string, args []any) (time.Duration, time.Duration) {
@@ -251,7 +319,7 @@ func requireClaimFixtureExec(t *testing.T, ctx context.Context, pool *pgxpool.Po
 	}
 }
 
-func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgxpool.Pool, lookup, retry string, keys []string, bound bool) {
+func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgxpool.Pool, lookup, retry string, keys []string, layout claimProbeLayout) {
 	t.Helper()
 	const readers, writers, perReader = 4, 2, 400
 	config := pool.Config()
@@ -291,14 +359,14 @@ func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgx
 				if worker < readers {
 					at := time.Now()
 					var stamp time.Time
-					if err := conn.QueryRow(ctx, lookup, claimProbeArgs(key, bound)...).Scan(&stamp); err != nil {
+					if err := conn.QueryRow(ctx, lookup, claimProbeArgs(key, layout)...).Scan(&stamp); err != nil {
 						results <- err
 						return
 					}
 					lanes[worker] = append(lanes[worker], time.Since(at))
 					continue
 				}
-				tag, err := conn.Exec(ctx, retry, claimProbeArgs(key, bound)...)
+				tag, err := conn.Exec(ctx, retry, claimProbeArgs(key, layout)...)
 				if err != nil || tag.RowsAffected() != 0 {
 					results <- fmt.Errorf("a duplicate retry changed ledger state or failed: %v", err)
 					return
@@ -326,10 +394,13 @@ func probeClaimReaders(t *testing.T, ctx context.Context, name string, pool *pgx
 		timings[len(timings)*50/100-1], timings[len(timings)*95/100-1], timings[len(timings)*99/100-1])
 }
 
-func claimProbeArgs(key string, bound bool) []any {
-	if !bound {
+func claimProbeArgs(key string, layout claimProbeLayout) []any {
+	if layout == claimProbeLegacy {
 		return []any{key}
 	}
 	projection, _ := statdelta.ProjectionCode("profile_public_stats")
-	return []any{statdelta.EncodeEventKey(key), projection}
+	if layout == claimProbeBinary {
+		return []any{statdelta.EncodeEventKey(key), projection}
+	}
+	return []any{key, projection}
 }
