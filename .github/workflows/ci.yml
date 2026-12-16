@@ -127,6 +127,7 @@ jobs:
           NOSTRMASH_DATA_MOUNT_ID: '8:1'
           NOSTRMASH_PG_SYSTEM_ID: '42'
           NOSTRMASH_CONTINUOUS_CONTROL_DIR: /tmp/synthetic-admission-directory
+          NOSTRMASH_MEILI_VOLUME_NAME: synthetic-existing-search
           DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
           TRUST_REDIS_URL: ${{ env.TEST_REDIS_URL }}
           ADMIN_BEARER_TOKEN: synthetic-token
@@ -139,6 +140,8 @@ jobs:
           INGESTOR_BACKFILL_ENABLED: 'true'
           NOSTRMASH_BOUNDED_RELAY_FALLBACK: 'true'
           INGESTOR_DYNAMIC_RELAY_SLOTS: '1'
+          NOSTRMASH_REGISTRY_MAX_ACTIVE: '8'
+          NOSTRMASH_LIVE_WORKERS: '2'
           INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND: '10'
           API_VERSIONED_AUDIENCE_ENABLED: 'true'
           TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: 'true'
@@ -150,6 +153,10 @@ jobs:
             echo 'The epoch-managed Compose file must require an explicit dataset epoch.' >&2
             exit 1
           fi
+          if env -u NOSTRMASH_MEILI_VOLUME_NAME docker compose -f docker-compose.epoch.yml config --quiet; then
+            echo 'The epoch-managed Compose file must require the existing search volume.' >&2
+            exit 1
+          fi
           python3 -B - <<'PY'
           import json, os
           from pathlib import Path
@@ -158,19 +165,23 @@ jobs:
               assert all(services[role]['environment']['TRUST_REDIS_KEY_PREFIX'] == 'synthetic-current'
                          for role in ('api', 'trust_worker'))
               assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
-          included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())['services']
-          assert included == services
+          included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())
+          assert included['services'] == services
+          search_volume = included['volumes']['meili_data_v2']
+          assert search_volume['name'] == 'synthetic-existing-search' and search_volume['external'] is True
           api, trust, ingest, worker = (services[role]['environment'] for role in ('api', 'trust_worker', 'ingestor', 'worker'))
           assert api['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
           assert api['API_RELAY_FALLBACK_ENABLED'] == 'true'
           assert api['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
           assert api['API_RELAY_FALLBACK_USE_REGISTRY'] == 'false'
+          assert api['API_RELAY_FALLBACK_TIMEOUT'] == '2s' and api['API_RELAY_FALLBACK_MAX_FANOUT'] == '3'
           assert api['ANALYTICS_WEEKLY_COVERAGE_START'] == os.environ['ANALYTICS_WEEKLY_COVERAGE_START']
           assert trust['TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW'] == 'false'
           assert trust['TRUST_ENABLE_NEIGHBORHOODS'] == 'false'
           assert trust['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
-          assert worker['WORKER_CONCURRENCY'] == '1' and worker['MEILI_ENABLED'] == 'true'
-          assert worker['RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE'] == '1'
+          assert worker['WORKER_CONCURRENCY'] == '2' and worker['MEILI_ENABLED'] == 'true'
+          assert worker['RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE'] == '8'
+          assert worker['RELAY_REGISTRY_ADMISSION_MAX_TOTAL_ACTIVE'] == '8'
           assert worker['RELAY_REGISTRY_DISCOVERY_ENABLED'] == 'true'
           assert all(worker[f'WORKER_{sweeper}_SWEEPER_ENABLED'] == 'true'
                      for sweeper in ('AUTHOR_ANALYTICS', 'PROFILE_STATS', 'MEILISEARCH'))

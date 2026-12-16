@@ -133,26 +133,38 @@ func (g *continuousAdmission) wrap(handler relay.MessageHandler) relay.MessageHa
 		dynamic := !slices.Contains(g.baseline, url)
 		metrics.IncContinuousIngestFrame(dynamic, "received")
 		for {
-			if err := g.await(ctx); err != nil {
+			started := time.Now()
+			err := g.await(ctx)
+			metrics.ObserveContinuousIngestPhase(dynamic, "lease_wait", time.Since(started))
+			if err != nil {
 				return err
 			}
+			started = time.Now()
 			select {
 			case <-ctx.Done():
+				metrics.ObserveContinuousIngestPhase(dynamic, "slot_wait", time.Since(started))
 				return ctx.Err()
 			case g.slot <- struct{}{}:
 			}
+			metrics.ObserveContinuousIngestPhase(dynamic, "slot_wait", time.Since(started))
+			started = time.Now()
 			select {
 			case <-ctx.Done():
 				<-g.slot
+				metrics.ObserveContinuousIngestPhase(dynamic, "rate_wait", time.Since(started))
 				return ctx.Err()
 			case <-g.attempts:
 			}
+			metrics.ObserveContinuousIngestPhase(dynamic, "rate_wait", time.Since(started))
 			if ctx.Err() != nil || g.check(time.Now()) != nil {
 				<-g.slot
 				continue
 			}
 			metrics.IncContinuousIngestFrame(dynamic, "attempted")
-			if err := g.write(ctx, handler, url, payload); err != nil {
+			started = time.Now()
+			err = g.write(ctx, handler, url, payload)
+			metrics.ObserveContinuousIngestPhase(dynamic, "processing", time.Since(started))
+			if err != nil {
 				metrics.IncContinuousIngestFrame(dynamic, "failed")
 				return err
 			}

@@ -1,10 +1,15 @@
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 var ingestorBackgroundLoopPanicsTotal *prometheus.CounterVec
 var continuousIngestFrames *prometheus.CounterVec
 var continuousIngestHeld prometheus.Gauge
+var continuousIngestPhase *prometheus.HistogramVec
 
 func registerIngestorLoopMetrics() {
 	ingestorBackgroundLoopPanicsTotal = prometheus.NewCounterVec(
@@ -22,16 +27,29 @@ func registerIngestorLoopMetrics() {
 		Name: "nostrmash_ingest_continuous_held",
 		Help: "Whether the continuous ingestor's latest lease and mount check held intake.",
 	})
-	registry.MustRegister(ingestorBackgroundLoopPanicsTotal, continuousIngestFrames, continuousIngestHeld)
+	continuousIngestPhase = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_ingest_continuous_phase_seconds",
+		Help:    "Time spent waiting for the lease, write slot or rate token, or running the guarded processor, by lane. Waits include cancelled attempts.",
+		Buckets: []float64{.001, .005, .01, .025, .05, .1, .2, .5, 1, 2, 5, 15, 30, 60},
+	}, []string{"lane", "phase"})
+	registry.MustRegister(ingestorBackgroundLoopPanicsTotal, continuousIngestFrames, continuousIngestHeld, continuousIngestPhase)
 }
 
 func IncContinuousIngestFrame(dynamic bool, stage string) {
 	ensureRegistered()
-	lane := "configured"
+	continuousIngestFrames.WithLabelValues(continuousIngestLane(dynamic), stage).Inc()
+}
+
+func ObserveContinuousIngestPhase(dynamic bool, phase string, elapsed time.Duration) {
+	ensureRegistered()
+	continuousIngestPhase.WithLabelValues(continuousIngestLane(dynamic), phase).Observe(elapsed.Seconds())
+}
+
+func continuousIngestLane(dynamic bool) string {
 	if dynamic {
-		lane = "registry"
+		return "registry"
 	}
-	continuousIngestFrames.WithLabelValues(lane, stage).Inc()
+	return "configured"
 }
 
 func SetContinuousIngestHeld(held bool) {
