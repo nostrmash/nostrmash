@@ -23,7 +23,7 @@ jobs:
       - name: Checkout the measured hydration candidate
         uses: actions/checkout@v7
         with:
-          ref: 3f369c1bcf75f8d08b68e4321f7f980e91063cc7
+          ref: 5500e671aa383bc4cedd95e9e6c6f2f44f6299ff
           path: candidate
           persist-credentials: false
       - uses: actions/setup-go@v7
