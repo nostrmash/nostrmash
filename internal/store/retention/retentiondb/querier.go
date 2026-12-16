@@ -104,7 +104,8 @@ type Querier interface {
 	PurgeUntrustedAuthorEvents(ctx context.Context, arg PurgeUntrustedAuthorEventsParams) (int64, error)
 	// Limit inspection before the age and membership tests, even when every
 	// source is still live. Keep the text cursor so upgraded workers can resume
-	// mid-event. At most one event may have all its projections behind the cursor.
+	// mid-event. Read the bounded physical prefix, then include every projection
+	// at both boundary events to restore lexical order before taking the page.
 	ScanOrphanedAppliedStatDeltas(ctx context.Context, arg ScanOrphanedAppliedStatDeltasParams) (ScanOrphanedAppliedStatDeltasRow, error)
 	ScanOrphanedSearchDocuments(ctx context.Context, arg ScanOrphanedSearchDocumentsParams) (ScanOrphanedSearchDocumentsRow, error)
 	// Read-only counterpart to PurgeExpiredEngagementEvents' candidates CTE,
