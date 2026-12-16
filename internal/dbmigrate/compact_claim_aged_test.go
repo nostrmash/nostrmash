@@ -177,6 +177,13 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		}
 	}
 
+	for trial := range 3 {
+		for offset := range variants {
+			variant := variants[(trial+offset)%len(variants)]
+			probeClaimTransactions(t, ctx, variant.name, variant.pool, variant.table, variant.layout, keys)
+		}
+	}
+
 	// Restart on the dedicated hosted service and drop the OS cache on its
 	// ephemeral runner. Cold first reads exclude connection setup and readiness.
 	dockerID := os.Getenv("CLAIM_COLD_POSTGRES_CONTAINER")
