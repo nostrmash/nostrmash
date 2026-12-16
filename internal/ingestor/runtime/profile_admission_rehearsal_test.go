@@ -69,7 +69,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	go func() { stopped <- hydration.ServeProfileAdmission(ctx, listener, r.admitProfileObservation) }()
+	go func() { stopped <- hydration.ServeProfileAdmission(ctx, listener, 0, r.admitProfileObservation) }()
 	client, err := hydration.NewProfileAdmissionClient(path)
 	if err != nil {
 		t.Fatal(err)

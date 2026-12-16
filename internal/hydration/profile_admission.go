@@ -158,8 +158,27 @@ func ListenForProfileAdmission(path string) (net.Listener, func(), error) {
 	return listener, release, nil
 }
 
-func ServeProfileAdmission(ctx context.Context, listener net.Listener, admit func(context.Context, ProfileObservation) error) error {
+// receiptWindow lets a bounded three-relay lookup submit its original receipts
+// together while limiting repeated lookups to a share of the global budget.
+// The server calls allow only while holding its single request slot.
+type receiptWindow struct {
+	interval time.Duration
+	stamps   [3]time.Time
+	next     int
+}
+
+func (w *receiptWindow) allow(now time.Time) bool {
+	if now.Sub(w.stamps[w.next]) < time.Duration(len(w.stamps))*w.interval {
+		return false
+	}
+	w.stamps[w.next] = now
+	w.next = (w.next + 1) % len(w.stamps)
+	return true
+}
+
+func ServeProfileAdmission(ctx context.Context, listener net.Listener, receiptInterval time.Duration, admit func(context.Context, ProfileObservation) error) error {
 	slot := make(chan struct{}, 1)
+	window := receiptWindow{interval: receiptInterval}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /profile", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -178,6 +197,10 @@ func ServeProfileAdmission(ctx context.Context, listener net.Listener, admit fun
 		}
 		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !window.allow(time.Now()) {
+			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		request, cancel := context.WithTimeout(r.Context(), profileAdmissionTimeout)

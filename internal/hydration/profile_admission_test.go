@@ -38,7 +38,7 @@ func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 	requests := make(chan ProfileObservation, 3)
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeProfileAdmission(ctx, listener, func(_ context.Context, obs ProfileObservation) error {
+		done <- ServeProfileAdmission(ctx, listener, time.Second, func(_ context.Context, obs ProfileObservation) error {
 			requests <- obs
 			if obs.Pubkey == "resource-hold" {
 				return errors.New("intake held")
@@ -84,5 +84,18 @@ func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("listener did not drain")
+	}
+}
+
+func TestProfileAdmissionReceiptWindow(t *testing.T) {
+	window := receiptWindow{interval: time.Second}
+	start := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		if !window.allow(start.Add(time.Duration(i) * time.Millisecond)) {
+			t.Fatalf("initial signed receipt %d was refused", i+1)
+		}
+	}
+	if window.allow(start.Add(2*time.Second)) || !window.allow(start.Add(3*time.Second)) || window.allow(start.Add(3*time.Second)) {
+		t.Fatal("receipt window did not bound repeated lookup work")
 	}
 }

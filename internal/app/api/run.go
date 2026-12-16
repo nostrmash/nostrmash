@@ -191,17 +191,15 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
-	if !cfg.RelayFallback.ReadOnly {
-		if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
-			client, err := hydration.NewProfileAdmissionClient(path)
-			if err != nil {
-				return err
-			}
-			profilePersister = client
-		} else {
-			profilePersister = queryStore
-			eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
+	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
+		client, err := hydration.NewProfileAdmissionClient(path)
+		if err != nil {
+			return err
 		}
+		profilePersister = client
+	} else if !cfg.RelayFallback.ReadOnly {
+		profilePersister = queryStore
+		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
 	}
 	queryOptions := query.ServiceOptions{
 		FallbackReader:                  query.AdaptFallbackReader(fallbackReader),

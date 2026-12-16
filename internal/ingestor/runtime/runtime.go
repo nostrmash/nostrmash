@@ -301,7 +301,9 @@ func runLifecycle(
 		}
 		spawn("profile_lookup_admission", func(c context.Context) {
 			defer release()
-			err := hydration.ServeProfileAdmission(c, listener, runner.admitProfileObservation)
+			// Profile lookup may use up to 10% of attempt capacity over time.
+			receiptInterval := 10 * time.Second / time.Duration(cfg.Runtime.ContinuousRate)
+			err := hydration.ServeProfileAdmission(c, listener, receiptInterval, runner.admitProfileObservation)
 			if err != nil && c.Err() == nil {
 				log.Error("profile_lookup_admission_failed", "error", err)
 			}

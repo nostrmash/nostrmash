@@ -35,7 +35,7 @@ func configEnvDocsShared() []EnvVarDoc {
 			Runtimes:     []string{"api", "ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "Absolute Unix socket path in a private directory shared by the API and continuous ingestor for signed profile lookup admission. The API relay fallback must also allow persistence. Event and thread lookups stay read-only in this mode.",
+			Description:  "Opt in to guarded signed profile persistence with an absolute Unix socket path shared only by the API and continuous ingestor. Event and thread fallback stays read-only even with the socket configured. Clear the path to disable profile persistence in the epoch-managed stack.",
 		},
 		{
 			Name:         "METRICS_ADDR",
