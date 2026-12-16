@@ -130,3 +130,57 @@ func TestTrustReadsAndSeeds(t *testing.T) {
 		t.Fatal("seed_a should be trusted")
 	}
 }
+
+func TestTrustSnapshotPreservesGenuineReachabilityThroughSyntheticPromotion(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	if _, err := s.UpsertActiveSeeds(ctx, []string{"seed"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES
+			('s','seed',1,3,'sig','','{}'), ('p','bridge',1,3,'sig','','{}'),
+			('z','floor-only',1,3,'sig','','{}');
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+			VALUES ('bridge','seed','s',1,1),('bridged-large','bridge','p',1,1),
+			       ('recipient','floor-only','z',1,1);
+		INSERT INTO profile_public_stats(pubkey, follower_count, trusted_follower_count, derivation_version)
+			VALUES ('bridged-large',1000,1000,1),('floor-only',1000,1000,1);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RefreshTrustGraphSnapshot(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		key     string
+		legacy  int
+		genuine int
+	}{
+		{"seed", 0, 0},
+		{"bridge", 1, 1},
+		{"bridged-large", 1, 2},
+		{"floor-only", 1, -1},
+	} {
+		var legacy, genuine int
+		err := pool.QueryRow(ctx, `
+			SELECT min_hops, COALESCE(genuine_min_hops,-1)
+			FROM trust_graph_snapshot WHERE pubkey=$1
+		`, tc.key).Scan(&legacy, &genuine)
+		if err != nil || legacy != tc.legacy || genuine != tc.genuine {
+			t.Fatalf("%s legacy=%d genuine=%d, want %d/%d (%v)", tc.key, legacy, genuine, tc.legacy, tc.genuine, err)
+		}
+	}
+	var actualSupport, candidateSupport int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE s.min_hops<=3),
+		       count(*) FILTER (WHERE s.genuine_min_hops<=3)
+		FROM follower_edges e JOIN trust_graph_snapshot s ON s.pubkey=e.follower_pubkey
+		WHERE e.followed_pubkey='recipient'
+	`).Scan(&actualSupport, &candidateSupport); err != nil || actualSupport != 1 || candidateSupport != 0 {
+		t.Fatalf("floor-only outgoing vote: legacy=%d candidate=%d (%v)", actualSupport, candidateSupport, err)
+	}
+	var recipients int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM trust_graph_snapshot WHERE pubkey='recipient'`).Scan(&recipients); err != nil || recipients != 0 {
+		t.Fatalf("synthetic node entered BFS: %d (%v)", recipients, err)
+	}
+}

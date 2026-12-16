@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func (h *Handlers) RepairUnresolvedReferences(ctx context.Context, eventID string) error {
@@ -20,6 +22,22 @@ func (h *Handlers) RepairUnresolvedReferences(ctx context.Context, eventID strin
 		return fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if h.firstImport {
+		if err := lockMissingThreadReferencesTx(ctx, tx, []string{eventID}); err != nil {
+			return err
+		}
+		var pending bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM unresolved_thread_references WHERE missing_event_id = $1)
+		`, eventID).Scan(&pending); err != nil {
+			return fmt.Errorf("check first-import unresolved references: %w", err)
+		}
+		if pending {
+			return ErrContactCrawlImportDeferred
+		}
+		return tx.Commit(ctx)
+	}
 
 	rows, err := tx.Query(ctx, `
 		SELECT DISTINCT source_event_id
@@ -52,6 +70,25 @@ func (h *Handlers) RepairUnresolvedReferences(ctx context.Context, eventID strin
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit repair unresolved references tx: %w", err)
+	}
+	return nil
+}
+
+// The first-import transaction reserves zero thread repairs. Coordinate the
+// absent-reference check with the notes that can insert one, so an unresolved
+// reference cannot be hidden behind its commit. Already-present parent/root
+// references take no additional lock in the ordinary projection path.
+func lockMissingThreadReferencesTx(ctx context.Context, tx pgx.Tx, eventIDs []string) error {
+	_, err := tx.Exec(ctx, `
+		SELECT pg_advisory_xact_lock(lock_key)
+		FROM (
+		    SELECT DISTINCT hashtextextended('thread-missing:' || event_id, 0) AS lock_key
+		    FROM unnest($1::text[]) AS refs(event_id)
+		    ORDER BY lock_key
+		) locks
+	`, eventIDs)
+	if err != nil {
+		return fmt.Errorf("lock missing thread references: %w", err)
 	}
 	return nil
 }

@@ -90,6 +90,11 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 			if err != nil {
 				return err
 			}
+			// The certificate triggers run once per statement. Acquire the
+			// enrolled target locks for both statements before either edit.
+			if _, err := tx.Exec(ctx, "SELECT lock_observed_follower_certificates($1, $2)", previousFollowed, contacts); err != nil {
+				return fmt.Errorf("lock observed follower certificates: %w", err)
+			}
 			if _, err := tx.Exec(ctx, `
 				DELETE FROM follower_edges
 				WHERE follower_pubkey = $1
@@ -128,6 +133,12 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 				}
 			} else if err := h.applyFollowerCountDeltasTx(ctx, tx, pubkey, previousFollowed, contacts); err != nil {
 				return err
+			}
+			// A crawler import repairs only the baselines reserved for a
+			// bounded rebuild. Existing incremental profiles retain their
+			// normal discovery and analytics rescore cadence.
+			if h.firstImport {
+				return markFollowerStatsForRepair(ctx, tx, h.firstImportRebuild)
 			}
 			if previousID == "" && len(contacts) == 0 && h.incrementalProfilePublicStats {
 				if err := markFollowerStatsForRepair(ctx, tx, []string{pubkey}); err != nil {

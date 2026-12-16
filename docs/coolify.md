@@ -69,6 +69,12 @@ The Compose file builds the repo `Dockerfile` **once** (only the `api` service h
 
 The four long-running services set `MIGRATE_ON_BOOT=false` and declare `depends_on: migrate: condition: service_completed_successfully`. Each deploy therefore applies pending migrations exactly once, in a container that has **no healthcheck racing it**, before any serving process starts; the serving processes additionally verify the schema is at head (waiting up to 5 minutes) before accepting work. See [migrations.md](migrations.md) for the full posture. A failed migration fails the deploy while the previous stack stays up.
 
+### Inactive contact-list recovery mount
+
+The ingestor mounts `/var/lib/nostrmash/contact-crawl` on the host as a read-only directory at `/run/nostrmash/contact-crawl`. `NOSTRMASH_CRAWL_PILOT_CONTROL_DIR` overrides the host path. An empty directory is the normal disabled state. Keep `INGESTOR_CONTACT_CRAWL_ENABLED=false` for the preparation release and verify the actual container mount and flag after deployment.
+
+For a separately authorized proof, precreate or verify the host directory with owner `root`, the actual ingestor reader GID and mode `0750`. Keep the observer on the host and publish the file as `0640` with the same reader group. Confirm the ingestor can read an atomically replaced stop file and cannot write through the mount. Use the existing permit watcher and one-shot observer procedure in [Operations](operations.md). The mount and path do not grant permission to crawl.
+
 ### Public domain goes on `edge`
 
 Attach the Coolify public domain to the `edge` service, not `api`. `edge` is a small nginx reverse proxy that:

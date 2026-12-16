@@ -17,7 +17,7 @@ func configEnvDocsAPI() []EnvVarDoc {
 		{
 			Name:        "API_RELATIONSHIP_WITNESS_TOKEN",
 			Runtimes:    []string{"api"},
-			Description: "Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable.",
+			Description: "Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable.",
 		},
 		{
 			Name:         "API_MAX_BATCH_SIZE",
@@ -25,6 +25,12 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Required:     false,
 			DefaultValue: "200",
 			Description:  "Maximum IDs accepted by batch event/profile API requests.",
+		},
+		{
+			Name:         "API_VERSIONED_AUDIENCE_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable versioned local audience reads and optional observed followers in Open Ranking stats.",
 		},
 		{
 			Name:         "API_OPEN_RANKING_ENABLED",

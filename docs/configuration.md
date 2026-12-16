@@ -21,7 +21,7 @@ Do not hand-edit this file.
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
 | `API_OPEN_RANKING_MAX_SCORE_AGE` | `api` | optional | `3h` | Maximum age since successful trust score publication before Open Ranking serves 503. |
-| `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation. Unset keeps the route unavailable. |
+| `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
 | `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
@@ -29,6 +29,7 @@ Do not hand-edit this file.
 | `API_RELAY_FALLBACK_TIMEOUT` | `api` | optional | `2s` | Per-relay timeout budget for fallback lookups. |
 | `API_RELAY_FALLBACK_URLS` | `api` | optional | `-` | CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups. |
 | `API_RELAY_FALLBACK_USE_REGISTRY` | `api` | optional | `true` | When true, event fallback prefers the fastest healthy active/pinned registry relays (probe OK, lowest connect+EOSE latency) instead of the static URL list order. |
+| `API_VERSIONED_AUDIENCE_ENABLED` | `api` | optional | `false` | Enable versioned local audience reads and optional observed followers in Open Ranking stats. |
 | `DATABASE_MAX_CONNS` | `api, ingestor, trust_worker, worker` | optional | `per-service (api 32, worker 16, ingestor 8, trust_worker 8)` | Override pgxpool max connections. Precedence: this env var (when > 0) > pool_max_conns in DATABASE_URL > per-service default. Explicit values are clamped to a per-service ceiling (api 32, worker 24, ingestor 12, trust_worker 12) so the binaries cannot collectively exceed Postgres max_connections. When unset and the DSN omits pool_max_conns, a safe per-service default is applied instead of the pgx default of 4, which is dangerously low: the API deadlocks under mixed WS+API load, and worker sweeper goroutines (author_analytics, profile_stats, meilisearch) monopolize all connections and block bundle workers indefinitely. |
 | `DATABASE_URL` | `api, ingestor, trust_worker, worker` | required | `-` | PostgreSQL connection string. |
 | `DEBUG_ADDR` | `api, trust_worker, worker` | optional | `-` | Optional debug/pprof listen address. Leave empty by default; prefer localhost binding. |
@@ -78,13 +79,14 @@ Do not hand-edit this file.
 | `INGESTOR_BACKFILL_SINCE` | `ingestor` | optional | `-` | Optional inclusive lower timestamp bound for backfill. |
 | `INGESTOR_BACKFILL_UNTIL` | `ingestor` | optional | `-` | Optional inclusive upper timestamp bound for backfill. |
 | `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `20` | Pubkeys fetched per contact-list crawl cycle. |
-| `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Enable the paced contact-list crawl. When on, the ingestor fetches current kind-3 follow lists with no time filter and walks their p-tags so follower counts include lists published before this server started. |
-| `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often the contact-list crawl seeds and fetches a batch. |
+| `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist. |
+| `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue. |
 | `INGESTOR_CONTACT_CRAWL_MAX_HOPS` | `ingestor` | optional | `2` | How far to walk p-tags from hop-0 pubkeys. 0 fetches queued authors and does not enqueue who they follow. |
-| `INGESTOR_CONTACT_CRAWL_MAX_PENDING` | `ingestor` | optional | `100000` | Maximum due rows in the contact-list crawl queue. p-tags beyond this cap wait until the backlog drains. |
+| `INGESTOR_CONTACT_CRAWL_MAX_PENDING` | `ingestor` | optional | `100000` | Maximum resident rows in the contact-list crawl queue, including cooldowns and active leases. Deferred expansion waits for capacity. |
 | `INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY` | `ingestor` | optional | `3` | Maximum relays dialed for one pubkey during a contact-list crawl. |
+| `INGESTOR_CONTACT_CRAWL_PILOT_FILE` | `ingestor` | optional | `-` | Read-only path to the required finite single-author, process-bound `first_import_v2` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work. |
 | `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` | `ingestor` | optional | `168h` | Wait after a finished contact-list fetch (list found or confirmed absent) before fetching that pubkey again. |
-| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | CSV of relay URLs the crawl may dial for an author's write relays. Empty uses INGESTOR_RELAY_ALLOWLIST. Configured INGESTOR_RELAY_URLS are the fallback when no allowlisted write relay matches. |
+| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents pilot work. |
 | `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Wait after every relay fails before retrying that pubkey. Also how long a claimed row stays leased if the process stops mid-fetch. |
 | `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Hop-0 pubkeys queued per contact-list crawl cycle. Active trust seeds are queued first, then note authors who have no contact list yet. |
 | `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` | `ingestor` | optional | `6h` | After one full pass of profile_public_stats, wait this long before scanning for new authors again. |
@@ -193,6 +195,7 @@ Do not hand-edit this file.
 | `TRUST_ENABLE_COMPACT_RANKING` | `trust_worker` | optional | `false` | Opt in to compact iterative global ranking in Postgres follow-only mode. Redis snapshots and weighted interaction graphs retain the reference path. |
 | `TRUST_ENABLE_INTERACTION_GRAPH` | `trust_worker` | optional | `false` | When true, refresh engagement-derived interaction edge weights and merge them into trust ranking adjacency. Keep false until reviewing the admin comparison report. |
 | `TRUST_ENABLE_NEIGHBORHOODS` | `trust_worker` | optional | `false` | Enable seeded trust neighborhood BFS between global score compute and promote. |
+| `TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW` | `trust_worker` | optional | `false` | Legacy shadow startup flag. The worker reports this setting at startup. Run qualification-shadow-once with a live pressure supervisor to authorize a single generation. |
 | `TRUST_ENABLE_REDIS_SYNC` | `trust_worker` | optional | `false` | Enable Redis graph synchronization trust job phases. |
 | `TRUST_ENABLE_SCORE_COMPUTE` | `trust_worker` | optional | `true` | Enable trust score computation trust job phases. |
 | `TRUST_ENABLE_SEED_TELEPORT` | `trust_worker` | optional | `false` | When true, global trust rank teleports to active trust_seeds instead of uniformly (TrustRank), anchoring scores to the seed set. Requires active seeds; falls back to uniform teleport when none are present in the graph. |

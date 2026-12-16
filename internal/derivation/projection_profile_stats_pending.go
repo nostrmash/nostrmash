@@ -317,8 +317,10 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := setSweeperStatementTimeout(ctx, tx); err != nil {
-		return err
+	if !h.firstImport {
+		if err := setSweeperStatementTimeout(ctx, tx); err != nil {
+			return err
+		}
 	}
 	var forcePublicStats bool
 	if err := tx.QueryRow(ctx, `

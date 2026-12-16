@@ -76,7 +76,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$LDFLAGS" -o /out/migrate ./cmd/migrate \
 	'
 
-FROM alpine:3.24
+FROM alpine:3.25
 # No apk in the runtime stage: Coolify deploys have failed on Alpine CDN
 # fetches, and the Go binaries are static. alpine ships
 # ca-certificates-bundle plus busybox wget (used by Compose healthchecks).

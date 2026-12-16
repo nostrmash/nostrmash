@@ -48,8 +48,26 @@ type FollowWitnessMismatch struct {
 	Reason string `json:"reason"`
 }
 
+// MaxMutualRosterCandidates bounds outgoing candidates before reciprocal checks.
+const MaxMutualRosterCandidates = 2000
+
+type MutualCandidateRequest struct {
+	OwnerPubkey  string `json:"owner_pubkey"`
+	OwnerEventID string `json:"owner_event_id,omitempty"`
+	After        string `json:"after,omitempty"`
+}
+
+type MutualCandidatePage struct {
+	OwnerEventID     string           `json:"owner_event_id,omitempty"`
+	Candidates       []FollowEvidence `json:"candidates"`
+	NextAfter        string           `json:"next_after,omitempty"`
+	Exhausted        bool             `json:"exhausted"`
+	IncompleteReason string           `json:"incomplete_reason,omitempty"`
+}
+
 type FollowWitnessValidation struct {
-	Checked    int                     `json:"checked"`
-	AsOf       time.Time               `json:"as_of"`
-	Mismatches []FollowWitnessMismatch `json:"mismatches"`
+	IncompleteReason string                  `json:"incomplete_reason,omitempty"`
+	Checked          int                     `json:"checked"`
+	AsOf             time.Time               `json:"as_of"`
+	Mismatches       []FollowWitnessMismatch `json:"mismatches"`
 }

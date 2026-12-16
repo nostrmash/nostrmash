@@ -110,9 +110,13 @@ func wireSocialGroup(g SocialReads, caps *serviceCapabilities) {
 	if witnesses, ok := g.(followWitnessCapability); ok {
 		caps.social.followWitness = witnesses
 	}
+	if candidates, ok := g.(mutualCandidateCapability); ok {
+		caps.social.mutualCandidates = candidates
+	}
 	caps.social.mutualFollows = g
 	caps.social.mutualFollowsPage = g
 	caps.social.followersPage = g
+	caps.social.observedAudience = g
 }
 
 func wireEventGroup(g EventReads, caps *serviceCapabilities) {

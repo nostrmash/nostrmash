@@ -241,7 +241,16 @@ Example response shape:
 
 `POST /api/v1/relationships/witnesses/revalidate` accepts up to 8,000 unique directed witnesses and returns `checked`, `as_of` and the zero-based `mismatches` requiring a fresh signed-evidence read. It uses one local PostgreSQL statement snapshot, a 1.5-second database deadline, a 3 MiB body limit, and one in-flight request plus 12 requests per minute per API process. The route requires a dedicated `API_RELATIONSHIP_WITNESS_TOKEN`. An unset token leaves the route disabled.
 
+`POST /api/v1/relationships/mutual-candidates` uses the same scoped token. It reads a page of at most 50 reciprocal candidates from the owner's locally authoritative signed contact list. The request starts with `owner_pubkey`. Continue with the returned `owner_event_id` and `next_after` as `owner_event_id` and `after`. A changed, missing or inconsistent winner returns an `incomplete_reason`, and a roster with more than 2,000 distinct valid outgoing candidates returns `candidate_limit`. `exhausted` confirms traversal of that owner version, with each candidate still individually `present`, `absent` or `unknown`. A request has a 1.5-second database deadline, 1 KiB body limit, and one in-flight request plus 30 requests per minute per API process.
+
+For a complete mutual decision, send `mutual_owner: {pubkey, event_id}` and one definitive reciprocal witness from each candidate to the owner, including known absences. Witness revalidation verifies the whole candidate set, the current owner list and outgoing edge provenance, and all reciprocal witnesses in one repeatable-read snapshot. The zero-witness case is accepted only for an authoritative empty outgoing list. A response with `incomplete_reason` or any `mismatches` cannot authorize a complete decision. The returned `as_of` is the timestamp of the owner check that establishes the local read snapshot. An external sender still owns its transaction, candidate revision and decision expiry.
+
+
 A trusted application must capture each witness from a definitive signed-evidence read and keep it bound to its own workflow and candidate set. The revalidation request carries that verdict and its immutable source event ID. The API checks the newest accepted list, projection, edge and provenance again. It does not authenticate a verdict or authorize an application action. Keep the token and witness state server-side. The returned timestamp describes the NostrMash snapshot. An application commit in another database can occur later and should record the decision timestamp and guard against changes to the candidate revision.
+
+## Versioned profile audience
+
+`GET /api/v1/profiles/{pubkey}/audience` is available with `API_VERSIONED_AUDIENCE_ENABLED=true`. The response has version `local-audience-v1` and separate `observed` and `qualified` objects. Each includes a status. Only a ready value has a count, and a known zero is returned as `0`. Observed followers count valid, non-self incoming edges in the local projection at the reported read time. Coverage varies and recent writes may still await projection. The direct reader checks at most 4,097 edges per target, including the sentinel. Larger audiences can use a sparse certified counter. The reported `computed_at` is the latest absolute baseline for that counter. Edge deltas are applied transactionally through the reported `observed_at` snapshot. An enrolled hub awaiting certification reports `pending`. Other over-budget targets report `unavailable`. Unassessed targets report `unknown`. An optional `follows` count reflects valid non-self targets in the verified locally authoritative outgoing list. Missing, pending or over-budget outgoing evidence leaves it absent. Qualified values remain unknown in the observed-only release. The reader requires schema 172 and can run before qualification is installed. Existing audience fields keep their current definitions. The endpoint does not read relays.
 
 ## Open Ranking provider
 
@@ -250,7 +259,7 @@ Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. T
 | Method and path | Request or result |
 | --- | --- |
 | `GET /.well-known/open-ranking.json` | Advertises `nostrmash-trust-v1` for stats and batch ranking |
-| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`. Keys outside the trust projection return `404`. |
+| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey` and `rank`, plus `followers` when versioned observed audience is enabled and available. Keys outside the trust projection return `404`. |
 | `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
 
 Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for this global algorithm. Unknown keys in batch results and known keys without a score receive `0`.

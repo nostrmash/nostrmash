@@ -387,11 +387,11 @@ func runLifecycle(
 					ConnectTimeout: cfg.Backfill.ConnectTimeout,
 					IdleTimeout:    cfg.Backfill.IdleTimeout,
 				},
-				handlerWithPool(runner.processor.Handle, jobs.WorkerPoolBackfill),
+				newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool)),
 			)
 		})
 		log.Info(
-			"contact_list_crawl_started",
+			"contact_list_crawl_configured",
 			"batch_size", cfg.ContactCrawl.BatchSize,
 			"interval", cfg.ContactCrawl.Interval.String(),
 			"max_hops", cfg.ContactCrawl.MaxHops,
