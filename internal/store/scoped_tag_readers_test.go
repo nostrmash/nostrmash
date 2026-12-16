@@ -122,4 +122,27 @@ func TestScopedTagValuesKeepApplicationReadersAndSignedTags(t *testing.T) {
 		}
 		checkSignedTags(t, raw, id, tags)
 	})
+	t.Run("grouped note analytics can match a secondary value", func(t *testing.T) {
+		tags := [][]string{{"p", target, hint}}
+		id := insert(t, 1, tags)
+		group, err := reader.GetGroupedNoteAnalytics(ctx, readmodel.GroupedNoteAnalyticsQuery{
+			Pubkey: pubkey, GroupKind: "metadata", MetadataTag: "p", GroupKey: hint,
+		})
+		if err != nil || group.NoteCount != 1 || len(group.TopNotes) != 1 || group.TopNotes[0].EventID != id {
+			t.Fatalf("grouped note lookup did not match the secondary value: %+v, %v", group, err)
+		}
+	})
+	t.Run("moderation retains primary entries and the complete signed event", func(t *testing.T) {
+		tags := [][]string{{"p", target, hint}, {"e", target, hint}, {"word", "blocked topic"}}
+		id := insert(t, 10000, tags)
+		if err := derive.UpdateReplaceableState(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		entries, raw, err := reader.GetModerationListTags(ctx, pubkey, 10000)
+		want := []readmodel.ModerationTag{{Name: "p", Value: target}, {Name: "e", Value: target}, {Name: "word", Value: "blocked topic"}}
+		if err != nil || !slices.Equal(entries, want) {
+			t.Fatalf("moderation entries=%+v err=%v", entries, err)
+		}
+		checkSignedTags(t, raw, id, tags)
+	})
 }
