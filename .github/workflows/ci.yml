@@ -97,6 +97,29 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           bash scripts/ops/rehearse-cutover-services.sh
 
+      - name: Verify the continuous ingest observer against the disposable schema
+        env:
+          ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import runpy
+          import tempfile
+          ops = runpy.run_path('scripts/ops/observe-continuous-ingest.py')
+          with tempfile.TemporaryDirectory() as directory:
+              sender = Path(directory)
+              meili = sender / 'dedicated-search'
+              meili.mkdir()
+              observation = ops['capture'](dict(mount_id=ops['identity'](sender),
+                  postgres_container=os.environ['ADMISSION_TEST_POSTGRES'], meili_path=str(meili)), sender)
+              assert observation['qualification_held'] is True
+              tables = {name for family in ops['FAMILIES'].values() for name in family}
+              assert tables == set(observation['tables'])
+              assert all(type(count) is int and count >= 0 for count in observation['tables'].values())
+          PY
+
       - name: Compare repeated dirty mark WAL
         env:
           RUN_COALESCING_PROBE: "1"
@@ -146,6 +169,7 @@ jobs:
           python3 -B -m unittest discover -s scripts/ops -p 'test_observe_ingest_bootstrap.py'
           python3 -B -m unittest discover -s scripts/ops -p 'test_render_protected_restore.py'
           python3 -B -m unittest discover -s scripts/ops -p 'test_restore_meili_index_settings.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_check_bootstrap_family_budget.py'
 
       - name: Verify sqlc generated code is up to date
         run: make sqlc-check

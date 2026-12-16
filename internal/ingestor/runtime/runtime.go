@@ -71,9 +71,16 @@ type runner struct {
 	kinds        []int
 	trustedSet   *TrustedAuthorSet
 	observations *ObservationBuffer
+	admission    *continuousAdmission
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
+	if cfg.Runtime.BootstrapPlan != "" && cfg.Runtime.ContinuousAdmission != "" {
+		return errors.New("bootstrap and continuous live admission are mutually exclusive")
+	}
+	if cfg.Runtime.DatasetEpoch != "" && cfg.Runtime.BootstrapPlan == "" && cfg.Runtime.ContinuousAdmission == "" {
+		return errors.New("the configured dataset epoch requires an ingestion admission control")
+	}
 	crawl := cfg.ContactCrawl
 	metrics.SetContactListCrawlConfig(crawl.Enabled, crawl.Interval, crawl.BatchSize, crawl.SeedBatch, crawl.MaxHops, crawl.MaxPending, crawl.MaxRelaysPerPubkey)
 	var window *bootstrapWindow
@@ -87,6 +94,16 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 		ctx, window = runCtx, bootstrap
 	}
 	var expectedPGSystemID string
+	var admission *continuousAdmission
+	if cfg.Runtime.ContinuousAdmission != "" {
+		runCtx, guard, release, err := openContinuousAdmission(ctx, cfg)
+		if err != nil {
+			return fmt.Errorf("live admission: %w", err)
+		}
+		defer release()
+		ctx, admission = runCtx, guard
+		expectedPGSystemID = cfg.Runtime.AdmissionPGSystemID
+	}
 	if window != nil {
 		expectedPGSystemID = window.plan.PGSystemID
 	}
@@ -100,6 +117,7 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	if err != nil {
 		return err
 	}
+	runner.admission = admission
 	if window != nil {
 		runner.kinds = window.plan.Kinds
 		loadCtx, cancel := context.WithTimeout(ctx, bootstrapWriteTimeout)
@@ -267,6 +285,9 @@ func runLifecycle(
 	defer waitLoops()
 	if window != nil {
 		spawn("bootstrap_resource_monitor", window.monitor)
+	}
+	if runner.admission != nil {
+		spawn("continuous_resource_monitor", runner.admission.monitor)
 	}
 
 	runtimebootstrap.StartMetricsEndpoint(ctx, log, cfg.Shared.Observability.MetricsAddr)
@@ -510,6 +531,10 @@ func runLifecycle(
 			censusKinds = nil
 			handler = window.wrap(handler)
 		}
+		if runner.admission != nil {
+			readLimit = continuousFrameLimit
+			handler = runner.admission.wrap(handler)
+		}
 		relayManager, err := relay.NewManager(
 			relay.Config{
 				Relays:         prioritizedRelays,
@@ -551,8 +576,8 @@ func runLifecycle(
 	}
 
 	<-ctx.Done()
-	if window != nil && !waitLoops() {
-		return errors.New("bootstrap failed to drain ingestion before checkpoint reconciliation")
+	if (window != nil || runner.admission != nil) && !waitLoops() {
+		return errors.New("ingestion failed to drain before checkpoint reconciliation")
 	}
 	if checkpointTracker != nil {
 		checkpointCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -584,6 +609,9 @@ func runLifecycle(
 	log.Info("shutdown_complete")
 	if window != nil {
 		return window.result(context.Cause(ctx), final.Valid, final.Duplicate)
+	}
+	if runner.admission != nil && errors.Is(context.Cause(ctx), errContinuousHold) {
+		return errContinuousHold
 	}
 	return nil
 }

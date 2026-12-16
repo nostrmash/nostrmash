@@ -1,0 +1,27 @@
+# Add this overlay for an epoch-managed static live ingest lane. The named host
+# directory must be on the verified data filesystem and contain only telemetry.
+services:
+  ingestor:
+    environment:
+      NOSTRMASH_DATASET_EPOCH: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      INGESTOR_CONTINUOUS_ADMISSION: /run/nostrmash/continuous/admission.json
+      INGESTOR_ADMISSION_MOUNT: /run/nostrmash/continuous
+      INGESTOR_ADMISSION_MOUNT_ID: ${NOSTRMASH_DATA_MOUNT_ID:?set the verified filesystem identity}
+      INGESTOR_ADMISSION_PG_SYSTEM_ID: ${NOSTRMASH_PG_SYSTEM_ID:?set the verified PostgreSQL cluster identity}
+      INGESTOR_MODE: live
+      INGESTOR_TRUST_GATE_MODE: trusted_only
+      INGESTOR_BACKFILL_ENABLED: "false"
+      INGESTOR_CONTACT_CRAWL_ENABLED: "false"
+      INGESTOR_TRUST_FETCH_ENABLED: "false"
+      INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED: "false"
+      INGESTOR_ACCOUNT_OBSERVATION_ENABLED: "false"
+      RELAY_REGISTRY_ENABLED: "false"
+      DATABASE_MAX_CONNS: "5"
+      MIGRATE_ON_BOOT: "false"
+    volumes:
+      - type: bind
+        source: ${NOSTRMASH_CONTINUOUS_CONTROL_DIR:?set the dedicated host telemetry directory}
+        target: /run/nostrmash/continuous
+        read_only: true
+        bind:
+          create_host_path: false
