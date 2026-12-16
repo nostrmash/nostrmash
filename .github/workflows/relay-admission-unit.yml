@@ -1,0 +1,24 @@
+name: relay admission unit tests
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/relay-admission-unit.yml'
+      - 'internal/hydration/**'
+      - 'internal/ingestor/live/**'
+      - 'internal/relaylookup/**'
+
+permissions:
+  contents: read
+
+jobs:
+  signed-lookup-receipts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: true
+      - name: Validate signed receipt attribution and admission
+        run: go test ./internal/relaylookup ./internal/ingestor/live -run 'TestFetchEventObservationsByIDsPreservesSignedReceipt|TestRequested(Event|Profile)Observation' -count=1
