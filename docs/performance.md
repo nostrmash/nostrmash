@@ -201,7 +201,11 @@ NOSTRMASH_RANK_BENCH_FULL=1 go test ./internal/trust -run '^$' -bench '^Benchmar
 NOSTRMASH_RANK_BENCH_POSTGRES=1 go test ./internal/trust -run '^TestRuntime_DegreeSkewedRankingPostgres$' -v -count=1
 ```
 
-The PostgreSQL measurement uses `TEST_DATABASE_URL` and creates a disposable schema in a local or isolated staging database. The full in-memory fixture generates 667,840 nodes and 34,730,656 follow edges, with ten communities, cross-community hubs, dangling nodes and twenty seeds. Benchmarks include adjacency construction and iteration. The reference models text decoding by allocating the follower and followed strings per row. The compact path copies a pubkey at its first occurrence. The benchmark excludes transport from PostgreSQL, stage writes and concurrent service traffic.
+The PostgreSQL measurement requires a disposable `TEST_DATABASE_URL`. Values `1`, `2`, and `3` for `NOSTRMASH_RANK_BENCH_POSTGRES` load 425,600, 851,200, or 1,276,800 degree-skewed edges. Each mode gets an identical fixture in a separate schema and completes cleanup before the next fixture. Choose a scale after allowing for the indexed graph, WAL growth, database scratch space, and the host's operating reserve. The smaller fixture measured about 465 MB for the edge table and indexes. At that density the largest fixture would use about 1.4 GB before scratch and WAL.
+
+The harness triggers the real worker run and claims the PostgreSQL-only sync, compute, and promote jobs. It records the initial input-edge count, then reads the existing stage histograms for graph loading, adjacency and weights, rank iteration, score staging, publication, and recount. It verifies exact score bits and order, the current publication generation, stage cleanup, and the observed and qualified counts against independently seeded input. Cycle one uses a freshly loaded fixture. Cycles two and three repeat on the same worker and graph. The database and OS caches retain activity from fixture creation. Stage heap gauges are boundary samples. Measure worker peak RSS, GC, cgroup pressure, and database effects separately.
+
+The full in-memory fixture generates 667,840 nodes and 34,730,656 follow edges, with ten communities, cross-community hubs, dangling nodes and twenty seeds. It times adjacency construction and iteration. The reference models text decoding by allocating the follower and followed strings per row. The compact path copies a pubkey at its first occurrence. Use the PostgreSQL lifecycle harness to measure database transport, staging and publication.
 
 | Apple M4 Pro, Go 1.26.12 | Reference | Compact |
 | --- | ---: | ---: |
@@ -212,7 +216,7 @@ The PostgreSQL measurement uses `TEST_DATABASE_URL` and creates a disposable sch
 | Compute and stage on local PostgreSQL 18, one warmed pair | 1.017 s | 0.376 s |
 | Compute through publication and recount, same PostgreSQL pair | 1.220 s | 0.568 s |
 
-All full-size ranks and scores matched exactly, with zero measured L1 and maximum score delta and total mass 1.000000000000068. The scaled PostgreSQL case published 10,000 identical ordered scores from 425,600 edges. The isolated lifecycle tests also verify that a failed compact publish leaves the last complete generation readable.
+All full-size ranks and scores matched exactly, with zero measured L1 and maximum score delta and total mass 1.000000000000068. The earlier PostgreSQL pair published 10,000 identical ordered scores from 425,600 edges. The isolated lifecycle tests also verify that a failed compact publish leaves the last complete generation readable.
 
 Before considering a worker canary, compare complete graph scan, stage, publish and recount under representative concurrent load and collect actual worker RSS, heap, GC, cgroup memory pressure, and DB resource use (see [Trust runs](operations.md#trust-runs)). The synthetic CPU and memory figures do not price database traffic or establish a production-safe expansion budget.
 

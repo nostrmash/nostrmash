@@ -1,7 +1,5 @@
-// Package statdelta encodes keys for the compact statistics claim ledger.
+// Package statdelta defines stable codes for statistics projections.
 package statdelta
-
-import "encoding/hex"
 
 // ProjectionCode returns a code explicitly registered by migration 176.
 // Codes are immutable. Later or imported names can use the database registry.
@@ -32,28 +30,4 @@ var projectionCodes = map[string]int16{
 	"poll_vote":              19,
 	"badge_award":            20,
 	"media_host":             21,
-}
-
-// EncodeEventKey matches the PostgreSQL migration, including the separate
-// domain for legacy mixed-case, non-hex, empty or non-64-byte identifiers.
-func EncodeEventKey(eventID string) []byte {
-	const hexWidth = 64
-	if len(eventID) == hexWidth && isLowercaseHex(eventID) {
-		key := make([]byte, hexWidth/2)
-		_, _ = hex.Decode(key, []byte(eventID)) // The lower-hex input was validated above.
-		return key
-	}
-	key := make([]byte, hexWidth/2+1+len(eventID))
-	copy(key[hexWidth/2+1:], eventID)
-	return key
-}
-
-func isLowercaseHex(value string) bool {
-	for i := 0; i < len(value); i++ {
-		b := value[i]
-		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
-			return false
-		}
-	}
-	return true
 }

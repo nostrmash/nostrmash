@@ -1,0 +1,8 @@
+name: nostrmash
+
+# Select this file as the Compose location for an epoch-managed deployment.
+include:
+  - path:
+      - docker-compose.coolify.yml
+      - docker-compose.continuous.yml
+      - docker-compose.coolify-epoch-bind.yml

@@ -143,6 +143,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "When true, event fallback prefers the fastest healthy active/pinned registry relays (probe OK, lowest connect+EOSE latency) instead of the static URL list order.",
 		},
 		{
+			Name:         "API_RELAY_FALLBACK_READ_ONLY",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Limit concurrent relay fallback and response bytes, and skip persistence of fetched events and profiles.",
+		},
+		{
 			Name:         "API_RELAY_FALLBACK_REFRESH_INTERVAL",
 			Runtimes:     []string{"api"},
 			Required:     false,

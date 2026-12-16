@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 // MarkProfileStatsDirty replaces the in-bundle ProjectProfilePublicStats
@@ -32,15 +33,10 @@ import (
 // out-of-band, naturally coalescing bursts (N events affecting the
 // same pubkey collapse into a single recompute per sweeper cycle).
 //
-// On conflict we DO UPDATE SET marked_at = now(). The CAS in
-// finalizePendingProfileStatsClaim relies on marked_at advancing
-// during a sweeper rebuild to detect re-marks: a producer that fires
-// while the sweeper is mid-rebuild bumps marked_at; phase 3 then
-// observes marked_at != captured-at-claim and leaves the row in place
-// (clearing only the claim) so the next sweeper cycle re-rebuilds.
-// The previous DO NOTHING semantics silently dropped re-marks during
-// claims, which could lose updates in long quiet periods where no
-// further event for the pubkey arrived to re-mark it.
+// A pending, unclaimed row already represents all source changes up to
+// its next rebuild. Preserve its queue position. A claimed row must
+// advance marked_at so the finalizer leaves a follow-up rebuild, even if
+// a slow producer or clock adjustment would otherwise repeat a timestamp.
 //
 // The row-level lock taken by ON CONFLICT DO UPDATE is held only for
 // this single-statement transaction (autocommit via pool.Exec), so
@@ -124,7 +120,9 @@ func (h *Handlers) MarkProfileStatsDirty(ctx context.Context, eventID string) er
 	if _, err := h.pool.Exec(ctx, `
 		INSERT INTO pending_profile_stats_recomputes (pubkey)
 		SELECT unnest($1::text[])
-		ON CONFLICT (pubkey) DO UPDATE SET marked_at = now()
+		ON CONFLICT (pubkey) DO UPDATE
+		SET marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
 	`, pubkeys); err != nil {
 		return fmt.Errorf("mark profile stats dirty: %w", err)
 	}
@@ -146,18 +144,9 @@ const profileStatsClaimLease = 5 * time.Minute
 // claim/rebuild/cleanup pattern as DrainPendingAuthorAnalyticsBatch.
 // See that function's doc comment for the full rationale.
 //
-// Phase 2 here runs BOTH ProjectProfilePublicStats AND
-// ProjectProfileDiscoveryStats inside a single transaction. Phase 1
-// try-locks only the profile_public_stats namespace, and that lock is
-// released when the claim transaction commits. The rebuild then takes
-// the discovery_stats lock in a new transaction. A derive bundle can
-// hold that lock across many pubkeys, so the rebuild must not block
-// on it: a busy lock leaves the claim leased and the batch moves on.
-// A busy skip is not a batch failure.
-//
-// Returns the number of pubkeys whose recompute completed successfully
-// and the first error encountered (if any). On error, the failed
-// pubkey's claim is released so the next sweeper cycle retries it.
+// The claim checks current contention on the locks needed by the rebuild.
+// The rebuild reacquires the locks. If a writer reached them between
+// transactions, release this claim and retry on the next sweep.
 func (h *Handlers) DrainPendingProfileStatsBatch(ctx context.Context, limit int) (int, error) {
 	if h == nil || h.pool == nil {
 		return 0, fmt.Errorf("handlers are not initialized")
@@ -171,81 +160,90 @@ func (h *Handlers) DrainPendingProfileStatsBatch(ctx context.Context, limit int)
 
 	processed := 0
 	var firstErr error
+	var deferred []string
 	for i := 0; i < limit; i++ {
 		if err := ctx.Err(); err != nil {
 			return processed, err
 		}
-		ok, err := h.processNextPendingProfileStatsPubkey(ctx)
-		if errors.Is(err, errProfileStatsLockBusy) {
-			continue
+		claim, ok, err := h.claimPendingProfileStatsPubkey(ctx, deferred)
+		if err != nil {
+			return processed, errors.Join(firstErr, err)
 		}
+		if !ok {
+			break
+		}
+		retry, err := h.processPendingProfileStatsClaim(ctx, claim)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-		if !ok {
-			break
+		if retry {
+			// Give other pubkeys a turn even if the lock is released before
+			// the next claim. A busy claim cannot make this batch spin.
+			deferred = append(deferred, claim.pubkey)
+			continue
 		}
 		processed++
 	}
 	return processed, firstErr
 }
 
-// processNextPendingProfileStatsPubkey runs the 3-phase
-// claim/rebuild/cleanup cycle for one profile-stats pubkey. Returns
-// (false, nil) when no pubkey is currently claimable.
-func (h *Handlers) processNextPendingProfileStatsPubkey(ctx context.Context) (bool, error) {
-	pubkey, claimToken, markedAt, ok, err := h.claimPendingProfileStatsPubkey(ctx)
-	if err != nil || !ok {
-		return false, err
-	}
+type pendingProfileStatsClaim struct {
+	pubkey, token string
+	markedAt      time.Time
+}
 
-	if rebuildErr := h.rebuildClaimedProfileStatsPubkey(ctx, pubkey); rebuildErr != nil {
-		if errors.Is(rebuildErr, errProfileStatsLockBusy) {
-			// Leave claimed_at set. The claim lease hides this pubkey
-			// until it expires, instead of releasing it for the next
-			// iteration of this batch to block on the same lock.
-			return false, errProfileStatsLockBusy
-		}
+// processPendingProfileStatsClaim reports whether a known busy lock deferred
+// this pubkey. The rebuild's busy path returns before any projection writes.
+func (h *Handlers) processPendingProfileStatsClaim(ctx context.Context, claim pendingProfileStatsClaim) (bool, error) {
+	started := time.Now()
+	outcome := "completed"
+	defer func() { metrics.ObserveProfileStatsClaim(outcome, time.Since(started)) }()
+	if rebuildErr := h.rebuildClaimedProfileStatsPubkey(ctx, claim.pubkey); rebuildErr != nil {
 		if profileStatsCheckViolation(rebuildErr) {
-			// A check violation is deterministic until the stored inputs
-			// change. Releasing the claim puts this pubkey back at the
-			// head of the oldest-first queue, so every later iteration
-			// claims it again and the rest of the backlog never runs.
-			return false, fmt.Errorf("rebuild profile stats for %s: %w", pubkey, rebuildErr)
+			// Do not spin on a deterministic failure at the head of the queue.
+			outcome = "constraint"
+			return false, fmt.Errorf("rebuild profile stats for %s: %w", claim.pubkey, rebuildErr)
 		}
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = h.releasePendingProfileStatsClaim(releaseCtx, pubkey, claimToken)
-		releaseCancel()
-		return false, fmt.Errorf("rebuild profile stats for %s: %w", pubkey, rebuildErr)
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		releaseErr := h.releasePendingProfileStatsClaim(releaseCtx, claim.pubkey, claim.token)
+		if errors.Is(rebuildErr, errProfileStatsLockBusy) && releaseErr == nil {
+			outcome = "contention_retry"
+			return true, nil
+		}
+		outcome = "error"
+		return false, errors.Join(fmt.Errorf("rebuild profile stats for %s: %w", claim.pubkey, rebuildErr), releaseErr)
 	}
 
-	if err := h.finalizePendingProfileStatsClaim(ctx, pubkey, claimToken, markedAt); err != nil {
-		return true, fmt.Errorf("finalize profile stats claim for %s: %w", pubkey, err)
+	if err := h.finalizePendingProfileStatsClaim(ctx, claim.pubkey, claim.token, claim.markedAt); err != nil {
+		outcome = "error"
+		return false, fmt.Errorf("finalize profile stats claim for %s: %w", claim.pubkey, err)
 	}
-	return true, nil
+	return false, nil
 }
 
 // claimPendingProfileStatsPubkey runs the phase-1 claim transaction.
 // Mirrors claimPendingAuthorAnalyticsPubkey; see that function for
 // the rationale on each CTE stage.
-func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, string, time.Time, bool, error) {
+func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context, deferred []string) (pendingProfileStatsClaim, bool, error) {
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
-		return "", "", time.Time{}, false, fmt.Errorf("begin profile stats claim tx: %w", err)
+		return pendingProfileStatsClaim{}, false, fmt.Errorf("begin profile stats claim tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var pubkey, claimToken string
-	var markedAt time.Time
+	var claim pendingProfileStatsClaim
+	var reclaimed bool
 	err = tx.QueryRow(ctx, `
 		WITH candidates AS (
-			SELECT p.pubkey, p.marked_at
+			SELECT p.pubkey, p.marked_at, p.requires_public_stats, p.claimed_at IS NOT NULL AS reclaimed
 			FROM pending_profile_stats_recomputes p
 			LEFT JOIN profile_discovery_stats s ON s.pubkey = p.pubkey
 			WHERE (p.claimed_at IS NULL OR p.claimed_at < now() - $3::interval)
+			  AND NOT (p.pubkey = ANY(COALESCE($8::text[], ARRAY[]::text[])))
 			  AND (
 			    $4::float8 <= 0
 			    OR s.pubkey IS NULL
@@ -257,11 +255,15 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 			LIMIT $1
 		),
 		locked AS (
-			SELECT pubkey, marked_at
+			SELECT pubkey, marked_at, reclaimed
 			FROM candidates
-			WHERE pg_try_advisory_xact_lock(
-				hashtextextended(pubkey, 0) # hashtextextended($2, 1)
-			)
+			WHERE CASE
+			    WHEN NOT (CASE WHEN requires_public_stats OR NOT $6::boolean
+			                    THEN pg_try_advisory_xact_lock($7::integer, profile_follower_lock_stripe(pubkey))
+			                    ELSE true END) THEN false
+			    WHEN NOT pg_try_advisory_xact_lock(hashtextextended(pubkey, 0) # hashtextextended($2, 1)) THEN false
+			    ELSE pg_try_advisory_xact_lock(hashtextextended(pubkey, 0) # hashtextextended($5, 1))
+			END
 			LIMIT 1
 		)
 		UPDATE pending_profile_stats_recomputes p
@@ -269,31 +271,36 @@ func (h *Handlers) claimPendingProfileStatsPubkey(ctx context.Context) (string, 
 		    claim_token = gen_random_uuid()
 		FROM locked l
 		WHERE p.pubkey = l.pubkey
-		RETURNING p.pubkey, p.claim_token::text, l.marked_at
+		RETURNING p.pubkey, p.claim_token::text, l.marked_at, l.reclaimed
 	`,
 		profileStatsClaimCandidateWindow,
 		pubkeyLockNamespaceProfilePublicStats,
 		profileStatsClaimLease,
 		h.sweeperRefreshGap.Seconds(),
-	).Scan(&pubkey, &claimToken, &markedAt)
+		pubkeyLockNamespaceProfileDiscoveryStats,
+		h.incrementalProfilePublicStats,
+		followerStatsLockNamespace,
+		deferred,
+	).Scan(&claim.pubkey, &claim.token, &claim.markedAt, &reclaimed)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", "", time.Time{}, false, nil
+			return pendingProfileStatsClaim{}, false, nil
 		}
-		return "", "", time.Time{}, false, fmt.Errorf("claim pending profile stats pubkey: %w", err)
+		return pendingProfileStatsClaim{}, false, fmt.Errorf("claim pending profile stats pubkey: %w", err)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return "", "", time.Time{}, false, fmt.Errorf("commit profile stats claim tx: %w", err)
+		return pendingProfileStatsClaim{}, false, fmt.Errorf("commit profile stats claim tx: %w", err)
 	}
-	return pubkey, claimToken, markedAt, true, nil
+	if reclaimed {
+		metrics.IncProfileStatsExpiredClaim()
+	}
+	return claim, true, nil
 }
 
 // errProfileStatsLockBusy means another transaction holds this pubkey's
-// discovery or public-stats advisory lock. The sweeper leaves the claim
-// leased and tries a different pubkey. Waiting here used to burn the 45s
-// statement timeout, release the claim, and retry the same head-of-line
-// key for the rest of the batch.
+// discovery, public-stats, or follower stripe lock. The rebuild has
+// made no projection writes, so the sweeper can release just its token.
 var errProfileStatsLockBusy = errors.New("profile stats pubkey lock is busy")
 
 // profileStatsCheckViolation reports a Postgres check-constraint failure
@@ -350,7 +357,7 @@ func (h *Handlers) rebuildClaimedProfileStatsPubkey(ctx context.Context, pubkey 
 	// Reserve the locks this rebuild will take. pg_advisory_xact_lock waits
 	// inside the 45s statement timeout, and a derive bundle can hold
 	// profile_discovery_stats until its multi-pubkey transaction commits.
-	// Try-lock fails immediately; the caller keeps the claim leased.
+	// Try-lock fails immediately so the caller can defer this pubkey.
 	if forcePublicStats || !h.incrementalProfilePublicStats {
 		locked, err := tryLockFollowerStatsTarget(ctx, tx, pubkey)
 		if err != nil {

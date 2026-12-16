@@ -58,7 +58,7 @@ type AppliedStatDelta struct {
 }
 
 type AppliedStatDeltaKey struct {
-	EventKey       []byte
+	EventID        string
 	ProjectionCode int16
 	AppliedAt      pgtype.Timestamptz
 }

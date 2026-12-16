@@ -426,6 +426,42 @@ func (s *Store) GetDesiredActiveRelays(ctx context.Context) ([]string, error) {
 	return urls, nil
 }
 
+// ListGuardedLiveRelays uses current eligibility and fresh probe evidence.
+// A relay that repeatedly failed in the real subscription with no checkpoint
+// progress is tried after other eligible relays with the same manual priority.
+// The checkpoint evidence survives ingestor restarts.
+func (s *Store) ListGuardedLiveRelays(ctx context.Context, filterGroup string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.normalized_url
+		FROM relay_registry r
+		LEFT JOIN ingest_checkpoints c
+		  ON c.relay_url = r.normalized_url AND c.mode = 'live' AND c.filter_group = $1
+		WHERE r.admission_state IN ('active', 'pinned')
+		  AND r.manual_policy NOT IN ('blocked', 'drained')
+		  AND r.last_probe_status = 'ok' AND r.last_eose_ok IS TRUE
+		  AND r.last_probe_at >= now() - interval '30 minutes'
+		ORDER BY (r.manual_policy = 'pinned') DESC,
+		         CASE WHEN c.status = 'disconnected' AND c.last_error_at IS NOT NULL
+		                   AND c.reconnect_count >= 3 AND c.last_progress_at IS NULL
+		              THEN 1 ELSE 0 END,
+		         r.score DESC, r.normalized_url ASC
+		LIMIT 64
+	`, filterGroup)
+	if err != nil {
+		return nil, fmt.Errorf("list guarded live relays: %w", err)
+	}
+	defer rows.Close()
+	var urls []string
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			return nil, err
+		}
+		urls = append(urls, url)
+	}
+	return urls, rows.Err()
+}
+
 // PublishDesiredSet atomically records a new desired active relay set snapshot.
 func (s *Store) PublishDesiredSet(ctx context.Context, relayURLs []string, source, notes string) error {
 	urlsJSON, err := json.Marshal(relayURLs)

@@ -185,6 +185,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Description:  "Live mode overlap window in seconds for resume safety.",
 		},
 		{
+			Name:         "INGESTOR_BOOTSTRAP_PLAN",
+			Runtimes:     []string{"ingestor"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Absolute path to a one-shot, operator-issued live bootstrap plan.",
+		},
+		{
 			Name:         "INGESTOR_MODE",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,

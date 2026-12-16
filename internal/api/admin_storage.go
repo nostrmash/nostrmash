@@ -45,6 +45,8 @@ var trackedStorageTableTiers = map[string]string{
 	// Operational / queue exhaust (bounded by explicit retention).
 	"follow_notification_receipts": StorageTierOperational,
 	"applied_stat_deltas":          StorageTierOperational,
+	"applied_stat_delta_keys":      StorageTierOperational,
+	"stat_delta_projection_codes":  StorageTierOperational,
 	"jobs":                         StorageTierOperational,
 	"derivation_active_versions":   StorageTierOperational,
 	"projection_rebuild_runs":      StorageTierOperational,
@@ -124,6 +126,8 @@ var trackedStorageTables = []string{
 	"creator_event_milestones",
 	"creator_post_age_series",
 	"applied_stat_deltas",
+	"applied_stat_delta_keys",
+	"stat_delta_projection_codes",
 	"jobs",
 	"event_references",
 	"replaceable_state",

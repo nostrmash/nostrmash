@@ -25,6 +25,7 @@ Do not hand-edit this file.
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
 | `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
+| `API_RELAY_FALLBACK_READ_ONLY` | `api` | optional | `false` | Limit concurrent relay fallback and response bytes, and skip persistence of fetched events and profiles. |
 | `API_RELAY_FALLBACK_REFRESH_INTERVAL` | `api` | optional | `5m0s` | How often event fallback relays are refreshed from the relay registry. |
 | `API_RELAY_FALLBACK_TIMEOUT` | `api` | optional | `2s` | Per-relay timeout budget for fallback lookups. |
 | `API_RELAY_FALLBACK_URLS` | `api` | optional | `-` | CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups. |
@@ -78,6 +79,7 @@ Do not hand-edit this file.
 | `INGESTOR_BACKFILL_PAGE_LIMIT` | `ingestor` | optional | `500` | Page size used by backfill fetches. |
 | `INGESTOR_BACKFILL_SINCE` | `ingestor` | optional | `-` | Optional inclusive lower timestamp bound for backfill. |
 | `INGESTOR_BACKFILL_UNTIL` | `ingestor` | optional | `-` | Optional inclusive upper timestamp bound for backfill. |
+| `INGESTOR_BOOTSTRAP_PLAN` | `ingestor` | optional | `-` | Absolute path to a one-shot, operator-issued live bootstrap plan. |
 | `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `20` | Pubkeys fetched per contact-list crawl cycle. |
 | `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist. |
 | `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue. |

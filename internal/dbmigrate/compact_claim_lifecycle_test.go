@@ -20,7 +20,7 @@ func probeClaimTransactions(t *testing.T, ctx context.Context, name string, pool
 	t.Helper()
 	const writerCount, retryCount, operations = 2, 2, 96
 	tableName := pgx.Identifier{table}.Sanitize()
-	eventColumn, projectionColumn := "event_key", "projection_code"
+	eventColumn, projectionColumn := "event_id", "projection_code"
 	var projection any = mustProbeProjectionCode(t)
 	if layout == claimProbeLegacy {
 		eventColumn, projectionColumn = "event_id", "projection"
@@ -33,7 +33,7 @@ func probeClaimTransactions(t *testing.T, ctx context.Context, name string, pool
 	// and an independent projection remains comparable across variants.
 	stamps := make([]time.Time, operations*writerCount)
 	for i, key := range keys[:len(stamps)] {
-		if err := pool.QueryRow(ctx, read, claimLifecycleKey(layout, key), projection).Scan(&stamps[i]); err != nil {
+		if err := pool.QueryRow(ctx, read, key, projection).Scan(&stamps[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,7 +67,7 @@ func probeClaimTransactions(t *testing.T, ctx context.Context, name string, pool
 			<-ready
 			for i := range operations {
 				index := i*writerCount + lane%writerCount
-				args := []any{claimLifecycleKey(layout, keys[index]), projection, stamps[index]}
+				args := []any{keys[index], projection, stamps[index]}
 				at := time.Now()
 				var err error
 				if lane < writerCount {
@@ -93,7 +93,7 @@ func probeClaimTransactions(t *testing.T, ctx context.Context, name string, pool
 	}
 	for i, key := range keys[:len(stamps)] {
 		var got time.Time
-		if err := pool.QueryRow(ctx, read, claimLifecycleKey(layout, key), projection).Scan(&got); err != nil || !got.Equal(stamps[i]) {
+		if err := pool.QueryRow(ctx, read, key, projection).Scan(&got); err != nil || !got.Equal(stamps[i]) {
 			t.Fatalf("%s changed an aged claim timestamp: %v, %v", name, got, err)
 		}
 	}
@@ -114,13 +114,6 @@ func mustProbeProjectionCode(t *testing.T) int16 {
 		t.Fatal("profile public stats projection is absent")
 	}
 	return code
-}
-
-func claimLifecycleKey(layout claimProbeLayout, key string) any {
-	if layout == claimProbeBinary {
-		return statdelta.EncodeEventKey(key)
-	}
-	return key
 }
 
 func reverseAndRetryClaim(ctx context.Context, conn *pgxpool.Conn, claim, unclaim string, args []any) error {

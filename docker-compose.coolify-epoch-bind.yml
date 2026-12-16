@@ -1,0 +1,17 @@
+# Coolify validates bind sources before Compose substitutes environment variables.
+# The production observer writes only telemetry to this existing directory.
+services:
+  ingestor:
+    volumes:
+      - type: bind
+        source: /data/nostrmash-cutover-eca49f6/continuous-live/control
+        target: /run/nostrmash/continuous
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  meili_data_v2:
+    # This production entrypoint must use the existing Coolify-managed volume.
+    name: qnjot8wvldaof8t1j6b22qss_meili-data-v2
+    external: true

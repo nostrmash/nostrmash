@@ -1,0 +1,37 @@
+# Use with docker-compose.coolify.yml only for an explicitly approved,
+# one-shot ingestor run. Start with --no-deps after verifying schema and drain.
+services:
+  ingestor:
+    restart: "no"
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 128
+    group_add:
+      - "${NOSTRMASH_BOOTSTRAP_READER_GID:?set the dedicated control-directory reader group}"
+    environment:
+      INGESTOR_MODE: live
+      INGESTOR_BOOTSTRAP_PLAN: "/run/nostrmash/bootstrap-control/${NOSTRMASH_BOOTSTRAP_PLAN_NAME:?set the reviewed ticket filename}"
+      INGESTOR_RELAY_URLS: "${NOSTRMASH_BOOTSTRAP_RELAY:?set one approved relay from the existing allowlist}"
+      INGESTOR_LIVE_BOOTSTRAP_LOOKBACK_SECONDS: "300"
+      INGESTOR_TRUST_GATE_MODE: trusted_only
+      INGESTOR_TRUST_PRIORITIZATION_ENABLED: "false"
+      INGESTOR_BACKFILL_ENABLED: "false"
+      INGESTOR_TRUST_FETCH_ENABLED: "false"
+      INGESTOR_CONTACT_CRAWL_ENABLED: "false"
+      INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED: "false"
+      INGESTOR_ACCOUNT_OBSERVATION_ENABLED: "false"
+      RELAY_REGISTRY_ENABLED: "false"
+      DATABASE_MAX_CONNS: "5"
+      MIGRATE_ON_BOOT: "false"
+    volumes:
+      - type: bind
+        source: "${NOSTRMASH_BOOTSTRAP_CONTROL_DIR:?set the pre-created read-only control directory}"
+        target: /run/nostrmash/bootstrap-control
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${NOSTRMASH_BOOTSTRAP_STATE_DIR:?set the pre-created persistent marker directory}"
+        target: /run/nostrmash/bootstrap-state
+        bind:
+          create_host_path: false

@@ -148,7 +148,9 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO pending_profile_stats_recomputes (pubkey)
 				SELECT pubkey FROM unnest($1::text[]) pubkey ORDER BY pubkey COLLATE "C"
-				ON CONFLICT (pubkey) DO UPDATE SET marked_at = clock_timestamp()
+				ON CONFLICT (pubkey) DO UPDATE
+				SET marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+				WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
 			`, impactedPubkeys); err != nil {
 				return fmt.Errorf("mark profile stats dirty for contact-list impacted pubkeys: %w", err)
 			}

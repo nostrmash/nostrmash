@@ -11,7 +11,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
-func TestCompactClaimUpgradePreservesLegacyKeysAndResetsCursor(t *testing.T) {
+func TestCompactClaimUpgradePreservesLegacyKeysAndCursor(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "compact claim upgrade"), "compact_claims")
 	if err := dbmigrate.MigrateMatching(ctx, pool, "before-compact-claims", func(name string) bool { return name < "000176_" }); err != nil {
@@ -40,10 +40,10 @@ func TestCompactClaimUpgradePreservesLegacyKeysAndResetsCursor(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT last_id,last_subkey FROM retention_scan_cursor WHERE target='applied_stat_deltas'`).Scan(&cursor, &subkey); err != nil {
 		t.Fatal(err)
 	}
-	if cursor != "" || subkey != "" {
-		t.Fatal("text cursor survived the change in key ordering")
+	if cursor != "old" || subkey != "legacy name" {
+		t.Fatal("migration changed the stable text cursor")
 	}
-	rows, err := pool.Query(ctx, `SELECT event_id, projection, applied_at, octet_length(stat_delta_event_key(event_id)) FROM applied_stat_deltas`)
+	rows, err := pool.Query(ctx, `SELECT event_id, projection, applied_at FROM applied_stat_deltas`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,12 +52,11 @@ func TestCompactClaimUpgradePreservesLegacyKeysAndResetsCursor(t *testing.T) {
 	for rows.Next() {
 		var id, projection string
 		var storedAt time.Time
-		var bytes int
-		if err := rows.Scan(&id, &projection, &storedAt, &bytes); err != nil {
+		if err := rows.Scan(&id, &projection, &storedAt); err != nil {
 			t.Fatal(err)
 		}
-		if !appliedAt.Equal(storedAt) || ((bytes == 32) != (id == ids[0] || id == ids[1])) {
-			t.Fatalf("changed timestamp or key encoding for fixture ID %q", id)
+		if !appliedAt.Equal(storedAt) {
+			t.Fatalf("changed timestamp for fixture ID %q", id)
 		}
 		found = append(found, id+":"+projection)
 	}
@@ -75,17 +74,11 @@ func TestCompactClaimUpgradePreservesLegacyKeysAndResetsCursor(t *testing.T) {
 	}
 }
 
-func TestCompactClaimHotKeyEncodingMatchesMigration(t *testing.T) {
+func TestCompactClaimProjectionCodesMatchMigration(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "compact claim bindings"), "claim_bindings")
 	if err := dbmigrate.Migrate(ctx, pool, "claim-bindings"); err != nil {
 		t.Fatal(err)
-	}
-	for _, eventID := range []string{"", "old-event", "Ü", strings.Repeat("x", 32), strings.Repeat("A", 64), strings.Repeat("f", 64)} {
-		var same bool
-		if err := pool.QueryRow(ctx, "SELECT stat_delta_event_key($1)=$2", eventID, statdelta.EncodeEventKey(eventID)).Scan(&same); err != nil || !same {
-			t.Fatalf("bound event encoding differs for %q: %v", eventID, err)
-		}
 	}
 	rows, err := pool.Query(ctx, "SELECT name, code FROM stat_delta_projection_codes WHERE code < 1000")
 	if err != nil {

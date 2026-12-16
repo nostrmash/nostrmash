@@ -15,7 +15,7 @@ func TestLedgerCursorRollsBackAndResumesAcrossWorkers(t *testing.T) {
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 	mustMigrateAndSeedDerivations(t, ctx, pool, "test")
 	cutoff := time.Now().UTC()
-	for _, projection := range []string{"a", "b", "c", "d", "e"} {
+	for _, projection := range []string{"e", "b", "d", "c", "a"} {
 		insertAppliedStatDeltaRow(t, ctx, pool, "one_key", projection, cutoff.Add(-time.Hour))
 	}
 	page := func() (int64, bool, error) {
@@ -48,6 +48,9 @@ func TestLedgerCursorRollsBackAndResumesAcrossWorkers(t *testing.T) {
 			t.Fatalf("page %+v", r)
 		}
 	}
+	if got := remainingAppliedStatDeltas(t, ctx, pool); len(got) != 1 || got[0] != "one_key|e" {
+		t.Fatalf("cursor did not resume in projection-name order: %v", got)
+	}
 	// Insert behind the cursor. This belongs to the next pass.
 	insertAppliedStatDeltaRow(t, ctx, pool, "before", "a", cutoff.Add(-time.Hour))
 	for range 2 {
@@ -74,8 +77,8 @@ func BenchmarkSparseOrphanPage(b *testing.B) {
  SELECT lpad(i::text,10,'0'),'author',1,1,'sig','','{}' FROM generate_series(1,$1::integer) i`, size); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `INSERT INTO applied_stat_delta_keys(event_key,projection_code,applied_at)
- SELECT stat_delta_event_key(id),(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats'),now()-interval '2 days' FROM events`); err != nil {
+			if _, err := pool.Exec(ctx, `INSERT INTO applied_stat_delta_keys(event_id,projection_code,applied_at)
+ SELECT id,(SELECT code FROM stat_delta_projection_codes WHERE name='profile_public_stats'),now()-interval '2 days' FROM events`); err != nil {
 				b.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `ANALYZE events; ANALYZE search_documents; ANALYZE applied_stat_delta_keys`); err != nil {

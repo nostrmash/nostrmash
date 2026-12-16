@@ -15,8 +15,8 @@ func insertAppliedStatDeltaRow(t *testing.T, ctx context.Context, pool *pgxpool.
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO applied_stat_delta_keys (event_key, projection_code, applied_at)
-		VALUES (stat_delta_event_key($1), (SELECT code FROM stat_delta_projection_codes WHERE name = $2), $3)
+		INSERT INTO applied_stat_delta_keys (event_id, projection_code, applied_at)
+		VALUES ($1, (SELECT code FROM stat_delta_projection_codes WHERE name = $2), $3)
 	`, eventID, projection, appliedAt.UTC()); err != nil {
 		t.Fatalf("insert applied stat delta %s/%s: %v", eventID, projection, err)
 	}

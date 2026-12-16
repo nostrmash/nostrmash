@@ -23,7 +23,6 @@ type claimProbeLayout uint8
 
 const (
 	claimProbeLegacy claimProbeLayout = iota
-	claimProbeBinary
 	claimProbeProjectionCode
 )
 
@@ -37,32 +36,12 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 	defer cancel()
 	dbURL := dbtest.DatabaseURL(t, "aged claim storage")
 	legacy := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_text_claims")
-	compact := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_binary_claims")
 	projectionCode := dbtest.SetupSchemaPool(t, ctx, dbURL, "aged_text_keys_with_codes")
 	before := func(name string) bool { return name < "000176_" }
 	if err := dbmigrate.MigrateMatching(ctx, legacy, "aged-text-claims", before); err != nil {
 		t.Fatal(err)
 	}
-	if err := dbmigrate.Migrate(ctx, compact, "aged-binary-claims"); err != nil {
-		t.Fatal(err)
-	}
-	if err := dbmigrate.Migrate(ctx, projectionCode, "aged-text-keys-with-codes"); err != nil {
-		t.Fatal(err)
-	}
-	// Keep the real code registry and equivalent indexes and foreign key.
-	// This variant changes only the physical event-key representation.
-	if _, err := projectionCode.Exec(ctx, `
-		CREATE TABLE applied_stat_delta_text_keys (
-		    event_key text NOT NULL,
-		    projection_code smallint NOT NULL REFERENCES stat_delta_projection_codes(code),
-		    applied_at timestamptz NOT NULL DEFAULT now(),
-		    PRIMARY KEY (event_key, projection_code)
-		);
-		CREATE INDEX idx_applied_stat_delta_text_keys_applied_at ON applied_stat_delta_text_keys(applied_at);
-		CREATE OR REPLACE VIEW applied_stat_deltas AS
-		SELECT k.event_key AS event_id, c.name AS projection, k.applied_at
-		FROM applied_stat_delta_text_keys k JOIN stat_delta_projection_codes c ON c.code=k.projection_code;
-	`); err != nil {
+	if err := dbmigrate.MigrateMatching(ctx, projectionCode, "aged-before-compact-claims", before); err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,18 +58,11 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 			retry:  "INSERT INTO applied_stat_deltas(event_id,projection) VALUES($1,'profile_public_stats') ON CONFLICT DO NOTHING",
 		},
 		{
-			name: "compact-bound", table: "applied_stat_delta_keys", pool: compact, layout: claimProbeBinary,
-			write:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code,applied_at) SELECT stat_delta_event_key(f.event_id),c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
-			remove: "DELETE FROM applied_stat_delta_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_key=stat_delta_event_key(f.event_id) AND d.projection_code=c.code",
-			lookup: "SELECT applied_at FROM applied_stat_delta_keys WHERE event_key=$1 AND projection_code=$2",
-			retry:  "INSERT INTO applied_stat_delta_keys(event_key,projection_code) VALUES($1,$2) ON CONFLICT DO NOTHING",
-		},
-		{
-			name: "projection-code-only", table: "applied_stat_delta_text_keys", pool: projectionCode, layout: claimProbeProjectionCode,
-			write:  "INSERT INTO applied_stat_delta_text_keys(event_key,projection_code,applied_at) SELECT f.event_id,c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
-			remove: "DELETE FROM applied_stat_delta_text_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_key=f.event_id AND d.projection_code=c.code",
-			lookup: "SELECT applied_at FROM applied_stat_delta_text_keys WHERE event_key=$1 AND projection_code=$2",
-			retry:  "INSERT INTO applied_stat_delta_text_keys(event_key,projection_code) VALUES($1,$2) ON CONFLICT DO NOTHING",
+			name: "projection-code-only", table: "applied_stat_delta_keys", pool: projectionCode, layout: claimProbeProjectionCode,
+			write:  "INSERT INTO applied_stat_delta_keys(event_id,projection_code,applied_at) SELECT f.event_id,c.code,f.applied_at FROM claim_fixture f JOIN stat_delta_projection_codes c ON c.name=f.projection WHERE f.cohort=$1 ON CONFLICT DO NOTHING",
+			remove: "DELETE FROM applied_stat_delta_keys d USING claim_fixture f,stat_delta_projection_codes c WHERE f.cohort=$1 AND c.name=f.projection AND d.event_id=f.event_id AND d.projection_code=c.code",
+			lookup: "SELECT applied_at FROM applied_stat_delta_keys WHERE event_id=$1 AND projection_code=$2",
+			retry:  "INSERT INTO applied_stat_delta_keys(event_id,projection_code) VALUES($1,$2) ON CONFLICT DO NOTHING",
 		},
 	}
 	for _, variant := range variants {
@@ -112,9 +84,33 @@ func TestCompactClaimAgedAllocation(t *testing.T) {
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM claim_fixture WHERE cohort < 4").Scan(&expected); err != nil {
 			t.Fatal(err)
 		}
-		var walStart string
-		if err := pool.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&walStart); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO applied_stat_deltas(event_id,projection,applied_at)
+			SELECT event_id,projection,applied_at FROM claim_fixture WHERE cohort < 4`); err != nil {
 			t.Fatal(err)
+		}
+		var walStart string
+		var legacyBytes int64
+		if err := pool.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text, pg_total_relation_size('applied_stat_deltas')").Scan(&walStart, &legacyBytes); err != nil {
+			t.Fatal(err)
+		}
+		if variant.layout == claimProbeProjectionCode {
+			start := time.Now()
+			if err := dbmigrate.Migrate(ctx, pool, "aged-compact-claims"); err != nil {
+				t.Fatal(err)
+			}
+			var walBytes, finalBytes int64
+			var mismatch bool
+			if err := pool.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::bigint,
+				pg_total_relation_size('applied_stat_delta_keys') + pg_total_relation_size('stat_delta_projection_codes'),
+				EXISTS(SELECT event_id,projection,applied_at FROM claim_fixture WHERE cohort < 4
+				       EXCEPT SELECT event_id,projection,applied_at FROM applied_stat_deltas)`, walStart).Scan(&walBytes, &finalBytes, &mismatch); err != nil || mismatch {
+				t.Fatalf("populated upgrade lost claims: mismatch=%t: %v", mismatch, err)
+			}
+			t.Logf("populated upgrade claims=%d old_durable_bytes=%d new_durable_bytes=%d generated_wal_bytes=%d elapsed=%v",
+				expected, legacyBytes, finalBytes, walBytes, time.Since(start))
+			if err := pool.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&walStart); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for cycle := range 12 {
 			if cycle >= 4 {
@@ -406,8 +402,5 @@ func claimProbeArgs(key string, layout claimProbeLayout) []any {
 		return []any{key}
 	}
 	projection, _ := statdelta.ProjectionCode("profile_public_stats")
-	if layout == claimProbeBinary {
-		return []any{statdelta.EncodeEventKey(key), projection}
-	}
 	return []any{key, projection}
 }

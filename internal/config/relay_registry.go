@@ -45,6 +45,7 @@ type RelayRegistryDiscoveryConfig struct {
 
 // RelayRegistryProbingConfig controls local health probing of relay candidates.
 type RelayRegistryProbingConfig struct {
+	PublicOnly     bool
 	CombinedOutbox bool
 	Enabled        bool
 	Interval       time.Duration
@@ -167,6 +168,7 @@ func LoadRelayRegistryConfig() (RelayRegistryConfig, error) {
 		},
 		RefreshInterval: refreshInterval,
 	}
+	cfg.Probing.PublicOnly = !cfg.AllowPrivateNetwork
 
 	if err := validateRelayRegistryConfig(cfg); err != nil {
 		return RelayRegistryConfig{}, err

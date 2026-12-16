@@ -528,25 +528,34 @@ SELECT (SELECT count(*) FROM eligible)::bigint AS attempted,
 
 -- name: ScanOrphanedAppliedStatDeltas :one
 -- Limit inspection before the age and membership tests, even when every
--- source is still live. The primary key also breaks ties between projections.
-WITH page AS MATERIALIZED (
-    SELECT event_key, projection_code, applied_at
-    FROM applied_stat_delta_keys
-    WHERE (event_key, projection_code) >
-        (decode(@last_id::text, 'hex'), coalesce(nullif(@last_subkey::text, '')::smallint, 0))
-    ORDER BY event_key, projection_code
+-- source is still live. Keep the text cursor so upgraded workers can resume
+-- mid-event. At most one event may have all its projections behind the cursor.
+WITH event_page AS MATERIALIZED (
+    SELECT DISTINCT event_id FROM applied_stat_delta_keys
+    WHERE event_id >= @last_id::text
+    ORDER BY event_id LIMIT (@row_limit::integer + 1)
+), page AS MATERIALIZED (
+    SELECT k.event_id, k.projection_code, c.name AS projection, k.applied_at
+    FROM event_page e
+    CROSS JOIN LATERAL (
+        SELECT event_id, projection_code, applied_at
+        FROM applied_stat_delta_keys WHERE event_id = e.event_id OFFSET 0
+    ) k
+    JOIN stat_delta_projection_codes c ON c.code = k.projection_code
+    WHERE (k.event_id, c.name) > (@last_id::text, @last_subkey::text)
+    ORDER BY k.event_id, c.name
     LIMIT @row_limit
 ), removed AS (
     DELETE FROM applied_stat_delta_keys d USING page p
-    WHERE d.event_key = p.event_key AND d.projection_code = p.projection_code AND d.applied_at = p.applied_at
+    WHERE d.event_id = p.event_id AND d.projection_code = p.projection_code AND d.applied_at = p.applied_at
       AND d.applied_at < @applied_before
-      AND (SELECT 1 FROM events e WHERE e.id = stat_delta_event_id(p.event_key) LIMIT 1) IS NULL
+      AND (SELECT 1 FROM events e WHERE e.id = p.event_id LIMIT 1) IS NULL
     RETURNING 1
 ), last_key AS (
-    SELECT event_key, projection_code FROM page ORDER BY event_key DESC, projection_code DESC LIMIT 1
+    SELECT event_id, projection FROM page ORDER BY event_id DESC, projection DESC LIMIT 1
 )
-SELECT coalesce((SELECT encode(event_key, 'hex') FROM last_key), '')::text AS last_id,
-       coalesce((SELECT projection_code::text FROM last_key), '')::text AS last_subkey,
+SELECT coalesce((SELECT event_id FROM last_key), '')::text AS last_id,
+       coalesce((SELECT projection FROM last_key), '')::text AS last_subkey,
        (SELECT count(*) FROM page)::bigint AS scanned,
        (SELECT count(*) FROM removed)::bigint AS deleted;
 

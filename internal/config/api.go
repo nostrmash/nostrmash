@@ -100,6 +100,7 @@ type APIRelayConfig struct {
 
 type APIRelayFallbackConfig struct {
 	Enabled         bool
+	ReadOnly        bool
 	URLs            []string
 	ProfileURLs     []string
 	Timeout         time.Duration
@@ -332,6 +333,7 @@ func LoadAPI() (APIConfig, error) {
 		},
 		RelayFallback: APIRelayFallbackConfig{
 			Enabled:         getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
+			ReadOnly:        getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
 			URLs:            normalizedFallbackURLs,
 			ProfileURLs:     normalizedProfileFallbackURLs,
 			Timeout:         relayFallbackTimeout,
