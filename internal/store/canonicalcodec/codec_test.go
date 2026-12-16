@@ -150,6 +150,22 @@ func TestCanonicalCodecRetainsUnknownAndConflictingFields(t *testing.T) {
 	}
 }
 
+func TestCanonicalCodecPreservesEscapedContentThatDiffersFromTheStructuredValue(t *testing.T) {
+	const raw = `{"content":"\\n"}`
+	event := model.Event{Content: "\\\\n", RawJSON: json.RawMessage(raw)}
+	packed, err := canonicalcodec.Pack(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := packed.Reconstruct()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Content != event.Content || !bytes.Equal(result.RawJSON, event.RawJSON) {
+		t.Fatalf("conflicting raw and structured content changed: %q, %s", result.Content, result.RawJSON)
+	}
+}
+
 func TestCanonicalCodecSeparatesLegacyLookupKey(t *testing.T) {
 	legacy := strings.Repeat("z", 32)
 	validated := hex.EncodeToString([]byte(legacy))

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nostrmash/nostrmash/internal/model"
 )
@@ -44,31 +46,50 @@ type eventFields struct {
 }
 
 type field struct {
-	name string
-	raw  json.RawMessage
-	text *string
+	name   string
+	text   *string
+	number int64
 }
 
 func fieldsOf(e eventFields) [6]field {
 	return [6]field{
-		{"id", quoted(e.id), &e.id},
-		{"pubkey", quoted(e.pubkey), &e.pubkey},
-		{"sig", quoted(e.signature), &e.signature},
-		{"created_at", strconv.AppendInt(nil, e.createdAt, 10), nil},
-		{"kind", strconv.AppendInt(nil, int64(e.kind), 10), nil},
-		{"content", quoted(e.content), &e.content},
+		{name: "id", text: &e.id},
+		{name: "pubkey", text: &e.pubkey},
+		{name: "sig", text: &e.signature},
+		{name: "created_at", number: e.createdAt},
+		{name: "kind", number: int64(e.kind)},
+		{name: "content", text: &e.content},
 	}
 }
 
-func quoted(value string) json.RawMessage {
-	out, _ := json.Marshal(value) // A string always has a JSON encoding.
-	return out
+func (f field) appendJSON(dst []byte) []byte {
+	if f.text == nil {
+		return strconv.AppendInt(dst, f.number, 10)
+	}
+	raw, _ := json.Marshal(*f.text) // A string always has a JSON encoding.
+	return append(dst, raw...)
+}
+
+func (f field) matchesJSON(raw json.RawMessage) bool {
+	if f.text == nil {
+		var scratch [20]byte
+		return bytes.Equal(raw, f.appendJSON(scratch[:0]))
+	}
+	if len(raw) < 2 || raw[0] != '"' {
+		return false
+	}
+	plain := raw[1 : len(raw)-1]
+	if bytes.IndexByte(plain, '\\') < 0 && utf8.Valid(plain) {
+		return bytes.Equal(plain, []byte(*f.text))
+	}
+	var decoded string
+	return json.Unmarshal(raw, &decoded) == nil && decoded == *f.text
 }
 
 func encodeHex(value string, length int, bit uint16) ([]byte, uint16) {
-	if len(value) == length*2 {
+	if len(value) == length*2 && !strings.ContainsAny(value, "ABCDEF") {
 		raw, err := hex.DecodeString(value)
-		if err == nil && hex.EncodeToString(raw) == value {
+		if err == nil {
 			return raw, bit
 		}
 	}
@@ -122,10 +143,10 @@ func Pack(e model.Event) (Packed, error) {
 		Content: e.Content, Mask: idBit | pubkeyBit | sigBit,
 	}
 	raw := bytes.TrimSpace(e.RawJSON)
-	if !json.Valid(raw) {
-		return Packed{}, errors.New("invalid canonical JSON")
-	}
-	if raw[0] != '{' {
+	if len(raw) == 0 || raw[0] != '{' {
+		if !json.Valid(raw) {
+			return Packed{}, errors.New("invalid canonical JSON")
+		}
 		out.Residual = bytes.Clone(raw)
 		return out, nil
 	}
@@ -134,16 +155,7 @@ func Pack(e model.Event) (Packed, error) {
 		return Packed{}, err
 	}
 	for i, f := range fieldsOf(eventFields{e.ID, e.Pubkey, e.Sig, e.CreatedAt, e.Kind, e.Content}) {
-		value := object[f.name]
-		if len(value) == 0 {
-			continue
-		}
-		equal := bytes.Equal(value, f.raw)
-		if !equal && f.text != nil && value[0] == '"' {
-			var decoded string
-			equal = json.Unmarshal(value, &decoded) == nil && decoded == *f.text
-		}
-		if equal {
+		if f.matchesJSON(object[f.name]) {
 			delete(object, f.name)
 			out.Mask |= 1 << i
 		}
@@ -177,7 +189,7 @@ func (p Packed) Reconstruct() (model.Event, error) {
 		if _, exists := object[f.name]; exists {
 			return model.Event{}, errors.New("canonical codec stores a field in two places")
 		}
-		object[f.name] = f.raw
+		object[f.name] = f.appendJSON(nil)
 	}
 	e.RawJSON, err = json.Marshal(object)
 	return e, err
@@ -231,7 +243,7 @@ func (p Packed) ReconstructCheckedRow() (model.Event, error) {
 		raw = append(raw, '"')
 		raw = append(raw, f.name...)
 		raw = append(raw, '"', ':')
-		raw = append(raw, f.raw...)
+		raw = f.appendJSON(raw)
 	}
 	e.RawJSON = append(raw, '}')
 	return e, nil
