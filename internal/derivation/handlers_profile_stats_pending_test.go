@@ -320,11 +320,43 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 	if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes`); err != nil {
 		t.Fatal(err)
 	}
+	// A missing public-stat baseline requests absolute repair. An existing
+	// unclaimed repair already covers the next graph change.
+	var bobMarked, daveMarked time.Time
+	var bobTuple string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at, requires_public_stats)
+		VALUES ($1, clock_timestamp() - interval '1 minute', true) RETURNING marked_at, xmin::text
+	`, contactTestKey("bob")).Scan(&bobMarked, &bobTuple); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at, claim_token, claimed_at, requires_public_stats)
+		VALUES ($1, clock_timestamp() + interval '1 minute', gen_random_uuid(), clock_timestamp(), true)
+		RETURNING marked_at
+	`, contactTestKey("dave")).Scan(&daveMarked); err != nil {
+		t.Fatal(err)
+	}
 
 	// Drops bob, keeps carol and erin, adds dave.
 	project("contacts_v2", 2000, contactTestKey("carol"), contactTestKey("erin"), contactTestKey("dave"))
 	if got := pending(); !slices.Equal(got, []string{contactTestKey("alice"), contactTestKey("bob"), contactTestKey("dave")}) {
 		t.Fatalf("rewrite marked %v, want [alice bob dave]", got)
+	}
+	var marked time.Time
+	var tuple string
+	if err := pool.QueryRow(ctx, "SELECT marked_at, xmin::text FROM pending_profile_stats_recomputes WHERE pubkey=$1",
+		contactTestKey("bob")).Scan(&marked, &tuple); err != nil || !marked.Equal(bobMarked) || tuple != bobTuple {
+		t.Fatalf("unclaimed contact-list target was rewritten: marked=%s tuple=%s err=%v", marked, tuple, err)
+	}
+	var repair bool
+	if err := pool.QueryRow(ctx, "SELECT requires_public_stats FROM pending_profile_stats_recomputes WHERE pubkey=$1",
+		contactTestKey("bob")).Scan(&repair); err != nil || !repair {
+		t.Fatalf("pending absolute repair was lost: repair=%t err=%v", repair, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT marked_at, requires_public_stats FROM pending_profile_stats_recomputes WHERE pubkey=$1",
+		contactTestKey("dave")).Scan(&marked, &repair); err != nil || !marked.After(daveMarked) || !repair {
+		t.Fatalf("claimed contact-list target lost its new generation or repair request: marked=%s repair=%t err=%v", marked, repair, err)
 	}
 	var edges int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM follower_edges WHERE follower_pubkey = '`+contactTestKey("alice")+`'`).Scan(&edges); err != nil || edges != 3 {
@@ -382,7 +414,7 @@ func TestDeriveEventBundle_Kind3MarksProfileStatsViaContactListsOnly(t *testing.
 	}
 }
 
-func TestProfileStatsDrain_SkipsLockedPubkeyUntilLeaseExpires(t *testing.T) {
+func TestProfileStatsDrain_SkipsBusyLocksAndRecoversAbandonedClaim(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
@@ -477,8 +509,8 @@ func TestProfileStatsDrain_SkipsLockedPubkeyUntilLeaseExpires(t *testing.T) {
 	`).Scan(&busyMarked, &busyClaimed); err != nil {
 		t.Fatalf("read busy claim: %v", err)
 	}
-	if !busyMarked.Equal(markedAt) || !busyClaimed {
-		t.Fatalf("busy row marked=%s claimed=%v, want marked unchanged and claimed", busyMarked, busyClaimed)
+	if !busyMarked.Equal(markedAt) || busyClaimed {
+		t.Fatalf("busy row marked=%s claimed=%v, want marked unchanged and unclaimed", busyMarked, busyClaimed)
 	}
 	var freeLeft int
 	if err := pool.QueryRow(ctx, `
@@ -497,51 +529,35 @@ func TestProfileStatsDrain_SkipsLockedPubkeyUntilLeaseExpires(t *testing.T) {
 		t.Fatalf("restarted drain: %v", err)
 	}
 	if processed != 0 {
-		t.Fatalf("restarted drain processed %d, want 0 while the lease is held", processed)
+		t.Fatalf("restarted drain processed %d, want 0 while the projection lock is held", processed)
 	}
-
-	if _, err := pool.Exec(ctx, `
-		UPDATE pending_profile_stats_recomputes
-		SET claimed_at = now() - interval '6 minutes'
-		WHERE pubkey = 'stats_busy'
-	`); err != nil {
-		t.Fatalf("expire busy lease: %v", err)
-	}
-	processed, err = drain(t, restarted)
-	if err != nil {
-		t.Fatalf("retry while locked: %v", err)
-	}
-	if processed != 0 {
-		t.Fatalf("retry while locked processed %d, want 0", processed)
-	}
-	var claimedRecently bool
-	if err := pool.QueryRow(ctx, `
-		SELECT marked_at = $1 AND claimed_at > now() - interval '1 minute'
-		FROM pending_profile_stats_recomputes
-		WHERE pubkey = 'stats_busy'
-	`, markedAt).Scan(&claimedRecently); err != nil {
-		t.Fatalf("read refreshed claim: %v", err)
-	}
-	if !claimedRecently {
-		t.Fatalf("expected the busy claim to be refreshed without moving marked_at")
-	}
-
 	if err := lockTx.Rollback(ctx); err != nil {
 		t.Fatalf("release discovery lock: %v", err)
 	}
+	processed, err = drain(t, restarted)
+	if err != nil || processed != 1 {
+		t.Fatalf("drain after unlock processed %d, want 1 without waiting for a lease: %v", processed, err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at, claimed_at, claim_token)
+		VALUES ('stats_busy', $1, now(), gen_random_uuid())
+	`, markedAt); err != nil {
+		t.Fatal(err)
+	}
+	processed, err = drain(t, restarted)
+	if err != nil || processed != 0 {
+		t.Fatalf("drain took work from a valid claim: %d, %v", processed, err)
+	}
 	if _, err := pool.Exec(ctx, `
 		UPDATE pending_profile_stats_recomputes
 		SET claimed_at = now() - interval '6 minutes'
 		WHERE pubkey = 'stats_busy'
 	`); err != nil {
-		t.Fatalf("expire lease after unlock: %v", err)
+		t.Fatal(err)
 	}
 	processed, err = drain(t, restarted)
-	if err != nil {
-		t.Fatalf("drain after unlock: %v", err)
-	}
-	if processed != 1 {
-		t.Fatalf("drain after unlock processed %d, want 1", processed)
+	if err != nil || processed != 1 {
+		t.Fatalf("drain failed to recover expired claim: %d, %v", processed, err)
 	}
 	var left int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pending_profile_stats_recomputes`).Scan(&left); err != nil {

@@ -45,6 +45,8 @@ func markFollowerStatsForRepair(ctx context.Context, tx pgx.Tx, pubkeys []string
 		ON CONFLICT (pubkey) DO UPDATE SET
 		    requires_public_stats = true,
 		    marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
+		   OR NOT pending_profile_stats_recomputes.requires_public_stats
 	`, pubkeys)
 	if err != nil {
 		return fmt.Errorf("mark follower stats for absolute repair: %w", err)

@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -59,6 +61,91 @@ func (c *reconcilerFakeConn) Close() error {
 	default:
 	}
 	return nil
+}
+
+func TestGuardedReconcilerKeepsBaselineAndReplacesBoundedCandidates(t *testing.T) {
+	ctx := t.Context()
+	seed, first, second, replacement := "wss://seed.example", "wss://first.example", "wss://second.example", "wss://replacement.example"
+	provider := &fakeDesiredSetProvider{urls: []string{
+		seed, "ws://cleartext.example", "wss://127.0.0.1", "wss://blocked.example", first, second,
+	}}
+	r := NewReconciler(slog.Default(), &reconcilerFakeConnector{}, nil, nil, provider, ReconcilerConfig{
+		Guarded: true, DynamicSlots: 2, FallbackURLs: []string{seed},
+		ConnectConfig: Config{DisabledRelays: []string{"wss://blocked.example"}},
+	})
+	defer r.drainAll()
+	assertRelays := func(want ...string) {
+		t.Helper()
+		got := r.Snapshot()
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("current relays = %v, want %v", got, want)
+		}
+	}
+	r.reconcileOnce(ctx)
+	assertRelays(seed, first)
+	r.reconcileOnce(ctx)
+	assertRelays(seed, first, second)
+	provider.SetURLs([]string{second, replacement})
+	r.reconcileOnce(ctx)
+	assertRelays(seed, second, replacement)
+	provider.err = errors.New("registry unavailable")
+	r.reconcileOnce(ctx)
+	assertRelays(seed)
+}
+
+type rejectingLiveConnector struct {
+	reconcilerFakeConnector
+	rejected string
+}
+
+func (f *rejectingLiveConnector) Connect(ctx context.Context, relayURL string) (Connection, error) {
+	conn, err := f.reconcilerFakeConnector.Connect(ctx, relayURL)
+	if relayURL == f.rejected {
+		close(conn.(*reconcilerFakeConn).msgs)
+	}
+	return conn, err
+}
+
+func TestGuardedReconcilerCoolsFailedSubscriptionAndAdmitsReplacement(t *testing.T) {
+	ctx := t.Context()
+	const seed, rejected, replacement = "wss://seed.example", "wss://first.example", "wss://second.example"
+	provider := &fakeDesiredSetProvider{urls: []string{rejected, replacement}}
+	connector := &rejectingLiveConnector{rejected: rejected}
+	r := NewReconciler(slog.Default(), connector, nil, nil, provider, ReconcilerConfig{
+		Guarded: true, DynamicSlots: 1, FallbackURLs: []string{seed},
+		ConnectConfig: Config{InitialBackoff: time.Millisecond, MaxBackoff: 2 * time.Millisecond},
+	})
+	defer r.drainAll()
+	r.reconcileOnce(ctx)
+	r.mu.Lock()
+	first := r.managers[rejected]
+	r.mu.Unlock()
+	if first == nil {
+		t.Fatal("the highest scored candidate was not attempted")
+	}
+	select {
+	case <-first.done:
+	case <-time.After(time.Second):
+		t.Fatal("candidate kept reconnecting after repeated failed subscriptions")
+	}
+	r.reconcileOnce(ctx)
+	r.reconcileOnce(ctx)
+	got := r.Snapshot()
+	slices.Sort(got)
+	if !slices.Equal(got, []string{replacement, seed}) {
+		t.Fatalf("managed relays = %v, want the replacement and configured seed", got)
+	}
+	attempts := 0
+	for _, url := range connector.ConnectedURLs() {
+		if url == rejected {
+			attempts++
+		}
+	}
+	if attempts != dynamicFailureLimit {
+		t.Fatalf("attempted the failing candidate %d times", attempts)
+	}
 }
 
 func TestReconciler_AddsDesiredRelays(t *testing.T) {
