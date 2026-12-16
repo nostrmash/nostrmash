@@ -42,6 +42,10 @@ const proxy = createServer(async (req, res) => {
       sendJson(res, 200, { event: { id: partialId }, partial: true, counts: zeros });
       return;
     }
+    if (responseMode === "partial" && req.url === `/api/v1/events/${partialId}/counts`) {
+      sendJson(res, 503, { error: { code: "feature_unavailable" } });
+      return;
+    }
     if (["partial", "unknown", "ready"].includes(responseMode) && req.url.startsWith(`/api/v1/users/${measuredPubkey}/summary`)) {
       sendJson(res, 200, { pubkey: measuredPubkey, partial: responseMode === "partial",
         stats: { follower_count: 0, availability: responseMode === "ready" ? "ready" : "unknown" } });
