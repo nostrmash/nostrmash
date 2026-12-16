@@ -27,6 +27,7 @@ PENDING_LIMIT = 10
 QUEUE_RECOVERY_LOW_WATERMARK = PENDING_LIMIT // 2
 QUEUE_HOLD = "outstanding-derivation"
 REQUIRED_HEALTHY_OBSERVATIONS = 3
+RESOURCE_REPORT_SECONDS = 300
 MAX_QUEUE_SAMPLE_ROWS = 512
 QUEUE_GROUPS = {
     "foreground": ("derivation", "search"),
@@ -285,11 +286,28 @@ def is_queue_hold(reason):
     return reason == QUEUE_HOLD or reason.startswith("queue-")
 
 
+def resource_report(budget, sample):
+    families = {}
+    for name, tables in FAMILIES.items():
+        review = budget["families"][name]
+        allocated = sum(byte_value(sample["tables"], table) for table in tables)
+        families[name] = dict(allocated_bytes=allocated,
+                              committed_bytes=allocated + review["outstanding_and_peak_bytes"],
+                              ceiling_bytes=review["ceiling_bytes"])
+    return dict(event="continuous_admission_resources", epoch=budget["epoch"],
+                observed_at=sample["observed_at"].isoformat(), free_bytes=sample["free"],
+                postgres_bytes=sample["pg_bytes"], meili_bytes=sample["meili_bytes"],
+                meili_baseline_bytes=budget["meili_baseline_bytes"],
+                retained_wal_bytes=sample["retained_wal"], wal_position_bytes=sample["wal_position"],
+                temporary_bytes=sample["temporary_bytes"], families=families)
+
+
 def run(budget, output, reader_gid):
     previous = None
     recovery = AdmissionRecovery()
     workload_queues = WorkloadQueues(budget["queue_budgets"]) if "queue_budgets" in budget else None
     last_status = None
+    last_resource_report = None
     while True:
         at = datetime.now(timezone.utc)
         below_low = False
@@ -320,6 +338,10 @@ def run(budget, output, reader_gid):
                     report["oldest_queue_seconds"] = sample["oldest_queue_seconds"]
             print(json.dumps(report), flush=True)
             last_status = status
+        if (previous is not None and holds != ["resource-identity"]
+                and (last_resource_report is None or sample["monotonic"] - last_resource_report >= RESOURCE_REPORT_SECONDS)):
+            print(json.dumps(resource_report(budget, sample)), flush=True)
+            last_resource_report = sample["monotonic"]
         time.sleep(4)
 
 
