@@ -91,7 +91,8 @@ func TestPendingMarkWALProbe(t *testing.T) {
 		FROM generate_series(1,80) AS f(i)
 	`
 	const control = `
-		INSERT INTO pending_profile_stats_recomputes(pubkey) VALUES($1)
+		INSERT INTO pending_profile_stats_recomputes(pubkey)
+		SELECT pubkey FROM unnest($1::text[]) AS pubkey ORDER BY pubkey COLLATE "C"
 		ON CONFLICT (pubkey) DO UPDATE SET marked_at=now()
 	`
 	candidate := strings.Replace(control, "SET marked_at=now()", `
@@ -130,8 +131,12 @@ func TestPendingMarkWALProbe(t *testing.T) {
 		}
 		at := time.Now()
 		var rowsUpdated int64
-		for i := range 3200 {
-			tag, err := pool.Exec(ctx, variant.query, keys[(i*17)%80])
+		batch := make([]string, 16)
+		for i := range 200 {
+			for j := range batch {
+				batch[j] = keys[((i*len(batch)+j)*17)%len(keys)]
+			}
+			tag, err := pool.Exec(ctx, variant.query, batch)
 			if err != nil {
 				t.Fatal(err)
 			}
