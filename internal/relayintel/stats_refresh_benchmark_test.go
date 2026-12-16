@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,9 +309,10 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 			t.Fatal(err)
 		}
 	}
+	var stagedBytes atomic.Int64
 	var finishSampling func() tempDirSample
 	if os.Getenv("RELAY_INTEL_REFRESH_BENCH_SAMPLE_TEMP") == "1" {
-		finishSampling = sampleRelayTempDirectory(t, ctx, pool)
+		finishSampling = sampleRelayTempDirectory(t, ctx, pool, &stagedBytes)
 	}
 	started := time.Now()
 	adoption, declarers := refreshAdoptionSQL, refreshDeclarersSQL
@@ -323,6 +325,15 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 		if _, err := tx.Exec(ctx, "ANALYZE pg_temp.relay_stats_input"); err != nil {
 			t.Fatal(err)
 		}
+		var stageSize int64
+		if err := tx.QueryRow(ctx, `SELECT
+			pg_total_relation_size('pg_temp.relay_stats_live_heads') +
+			pg_total_relation_size('pg_temp.relay_stats_modern_pubkeys') +
+			pg_total_relation_size('pg_temp.relay_stats_input')`).Scan(&stageSize); err != nil {
+			t.Fatal(err)
+		}
+		stagedBytes.Store(stageSize)
+		t.Logf("three membership staging relations allocated %d bytes", stageSize)
 		explainStatsRefreshBenchmark(t, ctx, tx, "adoption without public union", `
 			INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at)
 			SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now()
@@ -331,11 +342,6 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 		if _, err := tx.Exec(ctx, "DELETE FROM relay_endpoint_adoption"); err != nil {
 			t.Fatal(err)
 		}
-		var size int64
-		if err := tx.QueryRow(ctx, "SELECT pg_relation_size('pg_temp.relay_stats_input')").Scan(&size); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("membership staging size %d bytes", size)
 	} else {
 		const source = "FROM pg_temp.relay_stats_input"
 		const direct = "FROM relay_effective_memberships"
@@ -359,6 +365,7 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 			t.Fatalf("no reliable temporary-file samples: %v", peak.err)
 		}
 		t.Logf("combined default temp directory sampled peak=%d bytes from %d observations", peak.bytes, peak.reads)
+		t.Logf("sampled scratch lower bound with live staging=%d bytes", peak.withStageBytes)
 	}
 
 	// Ignore timestamps and harmless rounding differences from the order in
@@ -379,15 +386,17 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 }
 
 type tempDirSample struct {
-	bytes int64
-	reads int
-	err   error
+	bytes          int64
+	withStageBytes int64
+	reads          int
+	err            error
 }
 
-// Separate sampled files on disk from cumulative executor block writes.
-// The dedicated fixture owns the PostgreSQL instance and has no competing
-// writers. The temporary relation used to stage memberships is metered above.
-func sampleRelayTempDirectory(t *testing.T, ctx context.Context, pool *pgxpool.Pool) func() tempDirSample {
+// Measure live spill allocation separately from cumulative executor writes.
+// Staging survives through the refresh transaction. Its measured allocation is
+// included in samples taken after staging completes. Short-lived files between
+// samples and temporary relations still being built can make this a lower bound.
+func sampleRelayTempDirectory(t *testing.T, ctx context.Context, pool *pgxpool.Pool, stagedBytes *atomic.Int64) func() tempDirSample {
 	t.Helper()
 	sampling, cancel := context.WithCancel(ctx)
 	var peak tempDirSample
@@ -396,6 +405,7 @@ func sampleRelayTempDirectory(t *testing.T, ctx context.Context, pool *pgxpool.P
 		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
 		for {
+			stageSize := stagedBytes.Load()
 			var total int64
 			err := pool.QueryRow(sampling, "SELECT coalesce(sum(size),0)::bigint FROM pg_ls_tmpdir()").Scan(&total)
 			if err != nil {
@@ -405,6 +415,7 @@ func sampleRelayTempDirectory(t *testing.T, ctx context.Context, pool *pgxpool.P
 				return
 			}
 			peak.bytes = max(peak.bytes, total)
+			peak.withStageBytes = max(peak.withStageBytes, stageSize+total)
 			peak.reads++
 			select {
 			case <-sampling.Done():

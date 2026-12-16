@@ -104,6 +104,16 @@ jobs:
           RELAY_INTEL_REFRESH_BENCH_SAMPLE_TEMP: "1"
         run: go test ./internal/relayintel -run '^TestRelayStatsRefreshBenchmark$' -count=1 -v -timeout=90s
 
+      - name: Measure relay refresh scratch with concurrent ingestion and purge
+        if: github.head_ref == 'resource-efficiency-v2/narrow-relay-ranking'
+        env:
+          RELAY_INTEL_REFRESH_BENCH: "1"
+          RELAY_INTEL_REFRESH_BENCH_ACCOUNTS: "12000"
+          RELAY_INTEL_REFRESH_BENCH_WORK_MEM: "2MB"
+          RELAY_INTEL_REFRESH_BENCH_SAMPLE_TEMP: "1"
+          RELAY_INTEL_REFRESH_BENCH_LOAD: "1"
+        run: go test ./internal/relayintel -run '^TestRelayStatsRefreshBenchmark$' -count=3 -v -timeout=120s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
