@@ -72,12 +72,12 @@ func compareDiskColdHydration(t *testing.T, ctx context.Context, pool *pgxpool.P
 func restartColdDatabase(t *testing.T, ctx context.Context, pool *pgxpool.Pool, container string) {
 	t.Helper()
 	pool.Reset()
-	for _, args := range [][]string{
-		{"docker", "stop", "-t", "5", container},
-		{"sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"},
-		{"docker", "start", container},
+	for _, command := range []*exec.Cmd{
+		exec.CommandContext(ctx, "docker", "stop", "-t", "5", container),
+		exec.CommandContext(ctx, "sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches"),
+		exec.CommandContext(ctx, "docker", "start", container),
 	} {
-		if output, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput(); err != nil {
+		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("prepare hosted disk-cold PostgreSQL: %v: %s", err, output)
 		}
 	}

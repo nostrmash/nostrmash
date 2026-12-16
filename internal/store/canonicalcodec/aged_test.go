@@ -131,7 +131,7 @@ func signedCodecCohort(t *testing.T, revision int) []agedEvent {
 		note := fmt.Sprintf("revision %d event %d ", revision, i)
 		tags := [][]string{{"t", "fixture"}, {"client", "", "third"}, {"t", "fixture"}}
 		var kind int
-		payload := note
+		var payload string
 		switch bucket := (i*17 + revision*7) % 100; {
 		case bucket < 42:
 			kind = 0
