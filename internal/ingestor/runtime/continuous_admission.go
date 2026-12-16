@@ -10,6 +10,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 const (
@@ -35,6 +36,7 @@ type continuousLease struct {
 type continuousAdmission struct {
 	config    config.IngestorRuntimeConfig
 	available func() (uint64, error)
+	baseline  []string
 	// A single ticker and slot bound attempts and in-flight writes across all
 	// relay connections. Waiting holds the connection's current message in place.
 	attempts <-chan time.Time
@@ -64,7 +66,10 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 	}
 	mount := bootstrapPlan{MountPath: p.AdmissionMount, MountID: p.AdmissionMountID}
 	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))
-	guard := &continuousAdmission{config: p, available: mount.available, attempts: ticker.C, slot: make(chan struct{}, p.ContinuousWrites)}
+	guard := &continuousAdmission{
+		config: p, available: mount.available, baseline: slices.Clone(cfg.Relay.URLs),
+		attempts: ticker.C, slot: make(chan struct{}, p.ContinuousWrites),
+	}
 	return guard, ticker.Stop, nil
 }
 
@@ -85,7 +90,8 @@ func (g *continuousAdmission) check(now time.Time) error {
 func (g *continuousAdmission) monitor(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	held := false
+	held := g.check(time.Now()) != nil
+	metrics.SetContinuousIngestHeld(held)
 	for {
 		select {
 		case <-ctx.Done():
@@ -93,6 +99,7 @@ func (g *continuousAdmission) monitor(ctx context.Context) {
 		case <-ticker.C:
 			next := g.check(time.Now()) != nil
 			if held != next {
+				metrics.SetContinuousIngestHeld(next)
 				slog.Info("ingest_continuous_admission_changed", "held", next)
 				held = next
 			}
@@ -123,6 +130,8 @@ func (g *continuousAdmission) await(ctx context.Context) error {
 
 func (g *continuousAdmission) wrap(handler relay.MessageHandler) relay.MessageHandler {
 	return func(ctx context.Context, url string, payload []byte) error {
+		dynamic := !slices.Contains(g.baseline, url)
+		metrics.IncContinuousIngestFrame(dynamic, "received")
 		for {
 			if err := g.await(ctx); err != nil {
 				return err
@@ -142,7 +151,13 @@ func (g *continuousAdmission) wrap(handler relay.MessageHandler) relay.MessageHa
 				<-g.slot
 				continue
 			}
-			return g.write(ctx, handler, url, payload)
+			metrics.IncContinuousIngestFrame(dynamic, "attempted")
+			if err := g.write(ctx, handler, url, payload); err != nil {
+				metrics.IncContinuousIngestFrame(dynamic, "failed")
+				return err
+			}
+			metrics.IncContinuousIngestFrame(dynamic, "handled")
+			return nil
 		}
 	}
 }
