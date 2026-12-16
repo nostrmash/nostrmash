@@ -530,21 +530,24 @@ SELECT (SELECT count(*) FROM eligible)::bigint AS attempted,
 -- Limit inspection before the age and membership tests, even when every
 -- source is still live. Keep the text cursor so upgraded workers can resume
 -- mid-event. At most one event may have all its projections behind the cursor.
-WITH event_page AS MATERIALIZED (
+WITH bounds AS (
+    SELECT @last_id::text AS last_id, @last_subkey::text AS last_subkey, @row_limit::integer AS row_limit
+), event_page AS MATERIALIZED (
     SELECT DISTINCT event_id FROM applied_stat_delta_keys
-    WHERE event_id >= @last_id::text
-    ORDER BY event_id LIMIT (@row_limit::integer + 1)
+    WHERE event_id >= (SELECT last_id FROM bounds)
+    ORDER BY event_id LIMIT (SELECT row_limit + 1 FROM bounds)
 ), page AS MATERIALIZED (
     SELECT k.event_id, k.projection_code, c.name AS projection, k.applied_at
     FROM event_page e
     CROSS JOIN LATERAL (
         SELECT event_id, projection_code, applied_at
-        FROM applied_stat_delta_keys WHERE event_id = e.event_id OFFSET 0
+        FROM applied_stat_delta_keys WHERE event_id = e.event_id
+        LIMIT 32767 -- Maximum number of positive smallint projection codes.
     ) k
     JOIN stat_delta_projection_codes c ON c.code = k.projection_code
-    WHERE (k.event_id, c.name) > (@last_id::text, @last_subkey::text)
+    WHERE (k.event_id, c.name) > ((SELECT last_id FROM bounds), (SELECT last_subkey FROM bounds))
     ORDER BY k.event_id, c.name
-    LIMIT @row_limit
+    LIMIT (SELECT row_limit FROM bounds)
 ), removed AS (
     DELETE FROM applied_stat_delta_keys d USING page p
     WHERE d.event_id = p.event_id AND d.projection_code = p.projection_code AND d.applied_at = p.applied_at
