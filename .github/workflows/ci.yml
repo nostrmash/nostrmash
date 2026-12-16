@@ -132,6 +132,9 @@ jobs:
           ADMIN_BEARER_TOKEN: synthetic-token
           INGESTOR_RELAY_URLS: wss://relay.invalid
           INGESTOR_RELAY_ALLOWLIST: wss://relay.invalid
+          RELAY_REGISTRY_SEED_RELAYS: wss://relay.invalid
+          ANALYTICS_WEEKLY_COVERAGE_START: '2026-12-16T08:22:00Z'
+          WORKER_CONCURRENCY: '12'
           INGESTOR_CONTACT_CRAWL_ENABLED: 'true'
           INGESTOR_BACKFILL_ENABLED: 'true'
           NOSTRMASH_BOUNDED_RELAY_FALLBACK: 'true'
@@ -155,17 +158,24 @@ jobs:
               assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
           included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())['services']
           assert included == services
-          api, trust, ingest = (services[role] for role in ('api', 'trust_worker', 'ingestor'))
-          assert api['environment']['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
-          assert api['environment']['API_RELAY_FALLBACK_ENABLED'] == 'true'
-          assert api['environment']['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
-          assert api['environment']['API_RELAY_FALLBACK_USE_REGISTRY'] == 'false'
-          assert trust['environment']['TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW'] == 'false'
-          assert trust['environment']['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
-          assert all(ingest['environment'][flag] == 'false'
+          api, trust, ingest, worker = (services[role]['environment'] for role in ('api', 'trust_worker', 'ingestor', 'worker'))
+          assert api['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
+          assert api['API_RELAY_FALLBACK_ENABLED'] == 'true'
+          assert api['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
+          assert api['API_RELAY_FALLBACK_USE_REGISTRY'] == 'false'
+          assert api['ANALYTICS_WEEKLY_COVERAGE_START'] == os.environ['ANALYTICS_WEEKLY_COVERAGE_START']
+          assert trust['TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW'] == 'false'
+          assert trust['TRUST_ENABLE_NEIGHBORHOODS'] == 'false'
+          assert trust['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
+          assert worker['WORKER_CONCURRENCY'] == '1' and worker['MEILI_ENABLED'] == 'true'
+          assert worker['RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE'] == '0'
+          assert worker['RELAY_REGISTRY_DISCOVERY_ENABLED'] == 'true'
+          assert all(worker[f'WORKER_{sweeper}_SWEEPER_ENABLED'] == 'true'
+                     for sweeper in ('AUTHOR_ANALYTICS', 'PROFILE_STATS', 'MEILISEARCH'))
+          assert all(ingest[flag] == 'false'
                      for flag in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_BACKFILL_ENABLED', 'RELAY_REGISTRY_ENABLED'))
           assert any(mount.get('read_only') and mount.get('target') == '/run/nostrmash/continuous'
-                     for mount in ingest['volumes'])
+                     for mount in services['ingestor']['volumes'])
           PY
 
       - name: Compare repeated dirty mark WAL
