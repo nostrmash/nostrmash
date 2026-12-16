@@ -1,0 +1,44 @@
+name: Ordered event-vector rehearsal
+
+on:
+  push:
+    branches:
+      - resource-efficiency-v2/vector-ordered-rehearsal
+
+permissions:
+  contents: read
+
+jobs:
+  disposable-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: true
+      - name: Verify the reviewed migration inputs
+        run: |
+          sha256sum --check <<'HASHES'
+          08574687e064504dae506c4dc76dd4f7c032af41c805be97bde24315e99451be  migrations/000174_crawl_refresh_retirement.sql
+          f4e541796eb7e6f51e4549c82ef88214d8d5dbb15e6f9d6b0d5dbdb1870339c5  migrations/000175_drop_legacy_events_content_vector.sql
+          HASHES
+      - name: Rehearse populated upgrade and clean initialization
+        run: go test ./internal/dbmigrate -run '^TestEventVector(UpgradePreservesSignedEventsAndSearch|RemovalFreshSchema)$' -count=1 -v -timeout=90s
