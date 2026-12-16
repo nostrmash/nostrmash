@@ -145,6 +145,7 @@ jobs:
           python3 -B -m unittest discover -s scripts/ops -p 'test_storage_pressure_shadow.py'
           python3 -B -m unittest discover -s scripts/ops -p 'test_observe_ingest_bootstrap.py'
           python3 -B -m unittest discover -s scripts/ops -p 'test_render_protected_restore.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_restore_meili_index_settings.py'
 
       - name: Verify sqlc generated code is up to date
         run: make sqlc-check
