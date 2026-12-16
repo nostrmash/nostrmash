@@ -30,6 +30,7 @@ jobs:
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
+          set -o pipefail
           docker exec -i "$POSTGRES_CONTAINER" psql -X -U nostrmash \
             -d wal_compression_bench < benchmarks/storage/wal-compression.sql | tee wal-compression.txt
       - uses: actions/upload-artifact@v7
