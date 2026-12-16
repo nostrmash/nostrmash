@@ -145,13 +145,13 @@ type Service struct {
 // FallbackReader fetches entity-shaped data from configured relays on local miss.
 type FallbackReader interface {
 	FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error)
-	FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]Profile, error)
+	FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error)
 }
 
 // FallbackProfilePersister saves profiles obtained from relay fallback
 // into the local store so subsequent lookups avoid relay round-trips.
 type FallbackProfilePersister interface {
-	PersistFallbackProfile(ctx context.Context, profile Profile) error
+	PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) error
 }
 
 // FallbackEventPersister saves raw events obtained from relay fallback

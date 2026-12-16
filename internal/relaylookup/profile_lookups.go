@@ -6,14 +6,14 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/metrics"
-	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 const maxProfileMisses = 4096
 
 type profileBatch struct {
 	done  chan struct{}
-	found map[string]store.ProfileProjection
+	found map[string]readmodel.ObservedProfile
 	err   error
 }
 
@@ -32,8 +32,8 @@ func newProfileLookups() profileLookups {
 
 // FetchProfilesByPubkeys is called after the local store and policy checks.
 // Claim only unowned keys so overlapping requests keep the original relay batching.
-func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]store.ProfileProjection, error) {
-	found := make(map[string]store.ProfileProjection)
+func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
+	found := make(map[string]readmodel.ObservedProfile)
 	if !c.Enabled() {
 		return found, nil
 	}

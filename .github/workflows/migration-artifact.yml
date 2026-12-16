@@ -1,0 +1,38 @@
+name: migration artifact
+
+on:
+  pull_request:
+    paths:
+      - 'migrations/*.sql'
+      - '.github/workflows/migration-artifact.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-migrator:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact candidate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: true
+      - name: Build the standalone migrator
+        run: |
+          mkdir -p migration-artifact
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o migration-artifact/nostrmash-migrate ./cmd/migrate
+          git rev-parse HEAD > migration-artifact/revision
+          cd migration-artifact
+          sha256sum nostrmash-migrate > sha256sums.txt
+      - name: Publish the candidate binary and provenance
+        uses: actions/upload-artifact@v7
+        with:
+          name: nostrmash-migrator-${{ github.event.pull_request.head.sha }}
+          path: migration-artifact/
+          if-no-files-found: error
+          retention-days: 7

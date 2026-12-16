@@ -131,46 +131,55 @@ func (g *continuousAdmission) await(ctx context.Context) error {
 }
 
 func (g *continuousAdmission) wrap(handler relay.MessageHandler) relay.MessageHandler {
+	return g.wrapLane(handler, func(url string) string {
+		if !slices.Contains(g.baseline, url) {
+			return "registry"
+		}
+		return "configured"
+	})
+}
+
+func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor func(string) string) relay.MessageHandler {
 	return func(ctx context.Context, url string, payload []byte) error {
-		dynamic := !slices.Contains(g.baseline, url)
-		metrics.IncContinuousIngestFrame(dynamic, "received")
+		lane := laneFor(url)
+		metrics.IncContinuousIngestFrame(lane, "received")
 		for {
 			started := time.Now()
 			err := g.await(ctx)
-			metrics.ObserveContinuousIngestPhase(dynamic, "lease_wait", time.Since(started))
+			metrics.ObserveContinuousIngestPhase(lane, "lease_wait", time.Since(started))
 			if err != nil {
 				return err
 			}
 			started = time.Now()
 			select {
 			case <-ctx.Done():
-				metrics.ObserveContinuousIngestPhase(dynamic, "slot_wait", time.Since(started))
+				metrics.ObserveContinuousIngestPhase(lane, "slot_wait", time.Since(started))
 				return ctx.Err()
 			case g.slot <- struct{}{}:
 			}
-			metrics.ObserveContinuousIngestPhase(dynamic, "slot_wait", time.Since(started))
+			metrics.ObserveContinuousIngestPhase(lane, "slot_wait", time.Since(started))
 			started = time.Now()
 			select {
 			case <-ctx.Done():
 				<-g.slot
-				metrics.ObserveContinuousIngestPhase(dynamic, "rate_wait", time.Since(started))
+				metrics.ObserveContinuousIngestPhase(lane, "rate_wait", time.Since(started))
 				return ctx.Err()
 			case <-g.attempts:
 			}
-			metrics.ObserveContinuousIngestPhase(dynamic, "rate_wait", time.Since(started))
+			metrics.ObserveContinuousIngestPhase(lane, "rate_wait", time.Since(started))
 			if ctx.Err() != nil || g.check(time.Now()) != nil {
 				<-g.slot
 				continue
 			}
-			metrics.IncContinuousIngestFrame(dynamic, "attempted")
+			metrics.IncContinuousIngestFrame(lane, "attempted")
 			started = time.Now()
 			err = g.write(ctx, handler, url, payload)
-			metrics.ObserveContinuousIngestPhase(dynamic, "processing", time.Since(started))
+			metrics.ObserveContinuousIngestPhase(lane, "processing", time.Since(started))
 			if err != nil {
-				metrics.IncContinuousIngestFrame(dynamic, "failed")
+				metrics.IncContinuousIngestFrame(lane, "failed")
 				return err
 			}
-			metrics.IncContinuousIngestFrame(dynamic, "handled")
+			metrics.IncContinuousIngestFrame(lane, "handled")
 			return nil
 		}
 	}

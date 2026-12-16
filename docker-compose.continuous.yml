@@ -6,7 +6,7 @@ services:
       ANALYTICS_WEEKLY_COVERAGE_START: ${ANALYTICS_WEEKLY_COVERAGE_START:?set the start of observed analytics coverage}
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
       API_VERSIONED_AUDIENCE_ENABLED: "false"
-      # Persistent hydration is a separate writer and needs its own admission reservation.
+      # Only the optional private socket can persist profiles in this stack.
       API_RELAY_FALLBACK_ENABLED: ${NOSTRMASH_BOUNDED_RELAY_FALLBACK:-false}
       API_RELAY_FALLBACK_READ_ONLY: "true"
       API_RELAY_FALLBACK_USE_REGISTRY: "false"
@@ -33,6 +33,7 @@ services:
       RELAY_REGISTRY_PROBING_ENABLED: "true"
       RELAY_REGISTRY_PROBING_COMBINED_OUTBOX: "false"
       RELAY_REGISTRY_PROBING_MAX_PARALLEL: "1"
+      RELAY_REGISTRY_PROBING_ACTIVE_PER_CYCLE: "3"
       RELAY_REGISTRY_NIP11_ENABLED: "true"
       RELAY_REGISTRY_NIP11_MAX_PARALLEL: "1"
       RELAY_REGISTRY_NIP11_BATCH_SIZE: "7"

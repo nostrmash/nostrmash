@@ -35,21 +35,14 @@ func registerIngestorLoopMetrics() {
 	registry.MustRegister(ingestorBackgroundLoopPanicsTotal, continuousIngestFrames, continuousIngestHeld, continuousIngestPhase)
 }
 
-func IncContinuousIngestFrame(dynamic bool, stage string) {
+func IncContinuousIngestFrame(lane, stage string) {
 	ensureRegistered()
-	continuousIngestFrames.WithLabelValues(continuousIngestLane(dynamic), stage).Inc()
+	continuousIngestFrames.WithLabelValues(lane, stage).Inc()
 }
 
-func ObserveContinuousIngestPhase(dynamic bool, phase string, elapsed time.Duration) {
+func ObserveContinuousIngestPhase(lane, phase string, elapsed time.Duration) {
 	ensureRegistered()
-	continuousIngestPhase.WithLabelValues(continuousIngestLane(dynamic), phase).Observe(elapsed.Seconds())
-}
-
-func continuousIngestLane(dynamic bool) string {
-	if dynamic {
-		return "registry"
-	}
-	return "configured"
+	continuousIngestPhase.WithLabelValues(lane, phase).Observe(elapsed.Seconds())
 }
 
 func SetContinuousIngestHeld(held bool) {
