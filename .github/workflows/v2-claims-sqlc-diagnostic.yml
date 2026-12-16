@@ -1,0 +1,26 @@
+name: V2 compact claims SQL generation
+
+on:
+  push:
+    branches: [codex/v2-claims-paired-reference]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 867d06635e3fb859d6fb84ae3157b7020971598a
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make sqlc-check
+      - if: failure()
+        run: |
+          make sqlc
+          git diff -- internal/store/retention/retentiondb
