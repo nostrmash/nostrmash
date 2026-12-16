@@ -320,11 +320,37 @@ func TestProjectContactListsLatest_RewriteMarksOnlyChangedFollows(t *testing.T) 
 	if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes`); err != nil {
 		t.Fatal(err)
 	}
+	var bobMarked, daveMarked time.Time
+	var bobTuple string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at)
+		VALUES ($1, clock_timestamp() - interval '1 minute') RETURNING marked_at, xmin::text
+	`, contactTestKey("bob")).Scan(&bobMarked, &bobTuple); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at, claim_token, claimed_at, requires_public_stats)
+		VALUES ($1, clock_timestamp() + interval '1 minute', gen_random_uuid(), clock_timestamp(), true)
+		RETURNING marked_at
+	`, contactTestKey("dave")).Scan(&daveMarked); err != nil {
+		t.Fatal(err)
+	}
 
 	// Drops bob, keeps carol and erin, adds dave.
 	project("contacts_v2", 2000, contactTestKey("carol"), contactTestKey("erin"), contactTestKey("dave"))
 	if got := pending(); !slices.Equal(got, []string{contactTestKey("alice"), contactTestKey("bob"), contactTestKey("dave")}) {
 		t.Fatalf("rewrite marked %v, want [alice bob dave]", got)
+	}
+	var marked time.Time
+	var tuple string
+	if err := pool.QueryRow(ctx, "SELECT marked_at, xmin::text FROM pending_profile_stats_recomputes WHERE pubkey=$1",
+		contactTestKey("bob")).Scan(&marked, &tuple); err != nil || !marked.Equal(bobMarked) || tuple != bobTuple {
+		t.Fatalf("unclaimed contact-list target was rewritten: marked=%s tuple=%s err=%v", marked, tuple, err)
+	}
+	var repair bool
+	if err := pool.QueryRow(ctx, "SELECT marked_at, requires_public_stats FROM pending_profile_stats_recomputes WHERE pubkey=$1",
+		contactTestKey("dave")).Scan(&marked, &repair); err != nil || !marked.After(daveMarked) || !repair {
+		t.Fatalf("claimed contact-list target lost its new generation or repair request: marked=%s repair=%t err=%v", marked, repair, err)
 	}
 	var edges int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM follower_edges WHERE follower_pubkey = '`+contactTestKey("alice")+`'`).Scan(&edges); err != nil || edges != 3 {
