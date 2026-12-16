@@ -1,0 +1,63 @@
+name: V2 paired hydration diagnosis
+
+on:
+  push:
+    branches: [codex/v2-hydration-paired-perf]
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GOMAXPROCS: '2'
+    steps:
+      - name: Checkout the current production integration base
+        uses: actions/checkout@v7
+        with:
+          ref: 1c4b7a8ca0e209121f108109aadb67119f383568
+          path: base
+          persist-credentials: false
+      - name: Checkout the measured hydration candidate
+        uses: actions/checkout@v7
+        with:
+          ref: 3f369c1bcf75f8d08b68e4321f7f980e91063cc7
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: base/go.mod
+          cache-dependency-path: base/go.sum
+      - name: Build once and alternate candidates on the same runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          benchmarks=(
+            'derivation:BenchmarkDeriveEventReferences'
+            'query:BenchmarkServiceGetUserInfos'
+            'api_primal:BenchmarkWSGatewayDispatchCacheCallUserInfos'
+          )
+          for entry in "${benchmarks[@]}"; do
+            package=${entry%%:*}
+            benchmark=${entry#*:}
+            for version in base candidate; do
+              (cd "$version" && go test -c -o "$RUNNER_TEMP/$version-$package" "./internal/$package")
+            done
+            for trial in 0 1 2 3 4 5; do
+              if (( trial % 2 == 0 )); then order=(base candidate); else order=(candidate base); fi
+              for version in "${order[@]}"; do
+                printf '\n%s trial=%d %s\n' "$version" "$trial" "$benchmark"
+                "$RUNNER_TEMP/$version-$package" -test.run '^$' -test.bench "^$benchmark$" \
+                  -test.benchtime 400ms -test.benchmem
+              done
+            done
+          done | tee "$RUNNER_TEMP/v2-hydration-paired.log"
+      - name: Preserve paired timings and allocation counts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: v2-hydration-paired
+          path: ${{ runner.temp }}/v2-hydration-paired.log
+          retention-days: 7
