@@ -133,6 +133,7 @@ func TestCompactClaimRecovery(t *testing.T) {
 		afterReverse.tempBytes-beforeReverse.tempBytes, reversePeak, time.Since(started))
 	assertClaimRecoveryParity(t, ctx, pool, schema+".applied_stat_deltas")
 	assertClaimRecoveryCursor(t, ctx, rollback)
+	probeClaimRetentionTails(t, ctx, rollback, pool)
 	claimRecoveryExec(t, ctx, rollback, legacyInsert)
 	claimRecoveryExec(t, ctx, rollback, legacyInsert)
 	var retries int

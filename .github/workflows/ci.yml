@@ -98,6 +98,7 @@ jobs:
       - name: Rehearse production-scale claim migration and reverse copy
         env:
           RUN_CLAIM_RECOVERY_PROBE: "1"
+          CLAIM_COLD_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: go test ./internal/dbmigrate -run '^TestCompactClaimRecovery$' -count=1 -v -timeout=180s
 
       - name: Rehearse bounded bootstrap in isolation

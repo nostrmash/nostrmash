@@ -529,23 +529,22 @@ SELECT (SELECT count(*) FROM eligible)::bigint AS attempted,
 -- name: ScanOrphanedAppliedStatDeltas :one
 -- Limit inspection before the age and membership tests, even when every
 -- source is still live. Keep the text cursor so upgraded workers can resume
--- mid-event. At most one event may have all its projections behind the cursor.
+-- mid-event. Read the bounded physical prefix, then include every projection
+-- at both boundary events to restore lexical order before taking the page.
 WITH bounds AS (
     SELECT @last_id::text AS last_id, @last_subkey::text AS last_subkey, @row_limit::integer AS row_limit
-), event_page AS MATERIALIZED (
-    SELECT DISTINCT event_id FROM applied_stat_delta_keys
-    WHERE event_id >= (SELECT last_id FROM bounds)
-    ORDER BY event_id LIMIT (SELECT row_limit + 1 FROM bounds)
+), physical_prefix AS MATERIALIZED (
+    SELECT event_id FROM applied_stat_delta_keys
+    WHERE event_id > (SELECT last_id FROM bounds)
+    ORDER BY event_id, projection_code
+    LIMIT (SELECT row_limit FROM bounds)
 ), page AS MATERIALIZED (
     SELECT k.event_id, k.projection_code, c.name AS projection, k.applied_at
-    FROM event_page e
-    CROSS JOIN LATERAL (
-        SELECT event_id, projection_code, applied_at
-        FROM applied_stat_delta_keys WHERE event_id = e.event_id
-        LIMIT 32767 -- Maximum number of positive smallint projection codes.
-    ) k
+    FROM applied_stat_delta_keys k
     JOIN stat_delta_projection_codes c ON c.code = k.projection_code
-    WHERE (k.event_id, c.name) > ((SELECT last_id FROM bounds), (SELECT last_subkey FROM bounds))
+    WHERE k.event_id >= (SELECT last_id FROM bounds)
+      AND k.event_id <= coalesce((SELECT max(event_id) FROM physical_prefix), (SELECT last_id FROM bounds))
+      AND (k.event_id, c.name) > ((SELECT last_id FROM bounds), (SELECT last_subkey FROM bounds))
     ORDER BY k.event_id, c.name
     LIMIT (SELECT row_limit FROM bounds)
 ), removed AS (
