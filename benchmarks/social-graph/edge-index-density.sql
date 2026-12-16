@@ -40,6 +40,7 @@ $setup$;
 CALL setup_edges('default_edges', 90);
 CALL setup_edges('denser_edges', 100);
 CALL setup_edges('reserved_edges', 70);
+CALL setup_edges('balanced_edges', 80);
 
 CREATE PROCEDURE replace_lists(relation_name text, cycle int)
 LANGUAGE plpgsql AS $replace$
@@ -72,17 +73,17 @@ $measure$;
 
 INSERT INTO measurements
 SELECT name, 0, pg_relation_size((name || '_lookup')::regclass), pg_total_relation_size(name::regclass)
-FROM (VALUES ('default_edges'), ('denser_edges'), ('reserved_edges')) layouts(name);
+FROM (VALUES ('default_edges'), ('denser_edges'), ('reserved_edges'), ('balanced_edges')) layouts(name);
 
 -- Replace lists in rotating order. All candidates vacuum on the same cadence.
 SELECT command FROM generate_series(1, 12) cycle
 CROSS JOIN LATERAL (
-    SELECT (layout + cycle) % 3 AS ord, format('CALL measure_replacement(%L, %s)', name, cycle) AS command
-    FROM (VALUES (0, 'default_edges'), (1, 'denser_edges'), (2, 'reserved_edges')) v(layout, name)
-    UNION ALL SELECT 3, 'VACUUM (ANALYZE) default_edges, denser_edges, reserved_edges' WHERE cycle % 2 = 0
-    UNION ALL SELECT 4, format('INSERT INTO measurements
+    SELECT (layout + cycle) % 4 AS ord, format('CALL measure_replacement(%L, %s)', name, cycle) AS command
+    FROM (VALUES (0, 'default_edges'), (1, 'denser_edges'), (2, 'reserved_edges'), (3, 'balanced_edges')) v(layout, name)
+    UNION ALL SELECT 4, 'VACUUM (ANALYZE) default_edges, denser_edges, reserved_edges, balanced_edges' WHERE cycle % 2 = 0
+    UNION ALL SELECT 5, format('INSERT INTO measurements
         SELECT name, %s, pg_relation_size((name || ''_lookup'')::regclass), pg_total_relation_size(name::regclass)
-        FROM (VALUES (''default_edges''), (''denser_edges''), (''reserved_edges'')) layouts(name)', cycle)
+        FROM (VALUES (''default_edges''), (''denser_edges''), (''reserved_edges''), (''balanced_edges'')) layouts(name)', cycle)
 ) steps ORDER BY cycle, ord
 \gexec
 
@@ -118,7 +119,7 @@ BEGIN
     END IF;
     FOR cursor_row IN SELECT * FROM cursors ORDER BY label LOOP
         expected := NULL;
-        FOREACH candidate IN ARRAY ARRAY['default_edges', 'denser_edges', 'reserved_edges'] LOOP
+        FOREACH candidate IN ARRAY ARRAY['default_edges', 'denser_edges', 'reserved_edges', 'balanced_edges'] LOOP
             query := format('SELECT follower_pubkey, source_event_id, contact_list_created_at
                 FROM %I WHERE followed_pubkey = %L AND (contact_list_created_at, source_event_id) <= (%L, %L)
                 AND (contact_list_created_at < %L OR (contact_list_created_at = %L AND source_event_id < %L)
@@ -143,3 +144,22 @@ BEGIN
     END LOOP;
 END
 $parity$;
+
+-- Seed multiple list sizes for individual replacements while preserving both
+-- 80,000-edge incoming hubs. Each author's replacement writes one witness ID
+-- across its entire outgoing list, including its two hub links.
+CREATE TABLE replacement_lists AS
+SELECT n AS author, encode(sha256(convert_to('from-' || n, 'UTF8')), 'hex') AS follower_pubkey,
+       ARRAY(SELECT encode(sha256(convert_to('other-' || k, 'UTF8')), 'hex')
+             FROM generate_series(1, CASE WHEN n % 127 = 0 THEN 500 WHEN n % 11 = 0 THEN 80 ELSE 16 END) k)
+       || ARRAY[repeat('a',64),repeat('b',64)] AS followed
+FROM generate_series(1,2000) n;
+ALTER TABLE replacement_lists ADD PRIMARY KEY(author);
+
+SELECT format('INSERT INTO %I
+    SELECT t.followed, r.follower_pubkey, encode(sha256(convert_to(''extra-'' || r.author, ''UTF8'')), ''hex''),
+           r.author, 1, now() FROM replacement_lists r CROSS JOIN LATERAL unnest(r.followed) t(followed)
+    ON CONFLICT DO NOTHING', name)
+FROM (VALUES ('default_edges'), ('balanced_edges'), ('reserved_edges')) layouts(name)
+\gexec
+VACUUM (ANALYZE) default_edges, balanced_edges, reserved_edges;

@@ -94,8 +94,7 @@ jobs:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           docker exec "$POSTGRES_CONTAINER" createdb -U nostrmash social_graph_density_bench
-          docker exec -i "$POSTGRES_CONTAINER" psql -X -U nostrmash -d social_graph_density_bench \
-            < benchmarks/social-graph/edge-index-density.sql
+          python3 -B benchmarks/social-graph/edge-index-density.py "$POSTGRES_CONTAINER"
 
       - name: Rehearse bounded bootstrap in isolation
         env:
