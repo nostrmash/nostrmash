@@ -1,0 +1,69 @@
+name: Scoped reset consumer evidence
+on:
+  push:
+    branches: [resource-efficiency-v2/scoped-reset-consumer-evidence]
+permissions:
+  contents: read
+jobs:
+  smartflowsocial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports: [5432:5432]
+        options: --health-cmd 'pg_isready -U nostrmash -d nostrmash' --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:7.4.7
+        ports: [6379:6379]
+        options: --health-cmd 'redis-cli ping' --health-interval 5s --health-timeout 3s --health-retries 10
+      meilisearch:
+        image: getmeili/meilisearch:v1.56.0
+        env:
+          MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
+          MEILI_NO_ANALYTICS: 'true'
+        ports: [7700:7700]
+    env:
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable
+      TEST_REDIS_URL: redis://localhost:6379/0
+      TEST_MEILI_URL: http://localhost:7700
+      TEST_MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm the application tree matches #167
+        run: git diff --exit-code eca49f6aee37a46e37869a9f00b5c145e4f3fab0 HEAD -- cmd internal migrations go.mod go.sum sqlc.yaml Dockerfile docker-compose.coolify.yml docker-compose.bootstrap.yml
+      - uses: actions/checkout@v7
+        with:
+          repository: smartflowsocial/smartflowsocial
+          ref: bbd13262a212391a3b89fe208879edc1d70ba32b
+          path: .tmp/cutover-smartflowsocial
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Rehearse SmartFlowSocial against the assembled release
+        env:
+          CUTOVER_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          export CUTOVER_SFS_SOURCE="$GITHUB_WORKSPACE/.tmp/cutover-smartflowsocial"
+          export CUTOVER_SFS_DEPS="$GITHUB_WORKSPACE/.tmp/cutover-sfs-deps"
+          npm install --prefix "$CUTOVER_SFS_DEPS" --ignore-scripts --no-audit --no-fund --no-save zod@4.6.7 ioredis@6.0.0
+          for i in {1..20}; do curl -fsS --max-time 1 "$TEST_MEILI_URL/health" && break || sleep 1; done
+          psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE smartflow_fixture'
+          business_url=postgres://nostrmash:nostrmash@localhost:5432/smartflow_fixture?sslmode=disable
+          psql "$business_url" -v ON_ERROR_STOP=1 -c "CREATE TABLE business_records (kind text PRIMARY KEY, payload text); INSERT INTO business_records VALUES ('invoice','settled'), ('scheduled_post','signed'), ('profile','enabled');"
+          psql "$business_url" -XAt -c 'TABLE business_records ORDER BY kind' > "$RUNNER_TEMP/sfs-before"
+          bash scripts/ops/rehearse-protected-cutover.sh
+          bash scripts/ops/rehearse-cutover-services.sh
+          psql "$business_url" -XAt -c 'TABLE business_records ORDER BY kind' > "$RUNNER_TEMP/sfs-after"
+          cmp "$RUNNER_TEMP/sfs-before" "$RUNNER_TEMP/sfs-after"

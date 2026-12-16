@@ -82,6 +82,12 @@ for route in api/v1 primal/v1; do
   [[ "$status" == 404 ]]
 done
 echo "Assembled API readiness, empty search and missing note checks elapsed $((SECONDS-start)) seconds."
+if [[ -n "${CUTOVER_SFS_SOURCE:-}" ]]; then
+  export CUTOVER_FIXTURE_PUBKEY
+  CUTOVER_FIXTURE_PUBKEY="$(psql "$DATABASE_URL" -XAtq -c 'SELECT pubkey FROM trust_seeds WHERE is_active')"
+  [[ "$CUTOVER_FIXTURE_PUBKEY" =~ ^[0-9a-f]{64}$ ]]
+  node --experimental-strip-types scripts/ops/rehearse-smartflowsocial.mjs cold
+fi
 
 start=$SECONDS
 METRICS_ADDR="127.0.0.1:19092" "$scratch/trust_worker" >"$scratch/trust_worker.log" 2>&1 &
@@ -97,6 +103,11 @@ METRICS_ADDR="127.0.0.1:19093" "$scratch/worker" >"$scratch/worker.log" 2>&1 &
 pids+=("$!")
 go test ./internal/ingestor/runtime -run '^TestDisposableBootstrapRehearsal$' -count=1 -v -timeout=90s
 echo "Seed publication, bounded intake, worker drain and serving API recovery elapsed $((SECONDS-start)) seconds."
+if [[ -n "${CUTOVER_SFS_SOURCE:-}" ]]; then
+  export CUTOVER_REHEARSAL_EVENT_ID
+  CUTOVER_REHEARSAL_EVENT_ID="$(psql "$DATABASE_URL" -XAtq -c 'SELECT id FROM events WHERE kind=1')"
+  node --experimental-strip-types scripts/ops/rehearse-smartflowsocial.mjs recovered
+fi
 
 [[ "$(fixture_redis --raw get "$old_key")" == synthetic-previous-epoch ]]
 [[ "$(fixture_redis --raw exists "${TRUST_REDIS_KEY_PREFIX}:trust:active_snapshot")" == 0 ]]
