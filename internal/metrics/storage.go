@@ -19,6 +19,8 @@ var (
 	retentionLastSuccess         *prometheus.GaugeVec
 	retentionConsecutiveFailures *prometheus.GaugeVec
 	retentionPurgedRowsTotal     *prometheus.CounterVec
+	retentionScanRowsTotal       *prometheus.CounterVec
+	retentionScanWrapsTotal      *prometheus.CounterVec
 
 	jobsRowsByStatusType        *prometheus.GaugeVec
 	jobsOldestFinishedAgeByStat *prometheus.GaugeVec
@@ -96,6 +98,14 @@ func registerStorageMetrics() {
 		},
 		[]string{"target"},
 	)
+	retentionScanRowsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_retention_scan_rows_total",
+		Help: "Rows scanned or changed by committed cursor pages, labeled by the persisted scan target.",
+	}, []string{"target", "action"})
+	retentionScanWrapsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_retention_scan_wraps_total",
+		Help: "Committed cursor resets at the end of the scan keyspace.",
+	}, []string{"target"})
 	trustedCandidateRetentionDeferred = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "nostrmash_trusted_candidate_retention_batch_deferred_rows",
 		Help: "Rows selected but not deleted in the last successful candidate retention batch, including locked or refreshed rows.",
@@ -126,6 +136,8 @@ func registerStorageMetrics() {
 		retentionPurgeRunsTotal,
 		retentionInterval, retentionLastSuccess, retentionConsecutiveFailures,
 		retentionPurgedRowsTotal,
+		retentionScanRowsTotal,
+		retentionScanWrapsTotal,
 		trustedCandidateRetentionDeferred,
 		jobsRowsByStatusType,
 		jobsOldestFinishedAgeByStat,
@@ -209,6 +221,18 @@ func AddRetentionPurgedRows(target string, rows int64) {
 		return
 	}
 	retentionPurgedRowsTotal.WithLabelValues(target).Add(float64(rows))
+}
+
+// ObserveCommittedRetentionScan records work only after the cursor and the
+// page changes commit. A failed page must never appear to advance the scan.
+func ObserveCommittedRetentionScan(target string, scanned, changed int64, wrapped bool) {
+	ensureRegistered()
+	retentionScanRowsTotal.WithLabelValues(target, "scanned").Add(float64(scanned))
+	retentionScanRowsTotal.WithLabelValues(target, "changed").Add(float64(changed))
+	wraps := retentionScanWrapsTotal.WithLabelValues(target)
+	if wrapped {
+		wraps.Inc()
+	}
 }
 
 // SetJobsRows publishes the current row count for one (status, job_type)

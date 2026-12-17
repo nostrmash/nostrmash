@@ -117,15 +117,17 @@ func (h *Handlers) MarkProfileStatsDirty(ctx context.Context, eventID string) er
 		return nil
 	}
 
-	if _, err := h.pool.Exec(ctx, `
+	tag, err := h.pool.Exec(ctx, `
 		INSERT INTO pending_profile_stats_recomputes (pubkey)
 		SELECT unnest($1::text[])
 		ON CONFLICT (pubkey) DO UPDATE
 		SET marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
 		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
-	`, pubkeys); err != nil {
+	`, pubkeys)
+	if err != nil {
 		return fmt.Errorf("mark profile stats dirty: %w", err)
 	}
+	metrics.ObserveProfileDirtyRows("event", tag.RowsAffected())
 	return nil
 }
 
@@ -517,6 +519,7 @@ func (h *Handlers) EnqueueStaleProfileDiscoveryRescores(
 	if err != nil {
 		return 0, fmt.Errorf("enqueue stale profile discovery rescores: %w", err)
 	}
+	metrics.ObserveProfileDirtyRows("discovery_rescore", tag.RowsAffected())
 	return tag.RowsAffected(), nil
 }
 
