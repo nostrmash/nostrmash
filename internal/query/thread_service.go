@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
 type threadService struct {
-	reader ThreadReader
+	reader  ThreadReader
+	hydrate func(context.Context, string)
 }
 
 type descendingThreadWindowReader interface {
@@ -25,7 +28,71 @@ func NewThreadService(reader ThreadReader) ThreadService {
 }
 
 func (s Service) GetThread(ctx context.Context, req ThreadRequest) (out ThreadView, err error) {
-	return threadService{reader: s.reader}.GetThread(ctx, req)
+	return s.threadReader(req.HydrateFirstPage && req.Cursor == nil).GetThread(ctx, req)
+}
+
+func (s Service) threadReader(hydrate bool) threadService {
+	thread := threadService{reader: s.reader}
+	if hydrate && s.threadAdmissionEnabled && s.guardedEventLookup != nil {
+		policy := s.fallbackPolicy()
+		if allowed, strict := policy.eventAdmission(fallbackLookupThreadCompletion); allowed {
+			_, budget := policy.executionBounds(strict)
+			thread.hydrate = func(ctx context.Context, id string) {
+				ctx, cancel := withFallbackTimeBudget(ctx, budget)
+				defer cancel()
+				_, _ = s.guardedEventLookup(ctx, id)
+			}
+		}
+	}
+	return thread
+}
+
+func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (json.RawMessage, []json.RawMessage, []string, error) {
+	raw, err := s.reader.GetEventRawByID(ctx, id)
+	focusMiss := errors.Is(err, readmodel.ErrNotFound)
+	if focusMiss && s.hydrate != nil {
+		s.hydrate(ctx, id)
+		raw, err = s.reader.GetEventRawByID(ctx, id)
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ancestors, missing, err := s.reader.GetEventAncestors(ctx, id, maxDepth)
+	if err == nil && !focusMiss && s.hydrate != nil && len(missing) > 0 {
+		if parent := nearestMissingThreadParent(raw, ancestors, missing); parent != "" {
+			s.hydrate(ctx, parent)
+			ancestors, missing, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
+		}
+	}
+	return raw, ancestors, missing, err
+}
+
+func nearestMissingThreadParent(focus json.RawMessage, ancestors []json.RawMessage, missing []string) string {
+	// Available ancestors arrive in root-to-parent order. Check the focus,
+	// then work back from the nearest available ancestor. Only request an
+	// ID corroborated by the local reader's missing-edge result.
+	for i := len(ancestors); i >= 0; i-- {
+		raw := focus
+		if i < len(ancestors) {
+			raw = ancestors[i]
+		}
+		var event struct {
+			Kind int        `json:"kind"`
+			Tags [][]string `json:"tags"`
+		}
+		if json.Unmarshal(raw, &event) != nil || event.Kind != 1 {
+			continue
+		}
+		refs := nostr.DeriveETagReferences(event.Tags)
+		parent := nostr.FirstETagByRelation(refs, "reply")
+		if parent == "" {
+			parent = nostr.FirstETagByRelation(refs, "root")
+		}
+		if parent != "" && slices.Contains(missing, parent) {
+			return parent
+		}
+	}
+	return ""
 }
 
 func (s threadService) GetThread(ctx context.Context, req ThreadRequest) (out ThreadView, err error) {
@@ -36,15 +103,11 @@ func (s threadService) GetThread(ctx context.Context, req ThreadRequest) (out Th
 	if eventID == "" {
 		return out, fmt.Errorf("event id is required")
 	}
-	raw, err := s.reader.GetEventRawByID(ctx, eventID)
+	raw, ancestors, missing, err := s.loadHead(ctx, eventID, req.MaxDepth)
 	if err != nil {
-		if errors.Is(err, readmodel.ErrNotFound) {
+		if len(raw) == 0 && errors.Is(err, readmodel.ErrNotFound) {
 			return out, ErrThreadEventNotFound
 		}
-		return out, err
-	}
-	ancestors, missing, err := s.reader.GetEventAncestors(ctx, eventID, req.MaxDepth)
-	if err != nil {
 		return out, err
 	}
 	replies, next, err := s.reader.GetEventReplies(ctx, eventID, req.Limit, req.Cursor)
@@ -84,7 +147,7 @@ func (s Service) GetThreadSummary(ctx context.Context, rootEventID string) (out 
 }
 
 func (s Service) GetThreadWindow(ctx context.Context, req ThreadWindowRequest) (out ThreadView, err error) {
-	return threadService{reader: s.reader}.GetThreadWindow(ctx, req)
+	return s.threadReader(req.HydrateFirstPage && req.Cursor == nil && req.Offset == 0).GetThreadWindow(ctx, req)
 }
 
 func (s threadService) GetThreadWindow(ctx context.Context, req ThreadWindowRequest) (out ThreadView, err error) {
@@ -95,15 +158,11 @@ func (s threadService) GetThreadWindow(ctx context.Context, req ThreadWindowRequ
 	if eventID == "" {
 		return ThreadView{}, fmt.Errorf("event id is required")
 	}
-	raw, err := s.reader.GetEventRawByID(ctx, eventID)
+	raw, ancestors, missing, err := s.loadHead(ctx, eventID, req.MaxDepth)
 	if err != nil {
-		if errors.Is(err, readmodel.ErrNotFound) {
+		if len(raw) == 0 && errors.Is(err, readmodel.ErrNotFound) {
 			return ThreadView{}, ErrThreadEventNotFound
 		}
-		return ThreadView{}, err
-	}
-	ancestors, missing, err := s.reader.GetEventAncestors(ctx, eventID, req.MaxDepth)
-	if err != nil {
 		return ThreadView{}, err
 	}
 
@@ -267,6 +326,22 @@ func (s Service) GetThreadView(
 	limit int,
 	maxDepth int,
 	cursor *EventCursor,
+) (ThreadView, error) {
+	return s.getThreadView(ctx, eventID, limit, maxDepth, cursor, false)
+}
+
+// GetDirectThreadView is used for explicitly requested ascending threads.
+func (s Service) GetDirectThreadView(ctx context.Context, eventID string, limit, maxDepth int, cursor *EventCursor) (ThreadView, error) {
+	return s.getThreadView(ctx, eventID, limit, maxDepth, cursor, cursor == nil)
+}
+
+func (s Service) getThreadView(
+	ctx context.Context,
+	eventID string,
+	limit int,
+	maxDepth int,
+	cursor *EventCursor,
+	hydrate bool,
 ) (out ThreadView, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.get_thread_view")
 	defer func() { span.End(err) }()
@@ -275,11 +350,7 @@ func (s Service) GetThreadView(
 	if eventID == "" {
 		return out, fmt.Errorf("event id is required")
 	}
-	raw, err := s.reader.GetEventRawByID(ctx, eventID)
-	if err != nil {
-		return out, err
-	}
-	ancestors, missing, err := s.reader.GetEventAncestors(ctx, eventID, maxDepth)
+	raw, ancestors, missing, err := s.threadReader(hydrate).loadHead(ctx, eventID, maxDepth)
 	if err != nil {
 		return out, err
 	}

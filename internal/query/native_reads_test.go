@@ -71,6 +71,41 @@ func TestGetEventWithProvenance_LocalMissUsesFallback(t *testing.T) {
 	}
 }
 
+func TestGuardedLookupLimitedToExplicitDirectRequests(t *testing.T) {
+	var found bool
+	var calls int
+	raw := json.RawMessage(`{"id":"evt-1","kind":1}`)
+	svc := mustNewServiceWithOptions(t, readerWithProvenance{
+		Reader: fakeReader{getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+			return nil, store.ErrNotFound
+		}},
+		getEventWithProvenanceFn: func(context.Context, string) (EventWithProvenance, error) {
+			if !found {
+				return EventWithProvenance{}, store.ErrNotFound
+			}
+			return EventWithProvenance{Event: raw, Relays: []model.EventRelay{{RelayURL: "wss://relay.example"}}}, nil
+		},
+	}, ServiceOptions{
+		FallbackReader: fakeFallbackReader{fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
+			return map[string]json.RawMessage{"evt-1": raw}, nil
+		}},
+		GuardedEventLookup: func(context.Context, string) (json.RawMessage, error) {
+			calls++
+			found = true
+			return raw, nil
+		},
+	})
+	if _, err := svc.GetEventByID(t.Context(), "evt-1"); err != nil || calls != 0 {
+		t.Fatalf("generic fallback admitted an event: calls=%d err=%v", calls, err)
+	}
+	for range 2 {
+		result, err := svc.GetEventWithProvenance(t.Context(), "evt-1")
+		if err != nil || len(result.Relays) != 1 || result.Consistency != "strong" || calls != 1 {
+			t.Fatalf("direct canonical read=%+v calls=%d err=%v", result, calls, err)
+		}
+	}
+}
+
 func TestGetEventReplies_NormalizesLimit(t *testing.T) {
 	t.Parallel()
 	calledLimit := 0

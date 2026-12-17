@@ -21,11 +21,12 @@ func (g WSGateway) cacheDispatchThreadView(ctx context.Context, kwargs map[strin
 		return nil, errors.New("cursor is malformed")
 	}
 	thread, err := g.query.GetThreadWindow(ctx, query.ThreadWindowRequest{
-		EventID:  eventID,
-		Limit:    limit,
-		MaxDepth: maxDepth,
-		Cursor:   cursor,
-		Offset:   offset,
+		HydrateFirstPage: true,
+		EventID:          eventID,
+		Limit:            limit,
+		MaxDepth:         maxDepth,
+		Cursor:           cursor,
+		Offset:           offset,
 	})
 	if err != nil {
 		return nil, errors.New("thread fetch failed")

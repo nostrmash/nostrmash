@@ -101,6 +101,7 @@ type APIRelayConfig struct {
 type APIRelayFallbackConfig struct {
 	Enabled         bool
 	ReadOnly        bool
+	ThreadAdmission bool
 	URLs            []string
 	ProfileURLs     []string
 	Timeout         time.Duration
@@ -334,6 +335,7 @@ func LoadAPI() (APIConfig, error) {
 		RelayFallback: APIRelayFallbackConfig{
 			Enabled:         getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
 			ReadOnly:        getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
+			ThreadAdmission: getEnvBool("NOSTRMASH_THREAD_ADMISSION_ENABLED", false),
 			URLs:            normalizedFallbackURLs,
 			ProfileURLs:     normalizedProfileFallbackURLs,
 			Timeout:         relayFallbackTimeout,
@@ -412,6 +414,10 @@ func validateAPIConfig(cfg APIConfig) error {
 	}
 	if cfg.RelayFallback.Enabled && cfg.RelayFallback.MaxFanout <= 0 {
 		return fmt.Errorf("API_RELAY_FALLBACK_MAX_FANOUT must be > 0")
+	}
+	if cfg.Shared.EventAdmissionEnabled && (cfg.Shared.ProfileAdmissionSocket == "" ||
+		!cfg.RelayFallback.Enabled || !cfg.RelayFallback.ReadOnly || cfg.RelayFallback.UseRegistry) {
+		return fmt.Errorf("guarded event admission requires the lookup socket and bounded configured-only fallback")
 	}
 	if cfg.Meilisearch.Enabled {
 		if cfg.Meilisearch.URL == "" {

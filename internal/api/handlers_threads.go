@@ -172,10 +172,11 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	thread, err := h.service.GetThread(r.Context(), query.ThreadRequest{
-		EventID:  eventID,
-		Limit:    limit,
-		MaxDepth: maxDepth,
-		Cursor:   cursor,
+		HydrateFirstPage: true,
+		EventID:          eventID,
+		Limit:            limit,
+		MaxDepth:         maxDepth,
+		Cursor:           cursor,
 	})
 	if err != nil {
 		if errors.Is(err, query.ErrThreadEventNotFound) {

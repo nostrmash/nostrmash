@@ -10,19 +10,21 @@ import (
 
 // ThreadRequest captures transport-agnostic inputs for assembling one thread view.
 type ThreadRequest struct {
-	EventID  string
-	Limit    int
-	MaxDepth int
-	Cursor   *EventCursor
+	EventID          string
+	Limit            int
+	MaxDepth         int
+	Cursor           *EventCursor
+	HydrateFirstPage bool
 }
 
 // ThreadWindowRequest captures transport-agnostic inputs for descending-window thread lookups.
 type ThreadWindowRequest struct {
-	EventID  string
-	Limit    int
-	MaxDepth int
-	Cursor   *EventCursor
-	Offset   int
+	EventID          string
+	Limit            int
+	MaxDepth         int
+	Cursor           *EventCursor
+	Offset           int
+	HydrateFirstPage bool
 }
 
 type EventCursor struct {

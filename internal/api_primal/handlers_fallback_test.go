@@ -49,6 +49,36 @@ func TestPrimalGetEventByID_LocalMissRelayFallbackSuccess(t *testing.T) {
 	}
 }
 
+func TestPrimalDirectEventHandlerUsesGuardedLookup(t *testing.T) {
+	var calls int
+	handlers := mustNewHandlersWithOptions(t, fakeEventReader{
+		getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+			return nil, store.ErrNotFound
+		},
+	}, HandlersOptions{MaxBatchSize: 10, QueryOptions: query.ServiceOptions{
+		FallbackReader: query.AdaptFallbackReader(primalFakeFallbackReader{
+			fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
+				t.Fatal("direct request bypassed guarded lookup")
+				return nil, nil
+			},
+		}),
+		GuardedEventLookup: func(_ context.Context, id string) (json.RawMessage, error) {
+			calls++
+			if id != "evt_1" {
+				t.Fatalf("unexpected lookup ID %q", id)
+			}
+			return json.RawMessage(`{"id":"evt_1","kind":1}`), nil
+		},
+	}})
+	req := httptest.NewRequest(http.MethodGet, "/primal/v1/events/evt_1", nil)
+	req.SetPathValue("id", "evt_1")
+	rec := httptest.NewRecorder()
+	handlers.GetEventByID(rec, req)
+	if rec.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("response=%d guarded calls=%d", rec.Code, calls)
+	}
+}
+
 func TestPrimalGetEventByID_LocalMissRelayMissPreservesNotFound(t *testing.T) {
 	handlers := mustNewHandlersWithOptions(t, fakeEventReader{
 		getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
