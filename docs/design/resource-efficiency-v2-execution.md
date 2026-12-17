@@ -391,3 +391,26 @@ The operating baseline verified on 17 Dec had all four roles and edge on
 local rollback tags. The first large regular replaceable pass removed
 3,322 events in two batches. Funding, present cap identities, forecast
 assumptions and outstanding recovery evidence are in the current worksheet.
+
+### Release acceptance, 17 Dec
+
+[#206](https://github.com/nostrmash/nostrmash/pull/206) integrated the
+#201 groomer and coalescence changes with the validated 85 ms pacing
+and corrected CI failure propagation. It merged at 16:51:07 UTC as
+`9e14012356abed87c97d3b6b308353d8e08ca5f0`. Production started the new
+roles at 16:52 UTC. Schema 175, four application roles, edge and Meili
+readbacks and both app/edge rollback pairs passed. [Exact paced CI](https://github.com/nostrmash/nostrmash/actions/runs/50101118717)
+
+The initial live wave cleared under the unchanged safeguards at 16:57:21.
+All 512 sampled repaired profiles matched the graph. Production lineage,
+live repair allocation, watcher throughput and remaining steady-cycle
+comparison are in the [tranche worksheet](resource-efficiency-v2-evidence.md#17-december-continuation-tranche).
+The #205 fallback passed hosted checks and was superseded by the combined
+release. #201 remains the historical unpaced draft with the failed gate
+recorded.
+
+The two draft workstreams passed hosted correctness tests. The 20-second
+Meilisearch cadence and the checkpoint-backed search fallback each missed
+their decision criteria. The live task-history pilot remains recovery-gated.
+The Native v2 and receipt candidates await evidence and product approval.
+Recurring retention and budget reviews remain on the existing calendar.

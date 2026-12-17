@@ -837,3 +837,69 @@ repairs/s with the current one worker. Pure spacing would add about
 209 seconds for all 24,615 items before start and interruption costs.
 Any release requires total measurements, full outstanding-state
 reconciliation and foreground gates on the exact candidate.
+
+**Accepted paced rehearsal and merge.** [#206](https://github.com/nostrmash/nostrmash/pull/206)
+head `b81249bde96370a8d052a47514036eafd5f82050` passed the corrected full
+rehearsal, repository checks and race suite, build, protected performance
+and WS/API comparison. Its full 24,615-target drain took 221.433 seconds
+and generated 45,553,696 WAL bytes. The sample added 7,675,904 header bytes,
+3,538,944 discovery/graph bytes and 5,226,496 bytes of queue allocation on
+the disposable database. Oldest queued age reached 220.433 seconds. The
+4-second queue observer replay held 220–224 seconds across four phase
+offsets. PostgreSQL cgroup used 76.699 CPU seconds including setup and
+controls. Worker restart, a concurrent graph update and re-mark, ordinary
+grooming, authoritative result parity and two post-drain recounts passed.
+
+| Native route | Control p95 / p99 | During repair p95 / p99 |
+|---|---:|---:|
+| Exact event | 1.454 / 1.825 ms | 1.312 / 1.735 ms |
+| Profile | .800 / 1.002 ms | .724 / .983 ms |
+
+The combined fixed candidate applies the groomer and coalescence changes
+from #201. The separate #205 candidate also passed its exact checks and
+was held to allow one combined rollout. The unpaced #201 head remains a
+draft because the corrected gate reproduced the latency failure. #206
+merged at 16:51:07 UTC as `9e14012356abed87c97d3b6b308353d8e08ca5f0`.
+The merge tree exactly matches the tested head and contains no migrations.
+The previous app and edge pins were independently confirmed. The
+pre-release 16:45:09 sample had 543.478 GB available, .470 GB retained WAL,
+zero scratch and 1.295 GB plus .917 GB of unspent profile and queue allowance.
+This funds the conservative repair-wave charge. Public Native lookup,
+provenance, thread, note search and Primal WS passed during rollout.
+[Exact paced CI](https://github.com/nostrmash/nostrmash/actions/runs/50101118717)
+
+**Live acceptance at 16:59 UTC.** Coolify automatically rolled out the merge
+at 16:52 UTC. API, worker, ingestor, trust worker, edge and Meilisearch all
+reported healthy. All four application role markers reported
+`9e14012356abed87c97d3b6b308353d8e08ca5f0`. Schema audit remained at 175.
+Image pins now retain app `fd85524d1d01a2503ee51f117f02bb42fb3eba368feebabb8b1eb58675533255`
+and edge `988a67944f1094857b569134b975193776bd49587f498cfe9b0cce22bdd03528`
+with `v2-rollback-9e14012` aliases and retain the prior `6c1da52` pair.
+The serving worker kept two ordinary derivation workers. Live ingest
+retained 10 shared attempts/s, one writer and nine active slots. Persistent
+profile, event and thread settings and the Compact PageRank and SGI holds
+were preserved by the epoch deploy configuration.
+
+The startup trust refresh completed at 16:52:12.925 UTC. The producer
+recorded 24,464 affected marks and the first sample saw 24,177 forced
+obligations still queued. The worker finished the wave at about 80–84
+repairs/s. The profile-depth hold started at 16:52:16. At 16:56:14
+it transitioned to the existing age hold. The lease opened at 16:57:21
+after **305 seconds** of profile-related closure, longer than the hosted
+220–224-second estimate. One 16-second ordinary profile/drain hold at
+16:58 also cleared. At 16:57:26, 24,496 successful items had been
+recorded. The counters include work already pending at rollout.
+The 512-row rebuilt follower-only profile sample matched all authoritative
+incoming, outgoing and trusted follower values. Public Native/Primal
+probes passed during the rollout.
+
+From 16:49:28 to 16:58:22, the live relation stock rose by 16,244,736
+bytes in profile headers, 7,340,032 in graph stats, 8,192 in discovery
+stats and 2,801,664 in the repair queue. The wave added roughly **23.6
+MB** of profile and graph results and remained within its funding charge.
+Queue counters advanced by 25,386 inserts and 25,390 deletes across that
+window. Cluster WAL generation was 397,726,168 bytes including startup
+retention, the trust refresh, repair and other writers. Retained WAL
+was .470 GB at both endpoints. Wider intervals cannot attribute all these
+bytes to repair. Startup retention removed 2,920 canonical versions in
+two batches. The 18 Dec observation and transition alert remained armed.
