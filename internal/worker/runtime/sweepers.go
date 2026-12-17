@@ -416,9 +416,9 @@ func reportMeilisearchBacklogGauge(ctx context.Context, log Logger, handlers *de
 }
 
 // Consecutive full repair batches should leave dispatch time for foreground
-// queries. A single worker still has capacity for up to 133 repairs/s with
+// queries. A single worker still has capacity for up to 117 repairs/s with
 // the production ten-item batch, and short ordinary sweeps are unchanged.
-const profileStatsFullBatchInterval = 75 * time.Millisecond
+const profileStatsFullBatchInterval = 85 * time.Millisecond
 
 // RunProfileStatsSweeperLoop drains the
 // pending_profile_stats_recomputes queue produced by
