@@ -1,5 +1,7 @@
 # Long-term storage and useful ingestion
 
+**Next programme** · [Durable storage decisions](resource-efficiency-v2-durable-architecture.md) uses the later 17 December operational checkpoint, hosted design measurements and revised capacity model. Follow its owner decisions before any structural work. The original implementation record follows.
+
 **Execution specification • 17 December 2026 UTC.** See the [implementation ledger](resource-efficiency-v2-evidence.md#implementation-ledger) for current PR and production evidence. The owner authorized A–C, E offline and Meilisearch lifecycle work. D and production changes to deletion, history, budget and coverage require their separate decisions. The [release ledger](resource-efficiency-v2-execution.md#release-acceptance-and-handoff-17-dec) owns P1–P5. The [worksheet](resource-efficiency-v2-evidence.md) owns observations, reproducible scenarios and the [family register](resource-efficiency-v2-evidence.md#ownership-and-loss-register). This plan changes no production policy.
 
 ## Current implementation
