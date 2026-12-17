@@ -82,11 +82,11 @@ def measure(url, root, database):
 
 def start(root, database, containers, *, restore=False):
     args = ["run", "-d", "--pull=never", "-p", "127.0.0.1::7700",
-            "--user", f"{os.getuid()}:{os.getgid()}",
-            "-e", "MEILI_MASTER_KEY=" + KEY, "-e", "MEILI_NO_ANALYTICS=true",
+            "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", "/fixture",
+            "-e", "HOME=/fixture", "-e", "MEILI_MASTER_KEY=" + KEY, "-e", "MEILI_NO_ANALYTICS=true",
             "-e", "MEILI_MAX_INDEXING_MEMORY=128MiB",
             "-v", str(root) + ":/fixture", "-v", str(root / "scratch") + ":/tmp", IMAGE,
-            "meilisearch", "--db-path", "/fixture/" + database, "--snapshot-dir", "/fixture/snapshots"]
+            "meilisearch", "--db-path", "/fixture/" + database, "--snapshot-dir", "/fixture/snapshots", "--dump-dir", "/fixture/dumps"]
     if restore:
         args += ["--import-snapshot", "/fixture/snapshots/original.snapshot"]
     container = docker(*args)
