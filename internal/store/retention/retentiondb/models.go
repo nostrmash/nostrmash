@@ -238,6 +238,11 @@ type BadgeDefinition struct {
 	UpdatedAt   pgtype.Timestamptz
 }
 
+type BinaryGraphControl struct {
+	Singleton     bool
+	MirrorEnabled bool
+}
+
 type BlossomServersLatest struct {
 	Pubkey    string
 	Servers   []byte
@@ -709,6 +714,15 @@ type FollowerEdge struct {
 	UpdatedAt            pgtype.Timestamptz
 }
 
+type FollowerEdgesBinary struct {
+	Followed             []byte
+	Follower             []byte
+	Source               []byte
+	ContactListCreatedAt int64
+	DerivationVersion    int32
+	UpdatedAt            pgtype.Timestamptz
+}
+
 type FollowerGainEvent struct {
 	FollowedPubkey     string
 	FollowerPubkey     string
@@ -733,6 +747,11 @@ type FollowerLossEvent struct {
 	FollowerPubkey string
 	LostAt         int64
 	CreatedAt      pgtype.Timestamptz
+}
+
+type GraphSourceProof struct {
+	Source  []byte
+	EventID string
 }
 
 type GroupActivityDaily struct {
@@ -805,6 +824,77 @@ type HashtagMomentum struct {
 	Status       string
 	HalfLifeDays float64
 	UpdatedAt    pgtype.Timestamptz
+}
+
+type HistoricalAttributeTotal struct {
+	Day     pgtype.Date
+	Kind    int32
+	Client  string
+	Proxy   string
+	Warning bool
+	Pow     bool
+	Events  int64
+}
+
+type HistoricalClientMember struct {
+	Day    pgtype.Date
+	Client string
+	Pubkey string
+}
+
+type HistoricalEffect struct {
+	EventKey           []byte
+	Day                pgtype.Date
+	Kind               int32
+	Author             string
+	StoredAt           pgtype.Timestamptz
+	CensusAt           pgtype.Timestamptz
+	KindAppliedAt      pgtype.Timestamptz
+	AttributeAppliedAt pgtype.Timestamptz
+	AttributeVersion   pgtype.Int4
+	Client             pgtype.Text
+	Proxy              pgtype.Text
+	Warning            pgtype.Bool
+	Pow                pgtype.Bool
+}
+
+type HistoricalEffectDay struct {
+	Day               pgtype.Date
+	Epoch             string
+	Authoritative     bool
+	Revision          int64
+	SealedAt          pgtype.Timestamptz
+	EvidenceRetiredAt pgtype.Timestamptz
+	StoredCovered     bool
+	CensusCovered     bool
+	PartialReason     pgtype.Text
+	StoredCount       pgtype.Int8
+	CensusCount       pgtype.Int8
+	ObservedCount     pgtype.Int8
+}
+
+type HistoricalEffectScope struct {
+	Singleton         bool
+	Epoch             string
+	FirstDay          pgtype.Date
+	FilterVersion     string
+	DerivationVersion int32
+	AuthorityFrom     pgtype.Date
+	PruneSealed       bool
+	ClosedThrough     pgtype.Date
+}
+
+type HistoricalKindMember struct {
+	Day    pgtype.Date
+	Kind   int32
+	Pubkey string
+}
+
+type HistoricalKindTotal struct {
+	Day        pgtype.Date
+	Kind       int32
+	Events     int64
+	AuthorDays int64
 }
 
 type IngestCheckpoint struct {
