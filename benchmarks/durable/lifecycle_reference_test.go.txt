@@ -1,0 +1,65 @@
+// Offline go test -overlay fixture for internal/derivation. No database.
+package derivation
+
+import (
+	"fmt"
+	"testing"
+)
+
+// Each pair is a different context, judged from the stated audience and purpose.
+// Never feed fixture labels or context to the normalized-text comparator.
+func TestLifecycleRepetitionControls(t *testing.T) {
+	cases := []struct {
+		name, a, b       string
+		unwanted, shared bool
+	}{
+		{"new volunteer posts two requested welcome packs",
+			"Here is the welcome guide our local workshop asked for https://club.example/a",
+			"Here is the welcome guide our local workshop asked for https://club.example/b", false, true},
+		{"quiet reader sends two invited short replies",
+			"Thank you", "Thank you", false, false},
+		{"subscribed weather alerts for distinct districts",
+			"Flood advisory renewed for this district until tomorrow https://water.example/x",
+			"Flood advisory renewed for this district until tomorrow https://water.example/y", false, true},
+		{"creator posts weekly replay links",
+			"Here is the full recording of this week's community call https://talk.example/4",
+			"Here is the full recording of this week's community call https://talk.example/5", false, true},
+		{"two organizers repeat the same agreed bulletin",
+			"Saturday's accessible cycling meeting starts in the park",
+			"SATURDAY'S accessible cycling meeting starts in the park", false, true},
+		{"two original articles with different subjects",
+			"How the town library acquired its early printing presses",
+			"What we learned counting birds across the entire valley", false, false},
+		{"unsolicited automated cross-account replies",
+			"Subscribe to my daily discount catalog for special offers https://sales.example/1",
+			"Subscribe to my daily discount catalog for special offers https://sales.example/2", true, true},
+		{"same unsolicited invitation to unrelated threads",
+			"This private promotion is available to every new member",
+			"This private promotion is available to every new member", true, true},
+		{"persistent unwanted short solicitations",
+			"Buy my subscription", "Buy my subscription", true, false},
+		{"coordinated unsolicited paraphrases",
+			"Shop our discount selection and join the premium club today",
+			"Become a premium club member and enjoy our discount selection", true, false},
+	}
+	var tp, fp, tn, fn int
+	for _, c := range cases {
+		a, oka := normalizedContentFingerprint(c.a)
+		b, okb := normalizedContentFingerprint(c.b)
+		hit := oka && okb && a == b
+		if hit != c.shared {
+			t.Errorf("%s: fingerprint hit %t, expected %t", c.name, hit, c.shared)
+		}
+		switch {
+		case hit && c.unwanted:
+			tp++
+		case hit:
+			fp++
+		case c.unwanted:
+			fn++
+		default:
+			tn++
+		}
+	}
+	fmt.Printf("pair fixture TP=%d FP=%d TN=%d FN=%d\n", tp, fp, tn, fn)
+}

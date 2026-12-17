@@ -1,0 +1,469 @@
+index,relation,family,old_MB,now_main_B,scans,delta_330s_B,scans_330s,access_path,definition
+idx_follower_edges_lookup,follower_edges,G,27239.92,182140928,80103,0,22,L incoming chronological cursor incl. ties,"btree (followed_pubkey, contact_list_created_at DESC, source_event_id DESC, follower_pubkey)"
+applied_stat_deltas_pkey,applied_stat_deltas,H,12024.77,101720064,755601,229376,5983,K claim and reverse a projection exactly once,"btree (event_id, projection)"
+idx_follower_edges_follower_followed,follower_edges,G,10093.81,98729984,4478372,180224,17353,"L outgoing set, reciprocal and trust traversals","btree (follower_pubkey, followed_pubkey)"
+follower_edges_pkey,follower_edges,G,8210.80,83255296,1424598,155648,2651,"K incoming membership, witness and recount","btree (followed_pubkey, follower_pubkey)"
+idx_event_relays_pubkey_relay_event,event_relays,R,6978.19,52862976,35175,65536,50,L author relay analytics and event drilldown,"btree (pubkey, relay_url, event_id)"
+idx_event_relays_relay_url_seen_at,event_relays,R,9807.35,51863552,8408,0,20,L per-relay window and author coverage,"btree (relay_url, seen_at) INCLUDE (pubkey)"
+idx_events_pubkey_kind_created,events,S,4170.69,36634624,9561807,90112,10932,L author/kind keyset with ID tie,"btree (pubkey, kind, created_at DESC, id DESC)"
+event_relays_pkey,event_relays,R,3846.09,31023104,1039290,16384,10873,K provenance conflict and cascade,"btree (event_id, relay_url)"
+idx_event_relays_seen_at_pubkey,event_relays,R,6350.11,29171712,7657,65536,15,L cross-relay time windows and distinct users,"btree (seen_at) INCLUDE (pubkey, relay_url)"
+idx_events_kind_first_seen,events,S,4107.07,28123136,16290,49152,483,M first-seen retention incl. gift wraps,"btree (kind, first_seen_at, id)"
+idx_author_recent_events_projected_at,author_recent_events,X,4022.13,27475968,44,57344,0,M recent-author cap candidate selection,"btree (projected_at DESC, author_pubkey)"
+idx_events_kind_created,events,S,4876.33,25722880,103047,49152,157,L chronological kind feeds and retention,"btree (kind, created_at DESC, id DESC)"
+idx_follower_gain_events_follower_target,follower_gain_events,G,5262.95,24944640,20980,131072,48,L personalized cohort targets without heap,"btree (follower_pubkey, gained_at DESC) INCLUDE (followed_pubkey)"
+idx_profile_public_stats_recent_activity,profile_public_stats,I,4610.25,23076864,20,65536,0,L recent-author directory and tie ordering,"btree (recent_activity_at DESC NULLS LAST, pubkey)"
+event_tags_pkey,event_tags,S,6975.26,22462464,244976,507904,7809,"K per-event tag reconstruction, DM and media","btree (event_id, tag_index, value_index)"
+idx_events_pubkey_kind_created_at,events,S,2513.89,20766720,2405323,32768,43,L author analytics cutoff scans,"btree (pubkey, kind, created_at DESC)"
+idx_author_recent_events_order,author_recent_events,X,2281.41,20594688,114553,0,27,L recent author keyset,"btree (author_pubkey, created_at DESC, event_id DESC)"
+idx_events_pubkey_created_at,events,S,2122.68,20217856,100319,0,439,L all-kind author chronology,"btree (pubkey, created_at DESC)"
+author_recent_events_pkey,author_recent_events,X,2063.16,19677184,204985,0,312,K author-event idempotence,"btree (author_pubkey, event_id)"
+follower_gain_events_pkey,follower_gain_events,G,6369.34,19136512,98977,57344,278,K one gain per pair while retained,"btree (followed_pubkey, follower_pubkey)"
+follower_loss_events_pkey,follower_loss_events,G,,18694144,109780,65536,264,unique / point or enforcement,"btree (followed_pubkey, follower_pubkey)"
+event_attributes_pkey,event_attributes,S,1077.60,17539072,482116,32768,788,K proxy attributes and purge,btree (event_id)
+events_pkey,events,S,2295.55,16302080,18514810,0,40706,"K canonical conflict, hydration and cascades",btree (id)
+idx_replaceable_event_purge_created,replaceable_event_purge,S,,13680640,93,0,0,family review,"btree (created_at, event_id)"
+idx_applied_stat_deltas_applied_at,applied_stat_deltas,H,2200.50,13352960,51876,32768,0,"M ledger age probes, compare current PK walk",btree (applied_at)
+event_references_pkey,event_references,S,1231.45,13246464,223553,696320,2421,K ordered event relationships,"btree (source_event_id, tag_index, referenced_event_id, relation)"
+trust_scores_global_stage_pkey,trust_scores_global_stage,G,,12640256,0,0,0,unique / point or enforcement,"btree (run_id, pubkey)"
+relay_role_memberships_pkey,relay_role_memberships,R,1489.17,11345920,850627,16384,1820,K effective membership replacement,"btree (pubkey, role, url_key, source_kind, d_tag)"
+replaceable_event_purge_pkey,replaceable_event_purge,S,,10993664,283551,0,5016,unique / point or enforcement,btree (event_id)
+idx_relay_lists_latest_created,relay_lists_latest,R,457.77,10960896,2,16384,0,R relay winner chronological replay review,"btree (created_at DESC, event_id DESC)"
+profile_public_stats_pkey,profile_public_stats,I,1073.41,10092544,10204766,24576,22107,K public counters and recount,btree (pubkey)
+idx_event_relays_purge_nonfirst_seen_at,event_relays,R,1507.08,9740288,37,24576,0,M nonfirst relay purge,"btree (seen_at, event_id, relay_url) WHERE (NOT is_first_seen)"
+idx_author_recent_events_event_id,author_recent_events,X,1031.40,9699328,76125,0,24,M cascade and cross-author repair,btree (event_id)
+trust_pubkeys_latest_pkey,trust_pubkeys_latest,G,,9338880,3836600,0,8863,unique / point or enforcement,btree (pubkey)
+pending_profile_stats_recomputes_pkey,pending_profile_stats_recomputes,Q,,9191424,4555635,0,2147,unique / point or enforcement,btree (pubkey)
+kind_author_daily_pkey,kind_author_daily,H,1247.09,9158656,211771,0,383,K daily kind distinct authors,"btree (day, kind, pubkey)"
+trust_scores_global_pkey,trust_scores_global,G,,8650752,393,0,0,unique / point or enforcement,btree (pubkey)
+idx_profile_public_stats_trusted_follower_rank,profile_public_stats,I,,7847936,0,0,0,family review,"btree (trusted_follower_count DESC, pubkey) WHERE (trusted_follower_count > 0)"
+kind_census_events_pkey,kind_census_events,H,907.44,7839744,77972,0,69,K census dedup,btree (event_id)
+idx_profiles_latest_search_text_trgm,profiles_latest,I,832.62,7667712,110164,0,162,L fuzzy profile fallback,"gin ((((((((COALESCE(name, ''::text) || ' '::text) || COALESCE(display_name, ''::text)) || ' '::text) || COALESCE(about, ''::text)) || ' '::text) || COALESCE(nip05, ''::text))) gin_trgm_ops)"
+idx_pending_profile_stats_marked_at,pending_profile_stats_recomputes,Q,481.25,7380992,281866,0,0,M backlog age and all-state sweep,"btree (marked_at, pubkey)"
+idx_pending_profile_stats_claimable,pending_profile_stats_recomputes,Q,482.75,7168000,2671,0,0,M unclaimed sweeper dequeue,"btree (marked_at, pubkey) WHERE (claimed_at IS NULL)"
+idx_event_tags_p_lookup,event_tags,S,1339.41,6946816,2031,106496,2,"L DM, mentions and p-reference join","btree (value, event_id, tag_index) WHERE ((tag_name = 'p'::text) AND (value_index = 0))"
+author_hourly_activity_pkey,author_hourly_activity,H,2607.38,6815744,155001,8192,332,K incremental hour upsert and heatmaps,"btree (pubkey, activity_date, day_of_week, hour_of_day)"
+idx_profiles_latest_search_tsv,profiles_latest,I,1586.60,6422528,110165,0,162,L profile full-text fallback,gin (search_tsv)
+profile_graph_stats_pkey,profile_graph_stats,G,,6365184,185050,8192,579,unique / point or enforcement,btree (pubkey)
+idx_profiles_latest_pubkey_trgm,profiles_latest,I,1867.98,6160384,91319,0,134,L profile substring fallback,gin (pubkey gin_trgm_ops)
+follow_notification_receipts_pkey,follow_notification_receipts,N,2133.02,6111232,77371,16384,177,K replay and unread suppression,btree (fingerprint)
+idx_replaceable_state_event_id,replaceable_state,S,1039.97,6078464,3835945,0,10163,K winner reverse lookup and uniqueness,btree (event_id)
+trust_graph_snapshot_pkey,trust_graph_snapshot,G,,5988352,742199,0,9619,unique / point or enforcement,btree (pubkey)
+idx_jobs_idempotency_key,jobs,Q,,5963776,150626,0,316,unique / point or enforcement,btree (idempotency_key) WHERE (idempotency_key IS NOT NULL)
+replaceable_state_pkey,replaceable_state,S,1140.99,5726208,139302,0,266,K winner by coordinate,"btree (pubkey, kind, d_tag)"
+idx_relay_role_memberships_pubkey_role,relay_role_memberships,R,359.43,5578752,5805,0,0,L role lookup by author,"btree (pubkey, role)"
+idx_trust_graph_snapshot_hops,trust_graph_snapshot,G,,5193728,1060,0,2,family review,"btree (min_hops, pubkey)"
+idx_replaceable_state_kind_pubkey,replaceable_state,S,949.05,5144576,1030269,8192,2248,L kind-first winner enumeration,"btree (kind, pubkey, d_tag)"
+idx_author_hourly_activity_pubkey_date,author_hourly_activity,H,1662.48,5128192,262154,16384,982,L author/date range windows,"btree (pubkey, activity_date DESC)"
+idx_follower_edges_source_event_id,follower_edges,G,646.40,5038080,28971,0,0,M source cascade and winner repair,btree (source_event_id)
+idx_profiles_latest_metadata_created,profiles_latest,I,1704.33,4898816,3,0,0,"R metadata chronology, startup and replay review","btree (metadata_created_at DESC, metadata_event_id DESC)"
+idx_trust_pubkeys_latest_hops,trust_pubkeys_latest,G,,4874240,32365,0,159,family review,"btree (min_hops, pubkey) WHERE (min_hops IS NOT NULL)"
+idx_follower_edges_by_follower,follower_edges,G,472.66,4866048,61488,0,262,L outgoing degree and narrow walks,btree (follower_pubkey)
+untrusted_purge_trusted_pubkeys_pkey,untrusted_purge_trusted_pubkeys,V,,4743168,441160,0,0,unique / point or enforcement,btree (pubkey)
+author_first_seen_pkey,author_first_seen,H,849.73,4718592,150779,0,312,K earliest observation merge,btree (pubkey)
+profile_discovery_recent_activity_pkey,profile_discovery_recent_activity,X,955.29,4685824,326459,0,887,K activity merge and rescore,btree (pubkey)
+idx_author_recent_events_created_at,author_recent_events,X,477.80,4005888,63,8192,0,M recent expiry by age,btree (created_at)
+search_documents_pkey,search_documents,X,1993.91,3973120,860211,0,1450,K document sync and fallback identity,"btree (entity_type, entity_id)"
+idx_event_tags_tag_name_value,event_tags,S,523.20,3719168,405,81920,0,"R moderation, highlights and general e/p","btree (tag_name, value) WHERE (tag_name = ANY (ARRAY['e'::text, 'p'::text]))"
+idx_relay_role_memberships_source_event,relay_role_memberships,R,,3399680,29200,0,1,family review,btree (source_event_id)
+idx_primal_notifications_pubkey_created,primal_notifications,N,812.83,3121152,4,0,0,L legacy notification page,"btree (pubkey, created_at DESC, dedupe_key DESC)"
+idx_relay_lists_latest_event_id,relay_lists_latest,R,,3080192,28933,0,0,family review,btree (event_id)
+idx_relay_config_heads_event_id,relay_config_heads,R,,3006464,29973,0,0,family review,btree (event_id)
+relay_config_heads_pkey,relay_config_heads,R,,2973696,333830,32768,732,unique / point or enforcement,"btree (pubkey, source_kind, d_tag)"
+bookmark_edges_pkey,bookmark_edges,E,,2916352,29080,32768,1206,unique / point or enforcement,"btree (bookmarker_pubkey, target_event_id, target_address, source_kind, source_d_tag)"
+idx_trust_scores_global_stage_run_rank,trust_scores_global_stage,G,,2899968,75,0,0,family review,"btree (run_id, rank)"
+idx_follower_gain_events_follower_gained,follower_gain_events,G,330.90,2883584,3727,8192,0,L personalized time range and counts,"btree (follower_pubkey, gained_at DESC)"
+idx_profiles_latest_metadata_event_id,profiles_latest,I,941.61,2834432,31168,0,10,M metadata source lookup and cascade,btree (metadata_event_id)
+idx_event_references_referenced,event_references,S,317.96,2686976,0,32768,0,"R reverse references, repair and fallback audit","btree (referenced_event_id, relation)"
+idx_event_hashtags_hashtag_stats,event_hashtags,S,3174.45,2596864,179367,0,41,L hashtag activity and distinct authors,"btree (hashtag, created_at) INCLUDE (event_id, author_pubkey)"
+relay_lists_latest_pkey,relay_lists_latest,R,,2514944,68218,0,139,unique / point or enforcement,btree (pubkey)
+profile_fields_pkey,profile_fields,I,701.11,2482176,129179,8192,183,K profile field replacement,btree (pubkey)
+profiles_latest_pkey,profiles_latest,I,937.10,2473984,101147606,0,144744,K metadata winner by key,btree (pubkey)
+idx_event_relays_relay_url,event_relays,R,322.25,2375680,4958,0,11,L relay-only lookup,btree (relay_url)
+idx_trust_scores_global_rank,trust_scores_global,G,,2179072,43,0,0,family review,btree (rank)
+idx_trust_pubkeys_latest_rank,trust_pubkeys_latest,G,,2179072,547,0,2,family review,btree (rank) WHERE (rank IS NOT NULL)
+idx_note_discovery_stats_30d_rank,note_discovery_stats,X,1049.79,2097152,36,8192,0,L month trending,"btree (score_30d DESC, created_at DESC, event_id)"
+idx_follower_gain_events_followed_gained,follower_gain_events,G,4347.70,2007040,441038,16384,1553,L incoming growth windows and notifications,"btree (followed_pubkey, gained_at DESC)"
+primal_notifications_pkey,primal_notifications,N,616.85,1974272,85879,8192,213,K legacy notification dedup,btree (dedupe_key)
+idx_note_discovery_stats_7d_rank,note_discovery_stats,X,1170.12,1957888,222,16384,1,L seven-day global trending,"btree (score_7d DESC, created_at DESC, event_id)"
+idx_note_discovery_stats_24h_rank,note_discovery_stats,X,1138.88,1916928,836,0,5,L day trending,"btree (score_24h DESC, created_at DESC, event_id)"
+idx_note_discovery_stats_primary_language_created_at,note_discovery_stats,X,1017.46,1769472,1589,8192,4,L per-language recent discovery,"btree (primary_language, created_at DESC, event_id DESC)"
+idx_note_discovery_stats_created_at,note_discovery_stats,X,923.54,1581056,13801,8192,7,L recent global notes,"btree (created_at DESC, event_id DESC)"
+trusted_note_discovery_candidates_pkey,trusted_note_discovery_candidates,X,1481.88,1507328,1436781,0,0,K trusted note lookup and refresh,btree (event_id)
+idx_note_discovery_stats_author_language,note_discovery_stats,X,937.66,1466368,22599,8192,38,L author language filtering,"btree (author_pubkey, primary_language, created_at DESC)"
+idx_bookmark_edges_event,bookmark_edges,E,,1441792,2291,16384,2,family review,btree (target_event_id) WHERE (target_event_id <> ''::text)
+idx_jobs_terminal_finished_at,jobs,Q,,1384448,10007,0,24,family review,"btree (status, finished_at) WHERE (status = ANY (ARRAY['succeeded'::text, 'dead'::text]))"
+idx_jobs_status_run_after,jobs,Q,,1384448,59813,0,123,family review,"btree (status, run_after)"
+related_profile_cache_state_pkey,related_profile_cache_state,G,,1187840,47742,0,85,unique / point or enforcement,btree (focal_pubkey)
+idx_note_discovery_stats_lang_score_30d,note_discovery_stats,X,819.95,1187840,1246,0,0,L month language trending,"btree (primary_language, score_30d DESC, created_at DESC, event_id) WHERE (primary_language IS NOT NULL)"
+idx_search_documents_identity_tokens,search_documents,X,395.80,1171456,12428,0,28,L exact identity tokens,gin (identity_tokens) WHERE (entity_type = 'identity'::text)
+idx_event_hashtags_created_at_covering,event_hashtags,S,1935.25,1155072,8015,0,4,L global time-window topic rollup,"btree (created_at) INCLUDE (hashtag, author_pubkey)"
+event_hashtags_pkey,event_hashtags,S,2319.21,1146880,170076,16384,456,K event hashtag uniqueness and cleanup,"btree (event_id, hashtag)"
+note_discovery_stats_pkey,note_discovery_stats,X,884.51,1138688,2483809,8192,6322,K discovery counters by event,btree (event_id)
+primal_notification_counts_pkey,primal_notification_counts,N,,1097728,85975,0,213,unique / point or enforcement,"btree (pubkey, type)"
+idx_reaction_events_reactor_target,reaction_events,E,,1073152,3278992,0,18,family review,"btree (reactor_pubkey, created_at DESC) INCLUDE (target_event_id, target_pubkey)"
+idx_profile_discovery_stats_rising_30d_rank,profile_discovery_stats,X,,1073152,56,8192,0,family review,"btree (rising_score_30d DESC, recent_activity_at DESC, pubkey)"
+idx_profile_discovery_stats_rising_7d_rank,profile_discovery_stats,X,,1048576,2241,8192,7,family review,"btree (rising_score_7d DESC, recent_activity_at DESC, pubkey)"
+idx_note_discovery_stats_lang_score_7d,note_discovery_stats,X,865.30,1048576,1830,0,6,L seven-day language trending,"btree (primary_language, score_7d DESC, created_at DESC, event_id) WHERE (primary_language IS NOT NULL)"
+idx_profile_discovery_stats_rising_24h_rank,profile_discovery_stats,X,,1048576,1759,8192,7,family review,"btree (rising_score_24h DESC, recent_activity_at DESC, pubkey)"
+idx_note_discovery_stats_lang_score_24h,note_discovery_stats,X,838.21,1032192,1810,0,13,L day language trending,"btree (primary_language, score_24h DESC, created_at DESC, event_id) WHERE (primary_language IS NOT NULL)"
+client_author_daily_pkey,client_author_daily,H,864.94,950272,15278,0,43,K per-client author dedup,"btree (day, client, pubkey)"
+idx_relay_role_memberships_role_url,relay_role_memberships,R,,950272,2,0,0,family review,"btree (role, url_key) WHERE public_safe"
+idx_author_feed_events_page,author_feed_events,X,1573.72,942080,0,0,0,L deep feed cursor on eligible paths,"btree (pubkey, kind, created_at DESC, event_id DESC)"
+author_posting_patterns_pkey,author_posting_patterns,H,,933888,93386,0,674,unique / point or enforcement,"btree (pubkey, window_days, day_of_week, hour_of_day)"
+idx_author_posting_patterns_rank,author_posting_patterns,H,,933888,57909,0,173,family review,"btree (pubkey, window_days, day_of_week, hour_of_day)"
+idx_author_first_seen_at,author_first_seen,H,,925696,761,8192,2,family review,btree (first_seen_at)
+jobs_pkey,jobs,Q,,909312,2381449,0,6375,unique / point or enforcement,btree (id)
+thread_summaries_pkey,thread_summaries,E,873.86,876544,967879,0,1354,K thread root summary,btree (root_event_id)
+idx_thread_edges_parent_order,thread_edges,E,579.99,868352,816338,8192,1085,L ordered direct replies,"btree (parent_event_id, child_created_at, child_event_id)"
+mute_edges_pkey,mute_edges,V,,868352,17646,0,290,unique / point or enforcement,"btree (muter, muted)"
+idx_thread_edges_root,thread_edges,E,591.10,860160,89513,0,337,L ordered descendants,"btree (root_event_id, child_created_at, child_event_id)"
+idx_follower_gain_events_created_at,follower_gain_events,G,,819200,54,0,0,family review,btree (created_at)
+idx_profile_discovery_stats_30d_rank,profile_discovery_stats,X,,819200,28,0,0,family review,"btree (score_30d DESC, recent_activity_at DESC, pubkey)"
+content_fingerprint_pubkeys_pkey,content_fingerprint_pubkeys,V,,811008,3697,0,15,unique / point or enforcement,"btree (fingerprint, pubkey)"
+idx_profile_discovery_stats_24h_rank,profile_discovery_stats,X,,794624,1721,0,7,family review,"btree (score_24h DESC, recent_activity_at DESC, pubkey)"
+idx_profile_discovery_stats_7d_rank,profile_discovery_stats,X,,786432,1708,0,7,family review,"btree (score_7d DESC, recent_activity_at DESC, pubkey)"
+idx_reaction_events_reactor_created,reaction_events,E,,753664,184952,8192,529,family review,"btree (reactor_pubkey, created_at DESC, event_id DESC)"
+idx_reaction_events_target_created,reaction_events,E,,753664,610228,0,225,family review,"btree (target_event_id, created_at DESC, event_id DESC)"
+event_urls_pkey,event_urls,S,1302.30,737280,185002,8192,333,K URL uniqueness and cleanup,"btree (event_id, url)"
+reply_count_contributions_pkey,reply_count_contributions,E,503.69,729088,365249,8192,749,K reversal and exact reply dedup,"btree (source_event_id, target_event_id)"
+idx_reply_contributions_target_page,reply_count_contributions,E,644.18,712704,3691903,0,1112,L weighted incoming reply keyset,"btree (target_pubkey, source_created_at DESC, source_event_id DESC, target_event_id DESC) INCLUDE (source_pubkey) WHERE (target_pubkey IS NOT NULL)"
+idx_trust_graph_snapshot_refreshed_at,trust_graph_snapshot,G,,688128,12613,0,40,family review,btree (refreshed_at DESC)
+reaction_count_contributions_pkey,reaction_count_contributions,E,,688128,335630,0,650,unique / point or enforcement,"btree (source_event_id, target_event_id)"
+nip05_verifications_pkey,nip05_verifications,I,,679936,166177,0,245,unique / point or enforcement,btree (pubkey)
+idx_kind_census_events_seen_day,kind_census_events,H,,671744,428,0,1,family review,btree (seen_day)
+idx_author_activity_windows_rank,author_activity_windows,H,,606208,25376,0,116,family review,"btree (pubkey, window_days, day_of_week, hour_of_day)"
+author_activity_windows_pkey,author_activity_windows,H,,598016,71299,16384,580,unique / point or enforcement,"btree (pubkey, window_days, day_of_week, hour_of_day)"
+idx_event_hashtags_author_created,event_hashtags,S,305.91,598016,17930,16384,84,L author hashtag chronology,"btree (author_pubkey, created_at DESC)"
+idx_profiles_latest_nip05_normalized,profiles_latest,I,,581632,2,0,0,family review,btree (lower(btrim(nip05)))
+unresolved_thread_references_pkey,unresolved_thread_references,E,,548864,181953,0,327,unique / point or enforcement,"btree (source_event_id, missing_event_id, relation)"
+idx_reply_contributions_source_target,reply_count_contributions,E,561.32,532480,13259,8192,18,L personalized outgoing replies,"btree (source_pubkey, source_created_at DESC) INCLUDE (target_event_id, target_pubkey) WHERE ((source_pubkey IS NOT NULL) AND (target_pubkey IS NOT NULL))"
+idx_note_discovery_stats_author_content_language,note_discovery_stats,X,,524288,115506,0,275,family review,"btree (author_pubkey, created_at DESC) WHERE ((language_source = ANY (ARRAY['content'::text, 'tag'::text])) AND (primary_language IS NOT NULL))"
+content_fingerprints_pkey,content_fingerprints,V,,483328,7308,0,29,unique / point or enforcement,btree (fingerprint)
+idx_reply_contributions_source_pubkey,reply_count_contributions,E,316.15,483328,3501592,0,513,L author reply history incl. missing target,"btree (source_pubkey, source_created_at) WHERE (source_pubkey IS NOT NULL)"
+author_feed_events_pkey,author_feed_events,X,591.03,483328,160100,0,327,K feed event dedup and cleanup,btree (event_id)
+author_engagement_stats_pkey,author_engagement_stats,H,606.86,475136,250351,0,1057,K author engagement window read/upsert,"btree (pubkey, window_days)"
+idx_event_hashtags_hashtag_created_at,event_hashtags,S,828.91,466944,20507,0,358,L hashtag chronological stream,"btree (hashtag, created_at DESC)"
+author_media_mix_stats_pkey,author_media_mix_stats,H,601.01,466944,58075,0,173,K author media window read/upsert,"btree (pubkey, window_days)"
+thread_edges_pkey,thread_edges,E,294.00,458752,6476285,0,28840,K child traversal and anti-join,btree (child_event_id)
+idx_reaction_events_target_pubkey_created,reaction_events,E,,409600,3632063,8192,1113,family review,"btree (target_pubkey, created_at) WHERE (target_pubkey IS NOT NULL)"
+idx_trusted_profile_discovery_hops_score,trusted_profile_discovery_candidates,X,299.17,393216,0,0,0,L hop and trust ordered discovery,"btree (min_hops, trust_score DESC NULLS LAST, pubkey)"
+relay_probe_observations_url_key_probed_at_idx,relay_probe_observations,R,,393216,558612,0,0,family review,"btree (url_key, probed_at DESC)"
+idx_author_topic_stats_rank,author_topic_stats,H,,385024,49540,8192,57,family review,"btree (pubkey, window_days, usage_count DESC, hashtag)"
+idx_reply_count_contributions_target,reply_count_contributions,E,,385024,612786,0,239,family review,btree (target_event_id)
+reaction_events_pkey,reaction_events,E,,376832,190198,0,348,unique / point or enforcement,btree (event_id)
+profile_moderation_stats_pkey,profile_moderation_stats,V,,376832,33149,0,580,unique / point or enforcement,btree (pubkey)
+reaction_content_edges_pkey,reaction_content_edges,E,,376832,31880,0,11,unique / point or enforcement,btree (source_event_id)
+reply_counts_pkey,reply_counts,E,,344064,247801,24576,467,unique / point or enforcement,btree (event_id)
+author_activity_daily_pkey,author_activity_daily,H,295.72,344064,15007,0,60,K author daily upsert and rollup,"btree (pubkey, activity_date)"
+idx_author_activity_daily_pubkey_date,author_activity_daily,H,,335872,29455,0,116,family review,"btree (pubkey, activity_date DESC)"
+idx_event_urls_domain_activity,event_urls,S,881.33,327680,18221,0,26,L domain activity excluding media,"btree (canonical_domain, created_at) INCLUDE (event_id, author_pubkey) WHERE (NOT is_media)"
+idx_event_urls_author_created_at,event_urls,S,571.38,327680,3307,8192,12,L author links timeline,"btree (author_pubkey, created_at DESC)"
+idx_relay_role_stats_role_users,relay_role_stats,R,,319488,4362,8192,15,family review,"btree (role, trust_weighted DESC, distinct_users DESC)"
+reaction_content_counts_pkey,reaction_content_counts,E,,303104,252803,0,327,unique / point or enforcement,"btree (target_event_id, content_key)"
+author_media_daily_pkey,author_media_daily,H,,303104,6652,0,25,unique / point or enforcement,"btree (pubkey, activity_date)"
+pending_meilisearch_syncs_pkey,pending_meilisearch_syncs,Q,,303104,18042548,0,99123,unique / point or enforcement,btree (event_id)
+author_topic_stats_pkey,author_topic_stats,H,,303104,27533,0,238,unique / point or enforcement,"btree (pubkey, window_days, hashtag)"
+idx_author_media_daily_pubkey_date,author_media_daily,H,,294912,47812,0,221,family review,"btree (pubkey, activity_date DESC)"
+idx_relay_config_heads_kind,relay_config_heads,R,,286720,498,0,3,family review,btree (source_kind)
+idx_contact_lists_latest_event_id,contact_lists_latest,G,,286720,28933,0,0,family review,btree (event_id)
+related_profiles_pkey,related_profiles,G,,262144,0,0,0,unique / point or enforcement,"btree (focal_pubkey, related_pubkey)"
+idx_unresolved_thread_references_missing,unresolved_thread_references,E,,262144,150331,0,314,family review,btree (missing_event_id)
+relay_role_stats_pkey,relay_role_stats,R,,262144,408690,0,1188,unique / point or enforcement,"btree (url_key, role)"
+idx_reaction_count_contributions_target,reaction_count_contributions,E,,262144,3077,0,11,family review,btree (target_event_id)
+relay_role_adoption_daily_pkey,relay_role_adoption_daily,R,,245760,121083,0,669,unique / point or enforcement,"btree (day, url_key, role)"
+idx_reaction_content_edges_target,reaction_content_edges,E,,237568,0,0,0,family review,btree (target_event_id)
+trusted_profile_discovery_candidates_pkey,trusted_profile_discovery_candidates,X,,229376,68518,0,0,unique / point or enforcement,btree (pubkey)
+idx_event_hashtags_created_at,event_hashtags,S,,229376,1026,0,1,family review,btree (created_at DESC)
+idx_thread_summaries_velocity_7d,thread_summaries,E,,221184,7,0,0,family review,"btree (velocity_7d DESC, last_activity_at DESC, root_event_id) WHERE (velocity_7d > (0)::double precision)"
+reaction_counts_pkey,reaction_counts,E,,221184,843772,0,1245,unique / point or enforcement,btree (event_id)
+idx_thread_summaries_hot_30d,thread_summaries,E,,221184,0,0,0,family review,"btree (replies_30d DESC, last_activity_at DESC, root_event_id) WHERE (replies_30d > 0)"
+author_hashtag_daily_pkey,author_hashtag_daily,H,489.38,221184,2175,0,4,K daily creator topics,"btree (pubkey, activity_date, hashtag)"
+idx_bookmark_edges_list_event,bookmark_edges,E,,212992,28933,0,0,family review,btree (list_event_id)
+hashtag_author_daily_pkey,hashtag_author_daily,H,,212992,1002,8192,2,unique / point or enforcement,"btree (day, hashtag, author_pubkey, language)"
+idx_thread_summaries_velocity_30d,thread_summaries,E,,212992,8,0,0,family review,"btree (velocity_30d DESC, last_activity_at DESC, root_event_id) WHERE (velocity_30d > (0)::double precision)"
+idx_event_attributes_client,event_attributes,S,,204800,0,0,0,family review,btree (client) WHERE (client <> ''::text)
+analytics_relay_coverage_pkey,analytics_relay_coverage,R,,196608,18937,0,19,unique / point or enforcement,"btree (relay_url, filter_group, started_at)"
+contact_lists_latest_pkey,contact_lists_latest,G,,196608,26739,0,89,unique / point or enforcement,btree (pubkey)
+idx_bookmark_edges_source,bookmark_edges,E,,188416,151,16384,3,family review,"btree (bookmarker_pubkey, source_kind, source_d_tag)"
+profile_discovery_stats_pkey,profile_discovery_stats,X,,180224,93461754,0,35418,unique / point or enforcement,btree (pubkey)
+idx_profile_fields_nip05_domain,profile_fields,I,,180224,4,0,0,family review,btree (nip05_domain) WHERE (nip05_domain <> ''::text)
+idx_event_urls_canonical_domain_created_at,event_urls,S,308.19,172032,107,0,0,L canonical domain timeline,"btree (canonical_domain, created_at DESC)"
+idx_profile_discovery_stats_lang_rising_30d,profile_discovery_stats,X,,163840,40,0,0,family review,"btree (primary_language_30d, rising_score_30d DESC, recent_activity_at DESC, pubkey) WHERE (primary_language_30d IS NOT NULL)"
+idx_thread_summaries_velocity_24h,thread_summaries,E,,163840,352,0,3,family review,"btree (velocity_24h DESC, last_activity_at DESC, root_event_id) WHERE (velocity_24h > (0)::double precision)"
+client_daily_pkey,client_daily,H,,163840,150364,0,314,unique / point or enforcement,"btree (day, client, kind)"
+idx_pending_meilisearch_syncs_claim,pending_meilisearch_syncs,Q,,155648,32934,0,49,family review,btree (claim_token) WHERE (claim_token IS NOT NULL)
+idx_nip05_verifications_due,nip05_verifications,I,,147456,442,0,1,family review,btree (next_check_at) WHERE (status <> 'blocked'::text)
+idx_thread_summaries_hot_weight_24h,thread_summaries,E,,147456,0,0,0,family review,"btree (reply_weight_24h DESC, last_activity_at DESC, root_event_id) WHERE (reply_weight_24h > (0)::double precision)"
+idx_repost_events_reposter_target,repost_events,E,,139264,3393901,0,532,family review,"btree (reposter_pubkey, created_at DESC) INCLUDE (target_event_id, target_pubkey)"
+idx_thread_summaries_hot_weight_7d,thread_summaries,E,,139264,0,0,0,family review,"btree (reply_weight_7d DESC, last_activity_at DESC, root_event_id) WHERE (reply_weight_7d > (0)::double precision)"
+profile_reaction_daily_pkey,profile_reaction_daily,H,,139264,2947,0,11,unique / point or enforcement,"btree (pubkey, day)"
+idx_thread_summaries_hot_weight_30d,thread_summaries,E,,139264,0,0,0,family review,"btree (reply_weight_30d DESC, last_activity_at DESC, root_event_id) WHERE (reply_weight_30d > (0)::double precision)"
+domain_author_daily_pkey,domain_author_daily,H,,131072,903,0,3,unique / point or enforcement,"btree (day, canonical_domain, author_pubkey, language)"
+idx_profile_discovery_stats_lang_30d,profile_discovery_stats,X,,131072,36,0,0,family review,"btree (primary_language_30d, score_30d DESC, recent_activity_at DESC, pubkey) WHERE (primary_language_30d IS NOT NULL)"
+idx_related_profiles_focal_score,related_profiles,G,,131072,1911,0,0,family review,"btree (focal_pubkey, score DESC)"
+idx_pending_meilisearch_syncs_marked_at,pending_meilisearch_syncs,Q,,131072,1048,0,0,family review,"btree (marked_at, event_id)"
+media_host_author_daily_pkey,media_host_author_daily,H,,122880,1329,0,6,unique / point or enforcement,"btree (day, canonical_domain, pubkey)"
+idx_profile_discovery_stats_lang_rising_7d,profile_discovery_stats,X,,122880,1354,0,5,family review,"btree (primary_language_7d, rising_score_7d DESC, recent_activity_at DESC, pubkey) WHERE (primary_language_7d IS NOT NULL)"
+idx_comment_edges_parent_event,comment_edges,E,,114688,1127358,0,1534,family review,"btree (parent_event_id, created_at, source_event_id) WHERE (parent_event_id <> ''::text)"
+idx_profile_discovery_stats_lang_rising_24h,profile_discovery_stats,X,,114688,1380,0,5,family review,"btree (primary_language_24h, rising_score_24h DESC, recent_activity_at DESC, pubkey) WHERE (primary_language_24h IS NOT NULL)"
+idx_comment_edges_root_event,comment_edges,E,,114688,1127358,0,1534,family review,"btree (root_event_id, created_at, source_event_id) WHERE (root_event_id <> ''::text)"
+relay_probe_observations_pkey,relay_probe_observations,R,,114688,48,0,0,unique / point or enforcement,btree (id)
+idx_search_documents_note_trim,search_documents,X,,114688,5,0,0,family review,"btree (freshness, entity_id) WHERE ((entity_type = 'note'::text) AND (length(body) > 280))"
+idx_zap_receipts_sender_target,zap_receipts,E,,106496,157553,0,736,family review,"btree (sender_pubkey, created_at DESC) INCLUDE (event_id, receiver_pubkey, amount_sats)"
+relay_endpoint_adoption_pkey,relay_endpoint_adoption,R,,106496,44,0,0,unique / point or enforcement,btree (url_key)
+idx_profile_discovery_stats_lang_7d,profile_discovery_stats,X,,98304,1410,0,5,family review,"btree (primary_language_7d, score_7d DESC, recent_activity_at DESC, pubkey) WHERE (primary_language_7d IS NOT NULL)"
+curation_set_items_pkey,curation_set_items,E,,98304,243,0,0,unique / point or enforcement,"btree (address, item_type, item_value)"
+idx_repost_events_target_created,repost_events,E,,98304,618922,0,269,family review,"btree (target_event_id, created_at DESC, event_id DESC)"
+idx_repost_events_reposter_created,repost_events,E,,98304,141419,0,24,family review,"btree (reposter_pubkey, created_at DESC, event_id DESC)"
+relay_hint_daily_pkey,relay_hint_daily,R,,98304,17793,0,63,unique / point or enforcement,"btree (day, relay_url)"
+idx_zap_receipts_sender_created,zap_receipts,E,,90112,6115,0,8,family review,"btree (sender_pubkey, created_at DESC, zap_receipt_id DESC)"
+quote_contributions_pkey,quote_contributions,E,,90112,179532,0,316,unique / point or enforcement,"btree (source_event_id, target_event_id, target_address)"
+repost_count_contributions_pkey,repost_count_contributions,E,,90112,331537,8192,644,unique / point or enforcement,"btree (source_event_id, target_event_id)"
+author_reaction_received_daily_pkey,author_reaction_received_daily,H,,90112,16411,0,37,unique / point or enforcement,"btree (pubkey, day)"
+idx_profile_discovery_stats_lang_24h,profile_discovery_stats,X,,90112,1432,0,5,family review,"btree (primary_language_24h, score_24h DESC, recent_activity_at DESC, pubkey) WHERE (primary_language_24h IS NOT NULL)"
+idx_zap_receipts_event_amount,zap_receipts,E,,90112,217201,0,1325,family review,"btree (event_id, amount_sats DESC, created_at DESC, zap_receipt_id DESC)"
+idx_related_profiles_focal_updated,related_profiles,G,,81920,46029,0,85,family review,"btree (focal_pubkey, updated_at DESC)"
+idx_zap_receipts_receiver_created,zap_receipts,E,,81920,267351,0,1131,family review,"btree (receiver_pubkey, created_at DESC, zap_receipt_id DESC)"
+idx_zap_receipts_receiver_amount,zap_receipts,E,,81920,152203,0,953,family review,"btree (receiver_pubkey, amount_sats DESC, created_at DESC, zap_receipt_id DESC)"
+idx_author_hashtag_daily_pubkey_date,author_hashtag_daily,H,,81920,30398,0,156,family review,"btree (pubkey, activity_date DESC)"
+idx_deletion_events_target_created,deletion_events,V,,73728,1010446,0,2193,family review,"btree (target_event_id, created_at DESC, event_id DESC)"
+zap_edges_pkey,zap_edges,E,,73728,569,0,1,unique / point or enforcement,"btree (sender_pubkey, receiver_pubkey)"
+idx_pending_meilisearch_syncs_kind_marked_at,pending_meilisearch_syncs,Q,,73728,37572670,0,33,family review,"btree (kind, marked_at, event_id)"
+relay_capability_samples_lookup_idx,relay_capability_samples,R,,65536,784,0,2,family review,"btree (url_key, capability, observed_at DESC, id DESC)"
+comment_edges_pkey,comment_edges,E,,65536,179264,0,314,unique / point or enforcement,btree (source_event_id)
+idx_profile_fields_lud16_domain,profile_fields,I,,65536,4,0,0,family review,btree (lud16_domain) WHERE (lud16_domain <> ''::text)
+zap_receipts_pkey,zap_receipts,E,,57344,63898,0,33,unique / point or enforcement,btree (zap_receipt_id)
+report_targets_pkey,report_targets,V,,57344,348028,0,314,unique / point or enforcement,"btree (report_event_id, tag_name, target_value)"
+idx_note_discovery_stats_zap_rank,note_discovery_stats,X,,57344,0,0,0,family review,"btree (zap_msats DESC, created_at DESC, event_id) WHERE (zap_msats > 0)"
+relay_capability_samples_attempt_uidx,relay_capability_samples,R,,57344,394,0,1,unique / point or enforcement,"btree (attempt_id, capability, status, detail) WHERE (attempt_id IS NOT NULL)"
+profile_zap_daily_pkey,profile_zap_daily,H,,57344,1073,0,4,unique / point or enforcement,"btree (pubkey, day)"
+repost_events_pkey,repost_events,E,,57344,180836,0,348,unique / point or enforcement,btree (event_id)
+repost_counts_pkey,repost_counts,E,,57344,816039,0,1237,unique / point or enforcement,btree (event_id)
+idx_repost_events_target_pubkey_created,repost_events,E,,57344,3694003,8192,1113,family review,"btree (target_pubkey, created_at) WHERE (target_pubkey IS NOT NULL)"
+relay_capability_observations_pkey,relay_capability_observations,R,,57344,558947,0,1,unique / point or enforcement,"btree (url_key, capability)"
+idx_repost_count_contributions_target,repost_count_contributions,E,,57344,372,0,3,family review,btree (target_event_id)
+media_host_daily_pkey,media_host_daily,H,,49152,1330,0,7,unique / point or enforcement,"btree (day, canonical_domain)"
+kind_activity_daily_pkey,kind_activity_daily,H,,49152,212104,0,387,unique / point or enforcement,"btree (day, kind)"
+content_flags_daily_pkey,content_flags_daily,H,,49152,151184,0,315,unique / point or enforcement,btree (day)
+idx_quote_contributions_target_event,quote_contributions,E,,49152,1269283,0,1823,family review,btree (target_event_id) WHERE (target_event_id <> ''::text)
+idx_pending_meilisearch_syncs_note_marked_at,pending_meilisearch_syncs,Q,,49152,8900,0,13,family review,"btree (marked_at, event_id) WHERE (kind = ANY (ARRAY[1, 20, 21, 22, 30023, 30311, 34235, 34236]))"
+zap_participant_daily_pkey,zap_participant_daily,H,,49152,635,0,2,unique / point or enforcement,"btree (day, pubkey, role)"
+idx_author_activity_daily_posting_date,author_activity_daily,H,,49152,526,0,2,family review,btree (activity_date) WHERE (post_count > 0)
+deletion_events_pkey,deletion_events,V,,49152,150331,0,314,unique / point or enforcement,btree (event_id)
+note_zap_window_stats_pkey,note_zap_window_stats,E,,49152,1871,0,12,unique / point or enforcement,btree (event_id)
+idx_profile_support_stats_7d,profile_support_stats,I,,40960,2,0,0,family review,"btree (capped_sats_7d DESC, supporters_7d DESC, pubkey) WHERE (capped_sats_7d > 0)"
+profile_support_stats_pkey,profile_support_stats,I,,40960,26,0,0,unique / point or enforcement,btree (pubkey)
+idx_note_zap_window_sats_30d,note_zap_window_stats,E,,40960,5,0,0,family review,"btree (sats_30d DESC, event_id) WHERE (sats_30d > 0)"
+idx_note_zap_window_sats_7d,note_zap_window_stats,E,,40960,8,0,0,family review,"btree (sats_7d DESC, event_id) WHERE (sats_7d > 0)"
+invalid_events_pkey,invalid_events,V,,40960,228,0,0,unique / point or enforcement,btree (id)
+idx_note_zap_window_sats_24h,note_zap_window_stats,E,,40960,356,0,3,family review,"btree (sats_24h DESC, event_id) WHERE (sats_24h > 0)"
+idx_bookmark_edges_address,bookmark_edges,E,,40960,4,0,0,family review,btree (target_address) WHERE (target_address <> ''::text)
+relay_registry_pkey,relay_registry,R,,40960,635459,0,237,unique / point or enforcement,btree (url_key)
+relay_activity_hourly_pkey,relay_activity_hourly,R,,40960,5616,0,11,unique / point or enforcement,"btree (bucket_start, relay_url)"
+creator_age_replay_targets_pkey,creator_age_replay_targets,H,,40960,31613,0,0,unique / point or enforcement,btree (event_id)
+relay_probe_attempts_host_started_idx,relay_probe_attempts,R,,40960,184,0,0,family review,"btree (host, started_at)"
+creator_post_age_series_pkey,creator_post_age_series,H,,40960,36283,0,0,unique / point or enforcement,btree (event_id)
+idx_profile_support_stats_24h,profile_support_stats,I,,40960,0,0,0,family review,"btree (capped_sats_24h DESC, supporters_24h DESC, pubkey) WHERE (capped_sats_24h > 0)"
+idx_profile_support_stats_30d,profile_support_stats,I,,40960,3,0,0,family review,"btree (capped_sats_30d DESC, supporters_30d DESC, pubkey) WHERE (capped_sats_30d > 0)"
+report_target_counts_pkey,report_target_counts,V,,40960,177,0,0,unique / point or enforcement,"btree (target_type, target_value)"
+creator_event_milestones_pkey,creator_event_milestones,H,,40960,31230,0,0,unique / point or enforcement,"btree (event_id, hours)"
+idx_report_targets_pubkey,report_targets,V,,40960,38256,0,136,family review,"btree (target_value, created_at DESC, report_event_id DESC) WHERE (tag_name = 'p'::text)"
+idx_report_targets_event,report_targets,V,,40960,65556,0,305,family review,"btree (target_value, created_at DESC, report_event_id DESC) WHERE (tag_name = 'e'::text)"
+idx_dm_unread_counts_receiver_latest,dm_unread_counts,N,,40960,0,0,0,family review,"btree (receiver_pubkey, latest_at DESC, sender_pubkey)"
+relay_probe_attempts_url_capability_started_idx,relay_probe_attempts,R,,40960,582064,0,1177,family review,"btree (url_key, capability, started_at DESC)"
+idx_deletion_events_created_at,deletion_events,V,,40960,36,0,0,family review,"btree (created_at, event_id)"
+relay_desired_set_pkey,relay_desired_set,R,,32768,0,0,0,unique / point or enforcement,btree (id)
+relay_desired_set_published_at_idx,relay_desired_set,R,,32768,0,0,0,family review,btree (published_at DESC)
+relay_probe_identities_pkey,relay_probe_identities,R,,32768,103057,0,432,unique / point or enforcement,btree (pubkey)
+schema_migrations_audit_pkey,schema_migrations_audit,Q,,32768,4637,0,1,unique / point or enforcement,btree (migration_id)
+idx_creator_age_replay_targets_expiry,creator_age_replay_targets,H,,32768,84,0,0,family review,"btree (replay_until, event_id)"
+idx_relay_coverage_changes_occurred,relay_coverage_changes,R,,16384,1101,0,5,family review,btree (occurred_at DESC)
+derivation_active_versions_pkey,derivation_active_versions,Q,,16384,3208096,0,7158,unique / point or enforcement,btree (derivation_name)
+derivation_versions_pkey1,derivation_versions,Q,,16384,3825,0,0,unique / point or enforcement,"btree (projection_name, version)"
+dm_unread_counts_pkey,dm_unread_counts,N,,16384,208,0,0,unique / point or enforcement,"btree (receiver_pubkey, sender_pubkey)"
+trust_seeds_pkey,trust_seeds,G,,16384,502,0,0,unique / point or enforcement,btree (pubkey)
+trusted_discovery_projection_state_pkey,trusted_discovery_projection_state,X,,16384,2453,0,0,unique / point or enforcement,btree (projection_name)
+relay_window_snapshots_pkey,relay_window_snapshots,R,,16384,148882,0,566,unique / point or enforcement,btree (snapshot_label)
+storage_pressure_state_pkey,storage_pressure_state,Q,,16384,1087,0,2,unique / point or enforcement,btree (id)
+idx_jobs_claim_pending,jobs,Q,,16384,973165,0,2470,family review,"btree (worker_pool, run_after, id) WHERE (status = 'pending'::text)"
+pending_author_analytics_recomputes_pkey,pending_author_analytics_recomputes,Q,,16384,153734,0,694,unique / point or enforcement,btree (pubkey)
+idx_pending_author_analytics_marked_at,pending_author_analytics_recomputes,Q,,16384,78833,0,327,family review,"btree (marked_at, pubkey)"
+idx_pending_author_analytics_claimable,pending_author_analytics_recomputes,Q,,16384,27476,0,75,family review,"btree (marked_at, pubkey) WHERE (claimed_at IS NULL)"
+idx_trust_runs_status,trust_runs,G,,16384,4547,0,0,family review,"btree (status, created_at DESC)"
+trust_runs_pkey,trust_runs,G,,16384,178091,0,22,unique / point or enforcement,btree (id)
+idx_trust_runs_created_desc,trust_runs,G,,16384,783,0,5,family review,"btree (created_at DESC, id DESC)"
+idx_trust_runs_job_id,trust_runs,G,,16384,4740,0,22,family review,btree (job_id)
+idx_trust_runs_sync_job_id,trust_runs,G,,16384,207,0,0,family review,btree (sync_job_id)
+idx_trust_runs_compute_job_id,trust_runs,G,,16384,207,0,0,family review,btree (compute_job_id)
+idx_trust_runs_promote_job_id,trust_runs,G,,16384,207,0,0,family review,btree (promote_job_id)
+relay_activity_rollup_state_pkey,relay_activity_rollup_state,R,,16384,167,0,0,unique / point or enforcement,btree (id)
+untrusted_purge_author_resync_pkey,untrusted_purge_author_resync,V,,16384,89,0,0,unique / point or enforcement,btree (pubkey)
+untrusted_purge_kind_cursor_pkey,untrusted_purge_kind_cursor,V,,16384,1512,0,0,unique / point or enforcement,btree (kind)
+primal_app_settings_pkey,primal_app_settings,N,,16384,12,0,0,unique / point or enforcement,btree (pubkey)
+primal_notifications_seen_pkey,primal_notifications_seen,N,,16384,85721,0,213,unique / point or enforcement,btree (pubkey)
+idx_comment_edges_root_address,comment_edges,E,,16384,9342,0,47,family review,"btree (root_address, created_at, source_event_id) WHERE (root_address <> ''::text)"
+idx_comment_edges_parent_address,comment_edges,E,,16384,9342,0,47,family review,"btree (parent_address, created_at, source_event_id) WHERE (parent_address <> ''::text)"
+address_repost_contributions_pkey,address_repost_contributions,E,,16384,179264,0,314,unique / point or enforcement,"btree (source_event_id, target_address)"
+idx_address_repost_contributions_target,address_repost_contributions,E,,16384,9275,0,47,family review,btree (target_address)
+idx_quote_contributions_target_address,quote_contributions,E,,16384,143126,0,111,family review,btree (target_address) WHERE (target_address <> ''::text)
+idx_zap_receipts_target_address,zap_receipts,E,,16384,61257,0,226,family review,btree (target_address) WHERE (target_address <> ''::text)
+idx_zap_receipts_created_amount,zap_receipts,E,,16384,44,0,0,family review,btree (created_at DESC) WHERE (amount_sats > 0)
+note_bookmark_stats_pkey,note_bookmark_stats,E,,16384,10715,0,4,unique / point or enforcement,btree (event_id)
+idx_note_bookmark_stats_rank,note_bookmark_stats,E,,16384,111,0,0,family review,"btree (bookmark_count DESC, event_id) WHERE (bookmark_count > 0)"
+dm_volume_daily_pkey,dm_volume_daily,N,,16384,556,0,2,unique / point or enforcement,"btree (day, receiver_pubkey, protocol)"
+dm_relay_lists_latest_pkey,dm_relay_lists_latest,N,,16384,234,0,1,unique / point or enforcement,btree (pubkey)
+idx_dm_relay_lists_latest_event_id,dm_relay_lists_latest,N,,16384,28933,0,0,family review,btree (event_id)
+nutzap_info_latest_pkey,nutzap_info_latest,E,,16384,36292,0,66,unique / point or enforcement,btree (pubkey)
+idx_nutzap_info_latest_event_id,nutzap_info_latest,E,,16384,28933,0,0,family review,btree (event_id)
+relay_propagation_daily_pkey,relay_propagation_daily,R,,16384,1159,0,4,unique / point or enforcement,"btree (day, relay_url)"
+relay_overlap_daily_pkey,relay_overlap_daily,R,,16384,316,0,1,unique / point or enforcement,"btree (day, relay_a, relay_b)"
+ecosystem_daily_rollup_pkey,ecosystem_daily_rollup,H,,16384,450,0,1,unique / point or enforcement,btree (day)
+idx_event_attributes_expires_at,event_attributes,S,,16384,8590,0,0,family review,btree (expires_at) WHERE (expires_at IS NOT NULL)
+event_labels_pkey,event_labels,V,,16384,378467,0,606,unique / point or enforcement,"btree (event_id, labeler_pubkey, namespace, label, target_type, target_value)"
+idx_event_labels_target,event_labels,V,,16384,199180,0,292,family review,"btree (target_type, target_value)"
+custom_emoji_daily_pkey,custom_emoji_daily,H,,16384,237,0,0,unique / point or enforcement,"btree (day, shortcode)"
+profile_external_identities_pkey,profile_external_identities,I,829.51,16384,40683,0,0,K platform identity lookup,"btree (pubkey, platform)"
+groups_latest_pkey,groups_latest,E,,16384,4,0,0,unique / point or enforcement,"btree (relay_url, group_id)"
+group_messages_pkey,group_messages,E,,16384,28936,0,0,unique / point or enforcement,btree (event_id)
+idx_group_messages_group_created,group_messages,E,,16384,1,0,0,family review,"btree (relay_url, group_id, created_at DESC)"
+group_author_daily_pkey,group_author_daily,H,,16384,5,0,0,unique / point or enforcement,"btree (relay_url, group_id, day, pubkey)"
+group_activity_daily_pkey,group_activity_daily,H,,16384,1446,0,5,unique / point or enforcement,"btree (relay_url, group_id, day)"
+live_activity_stats_pkey,live_activity_stats,E,,16384,550,0,5,unique / point or enforcement,btree (address)
+live_chat_daily_pkey,live_chat_daily,H,,16384,521,0,5,unique / point or enforcement,"btree (day, address)"
+live_chat_author_daily_pkey,live_chat_author_daily,H,,16384,85,0,5,unique / point or enforcement,"btree (day, address, pubkey)"
+badge_awards_pkey,badge_awards,E,,16384,30,0,0,unique / point or enforcement,"btree (award_event_id, definition_address, recipient)"
+idx_badge_awards_recipient,badge_awards,E,,16384,73952,0,118,family review,"btree (recipient, awarded_at DESC)"
+profile_badges_latest_pkey,profile_badges_latest,I,,16384,73951,0,118,unique / point or enforcement,btree (pubkey)
+user_status_latest_pkey,user_status_latest,E,,16384,41147,0,0,unique / point or enforcement,"btree (pubkey, d_tag)"
+curation_sets_pkey,curation_sets,E,,16384,244,0,0,unique / point or enforcement,btree (address)
+idx_curation_sets_kind_updated,curation_sets,E,,16384,0,0,0,family review,"btree (kind, updated_at DESC)"
+relay_preference_lists_latest_pkey,relay_preference_lists_latest,R,,16384,1304,0,0,unique / point or enforcement,"btree (pubkey, kind)"
+blossom_servers_latest_pkey,blossom_servers_latest,R,,16384,18,0,0,unique / point or enforcement,btree (pubkey)
+emoji_sets_latest_pkey,emoji_sets_latest,E,,16384,3,0,0,unique / point or enforcement,btree (pubkey)
+group_lists_latest_pkey,group_lists_latest,E,,16384,3,0,0,unique / point or enforcement,btree (pubkey)
+file_metadata_pkey,file_metadata,E,,16384,28937,0,0,unique / point or enforcement,btree (event_id)
+media_mime_daily_pkey,media_mime_daily,H,,16384,757,0,4,unique / point or enforcement,"btree (day, mime)"
+relay_registry_normalized_url_key,relay_registry,R,,16384,5554,0,12,unique / point or enforcement,btree (normalized_url)
+relay_registry_admission_state_idx,relay_registry,R,,16384,5194,0,14,family review,btree (admission_state)
+relay_registry_last_probe_at_idx,relay_registry,R,,16384,2316,0,11,family review,btree (last_probe_at) WHERE (last_probe_at IS NOT NULL)
+zap_daily_pkey,zap_daily,H,,16384,635,0,3,unique / point or enforcement,btree (day)
+stats_snapshot_history_pkey,stats_snapshot_history,H,,16384,446,0,1,unique / point or enforcement,btree (bucket_start)
+idx_stats_snapshot_history_bucket_start,stats_snapshot_history,H,,16384,1458,0,11,family review,btree (bucket_start DESC)
+network_graph_daily_pkey,network_graph_daily,H,,16384,2,0,0,unique / point or enforcement,btree (day)
+thread_shape_daily_pkey,thread_shape_daily,H,,16384,6,0,1,unique / point or enforcement,btree (day)
+zap_leaderboard_daily_pkey,zap_leaderboard_daily,H,,16384,50,0,0,unique / point or enforcement,"btree (day, role, pubkey)"
+zap_hourly_pkey,zap_hourly,H,,16384,13,0,0,unique / point or enforcement,"btree (day_of_week, hour)"
+content_shape_daily_pkey,content_shape_daily,H,,16384,215,0,0,unique / point or enforcement,"btree (day, kind)"
+hashtag_daily_pkey,hashtag_daily,H,,16384,34073,0,41,unique / point or enforcement,"btree (day, hashtag)"
+hashtag_momentum_pkey,hashtag_momentum,X,,16384,11,0,0,unique / point or enforcement,btree (hashtag)
+author_cohort_retention_pkey,author_cohort_retention,H,,16384,33,0,0,unique / point or enforcement,"btree (cohort_week, week_offset)"
+relay_list_stats_daily_pkey,relay_list_stats_daily,R,,16384,9,0,0,unique / point or enforcement,btree (day)
+relay_health_daily_pkey,relay_health_daily,R,,16384,130,0,0,unique / point or enforcement,"btree (day, url_key)"
+discovery_daily_rollup_state_pkey,discovery_daily_rollup_state,X,,16384,129,0,0,unique / point or enforcement,btree (id)
+entity_baseline_state_pkey,entity_baseline_state,X,,16384,447,0,1,unique / point or enforcement,btree (id)
+relay_intel_backfill_cursor_pkey,relay_intel_backfill_cursor,R,,16384,565631,0,1452,unique / point or enforcement,btree (source_kind)
+relay_probe_leases_pkey,relay_probe_leases,R,,16384,20436,0,12,unique / point or enforcement,"btree (url_key, capability)"
+relay_intel_work_cursor_pkey,relay_intel_work_cursor,R,,16384,44029,0,100,unique / point or enforcement,btree (work_name)
+relay_capability_samples_pkey,relay_capability_samples,R,,16384,478,0,2,unique / point or enforcement,btree (id)
+relay_probe_followups_pkey,relay_probe_followups,R,,16384,158379,0,419,unique / point or enforcement,btree (id)
+relay_probe_followups_due_idx,relay_probe_followups,R,,16384,1754,0,0,family review,"btree (check_after, id) WHERE (finished_at IS NULL)"
+relay_probe_followups_status_idx,relay_probe_followups,R,,16384,87215,0,223,family review,"btree (status, check_after, id) WHERE (finished_at IS NULL)"
+relay_probe_followups_url_event_capability_uidx,relay_probe_followups,R,,16384,54,0,0,unique / point or enforcement,"btree (url_key, event_id, capability)"
+relay_probe_identity_epoch_pkey,relay_probe_identity_epoch,R,,16384,76243,0,0,unique / point or enforcement,btree (id)
+relay_probe_attempts_pkey,relay_probe_attempts,R,,16384,1172,0,1,unique / point or enforcement,btree (id)
+relay_probe_attempts_started_idx,relay_probe_attempts,R,,16384,51752,0,136,family review,btree (started_at)
+relay_intel_snapshot_pkey,relay_intel_snapshot,R,,16384,6518,0,1,unique / point or enforcement,btree (id)
+spam_reply_daily_pkey,spam_reply_daily,V,,16384,31,0,0,unique / point or enforcement,"btree (pubkey, slot)"
+confirmed_reply_patterns_pkey,confirmed_reply_patterns,V,,16384,117707,0,228,unique / point or enforcement,"btree (author_pubkey, content_sha256)"
+spam_rank_changes_pkey,spam_rank_changes,V,,16384,25695,0,65,unique / point or enforcement,btree (pubkey)
+spam_rank_refresh_pkey,spam_rank_refresh,V,,16384,18,0,0,unique / point or enforcement,"btree (target_type, target_id)"
+spam_rank_refresh_ready,spam_rank_refresh,V,,16384,25686,0,65,family review,"btree (retry_at, target_type, target_id)"
+retention_scan_cursor_pkey,retention_scan_cursor,Q,,16384,121,0,0,unique / point or enforcement,btree (target)
+spam_accounts_pkey,spam_accounts,V,,16384,7908745,0,22640,unique / point or enforcement,btree (pubkey)
+worker_maintenance_schedule_pkey,worker_maintenance_schedule,Q,,16384,428,0,0,unique / point or enforcement,btree (target)
+meilisearch_cleanup_generation_pkey,meilisearch_cleanup_generation,X,,16384,36,0,0,unique / point or enforcement,btree (index_uid)
+relay_intel_deletion_notices_pkey,relay_intel_deletion_notices,V,,16384,62,0,0,unique / point or enforcement,btree (id)
+ingest_checkpoints_pkey,ingest_checkpoints,Q,,16384,172307,0,250,unique / point or enforcement,"btree (relay_url, mode, filter_group)"
+idx_ingest_checkpoints_mode_status,ingest_checkpoints,Q,,16384,10,0,0,family review,"btree (mode, status)"
+contact_list_crawl_cursor_pkey,contact_list_crawl_cursor,G,,16384,1,0,0,unique / point or enforcement,btree (id)
+qualified_audience_publication_pkey,qualified_audience_publication,G,,16384,55915,0,165,unique / point or enforcement,btree (singleton)
+kind_engagement_daily_pkey,kind_engagement_daily,H,,16384,194,0,0,unique / point or enforcement,"btree (day, kind)"
+deletion_daily_pkey,deletion_daily,V,,16384,459,0,1,unique / point or enforcement,"btree (day, kind)"
+report_daily_pkey,report_daily,V,,16384,519,0,0,unique / point or enforcement,"btree (day, report_type)"
+labels_daily_pkey,labels_daily,H,,16384,469,0,1,unique / point or enforcement,btree (day)
+author_feed_index_state_pkey,author_feed_index_state,X,,16384,64183,0,165,unique / point or enforcement,btree (id)
+discovery_archive_pkey,discovery_archive,X,,16384,1262,0,5,unique / point or enforcement,"btree (day, language, window_label)"
+qualified_audience_moderation_pkey,qualified_audience_moderation,V,,16384,1,0,0,unique / point or enforcement,btree (singleton)
+relay_coverage_changes_pkey,relay_coverage_changes,R,,16384,0,0,0,unique / point or enforcement,btree (id)
+primal_app_subsettings_pkey,primal_app_subsettings,N,,8192,0,0,0,unique / point or enforcement,"btree (pubkey, subkey)"
+derivation_backfill_cursors_pkey,derivation_backfill_cursors,Q,,8192,25711,0,68,unique / point or enforcement,btree (name)
+idx_untrusted_purge_deferred_eligible,untrusted_purge_deferred,V,,8192,35,0,0,family review,"btree (eligible_at, event_id)"
+untrusted_purge_deferred_pkey,untrusted_purge_deferred,V,,8192,0,0,0,unique / point or enforcement,btree (event_id)
+idx_untrusted_purge_candidates_pubkey,untrusted_purge_candidates,V,,8192,360,0,0,family review,btree (pubkey)
+idx_untrusted_purge_candidates_created,untrusted_purge_candidates,V,,8192,35,0,0,family review,"btree (created_at, event_id)"
+idx_projection_rebuild_runs_job_id,projection_rebuild_runs,Q,,8192,124515,0,780,family review,btree (job_id)
+qualified_audience_voters_pkey,qualified_audience_voters,G,,8192,0,0,0,unique / point or enforcement,btree (pubkey)
+qualified_audience_dirty_targets_pkey,qualified_audience_dirty_targets,G,,8192,0,0,0,unique / point or enforcement,btree (pubkey)
+qualified_audience_counts_pkey,qualified_audience_counts,G,,8192,0,0,0,unique / point or enforcement,btree (pubkey)
+curated_reads_topics_pkey,curated_reads_topics,E,,8192,1,0,0,unique / point or enforcement,btree (topic)
+untrusted_purge_candidates_pkey,untrusted_purge_candidates,V,,8192,0,0,0,unique / point or enforcement,btree (event_id)
+idx_trust_interaction_edge_weights_dst,trust_interaction_edge_weights,G,,8192,13,0,0,family review,btree (dst_pubkey)
+trust_interaction_edge_weights_pkey,trust_interaction_edge_weights,G,,8192,13,0,0,unique / point or enforcement,"btree (src_pubkey, dst_pubkey)"
+idx_trust_neighborhood_members_run,trust_neighborhood_members,G,,8192,0,0,0,family review,btree (source_run_id)
+idx_trust_neighborhood_members_member,trust_neighborhood_members,G,,8192,0,0,0,family review,btree (member_pubkey)
+trust_neighborhood_members_pkey,trust_neighborhood_members,G,,8192,0,0,0,unique / point or enforcement,"btree (seed_pubkey, member_pubkey)"
+idx_trust_neighborhood_members_stage_run,trust_neighborhood_members_stage,G,,8192,0,0,0,family review,btree (run_id)
+trust_neighborhood_members_stage_pkey,trust_neighborhood_members_stage,G,,8192,0,0,0,unique / point or enforcement,"btree (run_id, seed_pubkey, member_pubkey)"
+idx_follower_gains_daily_pubkey_date,follower_gains_daily,G,,8192,0,0,0,family review,"btree (pubkey, activity_date DESC)"
+dm_read_cursors_pkey,dm_read_cursors,N,,8192,330,0,0,unique / point or enforcement,"btree (user_pubkey, peer_pubkey)"
+poll_option_counts_pkey,poll_option_counts,E,,8192,0,0,0,unique / point or enforcement,"btree (poll_event_id, option_id)"
+badge_definitions_pkey,badge_definitions,E,,8192,29,0,0,unique / point or enforcement,btree (address)
+idx_projection_rebuild_runs_status,projection_rebuild_runs,Q,,8192,8526,0,22,family review,"btree (status, created_at DESC)"
+qualified_audience_count_seal_pkey,qualified_audience_count_seal,G,,8192,0,0,0,unique / point or enforcement,btree (generation)
+follower_gains_daily_pkey,follower_gains_daily,G,,8192,0,0,0,unique / point or enforcement,"btree (pubkey, activity_date)"
+idx_account_states_updated_at,account_states,V,,8192,1792,0,5,family review,btree (updated_at)
+idx_account_states_state_updated_at,account_states,V,,8192,2132,0,4,family review,"btree (state, updated_at DESC)"
+idx_account_states_state,account_states,V,,8192,0,0,0,family review,btree (state)
+creator_age_archived_contributions_pkey,creator_age_archived_contributions,H,,8192,3166,0,1,unique / point or enforcement,btree (source_id)
+idx_creator_age_archived_contributions_target,creator_age_archived_contributions,H,,8192,2000,0,0,family review,"btree (target_id, source_at)"
+idx_projection_rebuild_runs_derivation_created,projection_rebuild_runs,Q,,8192,0,0,0,family review,"btree (derivation_name, created_at DESC, id DESC)"
+derivation_versions_pkey,derivation_versions_legacy,Q,,8192,0,0,0,unique / point or enforcement,btree (derivation_name)
+account_states_pkey,account_states,V,1595.35,8192,7742,0,94,K lifecycle lookup and admission,btree (pubkey)
+idx_event_tags_disallowed_tag_name,event_tags,S,,8192,2713,0,36,family review,"btree (tag_name) WHERE (tag_name <> ALL (ARRAY['a'::text, 'd'::text, 'e'::text, 'ends'::text, 'g'::text, 'group'::text, 'image'::text, 'imeta'::text, 'm'::text, 'p'::text, 'r'::text, 'series'::text, 'starts'::text, 'status'::text, 'summary'::text, 't'::text, 'thumb'::text, 'title'::text, 'u'::text, 'url'::text, 'video'::text, 'word'::text]))"
+idx_account_state_transitions_created_at,account_state_transitions,V,,8192,0,0,0,family review,btree (created_at)
+idx_account_state_transitions_pubkey,account_state_transitions,V,,8192,0,0,0,family review,"btree (pubkey, created_at DESC)"
+domain_momentum_pkey,domain_momentum,X,,8192,0,0,0,unique / point or enforcement,btree (domain)
+entity_baseline_pkey,entity_baseline,X,,8192,2886,0,12,unique / point or enforcement,"btree (entity_type, entity_key, metric)"
+relay_registry_manual_policy_idx,relay_registry,R,,8192,0,0,0,family review,btree (manual_policy) WHERE (manual_policy <> 'none'::text)
+hashtag_interest_counts_pkey,hashtag_interest_counts,E,,8192,56,0,0,unique / point or enforcement,btree (hashtag)
+interest_lists_latest_pkey,interest_lists_latest,E,,8192,1335,0,0,unique / point or enforcement,"btree (pubkey, kind)"
+zap_goals_pkey,zap_goals,E,,8192,29194,0,1,unique / point or enforcement,btree (event_id)
+poll_votes_pkey,poll_votes,E,,8192,0,0,0,unique / point or enforcement,"btree (poll_event_id, voter)"
+account_state_transitions_pkey,account_state_transitions,V,,8192,153,0,0,unique / point or enforcement,btree (id)
+deletion_addresses_pkey,deletion_addresses,V,,8192,0,0,0,unique / point or enforcement,"btree (event_id, kind, d_tag)"
+idx_deletion_addresses_coord,deletion_addresses,V,,8192,1005257,0,2188,family review,"btree (pubkey, kind, d_tag, created_at DESC)"
+idx_trust_relay_suggestions_recommended,trust_relay_suggestions,G,,8192,0,0,0,family review,"btree (is_recommended, weighted_score DESC)"
+relay_intel_repairs_pkey,relay_intel_repairs,R,,8192,7,0,0,unique / point or enforcement,btree (winner_event_id)
+idx_relay_intel_repairs_active,relay_intel_repairs,R,,8192,4414,0,11,family review,"btree (updated_at) WHERE (status = ANY (ARRAY['pending'::text, 'queued'::text, 'running'::text]))"
+trust_relay_suggestions_pkey,trust_relay_suggestions,G,,8192,0,0,0,unique / point or enforcement,btree (relay_url)
+polls_pkey,polls,E,,8192,28950,0,0,unique / point or enforcement,btree (event_id)
+language_label_agreement_daily_pkey,language_label_agreement_daily,H,,8192,0,0,0,unique / point or enforcement,btree (day)
+idx_event_attributes_bridged,event_attributes,S,,8192,233,0,0,family review,btree (event_id) WHERE ((proxy_protocol <> ''::text) OR (proxy_id <> ''::text))
+idx_relay_config_heads_needs_reconcile,relay_config_heads,R,,8192,159,0,1,family review,btree (updated_at) WHERE (needs_replay OR (membership_count = '-1'::integer))
+idx_ingest_pubkey_frontier_state_eligibility,ingest_pubkey_frontier,Q,,8192,0,0,0,family review,"btree (state, next_eligible_at, trust_rank)"
+idx_nutzap_receipts_receiver_created,nutzap_receipts,E,,8192,0,0,0,family review,"btree (receiver_pubkey, created_at DESC)"
+nutzap_receipts_pkey,nutzap_receipts,E,,8192,28933,0,0,unique / point or enforcement,btree (event_id)
+ingest_pubkey_frontier_pkey,ingest_pubkey_frontier,Q,,8192,0,0,0,unique / point or enforcement,btree (pubkey)
+contact_list_crawl_pkey,contact_list_crawl,G,,8192,0,0,0,unique / point or enforcement,btree (pubkey)
+idx_contact_list_crawl_due,contact_list_crawl,G,,8192,0,0,0,family review,"btree (next_eligible_at, hop, pubkey)"
+projection_rebuild_runs_pkey,projection_rebuild_runs,Q,,8192,0,0,0,unique / point or enforcement,btree (id)
+idx_replaceable_event_purge_scoped_crawl,replaceable_event_purge,S,,8192,1,0,0,family review,"btree (crawl_retire_reserved_at, event_id) WHERE (crawl_retire_wal_bytes IS NOT NULL)"
+relay_probe_identities_expires_idx,relay_probe_identities,R,,8192,5835,0,66,family review,btree (expires_at) WHERE (expires_at IS NOT NULL)
+curated_creator_paid_tiers_pkey,curated_creator_paid_tiers,H,,8192,1,0,0,unique / point or enforcement,"btree (pubkey, tier_id)"
+curated_recommended_reads_pkey,curated_recommended_reads,E,,8192,0,0,0,unique / point or enforcement,btree (event_id)
+curated_featured_authors_pkey,curated_featured_authors,E,,8192,1,0,0,unique / point or enforcement,btree (pubkey)
+idx_profile_public_stats_large_trusted_followers,profile_public_stats,I,,8192,86,0,0,family review,"btree (trusted_follower_count DESC, pubkey) WHERE (trusted_follower_count >= 1000)"
+primal_link_metadata_pkey,primal_link_metadata,N,,8192,1,0,0,unique / point or enforcement,btree (url)
+primal_media_metadata_pkey,primal_media_metadata,N,,8192,1,0,0,unique / point or enforcement,btree (url)
+observed_follower_certificates_pkey,observed_follower_certificates,G,,8192,1181403,0,4186,unique / point or enforcement,btree (pubkey)
