@@ -415,6 +415,11 @@ func reportMeilisearchBacklogGauge(ctx context.Context, log Logger, handlers *de
 	metrics.SetMeilisearchSyncBacklog(backlog, oldestAge.Seconds())
 }
 
+// Consecutive full repair batches should leave dispatch time for foreground
+// queries. A single worker still has capacity for up to 133 repairs/s with
+// the production ten-item batch, and short ordinary sweeps are unchanged.
+const profileStatsFullBatchInterval = 75 * time.Millisecond
+
 // RunProfileStatsSweeperLoop drains the
 // pending_profile_stats_recomputes queue produced by
 // derive_event_bundle. It runs ProjectProfilePublicStats and
@@ -463,12 +468,15 @@ func RunProfileStatsSweeperLoop(
 				)
 			}
 			metrics.ObserveProfileStatsSweeperBatch(outcome, processed, time.Since(started))
-			// Drain back-to-back when the queue is hot.
+			// Keep every outstanding obligation in the original queue, with
+			// the original mark time and the independent admission guards.
 			for err == nil && processed >= cfg.BatchSize {
+				timer := time.NewTimer(max(0, profileStatsFullBatchInterval-time.Since(started)))
 				select {
 				case <-ctx.Done():
+					timer.Stop()
 					return
-				default:
+				case <-timer.C:
 				}
 				started = time.Now()
 				processed, err = handlers.DrainPendingProfileStatsBatch(ctx, cfg.BatchSize)
