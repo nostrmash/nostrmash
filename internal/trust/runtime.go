@@ -12,6 +12,7 @@ type Runtime struct {
 	redisKeyPrefix                 string
 	enableRedisSync                bool
 	enableScoreCompute             bool
+	enableCompactRanking           bool
 	enableNeighborhoods            bool
 	neighborhoodMaxMembers         int
 	neighborhoodMaxHops            int
@@ -40,6 +41,15 @@ func NewRuntimeWithRedis(
 		neighborhoodMaxMembers: 5000,
 		neighborhoodMaxHops:    3,
 	}
+}
+
+// WithCompactRanking selects the lower-allocation PostgreSQL follow-only
+// compute path. Redis snapshots and interaction weights keep the reference path.
+func (r *Runtime) WithCompactRanking(enabled bool) *Runtime {
+	if r != nil {
+		r.enableCompactRanking = enabled
+	}
+	return r
 }
 
 // WithNeighborhoods configures optional seeded-neighborhood computation.

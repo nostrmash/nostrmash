@@ -14,6 +14,7 @@ import (
 // reported under job_type="other" so a buggy/legacy producer cannot blow up
 // metric cardinality.
 var knownJobTypes = map[string]struct{}{
+	JobTypeContactCrawlImport:       {},
 	JobTypeDeriveEventBundle:        {},
 	JobTypeDeriveEventRelationships: {},
 	JobTypeUpdateReplaceableState:   {},

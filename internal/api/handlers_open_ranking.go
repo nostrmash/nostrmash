@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/logging"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 const (
@@ -72,7 +73,19 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", "pubkey is outside the NostrMash trust projection")
 		return
 	}
-	writeJSON(w, http.StatusOK, openRankingScore{Pubkey: pubkey, Rank: score})
+	var followers, follows *int64
+	if h.audienceEnabled {
+		audience := h.service.GetAudience(r.Context(), pubkey)
+		follows = audience.Follows
+		if audience.Observed.Status == readmodel.AudienceReady {
+			followers = audience.Observed.Count
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		openRankingScore
+		Followers *int64 `json:"followers,omitempty"`
+		Follows   *int64 `json:"follows,omitempty"`
+	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, Followers: followers, Follows: follows})
 }
 
 func (h Handlers) PostOpenRankingRank(w http.ResponseWriter, r *http.Request) {

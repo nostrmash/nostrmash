@@ -857,13 +857,10 @@ func (s Service) rankProfileRows(ctx context.Context, params ProfileSearchParams
 	if !profilesHaveFeatures(inputs) {
 		return profiles
 	}
-	s.attachProfileSignals(ctx, profiles)
-	for i := range profiles {
-		inputs[i] = profileScoreInput(profiles[i])
-		if diag := readmodel.SearchDiagnosticsFrom(ctx); diag != nil {
-			if signal, ok := diag.ProfileSignal(profiles[i].Pubkey); ok {
-				applyProfileSignal(&inputs[i], signal)
-			}
+	signals := s.attachProfileSignals(ctx, profiles)
+	for i := range inputs {
+		if signal, ok := signals[inputs[i].Pubkey]; ok {
+			applyProfileSignal(&inputs[i], signal)
 		}
 	}
 	if !profilesHaveFeatures(inputs) {
@@ -873,7 +870,7 @@ func (s Service) rankProfileRows(ctx context.Context, params ProfileSearchParams
 	return reorderProfiles(profiles, ranked)
 }
 
-func (s Service) attachProfileSignals(ctx context.Context, profiles []Profile) {
+func (s Service) attachProfileSignals(ctx context.Context, profiles []Profile) map[string]readmodel.ProfileSearchSignal {
 	pubkeys := make([]string, 0, len(profiles))
 	seen := map[string]struct{}{}
 	for _, profile := range profiles {
@@ -903,6 +900,7 @@ func (s Service) attachProfileSignals(ctx context.Context, profiles []Profile) {
 			Bot:         input.Bot,
 		})
 	}
+	return authors
 }
 
 func (s Service) loadProfileSignals(ctx context.Context, pubkeys []string) map[string]readmodel.ProfileSearchSignal {

@@ -3,6 +3,7 @@ package trust
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,10 +68,84 @@ func TestRuntime_RecoversRunAfterComputeJobDeadLetters(t *testing.T) {
 	}
 }
 
-func TestRuntime_TriggerGlobalRunAndProcessLifecycleWithoutRedis(t *testing.T) {
-	ctx := context.Background()
+func TestRuntimeSchedulesOnlyOneOverdueRunAcrossRestarts(t *testing.T) {
+	ctx := t.Context()
 	pool := setupTrustRuntimePool(t, ctx)
 	runtime := NewRuntime(pool, false, true)
+	prior, err := runtime.TriggerGlobalRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE trust_runs SET status = $1 WHERE id = $2", RunStatusFailed, prior.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewRuntime(pool, false, true)
+	if run, err := restarted.TriggerDueGlobalRun(ctx, time.Hour); err != nil || run.ID != 0 {
+		t.Fatalf("recent failed attempt should still consume the interval: %+v %v", run, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE trust_runs SET created_at = now() - make_interval(hours => 2) WHERE id = $1", prior.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	const contenders = 8
+	type attempt struct {
+		run Run
+		err error
+	}
+	start := make(chan struct{})
+	done := make(chan attempt, contenders)
+	for range contenders {
+		go func() {
+			<-start
+			run, err := NewRuntime(pool, false, true).TriggerDueGlobalRun(ctx, time.Hour)
+			done <- attempt{run, err}
+		}()
+	}
+	close(start)
+	var scheduled Run
+	for range contenders {
+		result := <-done
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		if result.run.ID == 0 {
+			continue
+		}
+		if scheduled.ID != 0 {
+			t.Fatal("two restarted workers scheduled work for the same interval")
+		}
+		scheduled = result.run
+	}
+	if scheduled.ID == 0 || scheduled.JobID == nil {
+		t.Fatalf("overdue interval did not durably enqueue work: %+v", scheduled)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE trust_runs SET created_at = now() - make_interval(hours => 2) WHERE id = $1", scheduled.ID); err != nil {
+		t.Fatal(err)
+	}
+	if run, err := restarted.TriggerDueGlobalRun(ctx, time.Hour); err != nil || run.ID != 0 {
+		t.Fatalf("an active run should block a new overdue attempt: %+v %v", run, err)
+	}
+}
+
+func TestRuntime_TriggerGlobalRunAndProcessLifecycleWithoutRedis(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		compact bool
+	}{
+		{name: "reference"},
+		{name: "compact", compact: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			testRuntimeLifecycleWithoutRedis(t, mode.compact)
+		})
+	}
+}
+
+func testRuntimeLifecycleWithoutRedis(t *testing.T, compact bool) {
+	t.Helper()
+	ctx := context.Background()
+	pool := setupTrustRuntimePool(t, ctx)
+	runtime := NewRuntime(pool, false, true).WithCompactRanking(compact)
 	queue := jobs.NewQueue(pool)
 
 	seedFollowerEdge(t, ctx, pool, "evt-a", "alice", "bob")
@@ -565,6 +640,82 @@ func TestRuntime_ProcessJobConcurrentDuplicateSyncDeliveryEnqueuesAtMostOneCompu
 	}
 	if run.Status == RunStatusSucceeded {
 		t.Fatalf("expected duplicate sync delivery to stop short of a completed run, got %+v", run)
+	}
+}
+
+func TestRuntime_CompactRankingPublishesReferenceScores(t *testing.T) {
+	ctx := context.Background()
+	pool := setupTrustRuntimePool(t, ctx)
+	for _, edge := range []struct{ id, follower, followed string }{
+		{"one", "alice", "bob"}, {"two", "alice", "carol"}, {"three", "bob", "alice"},
+		{"four", "alice", "  bob  "}, {"five", "carol", "dangling"}, {"six", "outsider", "alice"},
+	} {
+		seedFollowerEdge(t, ctx, pool, edge.id, edge.follower, edge.followed)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds (pubkey, is_active) VALUES ('alice', true), ('absent', true)"); err != nil {
+		t.Fatal(err)
+	}
+	reader := func() []rankNode {
+		t.Helper()
+		rows, err := pool.Query(ctx, "SELECT pubkey, score FROM trust_scores_global ORDER BY rank")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var result []rankNode
+		for rows.Next() {
+			var row rankNode
+			if err := rows.Scan(&row.Pubkey, &row.Score); err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	runtime := NewRuntime(pool, false, true).WithSeedTeleport(true)
+	referenceRun := insertTrustRunForRuntimeTest(t, ctx, pool, RunStatusRunning)
+	if err := runtime.executeGlobalScoresRun(ctx, referenceRun, "postgres-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.executePromoteRun(ctx, referenceRun, "postgres-only"); err != nil {
+		t.Fatal(err)
+	}
+	want := reader()
+	if len(want) != 5 {
+		t.Fatalf("reference row count = %d, want five", len(want))
+	}
+
+	runtime.WithCompactRanking(true)
+	compactRun := insertTrustRunForRuntimeTest(t, ctx, pool, RunStatusRunning)
+	if err := runtime.executeGlobalScoresRun(ctx, compactRun, "postgres-only"); err != nil {
+		t.Fatal(err)
+	}
+	// Fail the publication write after it deletes the previous generation
+	// inside the same transaction. The old scores stay readable on rollback.
+	if _, err := pool.Exec(ctx, "ALTER TABLE trust_scores_global ADD CONSTRAINT test_block_compact_publish CHECK (run_id <> "+int64ToJSON(compactRun)+") NOT VALID"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.executePromoteRun(ctx, compactRun, "postgres-only"); err == nil {
+		t.Fatal("expected compact publication failure")
+	}
+	if got := reader(); !slices.Equal(got, want) {
+		t.Fatalf("publication rollback changed visible ranks: %v vs %v", got, want)
+	}
+	if _, err := pool.Exec(ctx, "ALTER TABLE trust_scores_global DROP CONSTRAINT test_block_compact_publish"); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.executePromoteRun(ctx, compactRun, "postgres-only"); err != nil {
+		t.Fatal(err)
+	}
+	if got := reader(); !slices.Equal(got, want) {
+		t.Fatalf("compact publication changed ranks: %v vs %v", got, want)
+	}
+	var published int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM trust_scores_global WHERE run_id=$1", compactRun).Scan(&published); err != nil || published != len(want) {
+		t.Fatalf("compact publication has %d rows: %v", published, err)
 	}
 }
 

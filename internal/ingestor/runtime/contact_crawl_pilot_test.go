@@ -1,0 +1,154 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/ingestor/crawlbudget"
+	"github.com/nostrmash/nostrmash/internal/store"
+)
+
+func TestCrawlPilotHoldsOnUnhealthyFileAndDoesNotResume(t *testing.T) {
+	now := time.Now()
+	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
+	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "test"}
+	state := crawlPilotFile{
+		Author:                strings.Repeat("a", 64),
+		Mode:                  firstImportPermitMode,
+		MaxWALBytesPerAttempt: 1 << 20,
+		MaxRequestsPerRelay:   1,
+		Relays:                []string{"wss://approved.example"},
+		Lease:                 crawlbudget.Lease{Process: "test", ExpiresAt: now.Add(2 * time.Minute), Maximum: worstCrawlCycle(cfg, 20, 1<<20)},
+		Pressure:              crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(30 * time.Second)},
+	}
+	write := func() {
+		t.Helper()
+		data, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pilot.path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	valid := state.Lease.Maximum
+	state.Lease.Maximum.Requests++
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
+		t.Fatal("an oversized permit authorized work")
+	}
+	state.Lease.Maximum = valid
+	state.Author = ""
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
+		t.Fatal("a permit without an author authorized work")
+	}
+	state.Author = strings.Repeat("a", 64)
+	state.Relays[0] = "wss://unapproved.example"
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); err == nil {
+		t.Fatal("a permit for a different relay authorized work")
+	}
+	state.Relays[0] = "wss://approved.example"
+	write()
+	ctx, cancel, err := pilot.reserve(t.Context(), cfg, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+	if !ok || grant.author != state.Author {
+		t.Fatalf("granted author = %q", grant.author)
+	}
+	state.Author = strings.Repeat("b", 64)
+	if pilot.checkPressure(state, now).Safe {
+		t.Fatal("different author renewed matching pressure")
+	}
+	state.Author = grant.author
+	state.Pressure.Safe = false
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) || ctx.Err() == nil {
+		t.Fatalf("unhealthy pilot did not stop in-flight work: err=%v ctx=%v", err, ctx.Err())
+	}
+	state.Pressure.Safe = true
+	write()
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
+		t.Fatalf("a new heartbeat resumed a stopped lease: %v", err)
+	}
+	restarted := &crawlPilot{path: pilot.path, process: "new-process"}
+	if _, _, err := restarted.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
+		t.Fatalf("old file authorized a restart: %v", err)
+	}
+}
+
+func TestCrawlPilotRequiresSecureProcessIdentity(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	if pilot, err := newCrawlPilot("", log, strings.NewReader("")); pilot != nil || err == nil {
+		t.Fatalf("missing permit path created a pilot: %v, %v", pilot, err)
+	}
+	if pilot, err := newCrawlPilot("permit.json", log, strings.NewReader("short")); pilot != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short entropy read created a pilot: %v, %v", pilot, err)
+	}
+}
+
+type noWorkCrawlStore struct {
+	contactListCrawlStore
+}
+
+type noRequestsCrawlFetcher struct {
+	crawlPageFetcher
+}
+
+func TestCrawlLoopRequiresPermitAndExplicitRelayAllowlist(t *testing.T) {
+	for name, cfg := range map[string]config.IngestorContactCrawlConfig{
+		"missing permit path":     {Enabled: true, RelayAllowlist: []string{"wss://approved.example"}},
+		"missing permit file":     {Enabled: true, PilotFile: filepath.Join(t.TempDir(), "missing"), RelayAllowlist: []string{"wss://approved.example"}},
+		"missing crawl allowlist": {Enabled: true, PilotFile: filepath.Join(t.TempDir(), "permit")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
+				[]string{"wss://implicit.example"}, []string{"wss://implicit.example"}, nil, true, noRequestsCrawlFetcher{},
+				&crawlRecoveryAdmission{maxEdgeWritesPerAuthor: 20, checkSlot: func(context.Context, string) error { return nil }, handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
+					t.Fatal("an unapproved pilot dispatched event ingestion")
+					return nil
+				}})
+		})
+	}
+}
+
+func TestCrawlLoopDoesNotUseUnbudgetedCanonicalIngestion(t *testing.T) {
+	cfg := config.IngestorContactCrawlConfig{
+		Enabled: true, PilotFile: filepath.Join(t.TempDir(), "permit"), RelayAllowlist: []string{"wss://approved.example"},
+	}
+	// A missing admission handler must never fall back to ordinary ingest.
+	runContactListCrawlLoop(t.Context(), slog.New(slog.DiscardHandler), noWorkCrawlStore{}, cfg,
+		[]string{"wss://approved.example"}, nil, nil, true, noRequestsCrawlFetcher{}, nil)
+}
+
+func TestCrawlPilotRejectsMalformedPermitFiles(t *testing.T) {
+	for name, payload := range map[string]string{
+		"incomplete": "{",
+		"unknown":    `{"unexpected": true}`,
+		"trailing":   "{} {}",
+		"oversized":  strings.Repeat(" ", 4097),
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "permit.json")
+			if err := os.WriteFile(path, []byte(payload), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readCrawlPilot(path); err == nil {
+				t.Fatal("invalid permit file was read")
+			}
+		})
+	}
+}

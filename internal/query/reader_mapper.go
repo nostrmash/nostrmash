@@ -390,7 +390,7 @@ func (a readModelReaderAdapter) GetEventCountsByIDs(ctx context.Context, ids []s
 
 type readModelFallbackReader interface {
 	FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error)
-	FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ProfileProjection, error)
+	FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error)
 }
 
 // readModelAuthorEventsFallbackReader is the optional author-events fallback
@@ -442,33 +442,8 @@ func (a readModelFallbackReaderAdapter) FetchEventsByAuthorOnRelays(ctx context.
 	return reader.FetchEventsByAuthorOnRelays(ctx, pubkey, kinds, limit, relays)
 }
 
-func (a readModelFallbackReaderAdapter) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]Profile, error) {
-	rows, err := a.readModel.FetchProfilesByPubkeys(ctx, pubkeys)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]Profile, len(rows))
-	for pubkey, row := range rows {
-		out[pubkey] = profileFromStore(row)
-	}
-	return out, nil
-}
-
-type readModelFallbackProfilePersister interface {
-	PersistFallbackProfile(ctx context.Context, pp readmodel.ProfileProjection) error
-}
-
-type readModelFallbackProfilePersisterAdapter struct {
-	readModel readModelFallbackProfilePersister
-}
-
-func (a readModelFallbackProfilePersisterAdapter) PersistFallbackProfile(ctx context.Context, p Profile) error {
-	return a.readModel.PersistFallbackProfile(ctx, readmodel.ProfileProjection{
-		Pubkey:            p.Pubkey,
-		MetadataEventID:   p.MetadataEventID,
-		MetadataCreatedAt: p.MetadataCreatedAt,
-		ProfileJSON:       p.ProfileJSON,
-	})
+func (a readModelFallbackReaderAdapter) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
+	return a.readModel.FetchProfilesByPubkeys(ctx, pubkeys)
 }
 
 type readModelFallbackEventPersister interface {
@@ -493,20 +468,6 @@ func AdaptFallbackEventPersister(persister any) FallbackEventPersister {
 	}
 	if readModel, ok := persister.(readModelFallbackEventPersister); ok {
 		return readModelFallbackEventPersisterAdapter{readModel: readModel}
-	}
-	return nil
-}
-
-// AdaptFallbackProfilePersister wraps a store-level persister as a query-level one.
-func AdaptFallbackProfilePersister(persister any) FallbackProfilePersister {
-	if persister == nil {
-		return nil
-	}
-	if adapted, ok := persister.(FallbackProfilePersister); ok {
-		return adapted
-	}
-	if readModel, ok := persister.(readModelFallbackProfilePersister); ok {
-		return readModelFallbackProfilePersisterAdapter{readModel: readModel}
 	}
 	return nil
 }

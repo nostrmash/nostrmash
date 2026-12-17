@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/query"
 )
@@ -103,6 +105,18 @@ func (h Handlers) GetMutualFollows(w http.ResponseWriter, r *http.Request) {
 	if userPubkey == "" {
 		userPubkey = pubkey
 	}
+	snapshot := r.URL.Query().Get("snapshot") == "true"
+	if snapshot && (userPubkey != pubkey || r.URL.Query().Get("cursor") != "") {
+		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "snapshot reads require same-account mutuals and no cursor")
+		return
+	}
+	ctx := r.Context()
+	if snapshot {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 1500*time.Millisecond)
+		defer cancel()
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	limit, err := parseBoundedPositiveInt(r, "limit", 20, 100)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -113,7 +127,32 @@ func (h Handlers) GetMutualFollows(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_cursor", "cursor is malformed")
 		return
 	}
-	pubkeys, next, err := h.service.GetMutualFollowsPage(r.Context(), pubkey, userPubkey, limit, after)
+	if snapshot {
+		if !creatorKey(pubkey) {
+			writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "snapshot pubkey must be lowercase hexadecimal")
+			return
+		}
+		roster, err := h.service.ReadMutualFollowSnapshot(ctx, pubkey)
+		if query.IsUnsupportedCapability(err) {
+			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "mutual follow snapshots are not available on this deployment")
+			return
+		}
+		if err != nil {
+			writeError(r.Context(), w, http.StatusServiceUnavailable, "feature_unavailable", "mutual follow evidence could not be read")
+			return
+		}
+		payload := map[string]any{
+			"pubkey": pubkey, "user_pubkey": userPubkey, "pubkeys": roster.Pubkeys,
+			"consistency": "snapshot", "coverage": "locally_indexed", "evidence": "verified_relationships",
+			"complete": roster.IncompleteReason == "",
+		}
+		if roster.IncompleteReason != "" {
+			payload["incomplete_reason"] = roster.IncompleteReason
+		}
+		writeJSON(w, http.StatusOK, payload)
+		return
+	}
+	pubkeys, next, err := h.service.GetMutualFollowsPage(ctx, pubkey, userPubkey, limit, after)
 	if err != nil {
 		if query.IsUnsupportedCapability(err) {
 			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "mutual follows are not available on this deployment")

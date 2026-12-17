@@ -10,8 +10,9 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     services:
+      # Use the public Docker Hub cache with manifests verified against upstream.
       postgres:
-        image: postgres:18
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
         env:
           POSTGRES_USER: nostrmash
           POSTGRES_PASSWORD: nostrmash
@@ -24,7 +25,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       redis:
-        image: redis:7
+        image: mirror.gcr.io/library/redis:7.4.7@sha256:976ab0f0939b78c06d802bcd3bea44c5142ea9a756a57b861e08819817f768c8
         ports:
           - 6379:6379
         options: >-
@@ -33,9 +34,9 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       meilisearch:
-        image: getmeili/meilisearch:v1.10
+        image: mirror.gcr.io/getmeili/meilisearch:v1.56.0@sha256:1f578fa865f8251894b3bf38d6668d6209a3f451f8f65ab953e129d4c1db5ef4
         env:
-          MEILI_MASTER_KEY: nostrmash-ci
+          MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
           MEILI_NO_ANALYTICS: "true"
         ports:
           - 7700:7700
@@ -44,7 +45,7 @@ jobs:
       TEST_DATABASE_URL: postgres://nostrmash:nostrmash@localhost:5432/nostrmash?sslmode=disable
       TEST_REDIS_URL: redis://localhost:6379/0
       TEST_MEILI_URL: http://localhost:7700
-      TEST_MEILI_MASTER_KEY: nostrmash-ci
+      TEST_MEILI_MASTER_KEY: nostrmash-ci-synthetic-key
 
     steps:
       - name: Checkout
@@ -89,6 +90,147 @@ jobs:
       - name: Run vulnerability check
         run: make vulncheck
 
+      - name: Rehearse bounded bootstrap in isolation
+        env:
+          RUN_DISPOSABLE_BOOTSTRAP_REHEARSAL: "1"
+          CUTOVER_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          bash scripts/ops/rehearse-protected-cutover.sh
+          bash scripts/ops/rehearse-cutover-services.sh
+
+      - name: Verify the continuous ingest observer against the disposable schema
+        env:
+          ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
+          python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import runpy
+          import tempfile
+          ops = runpy.run_path('scripts/ops/observe-continuous-ingest.py')
+          with tempfile.TemporaryDirectory() as directory:
+              sender = Path(directory)
+              meili = sender / 'dedicated-search'
+              meili.mkdir()
+              observation = ops['capture'](dict(mount_id=ops['identity'](sender),
+                  postgres_container=os.environ['ADMISSION_TEST_POSTGRES'], meili_path=str(meili)), sender)
+              assert observation['qualification_held'] is True
+              tables = {name for family in ops['FAMILIES'].values() for name in family}
+              assert tables == set(observation['tables'])
+              assert all(type(count) is int and count >= 0 for count in observation['tables'].values())
+          PY
+
+      - name: Verify guarded Compose redeployment preserves the dataset epoch and feature holds
+        env:
+          NOSTRMASH_DATASET_EPOCH: synthetic-current
+          TRUST_REDIS_KEY_PREFIX: synthetic-previous
+          NOSTRMASH_DATA_MOUNT_ID: '8:1'
+          NOSTRMASH_PG_SYSTEM_ID: '42'
+          NOSTRMASH_CONTINUOUS_CONTROL_DIR: /tmp/synthetic-admission-directory
+          NOSTRMASH_MEILI_VOLUME_NAME: synthetic-existing-search
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+          TRUST_REDIS_URL: ${{ env.TEST_REDIS_URL }}
+          ADMIN_BEARER_TOKEN: synthetic-token
+          INGESTOR_RELAY_URLS: wss://relay.invalid
+          INGESTOR_RELAY_ALLOWLIST: wss://relay.invalid
+          RELAY_REGISTRY_SEED_RELAYS: wss://relay.invalid
+          ANALYTICS_WEEKLY_COVERAGE_START: '2026-12-16T08:22:00Z'
+          WORKER_CONCURRENCY: '12'
+          INGESTOR_CONTACT_CRAWL_ENABLED: 'true'
+          INGESTOR_BACKFILL_ENABLED: 'true'
+          NOSTRMASH_BOUNDED_RELAY_FALLBACK: 'true'
+          INGESTOR_DYNAMIC_RELAY_SLOTS: '1'
+          NOSTRMASH_REGISTRY_MAX_ACTIVE: '8'
+          NOSTRMASH_LIVE_WORKERS: '2'
+          INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND: '10'
+          API_VERSIONED_AUDIENCE_ENABLED: 'true'
+          TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: 'true'
+        run: |
+          docker compose -f docker-compose.coolify.yml config --format json > "$RUNNER_TEMP/compose-base.json"
+          docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --format json > "$RUNNER_TEMP/compose-guarded.json"
+          docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
+          docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
+          NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
+            docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-profile.json"
+          if env -u NOSTRMASH_DATASET_EPOCH docker compose -f docker-compose.epoch.yml config --quiet; then
+            echo 'The epoch-managed Compose file must require an explicit dataset epoch.' >&2
+            exit 1
+          fi
+          if env -u NOSTRMASH_MEILI_VOLUME_NAME docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --quiet; then
+            echo 'The portable guarded Compose overlay must require the existing search volume.' >&2
+            exit 1
+          fi
+          python3 -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          for name in ('base', 'guarded'):
+              services = json.loads((Path(os.environ['RUNNER_TEMP']) / f'compose-{name}.json').read_text())['services']
+              assert all(services[role]['environment']['TRUST_REDIS_KEY_PREFIX'] == 'synthetic-current'
+                         for role in ('api', 'trust_worker'))
+              assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
+          included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())
+          observer_target = '/run/nostrmash/continuous'
+          observer_source = '/data/nostrmash-cutover-eca49f6/continuous-live/control'
+          guarded_mount, = (mount for mount in services['ingestor']['volumes'] if mount['target'] == observer_target)
+          assert guarded_mount['source'] == '/tmp/synthetic-admission-directory'
+          guarded_mount['source'] = observer_source
+          profile = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-profile.json').read_text())['services']
+          profile_target = '/run/nostrmash/profile-admission'
+          profile_source = '/data/nostrmash-cutover-eca49f6/continuous-live/profile-admission'
+          for role, service in included['services'].items():
+              mounts = [m for m in service.get('volumes', []) if m['target'] == profile_target]
+              if role in ('api', 'ingestor'):
+                  mount, = mounts
+                  assert mount['source'] == profile_source and mount['bind']['create_host_path'] is False
+                  assert mount.get('read_only', False) == (role == 'api')
+                  assert service['environment'].pop('NOSTRMASH_PROFILE_ADMISSION_SOCKET') == ''
+                  assert profile[role]['environment']['NOSTRMASH_PROFILE_ADMISSION_SOCKET'] == profile_target + '/admit.sock'
+                  service['volumes'].remove(mount)
+                  if not service['volumes'] and 'volumes' not in services[role]:
+                      del service['volumes']
+              else:
+                  assert not mounts
+          assert profile['api']['environment']['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
+          assert included['services'] == services
+          controller = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-controller.json').read_text())
+          observer_mount, = (mount for mount in controller['services']['ingestor']['volumes']
+                             if mount['target'] == observer_target)
+          assert observer_mount['source'] == observer_source and observer_mount['read_only'] is True
+          assert observer_mount['bind']['create_host_path'] is False
+          search_volume = included['volumes']['meili_data_v2']
+          assert search_volume['name'] == 'qnjot8wvldaof8t1j6b22qss_meili-data-v2' and search_volume['external'] is True
+          assert controller['volumes']['meili_data_v2'] == search_volume
+          api, trust, ingest, worker = (services[role]['environment'] for role in ('api', 'trust_worker', 'ingestor', 'worker'))
+          assert api['API_VERSIONED_AUDIENCE_ENABLED'] == 'false'
+          assert api['API_RELAY_FALLBACK_ENABLED'] == 'true'
+          assert api['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
+          assert api['API_RELAY_FALLBACK_USE_REGISTRY'] == 'false'
+          assert api['API_RELAY_FALLBACK_TIMEOUT'] == '2s' and api['API_RELAY_FALLBACK_MAX_FANOUT'] == '3'
+          assert api['ANALYTICS_WEEKLY_COVERAGE_START'] == os.environ['ANALYTICS_WEEKLY_COVERAGE_START']
+          assert trust['TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW'] == 'false'
+          assert trust['TRUST_ENABLE_NEIGHBORHOODS'] == 'false'
+          assert trust['TRUST_ENABLE_COMPACT_RANKING'] == 'true'
+          assert worker['WORKER_CONCURRENCY'] == '2' and worker['MEILI_ENABLED'] == 'true'
+          assert worker['RELAY_REGISTRY_ADMISSION_MAX_DYNAMIC_ACTIVE'] == '8'
+          assert worker['RELAY_REGISTRY_ADMISSION_MAX_TOTAL_ACTIVE'] == '8'
+          assert worker['RELAY_REGISTRY_DISCOVERY_ENABLED'] == 'true'
+          assert all(worker[f'WORKER_{sweeper}_SWEEPER_ENABLED'] == 'true'
+                     for sweeper in ('AUTHOR_ANALYTICS', 'PROFILE_STATS', 'MEILISEARCH'))
+          assert all(ingest[flag] == 'false'
+                     for flag in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_BACKFILL_ENABLED', 'RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK'))
+          assert ingest['RELAY_REGISTRY_ENABLED'] == 'true'
+          assert ingest['INGESTOR_DYNAMIC_RELAY_SLOTS'] == '1'
+          assert ingest['INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND'] == '10'
+          assert any(mount.get('read_only') and mount.get('target') == '/run/nostrmash/continuous'
+                     for mount in services['ingestor']['volumes'])
+          PY
+
+      - name: Compare repeated dirty mark WAL
+        env:
+          RUN_COALESCING_PROBE: "1"
+        run: go test ./internal/derivation -run '^Test(DirtyMarkCoalescesOnlyBeforeClaim|PendingMarkWALProbe)$' -count=1 -v -timeout=90s
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
@@ -115,10 +257,27 @@ jobs:
         run: |
           make rules-check
           docker run --rm --network none -v "$PWD/observability:/rules:ro" -w /rules \
-            --entrypoint /bin/promtool prom/prometheus:v3.15.1 test rules tests/actionable-alerts.yml
+            --entrypoint /bin/promtool \
+            mirror.gcr.io/prom/prometheus:v3.15.1@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2 \
+            test rules tests/actionable-alerts.yml
+
+      - name: Test crawler pilot operator tools
+        env:
+          CRAWL_PILOT_TEST_DOCKER: '1'
+        run: python3 -B -m unittest discover -s scripts/ops -p 'test_crawl_pilot_*.py'
+      - name: Verify the one-shot qualification supervisor
+        run: python3 -B -m unittest discover -s scripts/ops -p 'test_qualified_audience_shadow_once.py'
 
       - name: Verify configuration docs are up to date
         run: make configdoc-check
+
+      - name: Verify storage pressure advisory policy
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_storage_pressure_shadow.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_ingest_bootstrap.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_render_protected_restore.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_restore_meili_index_settings.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_check_bootstrap_family_budget.py'
 
       - name: Verify sqlc generated code is up to date
         run: make sqlc-check

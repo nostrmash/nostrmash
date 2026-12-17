@@ -31,7 +31,7 @@ func (e *FetchError) Error() string {
 
 var (
 	errRedirectRejected = errors.New("redirect_rejected")
-	errPrivateAddress   = errors.New("private_address")
+	errPrivateAddress   = relayurl.ErrNonPublicAddress
 )
 
 // Fetcher loads a relay's NIP-11 document over HTTP.
@@ -163,7 +163,6 @@ func classifyTransport(err error) error {
 
 func newPublicHTTPClient(timeout time.Duration) *http.Client {
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return publicDialContext(ctx, timeout, network, addr)
 		},
@@ -206,39 +205,7 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 }
 
 func publicDialContext(ctx context.Context, timeout time.Duration, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	ip, err := publicIP(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	dialer := net.Dialer{Timeout: timeout}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-}
-
-func publicIP(ctx context.Context, host string) (net.IP, error) {
-	if ip := net.ParseIP(host); ip != nil {
-		if err := relayurl.HostIsPublic(ip.String()); err != nil {
-			return nil, errPrivateAddress
-		}
-		return ip, nil
-	}
-	if err := relayurl.HostIsPublic(host); err != nil {
-		return nil, errPrivateAddress
-	}
-	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, err
-	}
-	for _, candidate := range ips {
-		if relayurl.HostIsPublic(candidate.IP.String()) == nil {
-			return candidate.IP, nil
-		}
-	}
-	if len(ips) > 0 {
-		return nil, errPrivateAddress
-	}
-	return nil, fmt.Errorf("no address for host")
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return relayurl.DialPublic(ctx, network, addr)
 }

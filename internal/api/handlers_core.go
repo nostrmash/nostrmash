@@ -65,8 +65,12 @@ type Handlers struct {
 	hydrationLimiter       *minuteRateLimiter
 	relayCatalogFreshness  time.Duration
 	openRankingMaxScoreAge time.Duration
+	audienceEnabled        bool
 	relayIntel             *relayintel.Service
 	optimizeGate           *optimizeGate
+
+	relationshipWitnessToken string
+	creatorAnalyticsToken    string
 }
 
 var apiErrLog = logging.New("api")
@@ -80,7 +84,11 @@ type HandlersOptions struct {
 	Hydration              config.HydrationConfig
 	RelayCatalogFreshness  time.Duration
 	OpenRankingMaxScoreAge time.Duration
+	AudienceEnabled        bool
 	RelayIntel             config.RelayIntelConfig
+
+	RelationshipWitnessToken string
+	CreatorAnalyticsToken    string
 }
 
 func NewHandlers(reader EventReader, maxBatchSize int) (Handlers, error) {
@@ -147,8 +155,12 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		hydrationLimiter:       hydrationLimiter,
 		relayCatalogFreshness:  catalogFreshness,
 		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
+		audienceEnabled:        options.AudienceEnabled,
 		relayIntel:             relayIntelService,
 		optimizeGate:           optimizeGate,
+
+		relationshipWitnessToken: options.RelationshipWitnessToken,
+		creatorAnalyticsToken:    options.CreatorAnalyticsToken,
 	}, nil
 }
 
