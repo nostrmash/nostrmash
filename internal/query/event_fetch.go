@@ -29,7 +29,7 @@ func (s Service) GetEventForRepublish(ctx context.Context, id string) (json.RawM
 	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: s.fallbackPolicy()}.getEventWithFallback(ctx, id)
 }
 
-// HasLocalEventForRepublish checks local visibility without relay lookup.
+// HasLocalEventForRepublish checks the existing local exact-ID reader without relay lookup.
 func (s Service) HasLocalEventForRepublish(ctx context.Context, id string) bool {
 	raw, err := s.reader.GetEventRawByID(ctx, id)
 	return err == nil && len(raw) != 0

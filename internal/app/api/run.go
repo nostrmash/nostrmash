@@ -669,7 +669,7 @@ func (p primalCanonicalPersister) PersistCanonical(ctx context.Context, event mo
 		return api_primal.CanonicalPublicationUnconfirmed, err
 	case outcome.ReplyBlocked:
 		return api_primal.CanonicalPublicationBlocked, nil
-	case outcome.SkipRelaySightings:
+	case outcome.EventInserted && outcome.SkipRelaySightings:
 		return api_primal.CanonicalPublicationRestricted, nil
 	case outcome.EventInserted:
 		return api_primal.CanonicalPublicationStored, nil
