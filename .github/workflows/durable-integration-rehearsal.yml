@@ -29,7 +29,7 @@ jobs:
       - name: Verify real application paths on the combined schema
         run: >-
           go test -count=1 -v -p 2
-          -run 'TestHistoricalEffectShadowAcrossLanes|TestHistoricalSealDrainsThenRejectsReplayAfterEvidenceExpiry|TestBinaryGraphMirrorsSignedWinnerAndSeed|TestBinaryFollowersPageDeepTimestampTie|TestCompactRankingBinaryShadowMatchesLegacy|TestRankIndexGenerationConcurrentBuildAndResume|TestDiscoveryRankFloorKeepsPriorQueryDomain|TestGetTrendingNotes_WindowsAndOrdering|TestKindCalendarCompletedDatesAndRetainedUnion|TestKindStatsLegacyAuthorDaysAndDateBoundary|TestOpenAPIContainsAllContractOwnedRoutes_OneWayPolicy'
+          -run 'TestHistoricalEffectShadowAcrossLanes|TestHistoricalSealDrainsThenRejectsReplayAfterEvidenceExpiry|TestBinaryGraphMirrorsSignedWinnerAndSeed|TestBinaryFollowersPageDeepTimestampTie|TestCompactRankingBinaryShadowMatchesLegacy|TestRankIndexGenerationConcurrentBuildAndResume|TestDiscoveryRankFloorKeepsPriorQueryDomain|TestGetTrendingNotes_WindowsAndOrdering|TestKindCalendarCompletedDatesAndRetainedUnion|TestKindStatsLegacyAuthorDaysAndDateBoundary|TestOpenAPIContainsAllContractOwnedRoutes_OneWayPolicy|TestOldZeroHourPresenceCountsAgainstCrawlInputBudget'
           ./internal/api ./internal/app/api ./internal/derivation ./internal/store ./internal/store/read ./internal/trust ./cmd/discovery-rank-indexes
       - name: Exercise a 7.2-million-membership calendar snapshot
         run: go test -count=1 -run '^TestDurableMatureKindCalendar$' -v ./internal/api
