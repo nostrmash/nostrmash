@@ -24,6 +24,15 @@ class CoverageTest(unittest.TestCase):
         self.assertEqual(results[5]["protected_gaps"], 2)
         self.assertEqual(results[-1]["lost"]["witnesses"], 1)
 
+    def test_exact_lookup_can_supply_a_previously_omitted_root(self):
+        old = dict(id="old", author="bob", kind=1, existing=True, ambient_root=True)
+        omitted = dict(id="root", author="bob", kind=1, ambient_root=True)
+        explicit = dict(omitted, lookup=True)
+        counts, result = SCRIPT["replay"]([old, omitted, explicit], set(), 0, False)
+        self.assertEqual(result["content"], {"old", "root"})
+        self.assertEqual(counts["optional_omissions"], 1)
+        self.assertEqual(counts["insertions"], 1)
+
     def test_tied_contact_winner_uses_lower_id(self):
         events = [
             dict(id="b", author="bob", kind=3, coordinate="", authored_at=20, follows=["eve"]),

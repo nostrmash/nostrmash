@@ -17,7 +17,6 @@ def included(key, percent):
 
 def replay(events, protected, optional_percent, bound_state):
     stored = set()
-    seen = set()
     winners = {}
     seen_authors = set()
     counts = collections.Counter()
@@ -25,33 +24,34 @@ def replay(events, protected, optional_percent, bound_state):
     protected_missing = set()
     for e in events:
         event_id, author, kind = e["id"], e["author"], e["kind"]
-        promised = e.get("required", False) or author in protected or e.get("lookup", False)
-        if event_id in seen:
+        existing = e.get("existing", False)
+        promised = existing or e.get("required", False) or author in protected or e.get("lookup", False)
+        if event_id in stored:
             continue
-        seen.add(event_id)
         # Input classifies prospective omissions ahead of replay. A protected
         # parent or graph dependency must be marked by the caller.
         ambient_root = e.get("ambient_root", False) and kind == 1
         ambient_state = bound_state and e.get("ambient_state", False) and kind in (0, 3, 10002)
+        if (ambient_root or ambient_state) and not promised and not included(author, optional_percent):
+            counts["optional_omissions"] += 1
+            continue
         missing = set(e.get("parents", ())) - stored
         if missing:
             covered["ancestor_gaps"].update(missing)
             if promised:
                 protected_missing.update(missing)
-        if (ambient_root or ambient_state) and not promised and not included(author, optional_percent):
-            counts["optional_omissions"] += 1
-            continue
         # A target-only acceptance becomes ineligible when all eligible
         # targets disappear. Author-authorized replies may still be partial.
-        if e.get("target_only", False) and not stored.intersection(e.get("targets", ())):
+        if not existing and e.get("target_only", False) and not stored.intersection(e.get("targets", ())):
             counts["lost_target_admissions"] += 1
             if promised:
                 protected_missing.add(event_id)
             continue
         stored.add(event_id)
         seen_authors.add(author)
-        counts["insertions"] += 1
-        counts["gross_source_bytes"] += e.get("source_bytes", 0)
+        if not existing:
+            counts["insertions"] += 1
+            counts["gross_source_bytes"] += e.get("source_bytes", 0)
         if kind in (1, 1111):
             covered["content"].add(event_id)
             if e.get("parents") and not missing:
