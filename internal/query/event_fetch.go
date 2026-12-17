@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
@@ -16,6 +17,22 @@ func (s Service) GetEventByID(ctx context.Context, id string) (raw json.RawMessa
 	ctx, span := traceutil.StartSpan(ctx, "query.get_event_by_id")
 	defer func() { span.End(err) }()
 	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: s.fallbackPolicy()}.GetEventByID(ctx, id)
+}
+
+// GetEventForRepublish returns the selected raw event and whether the local
+// reader supplied it. A relay fallback can return before asynchronous storage.
+func (s Service) GetEventForRepublish(ctx context.Context, id string) (json.RawMessage, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, false, nil
+	}
+	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: s.fallbackPolicy()}.getEventWithFallback(ctx, id)
+}
+
+// HasLocalEventForRepublish checks local visibility without relay lookup.
+func (s Service) HasLocalEventForRepublish(ctx context.Context, id string) bool {
+	raw, err := s.reader.GetEventRawByID(ctx, id)
+	return err == nil && len(raw) != 0
 }
 
 // GetDirectEventByID is reserved for the public single-event handler.
