@@ -204,8 +204,8 @@ func (p *Processor) SetDedupCache(size int) {
 type dedupProbe struct {
 	ID        string `json:"id"`
 	Pubkey    string `json:"pubkey"`
-	CreatedAt *int64 `json:"created_at"`
-	Kind      *int   `json:"kind"`
+	CreatedAt int64  `json:"created_at"`
+	Kind      int    `json:"kind"`
 }
 
 // A matching cache probe establishes a sighting of a known ID. The frame's
@@ -215,7 +215,9 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 	if p.dedup == nil {
 		return false, nil
 	}
-	var probe dedupProbe
+	// Valid signed events always have nonnegative kind and timestamp.
+	// Unmarshal leaves these sentinels in place for missing or null fields.
+	probe := dedupProbe{CreatedAt: -1, Kind: -1}
 	if err := json.Unmarshal(payload, &probe); err != nil || probe.ID == "" {
 		return false, nil
 	}
@@ -223,8 +225,7 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 	if !hit {
 		return false, nil
 	}
-	if probe.CreatedAt == nil || *probe.CreatedAt != entry.createdAt ||
-		probe.Kind == nil || *probe.Kind != entry.kind || probe.Pubkey != entry.pubkey {
+	if probe.CreatedAt != entry.createdAt || probe.Kind != entry.kind || probe.Pubkey != entry.pubkey {
 		observeIngestEvidence(ctx, -1, "cached_header_mismatch")
 		return false, nil
 	}
