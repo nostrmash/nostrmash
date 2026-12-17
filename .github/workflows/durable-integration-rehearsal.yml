@@ -37,3 +37,5 @@ jobs:
         env:
           DURABLE_REHEARSAL_POSTGRES: ${{ job.services.postgres.id }}
         run: go test -count=1 -run '^TestDurableGraphRestartCold$' -v ./internal/store/read
+      - name: Price integrated signed replacement during coexistence
+        run: go test -count=1 -run '^TestDurableIntegratedGraphReplacementCost$' -v ./internal/derivation
