@@ -1,0 +1,35 @@
+name: Durable integration rehearsal
+on:
+  push:
+    branches: [resource-efficiency-v2/durable-integration]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+        env:
+          POSTGRES_PASSWORD: disposable
+          POSTGRES_DB: durable_integration
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:disposable@localhost:5432/durable_integration?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Verify real application paths on the combined schema
+        run: >-
+          go test -count=1 -v -p 2
+          -run 'TestHistoricalEffectShadowAcrossLanes|TestHistoricalSealDrainsThenRejectsReplayAfterEvidenceExpiry|TestBinaryGraphMirrorsSignedWinnerAndSeed|TestBinaryFollowersPageDeepTimestampTie|TestCompactRankingBinaryShadowMatchesLegacy|TestRankIndexGenerationConcurrentBuildAndResume|TestDiscoveryRankFloorKeepsPriorQueryDomain|TestGetTrendingNotes_WindowsAndOrdering|TestKindCalendarCompletedDatesAndRetainedUnion|TestKindStatsLegacyAuthorDaysAndDateBoundary|TestOpenAPIContainsAllContractOwnedRoutes_OneWayPolicy'
+          ./internal/api ./internal/app/api ./internal/derivation ./internal/store ./internal/store/read ./internal/trust ./cmd/discovery-rank-indexes
+      - name: Exercise a 7.2-million-membership calendar snapshot
+        run: go test -count=1 -run '^TestDurableMatureKindCalendar$' -v ./internal/api
