@@ -112,6 +112,36 @@ func TestCheckpointTrackerKeepsStoredEventsBoundarySeparateFromResumeCursor(t *t
 	}
 }
 
+func TestCheckpointTrackerKeepsFutureEventTimesOutOfTheResumeCursor(t *testing.T) {
+	ctx := t.Context()
+	const url = "wss://relay.one"
+	now := time.Unix(2_000, 0).UTC()
+	badCursor := now.Unix() + 900
+	store := &trackerStoreStub{checkpoints: map[string]model.IngestCheckpoint{
+		url + "|live|default_v1": {RelayURL: url, Mode: model.ModeLive, FilterGroup: "default_v1",
+			Since: &badCursor, LastProgressAt: &now},
+	}}
+	tracker, err := NewCheckpointTracker(slog.Default(), store, "default_v1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.nowFn = func() time.Time { return now }
+	if err := tracker.MarkEventProcessed(ctx, url, "legacy-recovery", 1_900); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	if err := tracker.MarkEventProcessed(ctx, url, "future", badCursor); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.FlushRelay(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.latest(url); got.Since == nil || *got.Since != 1_900 ||
+		got.LastEventID == nil || *got.LastEventID != "future" || got.LastProgressAt == nil || !got.LastProgressAt.Equal(now) {
+		t.Fatalf("unexpected checkpoint: %+v", got)
+	}
+}
+
 type trackerStoreStub struct {
 	checkpoints map[string]model.IngestCheckpoint
 }

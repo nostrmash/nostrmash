@@ -85,7 +85,7 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 			fallbackSpan.End(nil)
 			observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultHit, time.Since(started))
 			s.persistFallbackProfile(ctx, profile)
-			return profile, nil
+			return profile.Profile, nil
 		}
 		if budgetCtx.Err() != nil {
 			break
@@ -144,7 +144,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 		defer cancel()
 
 		remaining := append([]string(nil), allowedPubkeys...)
-		fallbackProfiles := make(map[string]Profile, len(allowedPubkeys))
+		fallbackProfiles := make(map[string]readmodel.ObservedProfile, len(allowedPubkeys))
 		var lastErr error
 		for attempt := 0; attempt < maxAttempts && len(remaining) > 0; attempt++ {
 			observeFallbackAttemptByEntity(fallbackEntityProfile)
@@ -190,7 +190,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 				observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultHit, time.Since(started))
 			}
 			for pubkey, profile := range fallbackProfiles {
-				profilesByPubkey[pubkey] = profile
+				profilesByPubkey[pubkey] = profile.Profile
 				s.persistFallbackProfile(ctx, profile)
 			}
 		}
@@ -253,7 +253,7 @@ func (s Service) GetProfilePublicSummary(ctx context.Context, pubkey string) (ou
 	return out, nil
 }
 
-func (s profileService) persistFallbackProfile(_ context.Context, profile Profile) {
+func (s profileService) persistFallbackProfile(_ context.Context, profile readmodel.ObservedProfile) {
 	if s.persister == nil {
 		return
 	}
@@ -277,6 +277,34 @@ func (s Service) GetContactList(ctx context.Context, pubkey string) (ContactList
 
 func (s Service) GetRelayList(ctx context.Context, pubkey string) (RelayList, error) {
 	return s.reader.GetRelayListByPubkey(ctx, pubkey)
+}
+
+func (s Service) ReadFollowEvidence(ctx context.Context, pairs []readmodel.FollowPair) ([]readmodel.FollowEvidence, error) {
+	if r := s.capabilities.social.followEvidence; r != nil {
+		return r.ReadFollowEvidence(ctx, pairs)
+	}
+	return nil, unsupportedCapabilityError("relationship evidence")
+}
+
+func (s Service) RevalidateFollowWitnesses(ctx context.Context, witnesses []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error) {
+	if r := s.capabilities.social.followWitness; r != nil {
+		return r.RevalidateFollowWitnesses(ctx, witnesses)
+	}
+	return readmodel.FollowWitnessValidation{}, unsupportedCapabilityError("relationship witness revalidation")
+}
+
+func (s Service) ReadMutualCandidatePage(ctx context.Context, req readmodel.MutualCandidateRequest) (readmodel.MutualCandidatePage, error) {
+	if r := s.capabilities.social.mutualCandidates; r != nil {
+		return r.ReadMutualCandidatePage(ctx, req)
+	}
+	return readmodel.MutualCandidatePage{}, unsupportedCapabilityError("mutual candidate pagination")
+}
+
+func (s Service) RevalidateMutualFollowWitnesses(ctx context.Context, owner, eventID string, witnesses []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error) {
+	if r := s.capabilities.social.mutualCandidates; r != nil {
+		return r.RevalidateMutualFollowWitnesses(ctx, owner, eventID, witnesses)
+	}
+	return readmodel.FollowWitnessValidation{}, unsupportedCapabilityError("complete mutual roster revalidation")
 }
 
 func (s Service) IsUserFollowing(ctx context.Context, followerPubkey string, followedPubkey string) (bool, error) {

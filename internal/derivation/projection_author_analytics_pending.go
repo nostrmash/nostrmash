@@ -22,16 +22,10 @@ import (
 // cycle instead of N full rebuilds inline, which was the dominant cause
 // of derivation-pipeline throughput collapse on hot pubkeys.
 //
-// On conflict we DO UPDATE SET marked_at = now(). The CAS in
-// finalizePendingAuthorAnalyticsClaim relies on marked_at advancing
-// during a sweeper rebuild to detect re-marks: a producer that fires
-// while the sweeper is mid-rebuild bumps marked_at; phase 3 then
-// observes marked_at != captured-at-claim and leaves the row in place
-// (clearing only the claim) so the next sweeper cycle re-rebuilds and
-// picks up the events the prior rebuild missed. The previous DO NOTHING
-// semantics silently dropped re-marks during claims, which could lose
-// updates in long quiet periods where no further event for the pubkey
-// arrives to re-mark it.
+// A pending, unclaimed row already represents all source changes up to
+// its next rebuild. Preserve its queue position. A claimed row must
+// advance marked_at so the finalizer leaves a follow-up rebuild, even if
+// a slow producer or clock adjustment would otherwise repeat a timestamp.
 //
 // The row-level lock taken by ON CONFLICT DO UPDATE is held only for
 // this single-statement transaction (autocommit via pool.Exec), so
@@ -86,7 +80,9 @@ func (h *Handlers) MarkAuthorAnalyticsDirty(ctx context.Context, eventID string)
 	if _, err := h.pool.Exec(ctx, `
 		INSERT INTO pending_author_analytics_recomputes (pubkey)
 		SELECT unnest($1::text[])
-		ON CONFLICT (pubkey) DO UPDATE SET marked_at = now()
+		ON CONFLICT (pubkey) DO UPDATE
+		SET marked_at = GREATEST(clock_timestamp(), pending_author_analytics_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_author_analytics_recomputes.claim_token IS NOT NULL
 	`, pubkeys); err != nil {
 		return fmt.Errorf("mark author analytics dirty: %w", err)
 	}

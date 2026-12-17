@@ -83,6 +83,23 @@ func TestResumeSinceResolver_ClampNegativeSinceToZero(t *testing.T) {
 	}
 }
 
+func TestResumeSinceResolverRecoversFromCursorAheadOfLastProgress(t *testing.T) {
+	progress := time.Unix(1_500, 0).UTC()
+	for _, cursor := range []int64{1_800, 4_000} {
+		store := &fakeCheckpointStore{checkpoint: &model.IngestCheckpoint{Since: &cursor, LastProgressAt: &progress}}
+		resolver, err := NewResumeSinceResolver(store, "default_v1", 300, 60)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolver.nowFn = func() time.Time { return time.Unix(2_000, 0).UTC() }
+		got, err := resolver.ResolveSince(t.Context(), "wss://relay.one")
+		if err != nil || got.Since != 1_200 || got.Strategy != "checkpoint_clock_recovery" ||
+			got.CheckpointSince == nil || *got.CheckpointSince != cursor {
+			t.Fatalf("recovered since=%+v err=%v", got, err)
+		}
+	}
+}
+
 type fakeCheckpointStore struct {
 	checkpoint *model.IngestCheckpoint
 	upserts    []model.IngestCheckpoint

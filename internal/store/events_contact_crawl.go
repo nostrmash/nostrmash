@@ -1,0 +1,178 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/model"
+)
+
+// These are implementation ceilings for the offline first-import mode.
+// Actual production permit limits must be set using measured database cost.
+const (
+	ContactCrawlFirstImportMaxTargets   = 64
+	ContactCrawlFirstImportMaxTagValues = 256
+)
+
+var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
+
+type ContactCrawlImportWork struct {
+	MaxWALBytes int64
+	WALStartLSN string
+	Preflight   func(context.Context, pgx.Tx) error
+	Project     func(context.Context, pgx.Tx, string) error
+}
+
+type crawlProjection func(context.Context, pgx.Tx, string) error
+
+func (p crawlProjection) PublishCanonicalEventJobsTx(ctx context.Context, tx pgx.Tx, eventID string) error {
+	return p(ctx, tx, eventID)
+}
+
+// InsertCrawledContactList atomically accepts and derives a first local list.
+// Existing writers for this coordinate share the same transaction lock.
+// The caller supplies the existing worker projections; no duplicate bundle
+// is queued. A failed projection rolls back the canonical event as well.
+func (s *PostgresStore) InsertCrawledContactList(
+	ctx context.Context,
+	claim jobs.Job,
+	event model.Event,
+	tags [][]string,
+	relayURL string,
+	work ContactCrawlImportWork,
+) (persisted bool, err error) {
+	if s == nil || s.pool == nil || work.Project == nil || work.Preflight == nil || work.MaxWALBytes <= 0 || work.WALStartLSN == "" {
+		return false, fmt.Errorf("crawl first-import admission is unavailable")
+	}
+	if event.Kind != 3 || !contactlist.ValidPubkey(event.Pubkey) || !contactlist.ValidPubkey(event.ID) || strings.TrimSpace(relayURL) == "" {
+		return false, fmt.Errorf("crawl first import requires a validated kind-3 event and relay")
+	}
+	if !CrawlFirstImportFits(event.Pubkey, event.RawJSON, tags) {
+		return false, nil
+	}
+
+	// Recheck the latest accepted author after taking the coordinate lock
+	// at READ COMMITTED. Observed-counter enrollment uses the same graph
+	// locking protocol and requires fresh statement snapshots.
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, fmt.Errorf("begin crawl admission: %w", err)
+	}
+	defer func() {
+		// Record attempted work after rollback or commit, even if the
+		// permit canceled SQL. Aborted transactions also generated WAL.
+		observeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
+		defer stop()
+		_ = tx.Rollback(observeCtx)
+		wal, readErr := contactCrawlWALSince(observeCtx, s.pool, work.WALStartLSN)
+		if readErr != nil {
+			err = errors.Join(err, fmt.Errorf("%w: cannot observe first-import settlement: %v", ErrContactCrawlWALBudget, readErr))
+			return
+		}
+		metrics.ObserveContactCrawlWAL(wal, persisted)
+		if wal > work.MaxWALBytes && !errors.Is(err, ErrContactCrawlWALBudget) {
+			err = errors.Join(err, fmt.Errorf("%w after settlement: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes))
+		}
+	}()
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '2s'; SET LOCAL lock_timeout = '125ms'; SET LOCAL transaction_timeout = '4s'`); err != nil {
+		return false, fmt.Errorf("set crawl admission timeouts: %w", err)
+	}
+	if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT relay_intel_lock_coordinate($1, 3, '')`, event.Pubkey); err != nil {
+		return false, fmt.Errorf("lock crawl admission coordinate: %w", err)
+	}
+
+	first, err := firstCrawlPredecessorAbsent(ctx, tx, event)
+	if err != nil || !first {
+		return false, err
+	}
+
+	if err := work.Preflight(ctx, tx); err != nil {
+		return false, err
+	}
+	wal, err := contactCrawlWALSince(ctx, tx, work.WALStartLSN)
+	if err != nil {
+		return false, err
+	}
+	if wal > work.MaxWALBytes {
+		return false, fmt.Errorf("%w before canonical write: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes)
+	}
+
+	outcome, err := insertCanonicalEventTx(ctx, tx, event, tags, relayURL, event.FirstSeenAt, crawlProjection(work.Project))
+	if err != nil {
+		return false, err
+	}
+	if !outcome.EventInserted {
+		return false, nil
+	}
+	wal, err = contactCrawlWALSince(ctx, tx, work.WALStartLSN)
+	if err != nil {
+		return false, err
+	}
+	if wal > work.MaxWALBytes {
+		return false, fmt.Errorf("%w before commit: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit crawl first import: %w", err)
+	}
+	return true, nil
+}
+
+func firstCrawlPredecessorAbsent(ctx context.Context, db crawlWinnerReader, event model.Event) (bool, error) {
+	var first bool
+	err := db.QueryRow(ctx, `
+		SELECT NOT EXISTS (SELECT 1 FROM events WHERE pubkey = $1 AND kind = 3)
+		   AND NOT EXISTS (SELECT 1 FROM replaceable_state WHERE pubkey = $1 AND kind = 3 AND d_tag = '')
+		   AND NOT EXISTS (SELECT 1 FROM contact_lists_latest WHERE pubkey = $1)
+		   AND NOT EXISTS (SELECT 1 FROM follower_edges WHERE follower_pubkey = $1)
+		   AND NOT EXISTS (SELECT 1 FROM relay_config_heads WHERE pubkey = $1 AND source_kind = 3 AND d_tag = '')
+		   AND NOT EXISTS (SELECT 1 FROM relay_role_memberships WHERE pubkey = $1 AND source_kind = 3 AND d_tag = '')
+		   AND NOT relay_intel_deleted($1, 3, '', $2, $3)
+		   AND NOT EXISTS (SELECT 1 FROM spam_accounts WHERE pubkey = $1)
+	`, event.Pubkey, event.ID, event.CreatedAt).Scan(&first)
+	if err != nil {
+		return false, fmt.Errorf("check first-import predecessor: %w", err)
+	}
+	return first, nil
+}
+
+func contactCrawlWALSince(ctx context.Context, db crawlWinnerReader, startLSN string) (int64, error) {
+	var bytes int64
+	err := db.QueryRow(ctx, `
+		SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint
+	`, startLSN).Scan(&bytes)
+	if err != nil {
+		return 0, fmt.Errorf("observe first-import WAL: %w", err)
+	}
+	if bytes < 0 {
+		return 0, fmt.Errorf("first-import WAL insert location regressed")
+	}
+	return bytes, nil
+}
+
+// CrawlFirstImportFits bounds payload, expanded tag rows and relationship
+// writes independently. Even ignored tags count against the tag-value budget.
+func CrawlFirstImportFits(author string, raw []byte, tags [][]string) bool {
+	if len(raw) > jobs.ContactCrawlImportMaxBytes {
+		return false
+	}
+	values := 0
+	for _, tag := range tags {
+		values += len(tag)
+		if values > ContactCrawlFirstImportMaxTagValues {
+			return false
+		}
+	}
+	return len(contactlist.Targets(author, tags)) <= ContactCrawlFirstImportMaxTargets
+}

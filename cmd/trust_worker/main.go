@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -24,11 +25,20 @@ func main() {
 	log := logging.New("trust_worker")
 	slog.SetDefault(log)
 
-	if err := apptrustworker.Run(ctx, log, apptrustworker.BuildInfo{
-		Version: buildVersion,
-		Commit:  buildCommit,
-		Time:    buildTime,
-	}); err != nil {
+	var err error
+	switch {
+	case len(os.Args) == 1:
+		err = apptrustworker.Run(ctx, log, apptrustworker.BuildInfo{
+			Version: buildVersion,
+			Commit:  buildCommit,
+			Time:    buildTime,
+		})
+	case len(os.Args) == 2 && os.Args[1] == "qualification-shadow-once":
+		err = apptrustworker.RunQualifiedAudienceShadow(ctx, log, os.Stdin)
+	default:
+		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once]")
+	}
+	if err != nil {
 		log.Error("trust_worker_run", "error", err)
 		os.Exit(1)
 	}

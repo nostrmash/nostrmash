@@ -135,3 +135,11 @@ Before approving trust-related changes:
 - Does this avoid introducing broad relay-backed search behavior?
 
 If the answer to any item is no, treat it as a boundary regression and request refactoring.
+
+## Genuine seed reachability
+
+A trust snapshot stores its pre-promotion seed distance in `trust_graph_snapshot.genuine_min_hops`. The reachability walk fills it alongside the legacy effective hop in the existing snapshot transaction. The large-audience floor may lower the effective hop while preserving the original genuine distance. A floor-only row has no genuine distance.
+
+Existing deployments and consumers continue to use legacy effective hops for voting, content admission and retention. The new column is shadow evidence. It is populated by the next complete trust refresh and requires no data migration or second graph. When comparing candidate votes, require a completed baseline and hold the trust and classification snapshot fixed. Distinguish an account with synthetic admission, an unassessed account and a classified account. The proposed candidate vote requires a valid observed edge, genuine reachability within the configured voter limit, and absence from the spam classification.
+
+Use `scripts/ops/qualification-voter-shadow.sql` against an isolated refreshed dataset for a bounded, single-target comparison. It reports aggregate legacy and candidate support and does not print supporter keys. Compare repeated generations before authorizing a voting cutover. The candidate must demonstrate behavior for reciprocal clusters, seed removal, isolated or single-bridge communities, and floor-only sources. The canonical kind-3 acceptance policy is independent of this comparison. [Execution decision](../design/social-graph-integrity.md#phase-4--audience-qualification-trust-boundaries-and-frontier-management)

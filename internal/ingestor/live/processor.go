@@ -214,7 +214,7 @@ type dedupProbe struct {
 // anything the incoming payload claims. The checkpoint advance trusts the
 // probe's created_at the same way the gated-drop path trusts a relay's frames:
 // a relay lying about its own stream can only skew its own resume window.
-func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, payload []byte, seenAt time.Time) (bool, error) {
+func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter) (bool, error) {
 	if p.dedup == nil {
 		return false, nil
 	}
@@ -235,8 +235,8 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 	if p.observationSink != nil {
 		p.observationSink.Observe(pubkey)
 	}
-	if p.checkpointWriter != nil {
-		if err := p.checkpointWriter.MarkEventProcessed(ctx, relayURL, probe.ID, probe.CreatedAt); err != nil {
+	if checkpoint != nil {
+		if err := checkpoint.MarkEventProcessed(ctx, relayURL, probe.ID, probe.CreatedAt); err != nil {
 			return true, fmt.Errorf("persist live checkpoint (cached duplicate): %w", err)
 		}
 	}
@@ -246,18 +246,42 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 	return true, nil
 }
 
-func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte) (err error) {
+func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte) error {
+	return p.handle(ctx, relayURL, payload, time.Now().UTC(), p.checkpointWriter, nil)
+}
+
+type requestedProfile struct {
+	pubkey, eventID string
+	createdAt       int64
+}
+
+// HandleProfileObservation applies normal canonical admission to a signed
+// lookup receipt without advancing a live relay subscription checkpoint.
+// The caller owns the renewable admission lease and consumes its write slot.
+func (p *Processor) HandleProfileObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, pubkey, eventID string, createdAt int64) error {
+	if seenAt.IsZero() || seenAt.After(time.Now()) {
+		return errors.New("invalid profile observation time")
+	}
+	return p.handle(ctx, relayURL, payload, seenAt, nil, &requestedProfile{pubkey, eventID, createdAt})
+}
+
+func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, profile *requestedProfile) (err error) {
 	ctx, span := traceutil.StartSpan(ctx, "ingest.live.handle_event",
 		traceutil.KV("relay.url", relayURL),
 	)
 	defer func() {
 		span.End(err)
 	}()
-	seenAt := time.Now().UTC()
-	if handled, dedupErr := p.handleCachedDuplicate(ctx, relayURL, payload, seenAt); handled {
-		return dedupErr
+	if profile == nil {
+		if handled, dedupErr := p.handleCachedDuplicate(ctx, relayURL, payload, seenAt, checkpoint); handled {
+			return dedupErr
+		}
 	}
 	result := nostr.ParseAndValidate(payload, p.validateOpts)
+	if profile != nil && (!result.Valid() || result.Event.Kind != 0 || result.Event.ID != profile.eventID ||
+		result.Event.Pubkey != profile.pubkey || result.Event.CreatedAt != profile.createdAt) {
+		return errors.New("signed observation does not match the requested profile")
+	}
 	if result.Valid() {
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
 		if p.dropBridged && attrs.Bridged() {
@@ -271,8 +295,8 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				"kind", result.Event.Kind,
 				"protocol", attrs.ProxyProtocol,
 			)
-			if p.checkpointWriter != nil {
-				if err := p.checkpointWriter.MarkEventProcessed(
+			if checkpoint != nil {
+				if err := checkpoint.MarkEventProcessed(
 					ctx,
 					relayURL,
 					result.Event.ID,
@@ -280,6 +304,9 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				); err != nil {
 					return fmt.Errorf("persist live checkpoint (bridged): %w", err)
 				}
+			}
+			if profile != nil {
+				return errors.New("profile observation was withheld by canonical admission")
 			}
 			return nil
 		}
@@ -299,8 +326,8 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				"event_id", result.Event.ID,
 				"kind", result.Event.Kind,
 			)
-			if p.checkpointWriter != nil {
-				if err := p.checkpointWriter.MarkEventProcessed(
+			if checkpoint != nil {
+				if err := checkpoint.MarkEventProcessed(
 					ctx,
 					relayURL,
 					result.Event.ID,
@@ -308,6 +335,9 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				); err != nil {
 					return fmt.Errorf("persist live checkpoint (blocked): %w", err)
 				}
+			}
+			if profile != nil {
+				return errors.New("profile observation was withheld by canonical admission")
 			}
 			return nil
 		}
@@ -318,8 +348,8 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				return fmt.Errorf("record kind census: %w", err)
 			}
 			metrics.IncIngestOutcome("census")
-			if p.checkpointWriter != nil {
-				if err := p.checkpointWriter.MarkEventProcessed(
+			if checkpoint != nil {
+				if err := checkpoint.MarkEventProcessed(
 					ctx, relayURL, result.Event.ID, result.Event.CreatedAt,
 				); err != nil {
 					return fmt.Errorf("persist live checkpoint (census): %w", err)
@@ -342,8 +372,8 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				)
 				// Advance the resume checkpoint even for dropped events so a
 				// restart does not re-fetch and re-drop the same span.
-				if p.checkpointWriter != nil {
-					if err := p.checkpointWriter.MarkEventProcessed(
+				if checkpoint != nil {
+					if err := checkpoint.MarkEventProcessed(
 						ctx,
 						relayURL,
 						result.Event.ID,
@@ -351,6 +381,9 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 					); err != nil {
 						return fmt.Errorf("persist live checkpoint (gated): %w", err)
 					}
+				}
+				if profile != nil {
+					return errors.New("profile observation was withheld by canonical admission")
 				}
 				return nil
 			}
@@ -363,8 +396,8 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				"event_id", result.Event.ID,
 				"kind", result.Event.Kind,
 			)
-			if p.checkpointWriter != nil {
-				if err := p.checkpointWriter.MarkEventProcessed(
+			if checkpoint != nil {
+				if err := checkpoint.MarkEventProcessed(
 					ctx,
 					relayURL,
 					result.Event.ID,
@@ -372,6 +405,9 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 				); err != nil {
 					return fmt.Errorf("persist live checkpoint (expired): %w", err)
 				}
+			}
+			if profile != nil {
+				return errors.New("profile observation was withheld by canonical admission")
 			}
 			return nil
 		}
@@ -397,8 +433,8 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 		if err != nil {
 			return fmt.Errorf("store canonical event: %w", err)
 		}
-		if p.checkpointWriter != nil {
-			if err := p.checkpointWriter.MarkEventProcessed(
+		if checkpoint != nil {
+			if err := checkpoint.MarkEventProcessed(
 				ctx,
 				relayURL,
 				event.ID,
@@ -415,6 +451,9 @@ func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte)
 			p.gatedCount.Add(1)
 			metrics.IncIngestOutcome("spam_reply_blocked")
 			return nil
+		}
+		if profile != nil && outcome.SkipRelaySightings {
+			return errors.New("profile observation was withheld by canonical admission")
 		}
 		if !outcome.SkipRelaySightings {
 			p.dedup.Add(event.ID, event.Pubkey)

@@ -45,12 +45,16 @@ type RelayRegistryDiscoveryConfig struct {
 
 // RelayRegistryProbingConfig controls local health probing of relay candidates.
 type RelayRegistryProbingConfig struct {
+	PublicOnly     bool
 	CombinedOutbox bool
 	Enabled        bool
 	Interval       time.Duration
 	TimeoutConnect time.Duration
 	TimeoutEOSE    time.Duration
 	MaxParallel    int
+	// ActivePerCycle reserves refresh probes for eligible active relays before
+	// probation, discovery and catalog work. Zero uses the combined live pool.
+	ActivePerCycle int
 	// CatalogFreshness is how recently a read probe must have succeeded for
 	// GET /api/v1/relays/catalog. The probe loop uses the same window.
 	CatalogFreshness time.Duration
@@ -106,6 +110,10 @@ func LoadRelayRegistryConfig() (RelayRegistryConfig, error) {
 	if err != nil {
 		return RelayRegistryConfig{}, err
 	}
+	activeProbes, err := getEnvNonNegativeIntStrict("RELAY_REGISTRY_PROBING_ACTIVE_PER_CYCLE", 0)
+	if err != nil {
+		return RelayRegistryConfig{}, err
+	}
 	catalogFreshness, err := loadRelayCatalogFreshness()
 	if err != nil {
 		return RelayRegistryConfig{}, err
@@ -144,6 +152,7 @@ func LoadRelayRegistryConfig() (RelayRegistryConfig, error) {
 			TimeoutConnect:   probeTimeoutConnect,
 			TimeoutEOSE:      probeTimeoutEOSE,
 			MaxParallel:      getEnvInt("RELAY_REGISTRY_PROBING_MAX_PARALLEL", 5),
+			ActivePerCycle:   activeProbes,
 			CatalogFreshness: catalogFreshness,
 			CatalogHead:      loadRelayCatalogHead(),
 		},
@@ -167,6 +176,7 @@ func LoadRelayRegistryConfig() (RelayRegistryConfig, error) {
 		},
 		RefreshInterval: refreshInterval,
 	}
+	cfg.Probing.PublicOnly = !cfg.AllowPrivateNetwork
 
 	if err := validateRelayRegistryConfig(cfg); err != nil {
 		return RelayRegistryConfig{}, err
@@ -196,6 +206,9 @@ func validateRelayRegistryConfig(cfg RelayRegistryConfig) error {
 		}
 		if cfg.Probing.MaxParallel <= 0 {
 			return fmt.Errorf("RELAY_REGISTRY_PROBING_MAX_PARALLEL must be > 0")
+		}
+		if cfg.Probing.ActivePerCycle < 0 || cfg.Probing.ActivePerCycle > 64 {
+			return fmt.Errorf("RELAY_REGISTRY_PROBING_ACTIVE_PER_CYCLE must be in [0, 64]")
 		}
 	}
 	if cfg.NIP11.Enabled {
