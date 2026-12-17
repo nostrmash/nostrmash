@@ -103,6 +103,7 @@ jobs:
           ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
         run: |
           python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_inventory_release_images.py'
           python3 -B - <<'PY'
           import os
           from pathlib import Path
