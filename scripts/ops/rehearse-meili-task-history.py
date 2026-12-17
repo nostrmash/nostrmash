@@ -82,6 +82,7 @@ def measure(url, root, database):
 
 def start(root, database, containers, *, restore=False):
     args = ["run", "-d", "--pull=never", "-p", "127.0.0.1::7700",
+            "--user", f"{os.getuid()}:{os.getgid()}",
             "-e", "MEILI_MASTER_KEY=" + KEY, "-e", "MEILI_NO_ANALYTICS=true",
             "-e", "MEILI_MAX_INDEXING_MEMORY=128MiB",
             "-v", str(root) + ":/fixture", "-v", str(root / "scratch") + ":/tmp", IMAGE,
@@ -129,6 +130,7 @@ def run(root, containers):
     result["after"] = measure(url, root, "original")
 
     docker("restart", "-t", "5", container)
+    url = "http://" + docker("port", container, "7700/tcp")
     wait_ready(url)
     assert request(url, f"/tasks/{pending}")["status"] == "succeeded"
     assert request(url, f"/tasks/{failed_uid}")["status"] == "failed"
@@ -169,6 +171,10 @@ def main():
             result = run(root, containers)
             result["sampled_peak_fixture_bytes"] = peak
             print(json.dumps(result, indent=2))
+        except (RuntimeError, ValueError, OSError, AssertionError, subprocess.SubprocessError):
+            for container in containers:
+                subprocess.run(["docker", "logs", "--tail", "30", container], check=False, timeout=10)
+            raise
         finally:
             done.set()
             thread.join()
