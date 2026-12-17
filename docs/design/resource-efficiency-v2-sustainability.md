@@ -2,7 +2,11 @@
 
 **Execution specification • 17 December 2026 UTC.** See the [implementation ledger](resource-efficiency-v2-evidence.md#implementation-ledger) for current PR and production evidence. The owner authorized A–C, E offline and Meilisearch lifecycle work. D and production changes to deletion, history, budget and coverage require their separate decisions. The [release ledger](resource-efficiency-v2-execution.md#release-acceptance-and-handoff-17-dec) owns P1–P5. The [worksheet](resource-efficiency-v2-evidence.md) owns observations, reproducible scenarios and the [family register](resource-efficiency-v2-evidence.md#ownership-and-loss-register). This plan changes no production policy.
 
-## Verdict
+## Current implementation
+
+On 17 December, [#198](https://github.com/nostrmash/nostrmash/pull/198), [#199](https://github.com/nostrmash/nostrmash/pull/199) and [#200](https://github.com/nostrmash/nostrmash/pull/200) shipped. Production is on `2dfaecc7aed7ca9bbcd88d9c2fd88a83bc661fee`, schema 175. A's reporting and B's fixtures are deployed, C's counters and offline shadow scorer are available, and E has a trace-level experiment. Routine passes support keeping D unchanged. Application-side settings deduplication is deployed. The bounded Meili maintenance proposal and [draft #201](https://github.com/nostrmash/nostrmash/pull/201) require their own decisions. The [implementation ledger](resource-efficiency-v2-evidence.md#implementation-ledger) has observed results, test evidence, open limitations and the unchanged policy.
+
+## Verdict at the architecture review
 
 The reset bought time. **NostrMash still has no funded long-term storage contract.** Its fastest-growing inputs turn over, but each replacement can leave permanent counters, new identities, associations and operational work. A well-performing 24-hour purge can coexist with an unsustainable database. Device free space, a passing benchmark and a shrinking queue answer different questions.
 
