@@ -820,7 +820,7 @@ func (s *Read) GetPrimalTrendingNotes(ctx context.Context, scoreColumn string, m
 		cursorSQL = "AND " + rankExpr + " < $4"
 		args = append(args, primalTrendingCursorValue(*maxRank, byZaps))
 	}
-	query := primalTrendingSQL(rankExpr, "ROUND("+rankExpr+")::float8", cursorSQL)
+	query := primalTrendingSQL(rankExpr, "ROUND("+rankExpr+")::float8", cursorSQL+s.rankFloorClause(minCreatedAt))
 	if byZaps {
 		query = primalZappedTrendingSQL(maxRank != nil)
 	}

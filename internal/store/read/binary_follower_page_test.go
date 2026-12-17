@@ -1,0 +1,80 @@
+package read
+
+import (
+	"fmt"
+	"reflect"
+	"testing"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
+)
+
+func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "binary graph"), "binary_graph_cursor")
+	derivationbootstrap.MustMigrate(t, ctx, pool, "graph-shadow")
+	// Every source has a distinct signer and the same authored timestamp.
+	// Use a hub large enough to put the initial cursor inside the tie group.
+	const size = 8192
+	target := fmt.Sprintf("%064x", size+1)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO binary_graph_control(mirror_enabled) VALUES(true);
+		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+		SELECT lpad(to_hex(i),64,'0'),lpad(to_hex(i),64,'0'),10,3,'','','{}'::jsonb
+		FROM generate_series(1,8192) ids(i);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		SELECT $1,pubkey,id,created_at,1 FROM events
+	`, target); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(pool)
+	pivot := fmt.Sprintf("%064x", size/2)
+	cursor := &readmodel.FollowerCursor{
+		ContactListCreatedAt: 10, SourceEventID: pivot, FollowerPubkey: pivot,
+	}
+	for i := 0; i < 4; i++ {
+		legacy, legacyNext, err := s.GetFollowersByPubkeyPage(ctx, target, 64, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate, candidateNext, err := s.getFollowersByPubkeyPage(ctx, target, 64, cursor, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(candidate) != 64 || !reflect.DeepEqual(legacyNext, candidateNext) || !reflect.DeepEqual(legacy, candidate) {
+			t.Fatalf("deep tied page %d: legacy %v candidate %v", i, legacyNext, candidateNext)
+		}
+		cursor = legacyNext
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "DELETE FROM events WHERE id=$1", pivot); err != nil {
+		t.Fatal(err)
+	}
+	var wide, binary int
+	if err := tx.QueryRow(ctx, "SELECT (SELECT count(*) FROM follower_edges),(SELECT count(*) FROM follower_edges_binary)").Scan(&wide, &binary); err != nil || wide != size-1 || binary != wide {
+		t.Fatalf("cascade: legacy=%d binary=%d err=%v", wide, binary, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM follower_edges_binary").Scan(&binary); err != nil || binary != size {
+		t.Fatalf("after rollback: binary=%d err=%v", binary, err)
+	}
+	var legacyBytes, binaryBytes, proofBytes int64
+	if err := pool.QueryRow(ctx, `
+		SELECT pg_total_relation_size('follower_edges'),pg_total_relation_size('follower_edges_binary'),
+		       pg_total_relation_size('graph_source_proofs')`).Scan(&legacyBytes, &binaryBytes, &proofBytes); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("8200-scale fixture bytes: legacy=%d binary=%d proofs=%d", legacyBytes, binaryBytes, proofBytes)
+}
