@@ -59,6 +59,7 @@ type Handlers struct {
 	personalizedCache        *discoveryResponseCache
 	accountStatsCache        *discoveryResponseCache
 	kindCalendar             *kindCalendarRefresh
+	kindCalendarPool         *pgxpool.Pool
 	publicStatsMemo          *publicStatsMemo
 	cacheConfig              discoveryCacheConfig
 	cacheLookupObserver      cacheLookupObserver
@@ -80,6 +81,7 @@ var apiErrLog = logging.New("api")
 type HandlersOptions struct {
 	MaxBatchSize             int
 	Pool                     *pgxpool.Pool
+	KindCalendarPool         *pgxpool.Pool
 	QueryOptions             query.ServiceOptions
 	DiscoveryCache           *DiscoveryCacheOptions
 	CacheLookupObserver      cacheLookupObserver
@@ -150,6 +152,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		maxBatchSize:             maxBatchSize,
 		discoveryCache:           discoveryCache,
 		kindCalendar:             &kindCalendarRefresh{},
+		kindCalendarPool:         options.KindCalendarPool,
 		personalizedCache:        personalizedCache,
 		publicStatsMemo:          statsMemo,
 		accountStatsCache:        accountStatsCache,

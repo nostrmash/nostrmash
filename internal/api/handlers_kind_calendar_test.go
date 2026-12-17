@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
@@ -28,8 +29,24 @@ func TestKindCalendarCompletedDatesAndRetainedUnion(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	h := Handlers{pool: pool, discoveryCache: newDiscoveryResponseCache(8), kindCalendar: &kindCalendarRefresh{}}
+	foregroundConfig := pool.Config()
+	foregroundConfig.MaxConns = 3
+	foreground, err := pgxpool.NewWithConfig(ctx, foregroundConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(foreground.Close)
+	h := Handlers{pool: foreground, kindCalendarPool: pool, discoveryCache: newDiscoveryResponseCache(8), kindCalendar: &kindCalendarRefresh{}}
 	end := time.Now().UTC().Truncate(24 * time.Hour)
+	foregroundConn, err := foreground.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, underPressure := h.buildKindCalendar(ctx, end)
+	foregroundConn.Release()
+	if underPressure == nil {
+		t.Fatal("calendar queries began while foreground was out of headroom")
+	}
 	windows, err := h.buildKindCalendar(ctx, end)
 	if err != nil {
 		t.Fatal(err)
