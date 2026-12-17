@@ -5,12 +5,16 @@ package runtime
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/api"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/store/trust"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
@@ -18,7 +22,7 @@ import (
 
 func TestProfileRepairFullDrain(t *testing.T) {
 	const targets = 24615
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 9*time.Minute)
 	defer cancel()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "profile repair rehearsal"), "profile_repair")
 	derivationbootstrap.MustMigrate(t, ctx, pool, "profile-repair-rehearsal")
@@ -74,39 +78,70 @@ func TestProfileRepairFullDrain(t *testing.T) {
 		}
 		return wal, headers, derived, queue
 	}
-	timedReads := func(readCtx context.Context) []int64 {
-		var samples []int64
-		ticker := time.NewTicker(100 * time.Millisecond)
+	// Use steady, unaffected foreground targets so both workload phases
+	// execute the same query and JSON encoding paths. Track route tails
+	// independently. This is an in-process request, without network jitter.
+	exec(`
+		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
+		VALUES (repeat('e',64),repeat('f',64),1,1,'','','{"kind":1}'),
+		       (repeat('d',64),repeat('f',64),0,1,'','','{"kind":0}');
+		INSERT INTO profiles_latest(pubkey,metadata_event_id,metadata_created_at,profile_json)
+		VALUES (repeat('f',64),repeat('d',64),1,'{"name":"repair-foreground"}');
+	`)
+	foreground, err := api.NewHandlers(store.NewPostgresStore(pool), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := http.NewServeMux()
+	server.HandleFunc("GET /events/{id}", foreground.GetEventByID)
+	server.HandleFunc("GET /profiles/{pubkey}", foreground.GetProfileByPubkey)
+	paths := []string{
+		"/events/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		"/profiles/ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+	}
+	type routeSamples [2][]int64
+	timedReads := func(readCtx context.Context) routeSamples {
+		var samples routeSamples
+		ticker := time.NewTicker(25 * time.Millisecond)
 		defer ticker.Stop()
+		route := 0
 		for {
 			select {
 			case <-readCtx.Done():
 				return samples
 			case <-ticker.C:
+				req := httptest.NewRequestWithContext(readCtx, "GET", paths[route], nil)
+				resp := httptest.NewRecorder()
 				start := time.Now()
-				var id string
-				if err := pool.QueryRow(readCtx, `SELECT id FROM events WHERE id='repair-list-1'`).Scan(&id); err != nil {
+				server.ServeHTTP(resp, req)
+				elapsed := time.Since(start).Microseconds()
+				if resp.Code != http.StatusOK {
 					if readCtx.Err() == nil {
-						t.Error(err)
+						t.Errorf("foreground route %s status=%d body=%s", paths[route][:8], resp.Code, resp.Body)
 					}
-					continue
+				} else {
+					samples[route] = append(samples[route], elapsed)
 				}
-				samples = append(samples, time.Since(start).Microseconds())
+				route = 1 - route
 			}
 		}
 	}
-	logLatency := func(label string, samples []int64) {
+	latency := func(label string, samples []int64) (int64, int64) {
 		t.Helper()
-		if len(samples) == 0 {
-			t.Fatalf("no latency samples for %s", label)
+		if len(samples) < 500 {
+			t.Fatalf("too few latency samples for %s: %d", label, len(samples))
 		}
 		slices.Sort(samples)
-		t.Logf("%s samples=%d p95_us=%d p99_us=%d", label, len(samples),
-			samples[(len(samples)-1)*95/100], samples[(len(samples)-1)*99/100])
+		p95, p99 := samples[(len(samples)-1)*95/100], samples[(len(samples)-1)*99/100]
+		t.Logf("%s samples=%d p95_us=%d p99_us=%d", label, len(samples), p95, p99)
+		return p95, p99
 	}
-	baseCtx, stopBase := context.WithTimeout(ctx, 5*time.Second)
-	logLatency("idle_foreground_lookup", timedReads(baseCtx))
-	stopBase()
+	control := func() routeSamples {
+		controlCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		defer cancel()
+		return timedReads(controlCtx)
+	}
+	controlBefore := control()
 
 	walBefore, headersBefore, derivedBefore, queueBefore := size()
 	started := time.Now()
@@ -135,7 +170,7 @@ func TestProfileRepairFullDrain(t *testing.T) {
 
 	readCtx, stopReads := context.WithCancel(ctx)
 	defer stopReads()
-	samples := make(chan []int64, 1)
+	samples := make(chan routeSamples, 1)
 	go func() { samples <- timedReads(readCtx) }()
 
 	startWorker := func(handlers *derivation.Handlers) func() {
@@ -197,7 +232,7 @@ func TestProfileRepairFullDrain(t *testing.T) {
 	drain := time.Since(started)
 	stop()
 	stopReads()
-	logLatency("loaded_foreground_lookup", <-samples)
+	underRepair := <-samples
 	recount()
 	recount()
 	var pending, expected, actual, mismatch int
@@ -219,4 +254,15 @@ func TestProfileRepairFullDrain(t *testing.T) {
 	walAfter, headersAfter, derivedAfter, queueAfter := size()
 	t.Logf("repair drained=%d drain_ms=%d wal_bytes=%d header_bytes=%d discovery_graph_bytes=%d queue_allocation_delta=%d",
 		targets, drain.Milliseconds(), walAfter-walBefore, headersAfter-headersBefore, derivedAfter-derivedBefore, queueAfter-queueBefore)
+	controlAfter := control()
+	for i, name := range []string{"event_read", "profile_read"} {
+		beforeP95, beforeP99 := latency(name+"_control_before", controlBefore[i])
+		afterP95, afterP99 := latency(name+"_control_after", controlAfter[i])
+		controlP95, controlP99 := (beforeP95+afterP95)/2, (beforeP99+afterP99)/2
+		repairP95, repairP99 := latency(name+"_under_repair", underRepair[i])
+		if repairP95*100 > controlP95*105 || repairP99*100 > controlP99*110 {
+			t.Errorf("%s exceeds established foreground latency gates: control p95/p99 %d/%d vs repair %d/%d us",
+				name, controlP95, controlP99, repairP95, repairP99)
+		}
+	}
 }
