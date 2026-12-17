@@ -4,7 +4,7 @@
 
 ## Current implementation
 
-On 17 December, [#198](https://github.com/nostrmash/nostrmash/pull/198), [#199](https://github.com/nostrmash/nostrmash/pull/199) and [#200](https://github.com/nostrmash/nostrmash/pull/200) shipped. Production is on `2dfaecc7aed7ca9bbcd88d9c2fd88a83bc661fee`, schema 175. A's reporting and B's fixtures are deployed, C's counters and offline shadow scorer are available, and E has a trace-level experiment. Routine passes support keeping D unchanged. Application-side settings deduplication is deployed. The bounded Meili maintenance proposal and [draft #201](https://github.com/nostrmash/nostrmash/pull/201) require their own decisions. The [implementation ledger](resource-efficiency-v2-evidence.md#implementation-ledger) has observed results, test evidence, open limitations and the unchanged policy.
+On 17 December, [#198](https://github.com/nostrmash/nostrmash/pull/198), [#199](https://github.com/nostrmash/nostrmash/pull/199), [#200](https://github.com/nostrmash/nostrmash/pull/200) and [#202](https://github.com/nostrmash/nostrmash/pull/202) shipped. Production is on `6c1da523279e297e7e30eab6853f5884f94268b7`, schema 175. A's reporting and B's fixtures are deployed, C's lane and relay-slot counters and offline shadow scorer are available, and E has a trace-level experiment. Routine passes support keeping D unchanged. Application-side settings deduplication is deployed. The bounded Meili maintenance proposal and [draft #201](https://github.com/nostrmash/nostrmash/pull/201) require their own decisions. The [implementation ledger](resource-efficiency-v2-evidence.md#implementation-ledger) has observed results, test evidence, open limitations and the unchanged policy.
 
 ## Verdict at the architecture review
 
@@ -130,6 +130,6 @@ Keep today's loops if mature cycles finish, lag resets and allocation is reused.
 
 ## UTC handoff calendar
 
-* **17 Dec 14:55**, four scheduled five-minute samples. Check scheduled SQL orphans 14:58:08 and claims 14:58:38, actual scanned/removed, duration, cursor wrap and repeat samples. Confirm schedules after restart. Never force a purge.
+* **17 Dec 14:55**, four scheduled five-minute samples. The installed timer collects replaceable-event evidence. Read the worker's scan counters and invocation logs separately around the scheduled SQL orphan pass at 14:58:08 and claim pass at 14:58:38. Compare scanned, removed, duration, cursor wrap and a matched bounded source-membership sample. Confirm schedules after restart. Never force a purge.
 * **18 Dec 07:55–09:55**, 24 scheduled five-minute observations. Recheck transient units after reboot. Verify 09:00 advance alert delivery, mature multi-batch debt, post-vacuum allocation and renewal need. Escalate immediately for ≤48h runway, missed lease/alert or persistent debt. **20 Dec 09:00** advisory. The 24 Dec 07:14:40 UTC budget review timestamp is a separate warning.
 * **24/31 Dec**, matched weeks with ≤5% gaps. Refresh costs, holds, uptake, engine turnover, orphan age and provider/recovery status. **16 Jan / 17 Mar 2027**, 30/90 days. Check 32/35-day engagement and transition expiries on **18/21 Jan** and 120-day creator corrections on **16 Apr**, using real cohort entry times. Refit quarterly. These checks do not delay independently valid engineering.
