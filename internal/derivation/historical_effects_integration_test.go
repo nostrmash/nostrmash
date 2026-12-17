@@ -158,8 +158,8 @@ func TestHistoricalSealDrainsThenRejectsReplayAfterEvidenceExpiry(t *testing.T) 
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through)
-		  VALUES('shadow-test',$1::date,'fixture',1,$1::date-1)`, []any{d}},
+		{`INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through,prune_sealed)
+		  VALUES('shadow-test',$1::date,'fixture',1,$1::date-1,true)`, []any{d}},
 		{`INSERT INTO historical_effect_days(day,epoch) VALUES($1::date,'shadow-test')`, []any{d}},
 		// Represents a durable obligation accepted before the day became
 		// ineligible to admit new effects.
@@ -204,6 +204,12 @@ func TestHistoricalSealDrainsThenRejectsReplayAfterEvidenceExpiry(t *testing.T) 
 	seal("sealed")
 	if err := pool.QueryRow(ctx, "SELECT historical_prune_sealed($1::date,1)", d).Scan(&removed); err != nil || removed != 1 {
 		t.Fatalf("sealed cleanup=%d err=%v", removed, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT historical_prune_sealed($1::date,1)", d).Scan(&removed); err != nil || removed != 2 {
+		t.Fatalf("sealed membership cleanup=%d err=%v", removed, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT historical_prune_sealed($1::date,1)", d).Scan(&removed); err != nil || removed != 0 {
+		t.Fatalf("terminal cleanup=%d err=%v", removed, err)
 	}
 	for _, id := range []string{ev.ID, fmt.Sprintf("%064x", 31)} {
 		var admission string
