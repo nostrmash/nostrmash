@@ -539,6 +539,8 @@ WITH page AS MATERIALIZED (
     DELETE FROM applied_stat_deltas d USING page p
     WHERE d.event_id = p.event_id AND d.projection = p.projection AND d.applied_at = p.applied_at
       AND d.applied_at < @applied_before
+      AND (d.projection NOT IN ('kind_activity','event_attribute_daily')
+           OR d.applied_at < @retain_counter_after)
       AND (SELECT 1 FROM events e WHERE e.id = p.event_id LIMIT 1) IS NULL
     RETURNING 1
 ), last_key AS (

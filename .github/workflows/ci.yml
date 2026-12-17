@@ -78,6 +78,10 @@ jobs:
           echo "Meilisearch did not become healthy in time"
           exit 1
 
+      - name: Measure exact historical receipt candidates
+        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/analytics-contracts'
+        run: go test ./internal/store -run '^Test(CompactExactHistoryReceiptAllocation|HistoryCounterReceiptHorizonPopulationAndBoundary)$' -count=1 -v
+
       - name: Verify gofmt and import ordering
         run: make fmt-check imports-check
 

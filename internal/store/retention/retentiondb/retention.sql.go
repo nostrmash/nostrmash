@@ -786,6 +786,8 @@ WITH page AS MATERIALIZED (
     DELETE FROM applied_stat_deltas d USING page p
     WHERE d.event_id = p.event_id AND d.projection = p.projection AND d.applied_at = p.applied_at
       AND d.applied_at < $4
+      AND (d.projection NOT IN ('kind_activity','event_attribute_daily')
+           OR d.applied_at < $5)
       AND (SELECT 1 FROM events e WHERE e.id = p.event_id LIMIT 1) IS NULL
     RETURNING 1
 ), last_key AS (
@@ -798,10 +800,11 @@ SELECT coalesce((SELECT event_id FROM last_key), '')::text AS last_id,
 `
 
 type ScanOrphanedAppliedStatDeltasParams struct {
-	LastID        string
-	LastSubkey    string
-	RowLimit      int32
-	AppliedBefore pgtype.Timestamptz
+	LastID             string
+	LastSubkey         string
+	RowLimit           int32
+	AppliedBefore      pgtype.Timestamptz
+	RetainCounterAfter pgtype.Timestamptz
 }
 
 type ScanOrphanedAppliedStatDeltasRow struct {
@@ -819,6 +822,7 @@ func (q *Queries) ScanOrphanedAppliedStatDeltas(ctx context.Context, arg ScanOrp
 		arg.LastSubkey,
 		arg.RowLimit,
 		arg.AppliedBefore,
+		arg.RetainCounterAfter,
 	)
 	var i ScanOrphanedAppliedStatDeltasRow
 	err := row.Scan(

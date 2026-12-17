@@ -47,6 +47,12 @@ func signedHistoryEvent(t *testing.T, key *btcec.PrivateKey, kind int, authored,
 // extra count after orphan pruning documents an existing difference. An
 // approved change to that historical contract should eliminate the difference.
 func TestSupersededSignedReplayAfterClaimExpiry(t *testing.T) {
+	t.Run("current_policy", func(t *testing.T) { testSupersededSignedReplay(t, false) })
+	t.Run("counter_receipt_horizon", func(t *testing.T) { testSupersededSignedReplay(t, true) })
+}
+
+func testSupersededSignedReplay(t *testing.T, keepCounterReceipts bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 	derivationbootstrap.MustMigrate(t, ctx, pool, "history-test")
@@ -113,14 +119,24 @@ func TestSupersededSignedReplayAfterClaimExpiry(t *testing.T) {
 	purge()
 	// Advance the orphan cutoff in the fixture, preserving the normal SQL
 	// requirement for an absent canonical source.
-	n, more, err := s.PruneOrphanedAppliedStatDeltas(ctx, now.Add(time.Hour), 20)
-	if err != nil || more || n != 2 {
-		t.Fatalf("orphan sweep removed=%d more=%t err=%v", n, more, err)
+	var n int64
+	var more bool
+	var err error
+	var wantDeleted int64 = 2
+	wantExtra := 1
+	if keepCounterReceipts {
+		n, more, err = s.PruneOrphanedAppliedStatDeltasWithCounterHorizon(ctx, now.Add(time.Hour), now.Add(2*time.Hour), 20)
+		wantDeleted, wantExtra = 0, 0
+	} else {
+		n, more, err = s.PruneOrphanedAppliedStatDeltas(ctx, now.Add(time.Hour), 20)
+	}
+	if err != nil || more || n != wantDeleted {
+		t.Fatalf("orphan sweep removed=%d want=%d more=%t err=%v", n, wantDeleted, more, err)
 	}
 	late := loser
 	late.FirstSeenAt, late.InsertedAt = now, now
 	project(late)
-	check(1)
+	check(wantExtra)
 	var winnerID string
 	if err := pool.QueryRow(ctx, `SELECT event_id FROM replaceable_state WHERE pubkey=$1 AND kind=0`, loser.Pubkey).
 		Scan(&winnerID); err != nil || winnerID != winner.ID {

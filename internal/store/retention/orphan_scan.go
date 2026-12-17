@@ -60,11 +60,28 @@ func (s *Retention) PruneOrphanedSearchDocuments(ctx context.Context, limit int)
 }
 
 func (s *Retention) PruneOrphanedAppliedStatDeltas(ctx context.Context, before time.Time, limit int) (int64, bool, error) {
+	return s.scanAppliedStatDeltas(ctx, before, before, limit)
+}
+
+// PruneOrphanedAppliedStatDeltasWithCounterHorizon is an isolated review
+// candidate. It preserves recently applied orphan receipts for the two
+// carried observation counters. No scheduled production job calls it.
+func (s *Retention) PruneOrphanedAppliedStatDeltasWithCounterHorizon(ctx context.Context, before, observedAt time.Time, limit int) (int64, bool, error) {
+	if observedAt.IsZero() || before.After(observedAt) {
+		return 0, false, fmt.Errorf("invalid correction horizon clocks")
+	}
+	return s.scanAppliedStatDeltas(ctx, before, observedAt.UTC().AddDate(0, 0, -35), limit)
+}
+
+func (s *Retention) scanAppliedStatDeltas(ctx context.Context, before, retainCounterAfter time.Time, limit int) (int64, bool, error) {
 	if before.IsZero() {
 		return 0, false, fmt.Errorf("appliedBefore is required")
 	}
 	return s.scanCursorPage(ctx, "applied_stat_deltas", "prune_orphaned_applied_stat_deltas", limit, func(q *retentiondb.Queries, id, subkey string) (cursorPage, error) {
-		r, err := q.ScanOrphanedAppliedStatDeltas(ctx, retentiondb.ScanOrphanedAppliedStatDeltasParams{LastID: id, LastSubkey: subkey, AppliedBefore: tsz(before.UTC()), RowLimit: int32(limit)})
+		r, err := q.ScanOrphanedAppliedStatDeltas(ctx, retentiondb.ScanOrphanedAppliedStatDeltasParams{
+			LastID: id, LastSubkey: subkey, AppliedBefore: tsz(before.UTC()), RowLimit: int32(limit),
+			RetainCounterAfter: tsz(retainCounterAfter.UTC()),
+		})
 		return cursorPage{lastID: r.LastID, subkey: r.LastSubkey, scanned: r.Scanned, changed: r.Deleted}, err
 	})
 }
