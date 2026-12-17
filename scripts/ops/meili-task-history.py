@@ -2,6 +2,7 @@
 """Plan or submit a bounded Meilisearch task-history pilot from its operator host."""
 
 import argparse
+from collections import Counter
 import datetime as dt
 import fcntl
 import hashlib
@@ -49,7 +50,9 @@ def plan(api, now):
         raise RuntimeError("the selected UID count exceeds the cap")
     selection = sorted(uids)
     digest = hashlib.sha256(json.dumps(selection, separators=(",", ":")).encode()).hexdigest()
-    return {"cutoff": cutoff.isoformat(), "uids": selection, "digest": digest, "total": page["total"]}
+    return {"cutoff": cutoff.isoformat(), "uids": selection, "digest": digest, "total": page["total"],
+            "indexes": dict(Counter(task.get("indexUid") or "unknown" for task in page["results"])),
+            "oldest_finished_at": min((utc(task["finishedAt"]) for task in page["results"]), default=cutoff).isoformat()}
 
 
 def reserve(state, now, digest, pilot):
@@ -61,6 +64,9 @@ def reserve(state, now, digest, pilot):
     if len(within_hour) >= MAX_HOUR:
         raise RuntimeError("the rolling hourly limit has been reached")
     entry = {"at": now.isoformat(), "state": "unknown", "digest": digest, "pilot": pilot}
+    # Keep one-shot evidence and the rolling window in the durable interlock.
+    # An ambiguous submission above is never discarded by age.
+    state[:] = [record for record in state if record.get("pilot") or record in within_hour]
     state.append(entry)
     return entry
 

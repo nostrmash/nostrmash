@@ -173,6 +173,26 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 		t.Fatalf("Meilisearch rebuild results differ: control=%+v candidate=%+v", left, right)
 	}
 
+	// The production fallback reads about 27k SQL documents at the current
+	// epoch. Populate comparable mixed rows after the exact engine rebuild test.
+	run(`
+		INSERT INTO search_documents(entity_type,entity_id,title,body,freshness,popularity)
+		SELECT (ARRAY['note','profile','identity','hashtag'])[i%4+1],
+		       'cohort-'||i,
+		       CASE WHEN i%97=0 THEN 'relay benchmark '||i ELSE md5(i::text) END,
+		       repeat(md5(i::text),4), '2026-10-01'::timestamptz, i
+		FROM generate_series(1,27000) i
+	`)
+	run(`ANALYZE search_documents`)
+	mixedControl, err := r.SearchDocuments(ctx, "relay", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedCandidate, err := r.SearchDocumentsFromCheckpoints(ctx, "relay", 100)
+	if err != nil || len(mixedControl) != 100 || !reflect.DeepEqual(mixedControl, mixedCandidate) {
+		t.Fatalf("populated fallback ranking differs: rows=%d candidate=%d error=%v", len(mixedControl), len(mixedCandidate), err)
+	}
+
 	// Readers for both definitions run alongside the same checkpoint writes.
 	// Compare write and WAL deltas using one transaction per measurement.
 	plan := []struct {
@@ -262,7 +282,14 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 	}
 	// The old readers become authoritative only after projection repair.
 	run(`SELECT refresh_search_document_relay(relay_url) FROM (SELECT DISTINCT relay_url FROM ingest_checkpoints) q`)
-	checkParity()
+	restored, err := r.SearchDocuments(ctx, "relay", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconstructed, err := r.SearchDocumentsFromCheckpoints(ctx, "relay", 100)
+	if err != nil || !reflect.DeepEqual(restored, reconstructed) {
+		t.Fatalf("recovered SQL search differs: %v", err)
+	}
 }
 
 func relayFixtureCPU(t *testing.T) int64 {

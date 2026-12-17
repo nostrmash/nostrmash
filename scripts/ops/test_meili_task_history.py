@@ -1,4 +1,5 @@
 import datetime as dt
+import fcntl
 from pathlib import Path
 import runpy
 import tempfile
@@ -66,6 +67,18 @@ class TaskHistoryTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "hourly"):
             ops["reserve"](entries, now + dt.timedelta(minutes=59, seconds=59), "test", False)
         ops["reserve"](entries, now + dt.timedelta(hours=1), "test", False)
+        self.assertEqual(len(entries), 3)
+
+    def test_overlap_blocks_submission(self):
+        api = Tasks()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            selected = ops["plan"](api, now)
+            with state.with_suffix(".json.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    ops["execute"](api, selected, state, now, pilot=True)
+            self.assertEqual(api.deletes, [])
 
     def test_cutoff_protected_type_and_mutation_guard(self):
         api = Tasks()
