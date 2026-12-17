@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
@@ -173,7 +174,7 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 			}
 			metrics.IncContinuousIngestFrame(lane, "attempted")
 			started = time.Now()
-			err = g.write(ctx, handler, url, payload)
+			err = g.write(live.WithEvidenceLane(ctx, lane), handler, url, payload)
 			metrics.ObserveContinuousIngestPhase(lane, "processing", time.Since(started))
 			if err != nil {
 				metrics.IncContinuousIngestFrame(lane, "failed")
