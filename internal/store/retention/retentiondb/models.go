@@ -238,6 +238,11 @@ type BadgeDefinition struct {
 	UpdatedAt   pgtype.Timestamptz
 }
 
+type BinaryGraphControl struct {
+	Singleton     bool
+	MirrorEnabled bool
+}
+
 type BlossomServersLatest struct {
 	Pubkey    string
 	Servers   []byte
@@ -709,6 +714,15 @@ type FollowerEdge struct {
 	UpdatedAt            pgtype.Timestamptz
 }
 
+type FollowerEdgesBinary struct {
+	Followed             []byte
+	Follower             []byte
+	Source               []byte
+	ContactListCreatedAt int64
+	DerivationVersion    int32
+	UpdatedAt            pgtype.Timestamptz
+}
+
 type FollowerGainEvent struct {
 	FollowedPubkey     string
 	FollowerPubkey     string
@@ -733,6 +747,11 @@ type FollowerLossEvent struct {
 	FollowerPubkey string
 	LostAt         int64
 	CreatedAt      pgtype.Timestamptz
+}
+
+type GraphSourceProof struct {
+	Source  []byte
+	EventID string
 }
 
 type GroupActivityDaily struct {
