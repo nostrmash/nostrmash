@@ -32,6 +32,7 @@ CREATE TABLE historical_effect_days (
 );
 CREATE INDEX historical_effect_days_pending_retirement ON historical_effect_days(day)
     WHERE sealed_at IS NOT NULL AND evidence_retired_at IS NULL;
+CREATE INDEX historical_effect_days_authority ON historical_effect_days(day) WHERE authoritative;
 
 CREATE TABLE historical_effects (
     -- Validated lowercase IDs use 32 bytes. Noncanonical legacy IDs use
@@ -106,8 +107,8 @@ $$;
 -- unknown. The day lock and admitted obligation still govern delayed work.
 CREATE FUNCTION historical_owns_totals() RETURNS boolean
 LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
-    SELECT coalesce((SELECT authority_from IS NOT NULL FROM historical_effect_scope),
-                    EXISTS (SELECT FROM historical_effect_days WHERE authoritative))
+    SELECT EXISTS (SELECT FROM historical_effect_scope WHERE authority_from IS NOT NULL)
+           OR EXISTS (SELECT FROM historical_effect_days WHERE authoritative)
 $$;
 
 -- Admission is called in the canonical insert and census transactions.
@@ -122,7 +123,8 @@ DECLARE
     accepted_at timestamptz := statement_timestamp();
 BEGIN
     SELECT * INTO scope_row FROM historical_effect_scope;
-    IF NOT FOUND OR d < scope_row.first_day THEN
+    IF NOT FOUND OR d < scope_row.first_day OR
+        (scope_row.authority_from IS NULL AND historical_owns_totals()) THEN
         RETURN 'outside_scope';
     END IF;
     IF d < (clock_timestamp() AT TIME ZONE 'UTC')::date - 35 OR d <= scope_row.closed_through THEN
@@ -177,7 +179,8 @@ BEGIN
     IF lane NOT IN ('stored','census') THEN
         RAISE EXCEPTION 'invalid historical lane';
     END IF;
-    IF NOT EXISTS (SELECT FROM historical_effect_scope WHERE first_day <= d AND closed_through < d) THEN
+    IF NOT EXISTS (SELECT FROM historical_effect_scope WHERE first_day <= d AND closed_through < d
+        AND (authority_from IS NOT NULL OR NOT historical_owns_totals())) THEN
         RETURN false;
     END IF;
     PERFORM historical_lock_day(d);
@@ -259,6 +262,7 @@ BEGIN
     IF NOT EXISTS (
         SELECT FROM historical_effect_days b JOIN historical_effect_scope s ON b.epoch=s.epoch
         WHERE b.day=d AND s.closed_through<d AND b.sealed_at IS NULL
+          AND b.authoritative=(s.authority_from IS NOT NULL)
     ) THEN
         RETURN false;
     END IF;
@@ -307,6 +311,7 @@ BEGIN
     INSERT INTO historical_effect_days(day,epoch,authoritative)
     SELECT d,epoch,authority_from IS NOT NULL FROM historical_effect_scope
     WHERE d>=first_day AND d>closed_through
+      AND (authority_from IS NOT NULL OR NOT historical_owns_totals())
       AND d >= (clock_timestamp() AT TIME ZONE 'UTC')::date - 35
       AND d <= (clock_timestamp() AT TIME ZONE 'UTC')::date + 1
     ON CONFLICT DO NOTHING;
@@ -327,7 +332,7 @@ BEGIN
     -- of the writers' day and event locks.
     PERFORM pg_advisory_xact_lock(1760334147, -2147483648);
     SELECT * INTO scope_row FROM historical_effect_scope;
-    IF NOT FOUND THEN
+    IF NOT FOUND OR (scope_row.authority_from IS NULL AND historical_owns_totals()) THEN
         RETURN 'inactive';
     END IF;
     d := scope_row.closed_through + 1;
@@ -404,7 +409,8 @@ BEGIN
     SELECT b.authoritative INTO atom_authoritative
     FROM historical_effect_days b JOIN historical_effect_scope s ON b.epoch=s.epoch
     WHERE b.day=d AND b.sealed_at IS NOT NULL AND b.evidence_retired_at IS NULL
-      AND d<=s.closed_through AND s.prune_sealed;
+      AND d<=s.closed_through AND s.prune_sealed
+      AND b.authoritative=(s.authority_from IS NOT NULL);
     IF NOT FOUND THEN
         RETURN 0;
     END IF;
@@ -450,7 +456,8 @@ RETURNS boolean LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
     effect historical_effects%ROWTYPE;
 BEGIN
-    IF NOT EXISTS (SELECT FROM historical_effect_scope WHERE first_day <= d AND closed_through < d) THEN
+    IF NOT EXISTS (SELECT FROM historical_effect_scope WHERE first_day <= d AND closed_through < d
+        AND (authority_from IS NOT NULL OR NOT historical_owns_totals())) THEN
         RETURN false;
     END IF;
     PERFORM historical_lock_day(d);
