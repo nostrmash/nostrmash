@@ -98,6 +98,10 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           bash scripts/ops/rehearse-cutover-services.sh
 
+      - name: Rehearse search task history recovery in disposable containers
+        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/search-task-lifecycle'
+        run: python3 -B scripts/ops/rehearse-meili-task-history.py
+
       - name: Verify the continuous ingest observer against the disposable schema
         env:
           ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}

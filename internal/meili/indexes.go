@@ -3,6 +3,7 @@ package meili
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	ms "github.com/meilisearch/meilisearch-go"
 )
@@ -163,6 +164,8 @@ func (c *Client) ensureIndex(ctx context.Context, spec indexSpec) error {
 		if err := c.waitForTask(ctx, task.TaskUID); err != nil {
 			return fmt.Errorf("wait index create task (%s): %w", spec.UID, err)
 		}
+	} else if c.settingsAlreadyApplied(ctx, spec) {
+		return nil
 	}
 	task, err := c.service.Index(spec.UID).UpdateSettings(ctx, &spec.Settings)
 	if err != nil {
@@ -172,4 +175,37 @@ func (c *Client) ensureIndex(ctx context.Context, spec indexSpec) error {
 		return fmt.Errorf("wait settings update task (%s): %w", spec.UID, err)
 	}
 	return nil
+}
+
+// A settings task is needed if settings differ, an earlier change is queued,
+// or the client cannot verify current state. Externally managed fields are
+// outside the settings payload and do not participate in this comparison.
+func (c *Client) settingsAlreadyApplied(ctx context.Context, spec indexSpec) bool {
+	pending, err := c.service.GetTasks(ctx, &ms.TasksQuery{
+		IndexUIDS: []string{spec.UID},
+		Statuses:  []ms.TaskStatus{ms.TaskStatusEnqueued, ms.TaskStatusProcessing},
+		Types:     []ms.TaskType{ms.TaskTypeSettingsUpdate, ms.TaskTypeIndexSwap},
+		Limit:     1,
+	})
+	if err != nil || pending == nil || pending.Total != 0 {
+		return false
+	}
+	current, err := c.service.Index(spec.UID).GetSettings(ctx)
+	if err != nil || current == nil {
+		return false
+	}
+	want := spec.Settings
+	return current.ProximityPrecision == want.ProximityPrecision &&
+		slices.Equal(current.RankingRules, want.RankingRules) &&
+		slices.Equal(current.SearchableAttributes, want.SearchableAttributes) &&
+		slices.Equal(current.DisplayedAttributes, want.DisplayedAttributes) &&
+		sameAttributeSet(current.FilterableAttributes, want.FilterableAttributes) &&
+		sameAttributeSet(current.SortableAttributes, want.SortableAttributes)
+}
+
+func sameAttributeSet(a, b []string) bool {
+	if slices.Equal(a, b) {
+		return true
+	}
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
