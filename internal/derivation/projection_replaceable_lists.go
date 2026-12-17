@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 func (h *Handlers) ProjectContactListsLatest(ctx context.Context, eventID string) error {
@@ -286,30 +288,27 @@ func (h *Handlers) projectReplaceableListLatest(
 		return fmt.Errorf("event id is required")
 	}
 
+	// Read one immutable signed version. Avoid materializing the raw JSON
+	// when this invocation was for a different kind.
 	var pubkey string
 	var kind int
-	if err := h.pool.QueryRow(ctx, `
-		SELECT pubkey, kind
+	var winnerCreatedAt int64
+	var raw []byte
+	started := time.Now()
+	err := h.pool.QueryRow(ctx, `
+		SELECT pubkey, kind, created_at,
+		       CASE WHEN kind = $2 THEN raw_json::text ELSE '' END
 		FROM events
 		WHERE id = $1
-	`, eventID).Scan(&pubkey, &kind); err != nil {
+	`, eventID, requiredKind).Scan(&pubkey, &kind, &winnerCreatedAt, &raw)
+	metrics.ObserveDBOperation("replaceable_list_source", dbResultLabel(err), time.Since(started))
+	if err != nil {
 		return fmt.Errorf("load event for %s: %w", derivationName, err)
 	}
 	if kind != requiredKind {
 		return nil
 	}
-
-	var winnerID string
-	var winnerCreatedAt int64
-	if err := h.pool.QueryRow(ctx, `
-		SELECT id, created_at
-		FROM events
-		WHERE id = $1
-	`, eventID).Scan(&winnerID, &winnerCreatedAt); err != nil {
-		return fmt.Errorf("load event row for %s: %w", derivationName, err)
-	}
-
-	tags, err := h.loadEventTags(ctx, winnerID)
+	tags, err := decodeEventTags(raw)
 	if err != nil {
 		return err
 	}
@@ -335,7 +334,7 @@ func (h *Handlers) projectReplaceableListLatest(
 	if _, err = tx.Exec(ctx, `SELECT relay_intel_lock_coordinate($1, $2, '')`, pubkey, requiredKind); err != nil {
 		return fmt.Errorf("lock replaceable list coordinate: %w", err)
 	}
-	if err := upsert(tx, pubkey, winnerID, winnerCreatedAt, payload, writeVersion); err != nil {
+	if err := upsert(tx, pubkey, eventID, winnerCreatedAt, payload, writeVersion); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
