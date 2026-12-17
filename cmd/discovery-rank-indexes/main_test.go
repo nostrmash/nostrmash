@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,15 @@ func TestRankIndexGenerationConcurrentBuildAndResume(t *testing.T) {
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	day := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -31)
+	if _, err := conn.Exec(ctx, `
+		INSERT INTO note_discovery_stats
+		SELECT lpad(i::text,8,'0'),$1::bigint+(i/400-180)*86400,
+		       CASE WHEN i%11=0 THEN NULL WHEN i%7=0 THEN 'nb' ELSE 'en' END,
+		       (i%43)::float8,(i%31)::float8,(i%47)::float8
+		FROM generate_series(1,84000) n(i)
+	`, day.Unix()); err != nil {
+		t.Fatal(err)
+	}
 	for _, index := range generation(day) {
 		valid, err := verifyIndex(ctx, conn, schema[0], index, day.Unix())
 		if err != nil || valid {
@@ -81,5 +91,23 @@ func TestRankIndexGenerationConcurrentBuildAndResume(t *testing.T) {
 		if _, err := verifyIndex(ctx, conn, schema[0], index, day.Unix()+1); err == nil {
 			t.Fatal("candidate with wrong floor passed")
 		}
+	}
+	if _, err := conn.Exec(ctx, "ANALYZE note_discovery_stats; SET plan_cache_mode=force_generic_plan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, fmt.Sprintf(`
+		PREPARE rank_candidate(bigint,text) AS SELECT event_id FROM note_discovery_stats
+		WHERE created_at >= $1 AND created_at >= %d AND primary_language IS NOT NULL AND primary_language=$2
+		ORDER BY score_7d DESC,created_at DESC,event_id ASC LIMIT 20 OFFSET 20
+	`, day.Unix())); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := conn.Query(ctx, fmt.Sprintf("EXPLAIN EXECUTE rank_candidate(%d,'nb')", day.Unix()+86400))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !strings.Contains(strings.Join(plan, "\n"), "note_lang_rank_7d_"+day.Format("20060102")) {
+		t.Fatalf("generic plan does not use scoped rank index: %v (%v)", plan, err)
 	}
 }
