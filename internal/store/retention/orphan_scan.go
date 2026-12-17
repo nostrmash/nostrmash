@@ -48,6 +48,7 @@ func (s *Retention) scanCursorPage(ctx context.Context, target, operation string
 	if err != nil {
 		return 0, false, fmt.Errorf("scan %s: %w", target, err)
 	}
+	metrics.ObserveCommittedRetentionScan(target, page.scanned, page.changed, !more)
 	return page.changed, more, nil
 }
 

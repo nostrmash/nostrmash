@@ -98,6 +98,10 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           bash scripts/ops/rehearse-cutover-services.sh
 
+      - name: Rehearse search task history recovery in disposable containers
+        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/search-task-lifecycle'
+        run: python3 -B scripts/ops/rehearse-meili-task-history.py
+
       - name: Verify the continuous ingest observer against the disposable schema
         env:
           ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
@@ -121,6 +125,17 @@ jobs:
               assert tables == set(observation['tables'])
               assert all(type(count) is int and count >= 0 for count in observation['tables'].values())
           PY
+
+          docker exec "$ADMISSION_TEST_POSTGRES" createdb -U nostrmash storage_observation
+          DATABASE_URL="${TEST_DATABASE_URL%/*}/storage_observation?sslmode=disable" go run ./cmd/migrate
+          docker exec -i "$ADMISSION_TEST_POSTGRES" psql -XAtq -U nostrmash -d storage_observation \
+            -v ON_ERROR_STOP=1 -v deployment=fixture -v budget_digest=fixture \
+            < scripts/ops/observe-storage-relations.sql | \
+            python3 -c 'import json,sys; s=json.load(sys.stdin); assert "events" in {r["relation"] for r in s["relations"]}; assert sum(s["ownership_bytes"].values()) + s["unattributed_database_bytes"] == s["database_bytes"]'
+          for frontier in on off; do
+            docker exec -i "$ADMISSION_TEST_POSTGRES" psql -XAtq -U nostrmash -d storage_observation \
+              -v ON_ERROR_STOP=1 -v residence_frontier="$frontier" < scripts/ops/observe-replaceable-retention.sql
+          done
 
       - name: Verify guarded Compose redeployment preserves the dataset epoch and feature holds
         env:

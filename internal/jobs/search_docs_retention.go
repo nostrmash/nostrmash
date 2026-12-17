@@ -118,7 +118,23 @@ type retentionPages struct {
 
 // Advance until the store reports the end of the keyspace, pacing each
 // committed page to share I/O.
-func (p retentionPages) run(ctx context.Context) error {
+func (p retentionPages) run(ctx context.Context) (result error) {
+	startedAt := time.Now()
+	var pages, totalChanged int64
+	defer func() {
+		// An invocation may resume from a durable cursor. The wrap counter
+		// and committed page totals describe work across worker restarts.
+		outcome := "wrapped"
+		switch {
+		case ctx.Err() != nil && result != nil:
+			outcome = "interrupted"
+		case result != nil:
+			outcome = "error"
+		}
+		p.log.Info("retention_scan_invocation", "target", p.target, "result", outcome,
+			"committed_pages", pages, "changed_rows", totalChanged,
+			"elapsed_ms", time.Since(startedAt).Milliseconds())
+	}()
 	for ctx.Err() == nil {
 		changed, more, err := p.page(ctx)
 		if err != nil {
@@ -130,6 +146,8 @@ func (p retentionPages) run(ctx context.Context) error {
 		}
 		metrics.IncRetentionPurgeRun(p.target, "ok")
 		metrics.AddRetentionPurgedRows(p.target, changed)
+		pages++
+		totalChanged += changed
 		if changed > 0 {
 			p.log.Info(p.changedEvent, "target", p.target, p.countField, changed)
 		}

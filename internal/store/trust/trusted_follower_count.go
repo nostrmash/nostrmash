@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 // TrustedFollowerPolicy is the inclusion gate for trusted_follower_count.
@@ -125,7 +127,7 @@ func recountTrustedFollowerCountsOnce(ctx context.Context, pool *pgxpool.Pool, p
 	`, policy.UntrustedWeight, policy.MaxHops); err != nil {
 		return fmt.Errorf("count trusted followers: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		WITH updated AS (
 			UPDATE profile_public_stats pps
 			SET trusted_follower_count = c.n, updated_at = clock_timestamp()
@@ -143,11 +145,13 @@ func recountTrustedFollowerCountsOnce(ctx context.Context, pool *pgxpool.Pool, p
 		    marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
 		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
 		   OR NOT pending_profile_stats_recomputes.requires_public_stats
-	`); err != nil {
+	`)
+	if err != nil {
 		return fmt.Errorf("apply witnessed trusted follower counts: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit trusted follower recount: %w", err)
 	}
+	metrics.ObserveProfileDirtyRows("trusted_follower_recount", tag.RowsAffected())
 	return nil
 }

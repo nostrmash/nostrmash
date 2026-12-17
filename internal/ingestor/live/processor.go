@@ -239,11 +239,13 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 	}
 	if checkpoint != nil {
 		if err := checkpoint.MarkEventProcessed(ctx, relayURL, probe.ID, probe.CreatedAt); err != nil {
+			observeIngestEvidence(ctx, -1, "checkpoint_error")
 			return true, fmt.Errorf("persist live checkpoint (cached duplicate): %w", err)
 		}
 	}
 	p.dupeCount.Add(1)
 	metrics.IncIngestOutcome("duplicate_cached")
+	observeIngestEvidence(ctx, -1, "duplicate_cached")
 	p.log.Debug("ingest_event_duplicate_cached", "relay_url", relayURL, "event_id", probe.ID)
 	return true, nil
 }
@@ -325,6 +327,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			p.gatedCount.Add(1)
 			metrics.IncIngestGateDecision(gateKindLabel(result.Event.Kind), gateDecisionRejectBridged)
 			metrics.IncIngestOutcome("bridged")
+			observeIngestEvidence(ctx, result.Event.Kind, "bridged")
 			p.log.Debug(
 				"ingest_event_bridged",
 				"relay_url", relayURL,
@@ -339,6 +342,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					result.Event.ID,
 					result.Event.CreatedAt,
 				); err != nil {
+					observeIngestEvidence(ctx, result.Event.Kind, "checkpoint_error")
 					return fmt.Errorf("persist live checkpoint (bridged): %w", err)
 				}
 			}
@@ -357,6 +361,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			p.gatedCount.Add(1)
 			metrics.IncIngestGateDecision(gateKindLabel(result.Event.Kind), gateDecisionRejectBlockedAuthor)
 			metrics.IncIngestOutcome("gated")
+			observeIngestEvidence(ctx, result.Event.Kind, "gated")
 			p.log.Debug(
 				"ingest_event_blocked_author",
 				"relay_url", relayURL,
@@ -370,6 +375,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					result.Event.ID,
 					result.Event.CreatedAt,
 				); err != nil {
+					observeIngestEvidence(ctx, result.Event.Kind, "checkpoint_error")
 					return fmt.Errorf("persist live checkpoint (blocked): %w", err)
 				}
 			}
@@ -379,16 +385,23 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			return nil
 		}
 		if config.IsCensusKind(result.Event.Kind) {
-			if _, err := p.store.RecordKindCensus(
+			inserted, err := p.store.RecordKindCensus(
 				ctx, result.Event.ID, result.Event.Pubkey, result.Event.Kind, result.Event.CreatedAt,
-			); err != nil {
+			)
+			if err != nil {
 				return fmt.Errorf("record kind census: %w", err)
 			}
 			metrics.IncIngestOutcome("census")
+			if inserted {
+				observeIngestEvidence(ctx, result.Event.Kind, "census_new")
+			} else {
+				observeIngestEvidence(ctx, result.Event.Kind, "census_duplicate")
+			}
 			if checkpoint != nil {
 				if err := checkpoint.MarkEventProcessed(
 					ctx, relayURL, result.Event.ID, result.Event.CreatedAt,
 				); err != nil {
+					observeIngestEvidence(ctx, result.Event.Kind, "checkpoint_error")
 					return fmt.Errorf("persist live checkpoint (census): %w", err)
 				}
 			}
@@ -400,6 +413,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			if !decision.accept {
 				p.gatedCount.Add(1)
 				metrics.IncIngestOutcome("gated")
+				observeIngestEvidence(ctx, result.Event.Kind, "gated")
 				p.log.Debug(
 					"ingest_event_gated",
 					"relay_url", relayURL,
@@ -416,6 +430,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 						result.Event.ID,
 						result.Event.CreatedAt,
 					); err != nil {
+						observeIngestEvidence(ctx, result.Event.Kind, "checkpoint_error")
 						return fmt.Errorf("persist live checkpoint (gated): %w", err)
 					}
 				}
@@ -427,6 +442,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 		if attrs.Expired(seenAt.Unix()) || (lookup != nil && lookup.profile == nil && attrs.Expired(time.Now().Unix())) {
 			metrics.IncIngestOutcome("expired")
+			observeIngestEvidence(ctx, result.Event.Kind, "expired")
 			p.log.Debug(
 				"ingest_event_expired",
 				"relay_url", relayURL,
@@ -440,6 +456,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					result.Event.ID,
 					result.Event.CreatedAt,
 				); err != nil {
+					observeIngestEvidence(ctx, result.Event.Kind, "checkpoint_error")
 					return fmt.Errorf("persist live checkpoint (expired): %w", err)
 				}
 			}
@@ -474,6 +491,16 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		if err != nil {
 			return fmt.Errorf("store canonical event: %w", err)
 		}
+		switch {
+		case outcome.ReplyBlocked:
+			observeIngestEvidence(ctx, event.Kind, "spam_reply_blocked")
+		case lookup != nil && outcome.SkipRelaySightings:
+			observeIngestEvidence(ctx, event.Kind, "withheld")
+		case outcome.EventInserted:
+			observeIngestEvidence(ctx, event.Kind, "inserted")
+		default:
+			observeIngestEvidence(ctx, event.Kind, "duplicate")
+		}
 		if checkpoint != nil {
 			if err := checkpoint.MarkEventProcessed(
 				ctx,
@@ -481,6 +508,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				event.ID,
 				event.CreatedAt,
 			); err != nil {
+				observeIngestEvidence(ctx, result.Event.Kind, "checkpoint_error")
 				return fmt.Errorf("persist live checkpoint: %w", err)
 			}
 		}
@@ -517,6 +545,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 
 	p.invalidCount.Add(1)
 	metrics.IncIngestOutcome("invalid")
+	observeIngestEvidence(ctx, -1, "invalid")
 	invalid := model.InvalidEvent{
 		SourceRelay:  relayURL,
 		ErrorCode:    string(result.Err.Code),

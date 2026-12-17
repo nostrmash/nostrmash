@@ -2,6 +2,9 @@
 -- Optional paired page: -v after_created=... -v after_id=...
 -- Use -v residence_frontier=on to inspect the first 30 minutes crossing the
 -- 24-hour residence threshold. Run just before and after the same sweep.
+-- To bracket a scheduled sweep, use the same cutoff and frontier_start on
+-- both samples. Example -v cutoff=2026-12-16T12:07:57Z
+-- -v frontier_start=2026-12-16T11:38:00Z -v residence_frontier=on.
 -- A page describes only the inspected prefix. The cursor is an event ID and
 -- may be kept privately for the next probe. Do not publish it in reports.
 BEGIN READ ONLY;
@@ -24,11 +27,20 @@ SET LOCAL max_parallel_workers_per_gather = 0;
 \set residence_frontier off
 \endif
 
+\if :{?cutoff}
+\else
+SELECT (now()-interval '24 hours')::text AS cutoff \gset
+\endif
+\if :{?frontier_start}
+\else
+SELECT (:'cutoff'::timestamptz-interval '30 minutes')::text AS frontier_start \gset
+\endif
+
 \if :residence_frontier
 WITH crossing AS MATERIALIZED (
     SELECT id, first_seen_at FROM events
-    WHERE first_seen_at >= now()-interval '24 hours 30 minutes'
-      AND first_seen_at < now()-interval '24 hours'
+    WHERE first_seen_at >= :'frontier_start'::timestamptz
+      AND first_seen_at < :'cutoff'::timestamptz
     ORDER BY first_seen_at LIMIT 2000
 ), page AS MATERIALIZED (
     SELECT p.event_id, p.created_at, p.crawl_retire_wal_bytes
@@ -43,14 +55,14 @@ WITH page AS MATERIALIZED (
 ),
 \endif
 status AS (
-    SELECT p.*, e.first_seen_at, CASE
+    SELECT p.*, e.first_seen_at, e.kind AS e_kind, CASE
         WHEN e.id IS NULL THEN 'gone'
         WHEN EXISTS (SELECT 1 FROM replaceable_state rs WHERE rs.event_id=p.event_id) THEN 'winner'
         WHEN NOT (e.kind = ANY(ARRAY[0,3,10000,10001,10002,10003,10006,10007,10009,10012,10013,10015,
                                10019,10030,10050,10051,10063,10102,30000,30002,30004,30005,30008,
                                30009,30015,30023,30311,30315,34235,34236,39000,39001,39002,39003]))
             THEN 'other_kind'
-        WHEN e.first_seen_at >= now()-interval '24 hours' THEN 'residence'
+        WHEN e.first_seen_at >= :'cutoff'::timestamptz THEN 'residence'
         WHEN EXISTS (
             SELECT 1 FROM jobs j WHERE j.idempotency_key='derive_event_bundle:'||e.id
               AND (j.status IN ('pending','running') OR
@@ -78,20 +90,23 @@ status AS (
     END AS reason
     FROM page p LEFT JOIN events e ON e.id=p.event_id
 )
-SELECT now() AS observed_at, reason, count(*) AS inspected,
+SELECT now() AS observed_at, :'cutoff'::timestamptz AS cutoff, e_kind AS kind,
+       reason, count(*) AS inspected,
        count(*) FILTER (WHERE crawl_retire_wal_bytes IS NOT NULL) AS scoped_crawl_marked,
        count(*) FILTER (WHERE first_seen_at >= now()-interval '25 hours'
-                          AND first_seen_at < now()-interval '24 hours') AS crossed_residence_last_hour,
-       min(first_seen_at) AS oldest_source_first_seen
-FROM status GROUP BY reason ORDER BY reason;
+                          AND first_seen_at < :'cutoff'::timestamptz) AS crossed_residence_last_hour,
+       min(first_seen_at) AS oldest_source_first_seen,
+       CASE WHEN reason = 'eligible'
+            THEN extract(epoch FROM (:'cutoff'::timestamptz - min(first_seen_at))) END AS oldest_eligible_seconds
+FROM status GROUP BY e_kind, reason ORDER BY e_kind, reason;
 
 \if :residence_frontier
 -- A full page of source events makes the queued cohort non-exhaustive.
 SELECT 'residence_frontier_source_events', count(*)
 FROM (
     SELECT 1 FROM events
-    WHERE first_seen_at >= now()-interval '24 hours 30 minutes'
-      AND first_seen_at < now()-interval '24 hours'
+    WHERE first_seen_at >= :'frontier_start'::timestamptz
+      AND first_seen_at < :'cutoff'::timestamptz
     ORDER BY first_seen_at LIMIT 2000
 ) AS frontier;
 \endif

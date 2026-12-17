@@ -1210,6 +1210,47 @@ If projections are suspect after restore, rebuild them. If canonical raw storage
 
 For release-time schema change risk decisions, follow [migrations.md](migrations.md) and [../RELEASE.md](../RELEASE.md) together.
 
+## Storage and retention observations
+
+Run `scripts/ops/observe-storage-relations.sql` as a read-only catalog report next
+to an existing observer sample. Supply the actual deployment SHA and budget
+digest. Keep the report private with the matched filesystem and Meilisearch
+sample. The lease publisher does not consume this report. Compare samples from
+the same database, release and budget. A changed filenode or reset counter
+breaks the series. Compare each index with its own prior allocation at similar
+live row counts. Use multiple vacuum and refill cycles before attributing
+stable physical allocation to reuse. Unclassified user tables and database
+bytes outside those relations are visible separately.
+
+Use `observe-replaceable-retention.sql` with matching `cutoff` and
+`frontier_start` around a scheduled sweep. Split a full 2,000-row section into
+smaller windows before treating the sample as exhaustive. The authored queue
+page can identify missing sources. A first-seen frontier cannot. The oldest
+eligible age is relative to the sampled cutoff.
+
+For claims and SQL search maintenance compare
+`nostrmash_retention_scan_rows_total{action="scanned"}`,
+`action="changed"` and `nostrmash_retention_scan_wraps_total`.
+These counters use the stored cursor target names
+`applied_stat_deltas`, `search_documents_orphan` and
+`search_documents_trim`. A wrap confirms a successful cursor reset,
+including on an empty final page. The `retention_scan_invocation` worker log
+reports commits and elapsed time since the current invocation began. An
+invocation can resume an earlier pass. Check the persisted schedule and
+process resets when summing observations across restarts.
+
+For a useful-ingestion shadow comparison, record guarded attempts and
+outcomes using `nostrmash_ingest_live_relay_slot_attempts_total` and
+`nostrmash_ingest_live_relay_slot_outcomes_total`. The counters have fixed
+slots, with kind and outcome labels where applicable. Map them privately
+using the ingestor's `ingest_relay_slot_assigned` logs. The
+`nostrmash_ingest_live_relay_slot_assignment` gauge is zero for an inactive
+slot. Counters remain cumulative through slot reuse. Discard deltas across a
+change in assignment, process restart, or a gap that prevents attribution.
+Use subscription coverage for matched time on air. Existing lane counters
+include hydration and remain unchanged. Exclusivity and durable survival
+still require the bounded, separately matched source cohorts.
+
 ## Physical storage pressure
 
 Use actual filesystem available bytes from the mount that contains the workload. The DB ratio tracks database allocation. It omits separate retained WAL, spill files, Meilisearch and other shared consumers. At level 4, new hydration is denied by the existing level-3 behavior and the worker can run existing retention. Candidate intake still follows its configured gate. Check the physical alerts and running jobs independently.
