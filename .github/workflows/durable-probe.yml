@@ -1,0 +1,26 @@
+name: Durable design feasibility
+on:
+  push:
+    branches: [resource-efficiency-v2/durable-design]
+    paths: ['benchmarks/durable/probe.py', '.github/workflows/durable-probe.yml']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+        env:
+          POSTGRES_PASSWORD: disposable
+          POSTGRES_DB: durable_synthetic
+        ports:
+          - 5432:5432
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install psycopg2-binary==2.9.10 coincurve==21.0.0
+      - run: python3 -u benchmarks/durable/probe.py
