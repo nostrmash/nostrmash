@@ -236,3 +236,31 @@ For the content-heavy 121k case, year-one increments are 85 GB canonical, 48 cla
 | 17 Dec 09:55 | P4 post-pass monitor | Four new versions crossed residence after the completed cutoff, with the oldest eligible for 3m53s. The worker's count remained 280 and the error count zero. The observer remains active for the next routine passes. The first cycle verified removal, protection and the cascade boundary. Several later mature cohorts are needed to price cleanup throughput and reuse. |
 
 **Active fixed ceilings in GB.** Canonical 6.50, claims 2.50, provenance 2.75, edges 5.25, graph history 1.75, profiles 1.50, feed/discovery 1.25, lists/tags/hashtags/URLs/references/queues/historical projections/SQL search 1.00 each. Original Meili baseline 7.509438464 GB plus 3.00 increment including .030 drain. Combined 55.00 GB including 1.680 GB commitments. Shortest priced family runway at activation was 14.06 days or about seven at twice the measured rate. The interim advisory review is 20 Dec 09:00 UTC. Keep the 100 GB physical reserve, 330 GB normal durable ceiling, WAL/temp, lease, queue, freshness and concurrency protections. Recheck at 24h (18 Dec), 24 and 31 Dec matched weeks, and 16 Jan / 17 Mar retention and capacity reviews.
+
+### Correctness and continuity tranche, 17 Dec
+
+| UTC | Work | Evidence and state |
+|---|---|---|
+| 10:37 | Release authority | Owner approved the two independently reversible schema-175 fixes in #197, including refreshing the server retention clock only for a strictly newer accepted loss. Direct SSH key signing was refused by the existing agent. Used the authenticated Coolify server console for scoped host work. |
+| 10:44 | P2/P5 focused live verification | The newest 2,000 derived events had 1,743 empty enrichment inputs with zero claims and 257 candidate inputs with 257 claims. Among 2,000 projected recent events with an author-first-seen row, 1,556 kept an earlier observation and zero observations were later than the sampled event. The 2,000-candidate discovery page had zero orphans and zero newly materialized sources older than 31 days at projection. Both discovery writers still call the same bounded function. Ranking, pagination, stale-state behavior and incremental search retry remain covered by the accepted integration fixtures. These counts establish omitted production work. Physical savings and production-wide WAL attribution remain open. |
+| 10:45 | P1 runway and recovery | The 10:43 observer measured 554.158 GB available, PG 1.853724 GB, Meili 7.650472 GB, retained WAL .352322 GB and zero scratch. Combined cost with commitments was 11.184196 GB, leaving 43.815804 GB. Meili headroom including drain was 2.828967 GB. Edges had 4.5272 GB of headroom and 8.99 days at the higher matched slope, or 4.50 days at twice that slope. Expanded tags had .8697 GB, 11.02 days at the matched slope or 5.51 days at twice it. The enabled alert timer retains its 18 Dec 09:00 notice and 20 Dec 09:00 advisory review. The admission budget identity remains fixed. |
+| 10:46 | P3 verification and P4 follow-up | All four canonical kind-1 fixtures recomputed to their signed IDs, had live relay provenance and resolved locally. The first-page thread returned its persisted ancestor. Recent API logs showed 44 successful profile persistence calls and 149 refusals in 15 minutes. Public readiness, Native search and signed-event parity through Primal WS passed. Scheduled the existing read-only retention probe for 18 Dec 07:55–09:55 UTC, using 24 bounded samples. It runs in a transient systemd unit and can be rescheduled if the host reboots. |
+| 10:49 | P4 full hourly cycle | At the cutoff, 519 source events crossed residence and 356 queued versions were eligible. The routine worker removed 356 in one 538.61 ms call, about 661 rows/s, with zero failed batches. The oldest eligible wait was 57m50s. At the same cutoff, 163 other source events survived and eligible debt was zero. In the first authored-order page the remaining 2,000 rows were still residence-protected. Admissions added 2,758 new queue records over the preceding 59m44s, about 2,770/hour. The smaller mature cohort reflects the initial collection period. |
+| 10:49 | P4 cost readback | Window counters added 356 canonical and queue deletes, 856 relay sighting deletes and two tag deletes. Applied-claim and search-document delete counters were unchanged. The two samples bracketed 99.0 MB of cluster WAL turnover over about 87 seconds and 3.78 MB additional PostgreSQL allocation during concurrent work. The canonical relation added .205 MB despite the deletions. The worker measurement includes synchronous cascades. Page reuse and isolated cascade WAL need later observations. No page-inspection extension is installed. |
+| 10:50 | #197 expiry fixture | The first expanded replay test reused yesterday's successful analytics marker. The second call correctly skipped work. The fixture now clears its own marker before exercising the next daily prune, and tests row absence separately before and after stale replay. Production keeps the daily marker and 35-day window. Exact head `26f344dabe918ffcb0f65c6f8d30bc7d102ff3ac` is in hosted CI. |
+
+The latest owner-confirmed provider evidence is seven backups through 15 Dec
+14:12:10 UTC. The Hetzner Console session entered an access hold during this
+tranche. The live data root is on the primary server filesystem. Confirm the
+newest completed backup through the provider when authenticated access is
+available. Provider snapshots of a running server do not establish coordinated
+database, search and Redis consistency. Full-server restore remains untested.
+[Hetzner backup scope](https://docs.hetzner.com/cloud/servers/backups-snapshots/overview/)
+
+At the 18 Dec verification, compare mature supersession arrivals and cutoff
+debt with batch timing, orphan maintenance, retained WAL, relation allocation
+and downstream queue health. Use existing worker counters and Prometheus
+retention freshness alerts alongside the 2,000-row indexed probe. The alerts
+detect overdue or failed sweeps. The probe tests the eligible backlog directly.
+Extend the comparison across resumed hourly windows before attributing
+physical reuse or sustained throughput to the two early cohorts.
