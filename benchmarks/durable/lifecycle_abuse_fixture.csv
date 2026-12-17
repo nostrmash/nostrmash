@@ -1,0 +1,7 @@
+observation,event,actor,day,cluster,cohort,label,candidate,effects
+o1,e1,u1,d1,c1,new_signer,legitimate,1,p1
+o2,e1,u1,d1,c1,new_signer,legitimate,1,p1
+o3,e2,u2,d1,c2,low_activity,unknown,1,p2|p3
+o4,e3,u3,d1,c3,known_automation,legitimate,1,p4
+o5,e4,u4,d2,c4,creator,legitimate,0,p5
+o6,e5,u5,d2,c2,low_activity,unwanted,1,p3

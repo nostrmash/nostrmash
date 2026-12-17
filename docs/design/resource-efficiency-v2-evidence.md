@@ -1195,3 +1195,8 @@ The [next combined hosted run](https://github.com/nostrmash/nostrmash/actions/ru
 The [combined recovery run](https://github.com/nostrmash/nostrmash/actions/runs/50147149872) at `40dfa5586f34b22228dd9b03f6ded700de5a9e8f` forced a signer-copy lock timeout with no partial rows, recovered alongside a real signed replacement, accepted another new winner on the legacy path with mirroring off, and reseeded the correct signed proof and membership. Calendar cap checks and the 7.2M-row refresh passed again at **5.55 / 5.47 s**. This tests live changes through one interrupted shadow and a rollback to the legacy path. The binary-only writer, actual cutover generation, hot-hub foreground tails and wider SGI consumer invalidation still require qualification.
 
 The existing Codex heartbeat for the 18 Dec decision remains active at 10:05 UTC after the observation window. Apply the reviewed feed limit only after the matched cohort and alert checks establish need and affordability. The 20 Dec advisory remains due.
+
+
+### Product lifecycle first implementation tranche
+
+The [tranche ledger](lifecycle/first-tranche.md) records independent application candidates, gate regressions, repeatable pressure and actor-shadow tooling, all-family funding and H/G/P/S isolated tests. It supersedes the older feed-only conditional execution suggestion for the 18 December review. The live cap stays unchanged pending the scheduled matched measurements and a consolidated decision. The [rolling-window sensitivity](lifecycle/continuously-refreshed.md) prices the distinct current-state, independent history and recovery obligations. No production savings credit or retention activation.

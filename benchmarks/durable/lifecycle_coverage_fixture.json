@@ -1,0 +1,15 @@
+{
+  "scope": "generated examples of observed-read and dependency accounting",
+  "cut_unix": 15000000,
+  "events": [
+    {"id":"a","kind":1,"ordinary_root":true,"fully_checked":true,"signed_at":6500000,"seen_at":6600000,"pins":[],"dependencies":[],"source_bytes":1500,"observed_reads":["explorer_archive","primal_exact_id"]},
+    {"id":"b","kind":1,"ordinary_root":true,"fully_checked":true,"signed_at":3000000,"seen_at":8000000,"pins":[],"dependencies":[],"source_bytes":1400,"observed_reads":["explorer_archive"]},
+    {"id":"c","kind":1,"ordinary_root":true,"fully_checked":true,"signed_at":3000000,"seen_at":5000000,"pins":[],"dependencies":[],"source_bytes":1800,"observed_reads":["smartflowsocial_thread"]},
+    {"id":"d","kind":1,"ordinary_root":false,"fully_checked":true,"signed_at":12000000,"seen_at":12100000,"pins":["creator","correction"],"dependencies":["c","e"],"source_bytes":2400,"observed_reads":["smartflowsocial_thread"]},
+    {"id":"e","kind":1,"ordinary_root":true,"fully_checked":true,"signed_at":4000000,"seen_at":4100000,"pins":[],"dependencies":["c"],"source_bytes":900,"observed_reads":[]},
+    {"id":"f","kind":1,"ordinary_root":true,"fully_checked":false,"signed_at":2700000,"seen_at":3000000,"pins":["unknown"],"dependencies":["out_of_sample"],"source_bytes":800,"observed_reads":[]},
+    {"id":"g","kind":5,"ordinary_root":false,"fully_checked":true,"signed_at":8000000,"seen_at":8100000,"pins":["moderation","deletion"],"dependencies":[],"source_bytes":350,"observed_reads":[]},
+    {"id":"h","kind":3,"ordinary_root":false,"fully_checked":true,"signed_at":4000000,"seen_at":4100000,"pins":["winner","proof"],"dependencies":[],"source_bytes":9900,"observed_reads":["smartflowsocial_relationship"]},
+    {"id":"i","kind":1,"ordinary_root":true,"fully_checked":true,"signed_at":4000000,"seen_at":14100000,"pins":[],"dependencies":[],"source_bytes":800,"observed_reads":["explorer_profile"]}
+  ]
+}

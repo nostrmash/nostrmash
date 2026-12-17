@@ -1,0 +1,237 @@
+relation,family,current_total_B,growth_dimension,proposed_disposition,evidence_scope
+events,S,469606400,retained sources and references,roll optional detail; protect authoritative and required pins,family default; verify individual reader and clock
+follower_edges,G,468115456,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+event_relays,R,216276992,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+applied_stat_deltas,H,198328320,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+author_recent_events,X,95846400,materialized per source or candidate,roll or scope after reader parity; prove physical reuse,named owner
+follower_gain_events,G,76775424,existing expiry with unresolved holds and physical reuse,"preserve clock, fund backlog",named owner
+profile_public_stats,I,57761792,"identity, alias or author population",replace state; scope independent enrichment,family default; verify individual reader and clock
+event_tags,S,56999936,retained sources and references,roll optional detail; protect authoritative and required pins,family default; verify individual reader and clock
+profiles_latest,I,54140928,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+event_attributes,S,39723008,retained sources and references,roll optional detail; protect authoritative and required pins,family default; verify individual reader and clock
+relay_role_memberships,R,39608320,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+replaceable_event_purge,S,35069952,existing expiry with unresolved holds and physical reuse,"preserve clock, fund backlog",named owner
+follower_loss_events,G,32702464,existing expiry with unresolved holds and physical reuse,"preserve clock, fund backlog",named owner
+search_documents,X,30826496,materialized per source or candidate,roll or scope after reader parity; prove physical reuse,named owner
+trust_pubkeys_latest,G,29941760,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+contact_lists_latest,G,27090944,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+trust_scores_global,G,26869760,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+replaceable_state,S,25665536,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+event_references,S,24666112,retained sources and references,roll optional detail; protect authoritative and required pins,family default; verify individual reader and clock
+pending_profile_stats_recomputes,Q,24043520,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+author_hourly_activity,H,23027712,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_lists_latest,R,21553152,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+trust_graph_snapshot,G,21078016,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+kind_census_events,H,20340736,existing expiry with unresolved holds and physical reuse,"preserve clock, fund backlog",named owner
+note_discovery_stats,X,18907136,materialized per source or candidate,roll or scope after reader parity; prove physical reuse,named owner
+jobs,Q,18087936,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+kind_author_daily,H,16834560,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+trust_scores_global_stage,G,15613952,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+relay_config_heads,R,14147584,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+profile_graph_stats,G,13410304,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+author_first_seen,H,12705792,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+follow_notification_receipts,N,11542528,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+profile_discovery_recent_activity,X,9453568,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+primal_notifications,N,9019392,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+untrusted_purge_trusted_pubkeys,V,8224768,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+event_hashtags,S,8011776,retained sources and references,roll optional detail; protect authoritative and required pins,family default; verify individual reader and clock
+bookmark_edges,E,7946240,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+profile_discovery_stats,X,7061504,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+profile_fields,I,6504448,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+trusted_note_discovery_candidates,X,4874240,materialized per source or candidate,roll or scope after reader parity; prove physical reuse,named owner
+reaction_events,E,4489216,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+reply_count_contributions,E,4136960,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+thread_summaries,E,3915776,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+author_posting_patterns,H,3235840,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+thread_edges,E,3227648,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+related_profile_cache_state,G,2727936,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+event_urls,S,2564096,retained sources and references,roll optional detail; protect authoritative and required pins,family default; verify individual reader and clock
+author_activity_windows,H,2400256,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+primal_notification_counts,N,2392064,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+author_feed_events,X,2146304,materialized per source or candidate,roll or scope after reader parity; prove physical reuse,named owner
+nip05_verifications,I,2007040,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+reaction_count_contributions,E,1916928,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+client_author_daily,H,1875968,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+content_fingerprint_pubkeys,V,1744896,normalized body and actor pairs,scope shadow signal; validate all consumers before stopping historical writes,named owner
+unresolved_thread_references,E,1703936,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+content_fingerprints,V,1613824,normalized body and actor pairs,scope shadow signal; validate all consumers before stopping historical writes,named owner
+mute_edges,V,1605632,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+relay_probe_observations,R,1605632,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+reaction_content_edges,E,1433600,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+author_media_mix_stats,H,1409024,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+author_engagement_stats,H,1351680,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+author_media_daily,H,1277952,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+author_activity_daily,H,1261568,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_role_stats,R,1228800,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+repost_events,E,1122304,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+author_topic_stats,H,1073152,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+trusted_profile_discovery_candidates,X,1040384,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+related_profiles,G,1024000,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+reaction_content_counts,E,1007616,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+reply_counts,E,983040,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+profile_moderation_stats,V,966656,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+pending_meilisearch_syncs,Q,958464,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+invalid_events,V,884736,existing expiry with unresolved holds and physical reuse,"preserve clock, fund backlog",named owner
+author_hashtag_daily,H,819200,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+zap_receipts,E,688128,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+comment_edges,E,622592,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+relay_registry,R,573440,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+relay_role_adoption_daily,R,540672,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+reaction_counts,E,540672,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+hashtag_author_daily,H,483328,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+media_host_author_daily,H,458752,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+analytics_relay_coverage,R,417792,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+profile_reaction_daily,H,401408,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+client_daily,H,385024,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_window_snapshots,R,327680,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_capability_observations,R,327680,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+relay_endpoint_adoption,R,327680,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+domain_author_daily,H,327680,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+repost_count_contributions,E,319488,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+author_reaction_received_daily,H,319488,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+deletion_events,V,294912,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+relay_probe_attempts,R,294912,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+quote_contributions,E,278528,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+relay_desired_set,R,278528,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+note_zap_window_stats,E,270336,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+creator_post_age_series,H,270336,"active work, correction and archive",scope; pin signed correction and proofs,named owner
+relay_capability_samples,R,262144,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+profile_support_stats,I,253952,"identity, alias or author population",replace state; scope independent enrichment,family default; verify individual reader and clock
+relay_hint_daily,R,253952,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+report_targets,V,253952,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+curation_set_items,E,188416,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+pending_author_analytics_recomputes,Q,172032,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+trust_runs,G,163840,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+content_flags_daily,H,155648,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+zap_edges,E,155648,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+kind_activity_daily,H,147456,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+media_host_daily,H,147456,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+repost_counts,E,147456,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+profile_zap_daily,H,147456,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+zap_participant_daily,H,139264,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_probe_followups,R,131072,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+creator_age_replay_targets,H,122880,"active work, correction and archive",scope; pin signed correction and proofs,named owner
+relay_activity_hourly,R,106496,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+dm_unread_counts,N,106496,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+creator_event_milestones,H,98304,"active work, correction and archive",scope; pin signed correction and proofs,named owner
+report_target_counts,V,98304,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+schema_migrations_audit,Q,98304,configuration or operational history,replace active state; keep verified audit,named owner
+derivation_active_versions,Q,90112,configuration or operational history,replace active state; keep verified audit,named owner
+relay_probe_identities,R,90112,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+ingest_checkpoints,Q,90112,"operational backlog, service state or audit",bound backlog; retain unique audit and replay state,family default; verify individual reader and clock
+derivation_versions,Q,81920,configuration or operational history,replace active state; keep verified audit,named owner
+relay_health_daily,R,65536,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_intel_work_cursor,R,65536,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+trusted_discovery_projection_state,X,65536,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+report_daily,V,65536,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+media_mime_daily,H,65536,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+spam_reply_daily,V,65536,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+worker_maintenance_schedule,Q,65536,configuration or operational history,replace active state; keep verified audit,named owner
+deletion_daily,V,57344,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_probe_identity_epoch,R,57344,configuration or operational history,replace active state; keep verified audit,named owner
+storage_pressure_state,Q,57344,configuration or operational history,replace active state; keep verified audit,named owner
+relay_activity_rollup_state,R,57344,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+discovery_daily_rollup_state,X,57344,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_probe_leases,R,49152,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+address_repost_contributions,E,49152,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+note_bookmark_stats,E,49152,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+dm_relay_lists_latest,N,49152,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+nutzap_info_latest,E,49152,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+event_labels,V,49152,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+group_messages,E,49152,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+badge_awards,E,49152,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+curation_sets,E,49152,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+relay_coverage_changes,R,49152,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+spam_rank_refresh,V,49152,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+relay_intel_deletion_notices,V,49152,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+account_states,V,40960,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+projection_rebuild_runs,Q,40960,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+stats_snapshot_history,H,40960,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+untrusted_purge_kind_cursor,V,32768,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+untrusted_purge_author_resync,V,32768,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+group_lists_latest,E,32768,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+untrusted_purge_candidates,V,32768,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+file_metadata,E,32768,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+trust_neighborhood_members,G,32768,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+relay_intel_snapshot,R,32768,configuration or operational history,replace active state; keep verified audit,named owner
+relay_intel_backfill_cursor,R,32768,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+live_activity_stats,E,32768,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+group_activity_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+group_author_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+groups_latest,E,32768,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+profile_external_identities,I,32768,"current distinct signer, address, edge or generation",replace current and protect evidence,named owner
+custom_emoji_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+retention_scan_cursor,Q,32768,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+profile_badges_latest,I,32768,"identity, alias or author population",replace state; scope independent enrichment,family default; verify individual reader and clock
+network_graph_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+live_chat_author_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_overlap_daily,R,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+zap_leaderboard_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+user_status_latest,E,32768,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+content_shape_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+hashtag_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+hashtag_momentum,X,32768,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+qualified_audience_publication,G,32768,configuration or operational history,replace active state; keep verified audit,named owner
+relay_propagation_daily,R,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+zap_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+live_chat_daily,H,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+dm_volume_daily,N,32768,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+contact_list_crawl_cursor,G,32768,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+meilisearch_cleanup_generation,X,32768,materialized per source or candidate,roll or scope after reader parity; prove physical reuse,named owner
+qualified_audience_counts,G,32768,"held or enrolled population, evidence and generation coverage",scope and protect; activation held,named owner
+relay_preference_lists_latest,R,32768,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+blossom_servers_latest,R,32768,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+spam_rank_changes,V,32768,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+primal_notifications_seen,N,32768,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+author_feed_index_state,X,32768,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+trust_seeds,G,32768,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+primal_app_settings,N,32768,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+spam_accounts,V,32768,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+emoji_sets_latest,E,32768,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+confirmed_reply_patterns,V,32768,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+discovery_archive,X,32768,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+account_state_transitions,V,32768,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+thread_shape_daily,H,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+ecosystem_daily_rollup,H,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+qualified_audience_moderation,V,24576,"held or enrolled population, evidence and generation coverage",scope and protect; activation held,named owner
+zap_hourly,H,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+kind_engagement_daily,H,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+nutzap_receipts,E,24576,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+labels_daily,H,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+contact_list_crawl,G,24576,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+author_cohort_retention,H,24576,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+relay_list_stats_daily,R,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+entity_baseline_state,X,24576,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+untrusted_purge_deferred,V,24576,"safety or suppression scope, durable and ephemeral",protect authority; bound diagnostics,family default; verify individual reader and clock
+trust_interaction_edge_weights,G,24576,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+deletion_addresses,V,24576,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+trust_neighborhood_members_stage,G,24576,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+follower_gains_daily,G,24576,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
+relay_intel_repairs,R,24576,"endpoints, origins and registry history",replace current; retain first and recent secondary or protected proofs,family default; verify individual reader and clock
+trust_relay_suggestions,G,24576,"graph population, proofs or transitions",replace state; retain bounded transitions and scoped witnesses,family default; verify individual reader and clock
+ingest_pubkey_frontier,Q,24576,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+creator_age_archived_contributions,H,24576,"active work, correction and archive",scope; pin signed correction and proofs,named owner
+poll_votes,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+entity_baseline,X,16384,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+derivation_backfill_cursors,Q,16384,"pending and retry debt, churn or cursor population",bound service backlog and retire terminal work,named owner
+primal_app_subsettings,N,16384,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+primal_media_metadata,N,16384,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+primal_link_metadata,N,16384,"user settings, messages or receipt keys",replace user state; preserve dedup; bound detail separately,family default; verify individual reader and clock
+curated_creator_paid_tiers,H,16384,"actors, periods, effects or replay evidence",roll or aggregate within proof and correction obligations,family default; verify individual reader and clock
+curated_recommended_reads,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+poll_option_counts,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+curated_featured_authors,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+hashtag_interest_counts,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+qualified_audience_count_seal,G,16384,"held or enrolled population, evidence and generation coverage",scope and protect; activation held,named owner
+curated_reads_topics,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+dm_read_cursors,N,16384,"unique safety, viewer or replay keys",protect evidence; version short-lived detail separately,named owner
+interest_lists_latest,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+badge_definitions,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+derivation_versions_legacy,Q,16384,configuration or operational history,replace active state; keep verified audit,named owner
+observed_follower_certificates,G,16384,"held or enrolled population, evidence and generation coverage",scope and protect; activation held,named owner
+qualified_audience_voters,G,16384,"held or enrolled population, evidence and generation coverage",scope and protect; activation held,named owner
+zap_goals,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+qualified_audience_dirty_targets,G,16384,"held or enrolled population, evidence and generation coverage",scope and protect; activation held,named owner
+polls,E,16384,"event, target, address or actor cardinality",replace authoritative state; roll or scope optional history,family default; verify individual reader and clock
+domain_momentum,X,16384,"serving population, source or discovery history",roll or scope after compatibility review,family default; verify individual reader and clock
+language_label_agreement_daily,H,8192,"distinct periods, actors or dimensions, including families with current grooming","roll precise data, freeze and bound approved summaries",named owner
