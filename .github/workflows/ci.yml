@@ -122,12 +122,14 @@ jobs:
               assert all(type(count) is int and count >= 0 for count in observation['tables'].values())
           PY
 
-          docker exec -i "$ADMISSION_TEST_POSTGRES" psql -XAtq -U nostrmash -d nostrmash \
+          docker exec "$ADMISSION_TEST_POSTGRES" createdb -U nostrmash storage_observation
+          DATABASE_URL="${TEST_DATABASE_URL/\/nostrmash?/\/storage_observation?}" go run ./cmd/migrate
+          docker exec -i "$ADMISSION_TEST_POSTGRES" psql -XAtq -U nostrmash -d storage_observation \
             -v ON_ERROR_STOP=1 -v deployment=fixture -v budget_digest=fixture \
             < scripts/ops/observe-storage-relations.sql | \
             python3 -c 'import json,sys; s=json.load(sys.stdin); assert "events" in {r["relation"] for r in s["relations"]}; assert sum(s["ownership_bytes"].values()) + s["unattributed_database_bytes"] == s["database_bytes"]'
           for frontier in on off; do
-            docker exec -i "$ADMISSION_TEST_POSTGRES" psql -XAtq -U nostrmash -d nostrmash \
+            docker exec -i "$ADMISSION_TEST_POSTGRES" psql -XAtq -U nostrmash -d storage_observation \
               -v ON_ERROR_STOP=1 -v residence_frontier="$frontier" < scripts/ops/observe-replaceable-retention.sql
           done
 
