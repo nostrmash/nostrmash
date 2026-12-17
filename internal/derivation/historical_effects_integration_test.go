@@ -134,6 +134,26 @@ func testHistoricalEffectAcrossLanes(t *testing.T, authoritative bool) {
 		if err != nil || !canonical || historical {
 			t.Fatalf("old replay current projection=%v historical effect=%v err=%v", canonical, historical, err)
 		}
+		// A partial restore with authoritative days and a missing scope
+		// must never silently resume the legacy incrementers.
+		if _, err := pool.Exec(ctx, "DELETE FROM historical_effect_scope"); err != nil {
+			t.Fatal(err)
+		}
+		newEvent := signedHistoryEvent(t, key, 0, day.Add(2*time.Hour), now, `{"name":"incomplete restore"}`)
+		if inserted, err := s.RecordKindCensus(ctx, newEvent.ID, newEvent.Pubkey, newEvent.Kind, newEvent.CreatedAt); err != nil || inserted {
+			t.Fatalf("partial restore admitted an effect: inserted=%v err=%v", inserted, err)
+		}
+		if err := insertEvents(t, ctx, s, newEvent); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.ProjectEventAttributes(ctx, newEvent.ID); err != nil {
+			t.Fatal(err)
+		}
+		assertHistoryShadowCounts(t, pool.QueryRow(ctx, `
+			SELECT (SELECT sum(event_count) FROM kind_activity_daily),
+			       (SELECT sum(unique_authors) FROM kind_activity_daily),
+			       (SELECT sum(event_count) FROM client_daily)
+		`).Scan)
 	}
 }
 
