@@ -173,6 +173,9 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 				continue
 			}
 			metrics.IncContinuousIngestFrame(lane, "attempted")
+			if slot := relay.EvidenceSlot(ctx); slot != "" {
+				metrics.IncIngestRelaySlotAttempt(slot)
+			}
 			started = time.Now()
 			err = g.write(live.WithEvidenceLane(ctx, lane), handler, url, payload)
 			metrics.ObserveContinuousIngestPhase(lane, "processing", time.Since(started))

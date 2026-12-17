@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 
+	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
@@ -24,7 +25,11 @@ func observeIngestEvidence(ctx context.Context, kind int, outcome string) {
 	if !ok {
 		return
 	}
-	metrics.IncIngestClassOutcome(lane, evidenceKind(kind), outcome)
+	class := evidenceKind(kind)
+	metrics.IncIngestClassOutcome(lane, class, outcome)
+	if slot := relay.EvidenceSlot(ctx); slot != "" {
+		metrics.IncIngestRelaySlotOutcome(slot, class, outcome)
+	}
 }
 
 func evidenceKind(kind int) string {
