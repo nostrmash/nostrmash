@@ -265,3 +265,105 @@ retention freshness alerts alongside the 2,000-row indexed probe. The alerts
 detect overdue or failed sweeps. The probe tests the eligible backlog directly.
 Extend the comparison across resumed hourly windows before attributing
 physical reuse or sustained throughput to the two early cohorts.
+
+### Release acceptance and handoff, 17 Dec
+
+[#197](https://github.com/nostrmash/nostrmash/pull/197) merged at 11:06:55 UTC
+as `cc49e068c3a8975ba3af04537bd52cd37a5f2c21` and Coolify finished at
+11:08:03 UTC. All four roles and edge were healthy on that revision at schema
+175. Coolify still tracks `main` HEAD through `/docker-compose.epoch.yml`,
+with automatic deployment on. The merge tree is identical to PR head
+`26f344dabe918ffcb0f65c6f8d30bc7d102ff3ac`. That head passed functional and
+coverage checks, the full race suite, build, protected performance and the
+API/WS load gate. Main build and performance passed on the merge commit, and
+the duplicate main CI run was in progress at handoff.
+[Exact PR checks](https://github.com/nostrmash/nostrmash/actions/runs/50035584638) ·
+[Main CI](https://github.com/nostrmash/nostrmash/actions/runs/50038516886)
+
+The profile correction in `7c7bad8` holds the authoritative coordinate lock
+across the projection and uses the same winning event for fields, identities
+and NIP-05. Fixtures covered concurrent and delayed repair, tied timestamps,
+missing canonical state and deleted candidates. The loss correction in
+`c3cbf3b` advances the 35-day server retention clock only for a strictly newer
+accepted loss. The authored loss time still drives 7/30-day analytics. A
+regain preserves the separately recorded first gain and its source. Fixtures
+covered duplicate, stale and tied observations, repeated losses, regain,
+expiry and stale replay after expiry. Each code fix remains a separate commit.
+Live readback matched all 31 sampled newly derived canonical profiles against
+their fields and NIP-05 verification records.
+
+The new worker's normal startup pass removed 257 more eligible versions in
+525 ms, with zero failed batches. By 11:09:51 the indexed page had 27 newly
+eligible versions first seen after that cutoff. All 1,973 other inspected
+versions were protected by residence. The two routine passes and this
+startup pass removed 893 canonical events altogether. Use the 14:55 orphan
+probe and the 18 Dec 07:55–09:55 probe to check the scheduled orphan sweeps,
+mature hourly cohorts, contention and physical reuse. These probes are
+transient and the transition alert timer is persistent.
+
+All four hydration fixtures still had their canonical rows, first relay
+sightings, successful derivation and exact Meilisearch documents. Both
+read-only controls were absent from canonical storage. Signed lookup,
+first-page thread completion, Primal EOSE, Native search and live 30-day
+ranking pagination passed. The first four-minute log window on the new
+release showed 39 successful profile persistence calls and 61 refusals.
+Admission reopened after its normal profile-depth and search-freshness
+holds. API keeps its read-only profile mount and the ingestor keeps the
+writer. The limits remain seven configured and two dynamic relays, ten
+attempts per second, one write slot, and two ordinary workers. Compact
+PageRank is enabled and all SGI activation holds remain in force.
+
+The new app and edge image prefixes are `15b282931c8a` and
+`27d66c600793`. Exact IDs are pinned and inventoried alongside the immediate
+`d174af0` rollback and the prior direct-only pair. The source-based recovery
+procedure deliberately uses the currently reviewed release and explicit
+profile/direct/thread flags. It is independent of historical image cleanup.
+[Operations runbook](https://github.com/nostrmash/nostrmash/blob/cc49e068c3a8975ba3af04537bd52cd37a5f2c21/docs/operations.md#recover-guarded-hydration-on-the-current-release)
+
+At 11:08:15 UTC, available physical space was **551.449068 GB**. PG used
+1.884952 GB, Meilisearch 7.653962 GB, retained WAL .369099 GB and sampled
+scratch zero. Combined committed use was **11.218914 GB** with **43.781086 GB**
+left. Meili growth including its commitment was .174523 GB. Matched PG+Meili
+growth was 2.2136 GB/day over the short window and 1.8174 over the longer
+window. These are transient allocation slopes. The live lease was open with
+zero warnings and the version-1 budget checksum still began `d0cf391a6aca`.
+
+| Family | Allocated GB | Headroom with commitments, GB | Days at higher matched slope |
+|---|---:|---:|---:|
+| Canonical | .405783 | 5.934217 | 14.71 |
+| Claims | .156819 | 2.303181 | 16.36 |
+| Relay provenance | .172696 | 2.522304 | 14.09 |
+| Graph edges | .376644 | 4.523356 | 11.24 |
+| Graph lists | .021578 | .933422 | 115.08 |
+| Graph history | .085524 | 1.314476 | 12.32 |
+| Expanded tags | .030843 | .869157 | 18.15 |
+| Hashtags | .004948 | .965052 | 94.95 |
+| URLs | .001892 | .968108 | 309.53 |
+| References | .013672 | .921328 | 41.34 |
+| Profiles | .069280 | 1.310720 | 13.10 |
+| Feed and discovery | .092381 | 1.057619 | 12.08 |
+| Queues | .046629 | .913371 | 6.73 |
+| Historical projections | .007430 | .927570 | 18.88 |
+| SQL search | .021496 | .878504 | 28.09 |
+
+Queues priced at 3.37 days in the doubled short-window sensitivity. Their
+observed allocation reflects transient work and the deployment interval.
+The early 20 Dec 09:00 UTC advisory review remains appropriate. Verify the
+18 Dec 09:00 UTC advance alert and check queue growth and age side by side
+before any future budget decision. The approved ceiling and all other
+guards stay in effect.
+
+| Package | Engineering and deployment | Production verification | Elapsed-time checks |
+|---|---|---|---|
+| P1 | Complete and live | Budget v1, lease, hard limits, inventory and timer readback passed | 18 Dec continuity and alert delivery. 20 Dec advisory review with refreshed runway and provider access. |
+| P2 | Complete and live | Empty and applicable claim parity, first-seen observations and incremental search passed | Compare matched production WAL and durable allocation at 24/31 Dec, then 30/90 days. |
+| P3 | Complete and live | Four exact fixtures, both controls, profile persistence, local reads, search and recovery references passed | Check guard refusals and foreground work at 24 hours and the weekly comparisons. |
+| P4 | Approved fixes complete and live | Exact hosted fixtures, live profile parity, two routine sweeps and startup sweep passed | Orphan cleanup today, mature cohort throughput and reuse from 18 Dec, then 24/31 Dec. |
+| P5 | Complete and live | Both writers, live overlay sample and 30-day ranking pagination passed | Check steady overlay allocation and writer refresh costs at the weekly and 30/90-day checkpoints. |
+
+The architectural reviewer should test whether mature per-kind survivor
+curves and index reuse support the current-rate and content-heavy capacity
+assumptions. Identify the lasting history and projection allocations that
+drive the remaining 330 GB gap. Keep distinct the live operating limits,
+short-lived queue growth, physical reclamation and steady-state durable
+growth. Preserve the existing product boundaries and deferred experiments.
