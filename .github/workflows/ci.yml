@@ -80,7 +80,9 @@ jobs:
 
       - name: Measure exact historical receipt candidates
         if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/analytics-contracts'
-        run: go test ./internal/store -run '^Test(CompactExactHistoryReceiptAllocation|HistoryCounterReceiptHorizonPopulationAndBoundary)$' -count=1 -v
+        run: |
+          go test ./internal/store -run '^Test(CompactExactHistoryReceiptAllocation|HistoryCounterReceiptHorizonPopulationAndBoundary)$' -count=1 -v
+          go test ./internal/api -run '^TestKindCalendarStats' -count=1 -v
 
       - name: Verify gofmt and import ordering
         run: make fmt-check imports-check
