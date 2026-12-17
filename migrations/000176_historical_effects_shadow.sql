@@ -6,13 +6,16 @@ CREATE TABLE historical_effect_scope (
     first_day date NOT NULL,
     filter_version text NOT NULL CHECK (filter_version <> ''),
     derivation_version integer NOT NULL CHECK (derivation_version > 0),
+    authority_from date,
     closed_through date NOT NULL,
-    CHECK (closed_through >= first_day - 1)
+    CHECK (closed_through >= first_day - 1),
+    CHECK (authority_from IS NULL OR authority_from = first_day)
 );
 
 CREATE TABLE historical_effect_days (
     day date PRIMARY KEY,
     epoch text NOT NULL,
+    authoritative boolean NOT NULL DEFAULT false,
     revision bigint NOT NULL DEFAULT 0,
     sealed_at timestamptz,
     -- Coverage credentials only describe locally recorded admission.
@@ -91,6 +94,16 @@ $$;
 CREATE FUNCTION historical_lock_day(d date) RETURNS void
 LANGUAGE sql AS $$
     SELECT pg_advisory_xact_lock_shared(1760334147, d - date '2000-01-01')
+$$;
+
+-- Only a separately fenced cutover may set authority_from, after checking
+-- that both legacy writers are stopped and all new-cohort totals are empty.
+-- Once active, old dates are read-only and unverified legacy coverage stays
+-- unknown. The day lock and admitted obligation still govern delayed work.
+CREATE FUNCTION historical_owns_totals() RETURNS boolean
+LANGUAGE sql STABLE SET search_path FROM CURRENT AS $$
+    SELECT coalesce((SELECT authority_from IS NOT NULL FROM historical_effect_scope),
+                    EXISTS (SELECT FROM historical_effect_days WHERE authoritative))
 $$;
 
 -- Admission is called in the canonical insert and census transactions.
@@ -180,12 +193,54 @@ BEGIN
     INSERT INTO historical_kind_totals(day,kind,events,author_days) VALUES(d,effect.kind,1,new_author)
     ON CONFLICT (day,kind) DO UPDATE SET events=historical_kind_totals.events+1,
         author_days=historical_kind_totals.author_days+EXCLUDED.author_days;
+    IF historical_owns_totals() THEN
+        INSERT INTO kind_author_daily(day,kind,pubkey) VALUES(d,effect.kind,effect.author)
+        ON CONFLICT DO NOTHING;
+        INSERT INTO kind_activity_daily(day,kind,event_count,unique_authors)
+        SELECT d,effect.kind,events,author_days FROM historical_kind_totals WHERE day=d AND kind=effect.kind
+        ON CONFLICT (day,kind) DO UPDATE SET event_count=EXCLUDED.event_count,unique_authors=EXCLUDED.unique_authors;
+    END IF;
     UPDATE historical_effect_days SET revision=revision+1 WHERE day=d;
     RETURN true;
 END $$;
 
 -- An explicit open-day correction uses recorded original dimensions. A
 -- rebuild cannot silently replace a historical observation with a new parser.
+
+CREATE FUNCTION historical_publish_attribute_delta(d date, k integer, c text, p text,
+    w boolean, f boolean, delta integer)
+RETURNS void LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+DECLARE
+    client_label text := coalesce(nullif(c,''),'(none)');
+    proxy_delta integer := CASE WHEN p='' THEN 0 ELSE delta END;
+BEGIN
+    IF delta=1 THEN
+        INSERT INTO client_daily(day,client,kind,event_count) VALUES(d,client_label,k,1)
+        ON CONFLICT (day,client,kind) DO UPDATE SET event_count=client_daily.event_count+1;
+    ELSIF delta=-1 THEN
+        UPDATE client_daily SET event_count=event_count-1
+          WHERE (day,client,kind)=(d,client_label,k) AND event_count>0;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'missing original published client total';
+        END IF;
+        DELETE FROM client_daily WHERE (day,client,kind)=(d,client_label,k) AND event_count=0;
+    ELSE
+        RAISE EXCEPTION 'invalid historical attribute delta';
+    END IF;
+    INSERT INTO content_flags_daily(day,total_count,bridged_count,content_warning_count,pow_count,bridged_by_protocol)
+    VALUES(d,delta,proxy_delta,delta*w::integer,delta*f::integer,
+      CASE WHEN p='' THEN '{}'::jsonb ELSE jsonb_build_object(p,delta) END)
+    ON CONFLICT (day) DO UPDATE SET total_count=content_flags_daily.total_count+delta,
+      bridged_count=content_flags_daily.bridged_count+proxy_delta,
+      content_warning_count=content_flags_daily.content_warning_count+delta*w::integer,
+      pow_count=content_flags_daily.pow_count+delta*f::integer,
+      bridged_by_protocol=CASE WHEN p='' THEN content_flags_daily.bridged_by_protocol
+           WHEN coalesce((content_flags_daily.bridged_by_protocol->>p)::bigint,0)+delta=0
+             THEN content_flags_daily.bridged_by_protocol-p
+           ELSE jsonb_set(content_flags_daily.bridged_by_protocol,ARRAY[p],
+               to_jsonb(coalesce((content_flags_daily.bridged_by_protocol->>p)::bigint,0)+delta)) END;
+END $$;
+
 CREATE FUNCTION historical_correct_attributes(id text, d date, expected_version integer,
     new_version integer, new_client text, new_proxy text, new_warning boolean, new_pow boolean)
 RETURNS boolean LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
@@ -223,6 +278,12 @@ BEGIN
         WHERE day=d AND author=original.author AND client=original.client AND attribute_applied_at IS NOT NULL
     ) THEN
         DELETE FROM historical_client_members WHERE (day,client,pubkey)=(d,original.client,original.author);
+        IF historical_owns_totals() THEN
+            DELETE FROM client_author_daily WHERE (day,client,pubkey)=(d,original.client,original.author);
+        END IF;
+    END IF;
+    IF historical_owns_totals() THEN
+        PERFORM historical_publish_attribute_delta(d,original.kind,original.client,original.proxy,original.warning,original.pow,-1);
     END IF;
     IF NOT historical_apply_attributes(id,d,new_version,new_client,new_proxy,new_warning,new_pow) THEN
         RAISE EXCEPTION 'historical correction failed to apply replacement';
@@ -236,8 +297,8 @@ CREATE FUNCTION historical_open_day(d date) RETURNS boolean
 LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(1760334147, d - date '2000-01-01');
-    INSERT INTO historical_effect_days(day,epoch)
-    SELECT d,epoch FROM historical_effect_scope
+    INSERT INTO historical_effect_days(day,epoch,authoritative)
+    SELECT d,epoch,authority_from IS NOT NULL FROM historical_effect_scope
     WHERE d>=first_day AND d>closed_through
       AND d >= (clock_timestamp() AT TIME ZONE 'UTC')::date - 35
       AND d <= (clock_timestamp() AT TIME ZONE 'UTC')::date + 1
@@ -267,8 +328,8 @@ BEGIN
         RETURN 'open';
     END IF;
     PERFORM pg_advisory_xact_lock(1760334147, d - date '2000-01-01');
-    INSERT INTO historical_effect_days(day,epoch,partial_reason)
-        VALUES(d,scope_row.epoch,'missing_day') ON CONFLICT DO NOTHING;
+    INSERT INTO historical_effect_days(day,epoch,authoritative,partial_reason)
+        VALUES(d,scope_row.epoch,scope_row.authority_from IS NOT NULL,'missing_day') ON CONFLICT DO NOTHING;
     IF NOT EXISTS(SELECT FROM historical_effect_days WHERE day=d AND epoch=scope_row.epoch AND sealed_at IS NULL) THEN
         RAISE EXCEPTION 'inconsistent historical day frontier';
     END IF;
@@ -368,6 +429,13 @@ BEGIN
     IF c <> '' THEN
         INSERT INTO historical_client_members(day,client,pubkey) VALUES(d,c,effect.author)
         ON CONFLICT DO NOTHING;
+        IF historical_owns_totals() THEN
+            INSERT INTO client_author_daily(day,client,pubkey) VALUES(d,c,effect.author)
+            ON CONFLICT DO NOTHING;
+        END IF;
+    END IF;
+    IF historical_owns_totals() THEN
+        PERFORM historical_publish_attribute_delta(d,effect.kind,c,p,w,f,1);
     END IF;
     UPDATE historical_effect_days SET revision=revision+1 WHERE day=d;
     RETURN true;

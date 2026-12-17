@@ -13,6 +13,12 @@ import (
 )
 
 func TestHistoricalEffectShadowAcrossLanes(t *testing.T) {
+	t.Run("shadow", func(t *testing.T) { testHistoricalEffectAcrossLanes(t, false) })
+	t.Run("disposable authority", func(t *testing.T) { testHistoricalEffectAcrossLanes(t, true) })
+}
+
+func testHistoricalEffectAcrossLanes(t *testing.T, authoritative bool) {
+	t.Helper()
 	ctx := t.Context()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 	derivationbootstrap.MustMigrate(t, ctx, pool, "historical-effect-test")
@@ -24,9 +30,9 @@ func TestHistoricalEffectShadowAcrossLanes(t *testing.T) {
 	key, _ := btcec.PrivKeyFromBytes([]byte{22})
 	ev := signedHistoryEvent(t, key, 0, day.Add(time.Hour), now, `{"name":"shared"}`)
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through)
-		VALUES('shadow-test',$1::date,'fixture',1,$1::date-1)
-	`, d); err != nil {
+		INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through,authority_from)
+		VALUES('shadow-test',$1::date,'fixture',1,$1::date-1,CASE WHEN $2 THEN $1::date END)
+	`, d, authoritative); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, "SELECT historical_open_day($1::date)", d); err != nil {
@@ -103,6 +109,31 @@ func TestHistoricalEffectShadowAcrossLanes(t *testing.T) {
 		SELECT count(*) FILTER(WHERE client<>'corrected'),count(*) FILTER(WHERE client='corrected')
 		FROM historical_client_members`).Scan(&oldClients, &newClients); err != nil || oldClients != 0 || newClients != 1 {
 		t.Fatalf("attribute membership after correction: old=%d new=%d err=%v", oldClients, newClients, err)
+	}
+	if authoritative {
+		assertHistoryShadowCounts(t, pool.QueryRow(ctx, `
+			SELECT (SELECT sum(event_count) FROM kind_activity_daily),
+			       (SELECT sum(unique_authors) FROM kind_activity_daily),
+			       (SELECT sum(event_count) FROM client_daily WHERE client='corrected')
+		`).Scan)
+		earlier := day.AddDate(0, 0, -40)
+		event := signedHistoryEvent(t, key, 0, earlier, now, `{"name":"old replay"}`)
+		inserted, err := s.RecordKindCensus(ctx, event.ID, event.Pubkey, event.Kind, event.CreatedAt)
+		if err != nil || inserted {
+			t.Fatalf("earlier census effect admitted=%v, err=%v", inserted, err)
+		}
+		if err := insertEvents(t, ctx, s, event); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.ProjectEventAttributes(ctx, event.ID); err != nil {
+			t.Fatal(err)
+		}
+		var canonical, historical bool
+		err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM event_attributes WHERE event_id=$1),
+		    EXISTS(SELECT FROM kind_activity_daily WHERE day=$2::date)`, event.ID, earlier.Format(time.DateOnly)).Scan(&canonical, &historical)
+		if err != nil || !canonical || historical {
+			t.Fatalf("old replay current projection=%v historical effect=%v err=%v", canonical, historical, err)
+		}
 	}
 }
 
