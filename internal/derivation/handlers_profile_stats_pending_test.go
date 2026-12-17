@@ -11,6 +11,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/store/trust"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
@@ -178,6 +179,49 @@ func TestPurgeProjectionlessPending_KeepsRealAuthors(t *testing.T) {
 	}
 	if profileLeft != 1 {
 		t.Fatalf("alice profile queue row = %d, want 1", profileLeft)
+	}
+}
+
+// A follower-only profile with an explicit repair is not projectionless
+// for the profile stats worker. Dropping its mark makes the next recount
+// queue the same missing header again.
+func TestProjectionlessGroomingPreservesForcedFollowerRepair(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "repair-fixture")
+	incremental := true
+	h := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		IncrementalProfilePublicStats: &incremental,
+	})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
+		VALUES ('repair-list','known-follower',3,1,'','','{}');
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ('follower-only','known-follower','repair-list',1,1);
+		INSERT INTO trust_pubkeys_latest(pubkey,min_hops) VALUES ('known-follower',1);
+		INSERT INTO pending_profile_stats_recomputes(pubkey) VALUES ('empty-unforced');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	policy := trust.TrustedFollowerPolicy{MaxHops: 3}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, policy); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := h.PurgeProjectionlessPending(ctx, 10); err != nil || deleted != 1 {
+		t.Fatalf("want only empty unforced row removed, deleted=%d err=%v", deleted, err)
+	}
+	if drained, err := h.DrainPendingProfileStatsBatch(ctx, 10); err != nil || drained != 1 {
+		t.Fatalf("forced repair drained=%d err=%v", drained, err)
+	}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, policy); err != nil {
+		t.Fatal(err)
+	}
+	var followers, trusted, pending int
+	if err := pool.QueryRow(ctx, `
+		SELECT follower_count, trusted_follower_count, (SELECT count(*) FROM pending_profile_stats_recomputes)
+		FROM profile_public_stats WHERE pubkey='follower-only'
+	`).Scan(&followers, &trusted, &pending); err != nil || followers != 1 || trusted != 1 || pending != 0 {
+		t.Fatalf("followers=%d trusted=%d pending=%d err=%v", followers, trusted, pending, err)
 	}
 }
 

@@ -163,6 +163,7 @@ WITH page AS MATERIALIZED (
 DELETE FROM pending_profile_stats_recomputes p
 USING page
 WHERE p.pubkey = page.pubkey
+  AND NOT p.requires_public_stats
   AND NOT ` + projectionlessPubkeyPredicate
 
 // projectionlessPubkeyPredicate is the inverse of
