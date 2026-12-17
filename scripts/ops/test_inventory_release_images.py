@@ -1,6 +1,8 @@
 import importlib.util
+import json
 import pathlib
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = pathlib.Path(__file__).with_name("inventory-release-images.py")
@@ -45,6 +47,15 @@ class InventoryTests(unittest.TestCase):
             INVENTORY.classify_images([], {}, set(), {"nostrmash:v2-missing"})
         with self.assertRaisesRegex(ValueError, "explicit NostrMash"):
             INVENTORY.classify_images([image("unrelated", "postgres:18")], {}, set(), {"postgres:18"})
+
+    def test_tag_changes_with_unchanged_image_ids_invalidate_snapshot(self):
+        before = [image("app", "nostrmash:coolify"), image("old")]
+        after = [image("app"), image("old", "nostrmash:coolify")]
+        with patch.object(INVENTORY, "docker_snapshot", return_value=({"app", "old"}, set())), \
+                patch.object(INVENTORY, "docker", side_effect=[
+                    "\n".join(map(json.dumps, before)), "\n".join(map(json.dumps, after))]):
+            with self.assertRaisesRegex(ValueError, "references changed"):
+                INVENTORY.inspect_all()
 
     def test_digest_requires_explicit_same_repository_review(self):
         digest = "nostrmash@sha256:" + "a" * 64

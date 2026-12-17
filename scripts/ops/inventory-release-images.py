@@ -31,15 +31,23 @@ def inspect_all():
         '{"id":{{json .Id}},"tags":{{json .RepoTags}},'
         '"digests":{{json .RepoDigests}},"layers":{{json .RootFS.Layers}},"size":{{json .Size}}}'
     )
-    images = [json.loads(line) for line in
-              docker("image", "inspect", "--format", image_format, *sorted(image_ids)).splitlines()]
+    def inspect_images():
+        return [json.loads(line) for line in
+                docker("image", "inspect", "--format", image_format, *sorted(image_ids)).splitlines()]
+
+    def references(images):
+        return {image["id"]: (frozenset(image["tags"] or []), frozenset(image["digests"] or []))
+                for image in images}
+
+    images = inspect_images()
     containers = collections.defaultdict(list)
     if container_ids:
         for line in docker("container", "inspect", "--format", "{{.Image}} {{.Name}}",
                            *sorted(container_ids)).splitlines():
             image_id, name = line.split(maxsplit=1)
             containers[image_id].append(name.removeprefix("/"))
-    if docker_snapshot() != (image_ids, container_ids):
+    if (docker_snapshot() != (image_ids, container_ids)
+            or references(inspect_images()) != references(images)):
         raise ValueError("Docker references changed during inventory. Take a new snapshot.")
     return images, containers
 
