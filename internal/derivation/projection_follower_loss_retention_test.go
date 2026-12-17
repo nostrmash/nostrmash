@@ -83,22 +83,34 @@ func TestNewLossSurvivesFirstLossRetentionDeadline(t *testing.T) {
 	if !recordedAt.Equal(recorded) {
 		t.Fatalf("regain changed the prior loss retention clock: %v → %v", recorded, recordedAt)
 	}
-	if _, err := pool.Exec(ctx, `
+	ageResult, err := pool.Exec(ctx, `
 		UPDATE follower_loss_events SET created_at=now()-interval '35 days 1 second'
 		WHERE followed_pubkey=$1 AND follower_pubkey=$2
-	`, target, follower); err != nil {
+	`, target, follower)
+	if err != nil || ageResult.RowsAffected() != 1 {
+		t.Fatalf("age refreshed loss: rows=%d err=%v", ageResult.RowsAffected(), err)
+	}
+	// This fixture runs both sides of the 35-day boundary on one UTC day.
+	// Reset its completed-day marker so the second call runs the daily prune.
+	if _, err := pool.Exec(ctx, `DELETE FROM ecosystem_daily_rollup WHERE day=$1::date`,
+		time.Now().UTC().AddDate(0, 0, -1).Format("2006-01-02")); err != nil {
 		t.Fatal(err)
+	}
+	assertLossAbsent := func(stage string) {
+		t.Helper()
+		var exists bool
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT FROM follower_loss_events WHERE followed_pubkey=$1 AND follower_pubkey=$2)
+		`, target, follower).Scan(&exists); err != nil || exists {
+			t.Fatalf("%s: expired loss exists=%t, err=%v", stage, exists, err)
+		}
 	}
 	if err := handlers.RefreshEcosystemDailyRollup(ctx); err != nil {
 		t.Fatal(err)
 	}
+	assertLossAbsent("daily prune")
 	if err := handlers.ProjectContactListsLatest(ctx, "loss-new"); err != nil {
 		t.Fatal(err)
 	}
-	var exists bool
-	if err := pool.QueryRow(ctx, `
-		SELECT EXISTS(SELECT FROM follower_loss_events WHERE followed_pubkey=$1 AND follower_pubkey=$2)
-	`, target, follower).Scan(&exists); err != nil || exists {
-		t.Fatalf("expired loss survived the rollup or was recreated by replay: %v, %v", exists, err)
-	}
+	assertLossAbsent("stale replay")
 }
