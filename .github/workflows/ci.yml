@@ -103,6 +103,7 @@ jobs:
           ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
         run: |
           python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_inventory_release_images.py'
           python3 -B - <<'PY'
           import os
           from pathlib import Path
@@ -152,6 +153,8 @@ jobs:
           docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
           docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
           NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
+            NOSTRMASH_EVENT_ADMISSION_ENABLED=true \
+            NOSTRMASH_THREAD_ADMISSION_ENABLED=true \
             docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-profile.json"
           if env -u NOSTRMASH_DATASET_EPOCH docker compose -f docker-compose.epoch.yml config --quiet; then
             echo 'The epoch-managed Compose file must require an explicit dataset epoch.' >&2
@@ -179,6 +182,11 @@ jobs:
           profile_target = '/run/nostrmash/profile-admission'
           profile_source = '/data/nostrmash-cutover-eca49f6/continuous-live/profile-admission'
           for role, service in included['services'].items():
+              if role == 'api':
+                  assert service['environment'].pop('NOSTRMASH_THREAD_ADMISSION_ENABLED') == 'false'
+                  assert profile[role]['environment']['NOSTRMASH_THREAD_ADMISSION_ENABLED'] == 'true'
+              else:
+                  assert 'NOSTRMASH_THREAD_ADMISSION_ENABLED' not in service.get('environment', {})
               mounts = [m for m in service.get('volumes', []) if m['target'] == profile_target]
               if role in ('api', 'ingestor'):
                   mount, = mounts
@@ -186,11 +194,14 @@ jobs:
                   assert mount.get('read_only', False) == (role == 'api')
                   assert service['environment'].pop('NOSTRMASH_PROFILE_ADMISSION_SOCKET') == ''
                   assert profile[role]['environment']['NOSTRMASH_PROFILE_ADMISSION_SOCKET'] == profile_target + '/admit.sock'
+                  assert service['environment'].pop('NOSTRMASH_EVENT_ADMISSION_ENABLED') == 'false'
+                  assert profile[role]['environment']['NOSTRMASH_EVENT_ADMISSION_ENABLED'] == 'true'
                   service['volumes'].remove(mount)
                   if not service['volumes'] and 'volumes' not in services[role]:
                       del service['volumes']
               else:
                   assert not mounts
+                  assert 'NOSTRMASH_EVENT_ADMISSION_ENABLED' not in service.get('environment', {})
           assert profile['api']['environment']['API_RELAY_FALLBACK_READ_ONLY'] == 'true'
           assert included['services'] == services
           controller = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-controller.json').read_text())
@@ -230,6 +241,12 @@ jobs:
         env:
           RUN_COALESCING_PROBE: "1"
         run: go test ./internal/derivation -run '^Test(DirtyMarkCoalescesOnlyBeforeClaim|PendingMarkWALProbe)$' -count=1 -v -timeout=90s
+
+      - name: Measure storage continuation target work
+        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/projection-writes'
+        run: |
+          git fetch --no-tags --depth=1 origin cfd1bd8041a9e5f9f0057b6d74d5411211ea567c
+          python3 -B scripts/ops/probe-v2-projection-work.py
 
       - name: Run tests with coverage profile
         run: |

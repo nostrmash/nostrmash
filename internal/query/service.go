@@ -113,6 +113,8 @@ type Service struct {
 	fallback                        FallbackReader
 	fallbackPersister               FallbackProfilePersister
 	fallbackEventPersister          FallbackEventPersister
+	guardedEventLookup              func(context.Context, string) (json.RawMessage, error)
+	threadAdmissionEnabled          bool
 	fallbackFetchMode               string
 	fallbackFetchPolicy             TrustQualificationPolicy
 	fallbackMaxAttempts             int
@@ -161,9 +163,13 @@ type FallbackEventPersister interface {
 }
 
 type ServiceOptions struct {
-	FallbackReader                 FallbackReader
-	FallbackProfilePersister       FallbackProfilePersister
-	FallbackEventPersister         FallbackEventPersister
+	FallbackReader           FallbackReader
+	FallbackProfilePersister FallbackProfilePersister
+	FallbackEventPersister   FallbackEventPersister
+	// GuardedEventLookup applies to direct single-event and opted-in first-page
+	// thread requests.
+	GuardedEventLookup             func(context.Context, string) (json.RawMessage, error)
+	ThreadAdmissionEnabled         bool
 	FallbackFetchTrustMode         string
 	FallbackFetchMinimumScore      float64
 	FallbackFetchMaxHops           int
@@ -350,6 +356,8 @@ func buildService(nativeReader Reader, probeSource any, options ServiceOptions) 
 		fallback:               adaptedFallback,
 		fallbackPersister:      options.FallbackProfilePersister,
 		fallbackEventPersister: options.FallbackEventPersister,
+		guardedEventLookup:     options.GuardedEventLookup,
+		threadAdmissionEnabled: options.ThreadAdmissionEnabled,
 		fallbackFetchMode:      fallbackMode,
 		fallbackFetchPolicy:    TrustQualificationPolicy{MaxHops: fallbackMaxHops, MinimumScore: fallbackMinScore},
 		fallbackMaxAttempts:    fallbackMaxAttempts,

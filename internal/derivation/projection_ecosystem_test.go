@@ -42,6 +42,32 @@ func TestProjectEventAttributesAndProfileFields(t *testing.T) {
 	if err := handlers.ProjectEventAttributes(ctx, note.ID); err != nil {
 		t.Fatalf("attributes: %v", err)
 	}
+	if err := handlers.ProjectEventAttributes(ctx, note.ID); err != nil {
+		t.Fatalf("replayed attributes: %v", err)
+	}
+	for range 2 {
+		if err := handlers.ProjectEventAttributes(ctx, profile.ID); err != nil {
+			t.Fatalf("profile attributes: %v", err)
+		}
+	}
+	var noteClaim, profileClaim, otherProfileClaim bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM applied_stat_deltas WHERE event_id=$1 AND projection='tag_enrichment'),
+		       EXISTS(SELECT 1 FROM applied_stat_deltas WHERE event_id=$2 AND projection='tag_enrichment'),
+		       EXISTS(SELECT 1 FROM applied_stat_deltas WHERE event_id=$2 AND projection='event_attribute_daily')
+	`, note.ID, profile.ID).Scan(&noteClaim, &profileClaim, &otherProfileClaim); err != nil ||
+		!noteClaim || profileClaim || !otherProfileClaim {
+		t.Fatalf("claim presence note=%t empty profile=%t normal profile=%t err=%v",
+			noteClaim, profileClaim, otherProfileClaim, err)
+	}
+	var labels, emoji, hints int
+	if err := pool.QueryRow(ctx, `
+		SELECT (SELECT sum(label_count) FROM labels_daily),
+		       (SELECT sum(count) FROM custom_emoji_daily),
+		       (SELECT sum(hint_count) FROM relay_hint_daily)
+	`).Scan(&labels, &emoji, &hints); err != nil || labels != 1 || emoji != 1 || hints != 1 {
+		t.Fatalf("replayed enrichment totals: labels=%d emoji=%d hints=%d err=%v", labels, emoji, hints, err)
+	}
 	var client, protocol string
 	var warning bool
 	if err := pool.QueryRow(ctx, `

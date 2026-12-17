@@ -76,6 +76,60 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         self.sample["pg_bytes"] = 322_000_000_000
         self.assertIn("durable-ceiling", evaluate(self.budget, self.sample, self.previous)[0])
 
+    def transition(self):
+        self.budget["queue_budgets"] = REVIEWED_QUEUES
+        keys = ("families", "meili_growth_ceiling_bytes", "meili_drain_bytes",
+                "other_reserved_bytes", "queue_budgets")
+        transition = {key: self.budget[key] for key in ("epoch", "mount_id", "postgres_system_id",
+                       "meili_path", "meili_baseline_bytes")}
+        return dict(transition, version=1, legacy=deepcopy({key: self.budget[key] for key in keys}),
+                    families={name: 2_000_000_000 for name in FAMILIES},
+                    meili_growth_ceiling_bytes=3_000_000_000, durable_ceiling_bytes=55_000_000_000,
+                    review_at="2026-12-24T00:00:00+00:00", decision="reviewed test")
+
+    def test_transition_rejects_relaxed_commitments_caps_and_changed_identity(self):
+        candidate = self.transition()
+        apply = observer["apply_transition"]
+        for key, value in (("version", True), ("epoch", "another"), ("meili_baseline_bytes", 1),
+                           ("meili_growth_ceiling_bytes", 3_000_000_001),
+                           ("durable_ceiling_bytes", 55_000_000_001), ("decision", "")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                apply(self.budget, dict(candidate, **{key: value}))
+        candidate["families"]["graph_edges"] = 7_000_000_001
+        with self.assertRaises(ValueError):
+            apply(self.budget, candidate)
+        candidate = self.transition()
+        candidate["legacy"]["families"]["graph_edges"]["outstanding_and_peak_bytes"] = 1
+        with self.assertRaises(ValueError):
+            apply(self.budget, candidate)
+
+    def test_transition_retains_guards_and_accounts_for_all_commitments(self):
+        budget = observer["apply_transition"](self.budget, self.transition())
+        at = datetime(2026, 12, 24, 0, 0, tzinfo=timezone.utc)
+        sample = dict(self.sample, observed_at=at, free=110_279_999_999,
+                      pg_bytes=55_000_000_000 - self.sample["meili_bytes"] - 5_280_000_000)
+        holds, warnings = evaluate(budget, sample, self.previous)
+        self.assertIn("physical-reserve", holds)
+        self.assertIn("transition-durable-ceiling", holds)
+        self.assertIn("transition-review-due", warnings)
+        self.assertIn("transition-durable", warnings)
+        good = dict(self.sample, observed_at=at, retained_wal=8_000_000_000)
+        self.assertIn("retained-wal-or-temp", evaluate(budget, good, self.previous)[0])
+        good["retained_wal"] = 0
+        self.assertEqual(evaluate(budget, good, self.previous)[0], [])
+        good["meili_bytes"] = budget["meili_baseline_bytes"] + 2_970_000_000
+        self.assertIn("meili-incremental-allocation", evaluate(budget, good, self.previous)[0])
+
+    def test_transition_alerts_before_lower_percentage_boundary(self):
+        budget = observer["apply_transition"](self.budget, self.transition())
+        sample = dict(self.sample, observed_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
+                      meili_bytes=9_000_000_000, monotonic=1800)
+        trend = dict(self.sample, meili_bytes=8_950_000_000, monotonic=0)
+        recent = dict(sample, monotonic=1796, wal_position=40_000_000)
+        holds, warnings = evaluate(budget, sample, recent, trend)
+        self.assertFalse(holds)
+        self.assertIn("meili-incremental", warnings)
+
     def test_family_warning_and_affordable_migration_hold_include_outstanding_capacity(self):
         self.sample["tables"]["applied_stat_deltas"] = 400_000_000
         self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], ["claims"]))

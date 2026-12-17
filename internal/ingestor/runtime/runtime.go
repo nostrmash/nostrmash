@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,9 @@ type runner struct {
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
+	if cfg.Shared.EventAdmissionEnabled && (cfg.Shared.ProfileAdmissionSocket == "" || cfg.Runtime.ContinuousAdmission == "") {
+		return errors.New("guarded event admission requires the lookup socket and continuous admission")
+	}
 	if cfg.Runtime.BootstrapPlan != "" && cfg.Runtime.ContinuousAdmission != "" {
 		return errors.New("bootstrap and continuous live admission are mutually exclusive")
 	}
@@ -301,9 +305,13 @@ func runLifecycle(
 		}
 		spawn("profile_lookup_admission", func(c context.Context) {
 			defer release()
-			// Profile lookup may use up to 10% of attempt capacity over time.
+			// Profile and direct event lookup share up to 10% of attempt capacity.
 			receiptInterval := 10 * time.Second / time.Duration(cfg.Runtime.ContinuousRate)
-			err := hydration.ServeProfileAdmission(c, listener, receiptInterval, runner.admitProfileObservation)
+			var admitEvent func(context.Context, hydration.EventObservation) error
+			if cfg.Shared.EventAdmissionEnabled {
+				admitEvent = runner.admitEventObservation
+			}
+			err := hydration.ServeLookupAdmission(c, listener, receiptInterval, runner.admitProfileObservation, admitEvent)
 			if err != nil && c.Err() == nil {
 				log.Error("profile_lookup_admission_failed", "error", err)
 			}
@@ -677,19 +685,35 @@ func ResolveBuildVersion(appVersion, buildVersion string) string {
 // This lets live ingest bypass historical backlog by writing into a separate
 // queue lane.
 func (r runner) admitProfileObservation(ctx context.Context, observation hydration.ProfileObservation) error {
-	url, err := relayurl.Normalize(observation.Receipt.RelayURL, relayurl.NormalizeOptions{RequireTLS: true})
+	return r.admitLookupObservation(ctx, observation.Receipt.RelayURL, observation.Receipt.RawJSON,
+		func(write context.Context, relayURL string, payload []byte) error {
+			return r.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
+				observation.Pubkey, observation.EventID, observation.CreatedAt)
+		})
+}
+
+func (r runner) admitEventObservation(ctx context.Context, observation hydration.EventObservation) error {
+	if !slices.Contains(r.kinds, 1) || !slices.Contains(r.admission.baseline, observation.Receipt.RelayURL) {
+		return errors.New("event lookup admission requires a configured public-note relay")
+	}
+	return r.admitLookupObservation(ctx, observation.Receipt.RelayURL, observation.Receipt.RawJSON,
+		func(write context.Context, relayURL string, payload []byte) error {
+			return r.processor.HandleEventObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
+				observation.EventID, 1)
+		})
+}
+
+func (r runner) admitLookupObservation(ctx context.Context, relayURL string, raw []byte, handler func(context.Context, string, []byte) error) error {
+	url, err := relayurl.Normalize(relayURL, relayurl.NormalizeOptions{RequireTLS: true})
 	if err != nil {
 		return err
 	}
 	if err := relayurl.Validate(url, relayurl.ValidateOptions{}); err != nil {
 		return err
 	}
-	handle := handlerWithPool(func(write context.Context, relayURL string, payload []byte) error {
-		return r.processor.HandleProfileObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
-			observation.Pubkey, observation.EventID, observation.CreatedAt)
-	}, jobs.WorkerPoolLive)
+	handle := handlerWithPool(handler, jobs.WorkerPoolLive)
 	admit := r.admission.wrapLane(handle, func(string) string { return "hydration" })
-	return admit(ctx, url, observation.Receipt.RawJSON)
+	return admit(ctx, url, raw)
 }
 
 func handlerWithPool(
