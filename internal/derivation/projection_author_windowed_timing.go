@@ -15,14 +15,6 @@ func (h *Handlers) upsertAuthorActivityWindowsTx(
 	cutoff int64,
 	version int,
 ) error {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM author_activity_windows
-		WHERE pubkey = $1
-		  AND window_days = $2
-	`, pubkey, windowDays); err != nil {
-		return fmt.Errorf("delete prior author activity windows for %s window=%dd: %w", pubkey, windowDays, err)
-	}
-
 	if h.incrementalWindowedRollups {
 		var hasDaily bool
 		if err := tx.QueryRow(ctx, `
@@ -38,49 +30,21 @@ func (h *Handlers) upsertAuthorActivityWindowsTx(
 		}
 		if hasDaily {
 			_, err := tx.Exec(ctx, `
-				INSERT INTO author_activity_windows (
-					pubkey,
-					window_days,
-					day_of_week,
-					hour_of_day,
-					engagement_received,
-					reply_received,
-					reaction_received,
-					repost_received,
-					zap_received,
-					derivation_version
+				WITH buckets AS (
+					SELECT
+						d.day_of_week,
+						d.hour_of_day,
+						SUM(d.engagement_received)::bigint AS engagement_received,
+						SUM(d.reply_received)::bigint AS reply_received,
+						SUM(d.reaction_received)::bigint AS reaction_received,
+						SUM(d.repost_received)::bigint AS repost_received,
+						SUM(d.zap_received)::bigint AS zap_received
+					FROM author_hourly_activity d
+					WHERE d.pubkey = $1 AND d.activity_date >= to_timestamp($2)::date
+					GROUP BY d.day_of_week, d.hour_of_day
+					HAVING SUM(d.engagement_received) > 0
 				)
-				SELECT
-					$1,
-					$3,
-					d.day_of_week,
-					d.hour_of_day,
-					SUM(d.engagement_received)::bigint,
-					SUM(d.reply_received)::bigint,
-					SUM(d.reaction_received)::bigint,
-					SUM(d.repost_received)::bigint,
-					SUM(d.zap_received)::bigint,
-					$4
-				FROM author_hourly_activity d
-				WHERE d.pubkey = $1
-				  AND d.activity_date >= to_timestamp($2)::date
-				GROUP BY d.day_of_week, d.hour_of_day
-				HAVING SUM(d.engagement_received) > 0
-				ON CONFLICT (pubkey, window_days, day_of_week, hour_of_day) DO UPDATE
-				SET engagement_received = EXCLUDED.engagement_received,
-				    reply_received = EXCLUDED.reply_received,
-				    reaction_received = EXCLUDED.reaction_received,
-				    repost_received = EXCLUDED.repost_received,
-				    zap_received = EXCLUDED.zap_received,
-				    derivation_version = EXCLUDED.derivation_version,
-				    updated_at = now()
-				WHERE author_activity_windows.engagement_received IS DISTINCT FROM EXCLUDED.engagement_received
-				   OR author_activity_windows.reply_received IS DISTINCT FROM EXCLUDED.reply_received
-				   OR author_activity_windows.reaction_received IS DISTINCT FROM EXCLUDED.reaction_received
-				   OR author_activity_windows.repost_received IS DISTINCT FROM EXCLUDED.repost_received
-				   OR author_activity_windows.zap_received IS DISTINCT FROM EXCLUDED.zap_received
-				   OR author_activity_windows.derivation_version IS DISTINCT FROM EXCLUDED.derivation_version
-			`, pubkey, cutoff, windowDays, version)
+			`+mergeAuthorActivityWindowsSQL, pubkey, cutoff, windowDays, version)
 			if err != nil {
 				return fmt.Errorf("upsert author activity windows from daily for %s window=%dd: %w", pubkey, windowDays, err)
 			}
@@ -135,34 +99,36 @@ func (h *Handlers) upsertAuthorActivityWindowsTx(
 			  AND zr.sender_pubkey <> $1
 			  AND zr.created_at >= $2
 			  AND zr.created_at <= $5
+		), buckets AS (
+			SELECT
+				EXTRACT(DOW FROM engaged_at)::smallint AS day_of_week,
+				EXTRACT(HOUR FROM engaged_at)::smallint AS hour_of_day,
+				COUNT(*) AS engagement_received,
+				COUNT(*) FILTER (WHERE interaction_type = 'reply') AS reply_received,
+				COUNT(*) FILTER (WHERE interaction_type = 'reaction') AS reaction_received,
+				COUNT(*) FILTER (WHERE interaction_type = 'repost') AS repost_received,
+				COUNT(*) FILTER (WHERE interaction_type = 'zap') AS zap_received
+			FROM received_events
+			GROUP BY 1, 2
 		)
+	`+mergeAuthorActivityWindowsSQL, pubkey, cutoff, windowDays, version, maxSaneUnixCreatedAt)
+	if err != nil {
+		return fmt.Errorf("upsert author activity windows for %s window=%dd: %w", pubkey, windowDays, err)
+	}
+	return nil
+}
+
+// The caller holds the author analytics write lock. Merge and delete have
+// disjoint keys, both derived from the same bucket set and SQL snapshot.
+const mergeAuthorActivityWindowsSQL = `
+	, upserted AS (
 		INSERT INTO author_activity_windows (
-			pubkey,
-			window_days,
-			day_of_week,
-			hour_of_day,
-			engagement_received,
-			reply_received,
-			reaction_received,
-			repost_received,
-			zap_received,
-			derivation_version
+			pubkey, window_days, day_of_week, hour_of_day, engagement_received,
+			reply_received, reaction_received, repost_received, zap_received, derivation_version
 		)
-		SELECT
-			$1,
-			$3,
-			EXTRACT(DOW FROM r.engaged_at)::smallint,
-			EXTRACT(HOUR FROM r.engaged_at)::smallint,
-			COUNT(*)::bigint,
-			COUNT(*) FILTER (WHERE r.interaction_type = 'reply')::bigint,
-			COUNT(*) FILTER (WHERE r.interaction_type = 'reaction')::bigint,
-			COUNT(*) FILTER (WHERE r.interaction_type = 'repost')::bigint,
-			COUNT(*) FILTER (WHERE r.interaction_type = 'zap')::bigint,
-			$4
-		FROM received_events r
-		GROUP BY
-			EXTRACT(DOW FROM r.engaged_at),
-			EXTRACT(HOUR FROM r.engaged_at)
+		SELECT $1, $3, day_of_week, hour_of_day, engagement_received,
+		       reply_received, reaction_received, repost_received, zap_received, $4
+		FROM buckets
 		ON CONFLICT (pubkey, window_days, day_of_week, hour_of_day) DO UPDATE
 		SET engagement_received = EXCLUDED.engagement_received,
 		    reply_received = EXCLUDED.reply_received,
@@ -171,18 +137,20 @@ func (h *Handlers) upsertAuthorActivityWindowsTx(
 		    zap_received = EXCLUDED.zap_received,
 		    derivation_version = EXCLUDED.derivation_version,
 		    updated_at = now()
-		WHERE author_activity_windows.engagement_received IS DISTINCT FROM EXCLUDED.engagement_received
-		   OR author_activity_windows.reply_received IS DISTINCT FROM EXCLUDED.reply_received
-		   OR author_activity_windows.reaction_received IS DISTINCT FROM EXCLUDED.reaction_received
-		   OR author_activity_windows.repost_received IS DISTINCT FROM EXCLUDED.repost_received
-		   OR author_activity_windows.zap_received IS DISTINCT FROM EXCLUDED.zap_received
-		   OR author_activity_windows.derivation_version IS DISTINCT FROM EXCLUDED.derivation_version
-	`, pubkey, cutoff, windowDays, version, maxSaneUnixCreatedAt)
-	if err != nil {
-		return fmt.Errorf("upsert author activity windows for %s window=%dd: %w", pubkey, windowDays, err)
-	}
-	return nil
-}
+		WHERE (author_activity_windows.engagement_received, author_activity_windows.reply_received,
+		       author_activity_windows.reaction_received, author_activity_windows.repost_received,
+		       author_activity_windows.zap_received, author_activity_windows.derivation_version)
+		       IS DISTINCT FROM
+		      (EXCLUDED.engagement_received, EXCLUDED.reply_received, EXCLUDED.reaction_received,
+		       EXCLUDED.repost_received, EXCLUDED.zap_received, EXCLUDED.derivation_version)
+	)
+	DELETE FROM author_activity_windows existing
+	WHERE existing.pubkey = $1 AND existing.window_days = $3
+	  AND NOT EXISTS (
+		SELECT FROM buckets
+		WHERE buckets.day_of_week = existing.day_of_week AND buckets.hour_of_day = existing.hour_of_day
+	  )
+`
 
 func (h *Handlers) upsertAuthorPostingPatternsTx(
 	ctx context.Context,

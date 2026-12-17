@@ -33,7 +33,7 @@ func (h *Handlers) SyncMeilisearch(ctx context.Context, eventID string) error {
 		}
 	}
 	started := time.Now()
-	if err := h.meili.SyncEvent(ctx, h.pool, eventID); err != nil {
+	if err := h.meili.SyncEvent(ctx, h.primaryPool, eventID); err != nil {
 		metrics.ObserveMeiliSync("derivation", "error", time.Since(started))
 		slog.Warn("meilisearch_sync_failed", "source", "derivation", "event_id", eventID, "error", err)
 		// Best-effort behavior: do not fail the derivation bundle if sync is down.

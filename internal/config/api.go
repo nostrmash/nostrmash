@@ -28,8 +28,9 @@ type APIConfig struct {
 	// not consult TrustWeighted.
 	DiscoveryEngagement WorkerDiscoveryEngagementConfig
 	// Personalized ranks discovery lists toward accounts the viewer follows.
-	Personalized PersonalizedDiscoveryConfig
-	OpenRanking  OpenRankingConfig
+	Personalized    PersonalizedDiscoveryConfig
+	OpenRanking     OpenRankingConfig
+	AudienceEnabled bool
 	// RelayIntel serves role-aware relay recommendations. The API copy of this
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
@@ -69,6 +70,8 @@ type APIHTTPConfig struct {
 	PublicMaxDiscoveryWindowHrs int
 	PersonalizedRateLimitRPM    int
 	AdminBearerToken            string
+	RelationshipWitnessToken    string
+	CreatorAnalyticsToken       string
 }
 
 type APIPrimalWSConfig struct {
@@ -98,6 +101,7 @@ type APIRelayConfig struct {
 
 type APIRelayFallbackConfig struct {
 	Enabled         bool
+	ReadOnly        bool
 	URLs            []string
 	ProfileURLs     []string
 	Timeout         time.Duration
@@ -303,6 +307,8 @@ func LoadAPI() (APIConfig, error) {
 			PublicMaxDiscoveryWindowHrs: publicMaxDiscoveryWindowHours,
 			PersonalizedRateLimitRPM:    httpPersonalizedRateLimitRPM,
 			AdminBearerToken:            strings.TrimSpace(getEnv("ADMIN_BEARER_TOKEN", "")),
+			RelationshipWitnessToken:    strings.TrimSpace(getEnv("API_RELATIONSHIP_WITNESS_TOKEN", "")),
+			CreatorAnalyticsToken:       strings.TrimSpace(getEnv("API_CREATOR_ANALYTICS_TOKEN", "")),
 		},
 		PrimalWS: APIPrimalWSConfig{
 			MaxSubscriptions:      primalMaxSubscriptions,
@@ -328,6 +334,7 @@ func LoadAPI() (APIConfig, error) {
 		},
 		RelayFallback: APIRelayFallbackConfig{
 			Enabled:         getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
+			ReadOnly:        getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
 			URLs:            normalizedFallbackURLs,
 			ProfileURLs:     normalizedProfileFallbackURLs,
 			Timeout:         relayFallbackTimeout,
@@ -357,6 +364,7 @@ func LoadAPI() (APIConfig, error) {
 		},
 		RelayCatalogFreshness: relayCatalogFreshness,
 		Personalized:          personalized,
+		AudienceEnabled:       getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
 		OpenRanking: OpenRankingConfig{
 			Enabled:       getEnvBool("API_OPEN_RANKING_ENABLED", false),
 			SearchEnabled: getEnvBool("API_OPEN_RANKING_SEARCH_ENABLED", false),

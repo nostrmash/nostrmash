@@ -31,6 +31,13 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Deployment environment label.",
 		},
 		{
+			Name:         "NOSTRMASH_PROFILE_ADMISSION_SOCKET",
+			Runtimes:     []string{"api", "ingestor"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Opt in to guarded signed profile persistence with an absolute Unix socket path shared only by the API and continuous ingestor. Event and thread fallback stays read-only even with the socket configured. Clear the path to disable profile persistence in the epoch-managed stack.",
+		},
+		{
 			Name:         "METRICS_ADDR",
 			Runtimes:     []string{"ingestor", "trust_worker", "worker"},
 			Required:     false,
@@ -308,7 +315,7 @@ func configEnvDocsShared() []EnvVarDoc {
 			Runtimes:     []string{"api", "ingestor", "trust_worker", "worker"},
 			Required:     false,
 			DefaultValue: "98",
-			Description:  "Percent at which candidate-expanding ingest is paused and the gate is forced trusted_only (level 4).",
+			Description:  "Database ratio that reports level 4. Ingest retains its configured gate and candidate-loop behavior.",
 		},
 		{
 			Name:         "STORAGE_PRESSURE_RUN_INTERVAL",

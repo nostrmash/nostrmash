@@ -197,6 +197,22 @@ To preserve load-test outputs with a benchmark snapshot in one run:
 PERF_COLLECT_INCLUDE_LOADTEST=1 make perf-collect
 ```
 
+## Relationship witness replay
+
+Use a disposable PostgreSQL instance and run:
+
+```bash
+go test ./internal/store/read -run '^TestRelationshipWitnessReplay$' -bench '^BenchmarkRelationshipWitnessReplay$' -benchtime=5x -benchmem
+```
+
+The test-only prototype revalidates a bounded set of previously verified directed outcomes in one PostgreSQL statement. Each witness contains the source and target, its expected present or absent outcome, and the accepted source event ID from an earlier signed-evidence check. The application must own these witnesses. A client assertion is insufficient.
+
+The read uses the existing capped latest-accepted-event lookup and probes the replaceable coordinate, contact-list projection and edge provenance. It compares current membership for both expected outcomes, including a repair that changes a projection under the same event ID. The already-verified source payload is immutable under its event ID and is not parsed again. A repair of canonical payload storage would invalidate prior proofs and require full verification. The result accounts for every requested witness or fails. Changed and inconsistent pairs require fresh signed-evidence verification.
+
+The benchmark covers 2,000 and 8,000 pairs with distinct authors and one shared 3,000-degree author. PostgreSQL generic plan selection timed out on the 8,000-distinct workload with the 1.5-second guard. Per-request planning avoids that observed failure. These fixture limits do not establish production capacity. Measure cold and warm plans, CPU, memory, queue pressure and concurrent batch behavior on representative data before exposing a larger supported workflow.
+
+A production consumer still needs a bounded authenticated contract and durable ownership of the candidate-set identity, verified witnesses, checkpoint expiry and pending work. Final approval must revalidate all decision-relevant witnesses in one snapshot, then bind that decision to the exact candidate set and an idempotent final action. Commits after the revalidation snapshot can change local evidence. The customer policy must define the permitted decision boundary and revalidation after a delayed or restarted finalization. The experiment adds no storage or endpoint and does not change current SmartFlowSocial limits.
+
 ## Contract drift (routes vs OpenAPI)
 
 Route ownership is centralized in `cmd/api/routes.go`. The API server and the contract-drift test both consume this same route declaration set.

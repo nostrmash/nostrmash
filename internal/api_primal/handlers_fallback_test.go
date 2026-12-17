@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -82,14 +83,14 @@ func TestPrimalGetProfileByPubkey_LocalMissRelayFallbackSuccess(t *testing.T) {
 		MaxBatchSize: 10,
 		QueryOptions: query.ServiceOptions{
 			FallbackReader: query.AdaptFallbackReader(primalFakeFallbackReader{
-				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]store.ProfileProjection, error) {
-					return map[string]store.ProfileProjection{
-						"pk_1": {
+				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
+					return map[string]readmodel.ObservedProfile{
+						"pk_1": {Profile: readmodel.Profile{
 							Pubkey:            "pk_1",
 							MetadataEventID:   "meta_1",
 							MetadataCreatedAt: 100,
 							ProfileJSON:       json.RawMessage(`{"name":"alice"}`),
-						},
+						}},
 					}, nil
 				},
 			}),
@@ -116,7 +117,7 @@ func TestPrimalGetProfileByPubkey_LocalMissRelayFallbackSuccess(t *testing.T) {
 
 type primalFakeFallbackReader struct {
 	fetchEventsByIDsFn       func(context.Context, []string) (map[string]json.RawMessage, error)
-	fetchProfilesByPubkeysFn func(context.Context, []string) (map[string]store.ProfileProjection, error)
+	fetchProfilesByPubkeysFn func(context.Context, []string) (map[string]readmodel.ObservedProfile, error)
 }
 
 func (f primalFakeFallbackReader) FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error) {
@@ -126,9 +127,9 @@ func (f primalFakeFallbackReader) FetchEventsByIDs(ctx context.Context, ids []st
 	return f.fetchEventsByIDsFn(ctx, ids)
 }
 
-func (f primalFakeFallbackReader) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]store.ProfileProjection, error) {
+func (f primalFakeFallbackReader) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
 	if f.fetchProfilesByPubkeysFn == nil {
-		return map[string]store.ProfileProjection{}, nil
+		return map[string]readmodel.ObservedProfile{}, nil
 	}
 	return f.fetchProfilesByPubkeysFn(ctx, pubkeys)
 }

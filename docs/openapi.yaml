@@ -57,6 +57,8 @@ paths:
                   - type: object
                     properties:
                       ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
+                      followers: { type: integer, minimum: 0, description: Optional bounded count of valid followers in the local graph projection. }
+                      follows: { type: integer, minimum: 0, description: Optional count from the verified locally authoritative outgoing contact list. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -541,6 +543,32 @@ paths:
           description: Profile projection
         '404':
           $ref: '#/components/responses/Error'
+  /api/v1/profiles/{pubkey}/audience:
+    get:
+      tags: [public]
+      summary: Read versioned local audience measures
+      description: Requires API_VERSIONED_AUDIENCE_ENABLED. Counts reflect the locally projected graph at read time. Coverage varies and recent events may still be awaiting projection.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Audience values and independent availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, observed, qualified]
+                properties:
+                  version: { type: string, enum: [local-audience-v1] }
+                  observed: { $ref: '#/components/schemas/AudienceCount' }
+                  follows: { type: integer, minimum: 0, description: Optional count from the verified locally authoritative outgoing contact list. }
+                  qualified: { $ref: '#/components/schemas/AudienceCount' }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /api/v1/profiles/{pubkey}/topics:
     get:
       tags: [public]
@@ -1036,6 +1064,142 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/performance-week:
+    get:
+      tags: [public]
+      summary: Weekly content performance with metric-specific rankings
+      description: >-
+        Daily and ranked counts share one database snapshot. Rankings cover the full
+        retained interval before the limit applies. Interactions sum direct replies,
+        reactions and native reposts from other accounts. Quotes and zap receipts are
+        separate. Posts counts authored top-level notes, including quote notes.
+        Dates outside retention and unconfirmed empty buckets have null measurements.
+        With work_days enabled, the response includes sparse daily counts for public work IDs.
+        The work list is null for expired dates or dates with more than 256 contributing works.
+        An absent work means zero recorded activity only on a covered date.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - in: query
+          name: boundary
+          required: true
+          style: form
+          explode: true
+          schema: { type: array, minItems: 8, maxItems: 8, items: { type: integer, format: int64 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 20, default: 3 } }
+        - { in: query, name: work_days, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: Weekly daily values, coverage, relay scope, ranked public work IDs and optional per-work day counts
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/accounts:
+    get:
+      summary: Ranked public accounts for an authorized creator
+      security: [{ BearerToken: [] }]
+      description: Requires the dedicated creator Analytics service bearer token and eight successive local-midnight Unix-second boundaries.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: boundary
+          required: true
+          schema:
+            type: array
+            minItems: 8
+            maxItems: 8
+            items:
+              type: integer
+              format: int64
+      responses:
+        "200":
+          description: Ten ranked accounts per supported sort and observed account totals
+        "400":
+          description: Invalid period or creator
+        "401":
+          description: Invalid service bearer token
+        "404":
+          description: Account rankings are disabled
+        "410":
+          description: The requested period is beyond source retention
+        "503":
+          description: Account rankings are unavailable
+  /api/v1/authors/{pubkey}/analytics/follower-activity:
+    get:
+      tags: [public]
+      summary: Public activity of currently indexed followers
+      description: >-
+        Counts distinct accounts in recurring three-hour local windows over the four
+        latest completed weeks. Small values and complements are withheld. An indexed
+        follower set exceeding 10,000 accounts returns a limit indication.
+        For hour-aligned timezones, posting activity uses the hourly author projection.
+        With activity_scope=auto, a slow broader query can return posting alone.
+        Larger cohorts use a deterministic sample of up to 256 currently indexed
+        followers. The response identifies the measured scope and sample size.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: query, name: timezone, required: true, schema: { type: string } }
+        - { in: query, name: activity_scope, schema: { type: string, enum: [auto] } }
+      responses:
+        '200':
+          description: Follower cohort size, measurement period and weekday/time buckets with coverage
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/shares/{id}:
+    get:
+      tags: [public]
+      summary: Recorded share events and activity after each share
+      description: >-
+        Returns up to 20 exact native repost or quote events. Directly linked activity
+        on a share is separate from later activity on the original and account-wide
+        follow gains. Where two 24-hour windows overlap, the account and original
+        measurements are withheld. These are observations without referral attribution.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
+        - { in: query, name: hours, schema: { type: integer, enum: [1, 6, 24] } }
+        - { in: query, name: compare, schema: { type: string }, description: Share ID for the matched-post comparison }
+        - { in: query, name: follow, schema: { type: string }, description: Share ID for the aggregate 24-hour follow sequence }
+      responses:
+        '200':
+          description: >-
+            Bounded share timeline with retention and overlap indicators. An optional
+            follow_sequence counts directly interacting accounts with signed evidence
+            of still not following after the interaction and a subsequent recorded
+            contact-list gain. Incomplete ordering and small groups are withheld.
+            The sequence does not establish a referral source.
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /api/v1/authors/{pubkey}/analytics/shares/{id}/participation/{quote}:
+    get:
+      tags: [public]
+      summary: Subsequent public participation after a quote
+      description: Counts accounts that directly replied in the first 24 hours of the specified quote and interacted with another work by the original creator within seven days of their first reply. Requires verified coverage for the full envelope. Small groups and their complements are withheld.
+      parameters:
+        - { in: path, name: pubkey, required: true, schema: { type: string } }
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: quote, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Coverage state and eligible and subsequently engaged aggregate account counts
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
   /api/v1/authors/{pubkey}/analytics/resurfaced-conversations:
     get:
       tags: [public]
@@ -1112,9 +1276,12 @@ paths:
         coverage in both intervals. Counts from incomplete current coverage are observations.
         Positive groups smaller than five and their complementary splits are withheld. The read
         caps at 10,000 eligible replies per interval and returns no account identifiers.
+        With prior_topic, compare first-window repliers on a different hashtag against the current
+        series. Notes with both hashtags are excluded from this comparison. Both periods need verified coverage.
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: topic, required: true, schema: { type: string, maxLength: 64 } }
+        - { in: query, name: prior_topic, schema: { type: string, maxLength: 64 } }
         - { in: query, name: lookback_start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: start, required: true, schema: { type: integer, format: int64 } }
         - { in: query, name: end, required: true, schema: { type: integer, format: int64 } }
@@ -1142,6 +1309,14 @@ paths:
                   returning: { type: integer, nullable: true, minimum: 0 }
                   first_observed: { type: integer, nullable: true, minimum: 0 }
                   installment_count: { type: integer, nullable: true, minimum: 0 }
+                  across_series:
+                    type: object
+                    properties:
+                      prior_topic: { type: string }
+                      status: { type: string, enum: [covered, unconfirmed, unavailable, limited, suppressed, split_withheld] }
+                      prior_accounts: { type: integer, nullable: true, minimum: 0 }
+                      accounts: { type: integer, nullable: true, minimum: 0 }
+                      returning: { type: integer, nullable: true, minimum: 0 }
                   installments:
                     type: array
                     maxItems: 8
@@ -3467,6 +3642,185 @@ paths:
       responses:
         '200':
           description: Referencing events
+  /api/v1/relationships/batch:
+    post:
+      tags: [public]
+      summary: Read directed follow evidence from the local contact graph
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pairs]
+              properties:
+                pairs:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [follower_pubkey, followed_pubkey]
+                    properties:
+                      follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200':
+          description: One result per distinct pair, in first occurrence order, from one local index snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [coverage, as_of, items]
+                properties:
+                  coverage: { type: string, enum: [locally_indexed] }
+                  as_of: { type: string, format: date-time }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [follower_pubkey, followed_pubkey, status]
+                      properties:
+                        follower_pubkey: { type: string }
+                        followed_pubkey: { type: string }
+                        status: { type: string, enum: [present, absent, unknown] }
+                        reason: { type: string, enum: [missing_contact_list, accepted_winner_ahead, projection_pending, projection_inconsistent, winner_conflict, deleted_winner, raw_contact_list_missing, verification_over_budget] }
+                        source_event_id: { type: string }
+                        published_at: { type: integer, format: int64, description: Signed list publication time in Unix seconds. }
+                        first_indexed_at: { type: string, format: date-time }
+        '400':
+          description: Invalid pair or application batch cap exceeded.
+        '413':
+          description: Request body too large.
+        '429':
+          description: Rate limit exceeded.
+        '503':
+          description: Local evidence unavailable within the read budget. Every supplied pair is unresolved for this request.
+  /api/v1/relationships/witnesses/revalidate:
+    post:
+      tags: [public]
+      summary: Revalidate server-owned directed relationship witnesses in one decision snapshot
+      security:
+        - BearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [witnesses]
+              properties:
+                mutual_owner:
+                  type: object
+                  description: Require every distinct valid outgoing candidate of this exact locally authoritative owner event. Allows an empty witness list only for an authoritative empty outgoing list. Mutual requests are capped at 2,000 candidates. Witnesses are directed from each candidate to the owner, including known absent relationships.
+                  required: [pubkey, event_id]
+                  properties:
+                    pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                    event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                witnesses:
+                  type: array
+                  minItems: 0
+                  maxItems: 8000
+                  description: A nonempty array is required for directed checks without mutual_owner.
+                  items:
+                    type: object
+                    required: [follower_pubkey, followed_pubkey, source_event_id, status]
+                    properties:
+                      follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      source_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      status: { type: string, enum: [present, absent] }
+      responses:
+        '200':
+          description: Snapshot and zero-based request positions that require fresh signed evidence.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checked, as_of, mismatches]
+                properties:
+                  checked: { type: integer, minimum: 0 }
+                  incomplete_reason:
+                    type: string
+                    description: The mutual roster failed the authority, completeness or outgoing projection check. The response cannot authorize a decision.
+                  as_of: { type: string, format: date-time }
+                  mismatches:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, reason]
+                      properties:
+                        index: { type: integer, minimum: 0 }
+                        reason: { type: string }
+        '400':
+          description: Invalid witness or repeated directed pair.
+        '401':
+          description: The dedicated service token was omitted or rejected.
+        '404':
+          description: Witness revalidation is disabled.
+        '413':
+          description: Request exceeded the 3 MiB body limit.
+        '429':
+          description: Witness verification request or concurrency budget exceeded.
+        '503':
+          description: Complete snapshot unavailable within the read budget.
+  /api/v1/relationships/mutual-candidates:
+    post:
+      tags: [public]
+      summary: Read one bounded page of reciprocal evidence for a pinned local contact list
+      description: Requires the relationship witness token. Pages traverse at most 2,000 distinct valid outgoing candidates, lexically ordered by pubkey. Each page verifies up to 50 reciprocal candidates. Exhaustion describes candidate traversal only. Unknown reciprocal checks still require resolution and the full roster requires decision-time revalidation.
+      security:
+        - BearerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [owner_pubkey]
+              properties:
+                owner_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                owner_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                after: { type: string, pattern: '^[a-f0-9]{64}$' }
+      responses:
+        '200':
+          description: Coverage of the locally authoritative owner list. Pass the returned owner event ID and next_after as the next request's owner_event_id and after. An incomplete page has no continuation authority.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates, exhausted]
+                properties:
+                  owner_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  next_after: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  exhausted: { type: boolean }
+                  incomplete_reason: { type: string }
+                  candidates:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [follower_pubkey, followed_pubkey, status]
+                      properties:
+                        follower_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        followed_pubkey: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        status: { type: string, enum: [present, absent, unknown] }
+                        reason: { type: string }
+                        source_event_id: { type: string, pattern: '^[a-f0-9]{64}$' }
+                        published_at: { type: integer, format: int64 }
+                        first_indexed_at: { type: string, format: date-time }
+        '400':
+          description: The owner, event or cursor was invalid. Cursor continuation requires both the owner and pinned event.
+        '401':
+          description: The dedicated service token was omitted or rejected.
+        '404':
+          description: The relationship witness service is disabled.
+        '413':
+          description: Request exceeded the 1 KiB body limit.
+        '429':
+          description: Rate or concurrency limit exceeded.
+        '503':
+          description: Candidates could not be verified within the read budget.
   /api/v1/users/{pubkey}/followers:
     get:
       tags: [public]
@@ -3485,9 +3839,21 @@ paths:
           description: >
             Opaque keyset token. Order is contact_list_created_at DESC,
             source_event_id DESC, follower_pubkey ASC.
+        - in: query
+          name: snapshot
+          schema: { type: boolean, default: false }
+          description: >
+            true returns up to 1000 candidates from one read of the follower edge projection.
+            The snapshot has coverage locally_indexed and evidence projected_edges.
+            complete describes projection traversal only. A capped snapshot has
+            complete false and incomplete_reason roster_limit. Use no cursor.
       responses:
         '200':
-          description: Follower edge rows, with next_cursor when another page exists.
+          description: Follower edge rows, with next_cursor when another ordinary page exists.
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The requested follower candidate snapshot was unavailable.
   /api/v1/users/{pubkey}/mutual-follows:
     get:
       tags: [public]
@@ -3507,9 +3873,23 @@ paths:
         - in: query
           name: cursor
           schema: { type: string }
+        - in: query
+          name: snapshot
+          schema: { type: boolean, default: false }
+          description: >
+            true verifies same-account mutuals in one bounded read-only transaction.
+            Use the same path and user_pubkey and omit the cursor. The snapshot
+            has coverage locally_indexed and evidence verified_relationships.
+            complete is false with incomplete_reason roster_limit when the
+            owner's current list exceeds 1000 candidates or relationship_evidence_pending
+            when the available evidence is incomplete.
       responses:
         '200':
-          description: Pubkeys ordered ascending, with next_cursor when another page exists.
+          description: Pubkeys ordered ascending, with next_cursor when another ordinary page exists.
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The requested mutual follow snapshot was unavailable.
   /api/v1/users/{pubkey}/notifications:
     get:
       tags: [public]
@@ -3593,6 +3973,12 @@ paths:
       responses:
         '200':
           description: |
+            stats.availability and hero.counters.availability describe the local
+            public statistics baseline. ready permits an actual zero. pending
+            means an absolute repair is queued. unknown means there is no
+            baseline. Compatibility numeric fields can contain zero or a previous
+            value while pending or unknown.
+
             Product-shaped profile explorer payload with a single identity-first `hero` section plus ordered exploration modules:
             `recent_notes`, `related_discovery`, and `identity_details`.
 
@@ -4185,7 +4571,8 @@ paths:
       summary: Compare follow-only vs follow+interaction trust rankings
       description: >
         Operator-facing report for evaluating TRUST_ENABLE_INTERACTION_GRAPH before
-        enabling it for score publication. Expensive on large graphs.
+        enabling it for score publication on an isolated small graph. The route admits
+        one comparison per database at a time and uses a three-second deadline.
       security: [{ BearerToken: [] }]
       parameters:
         - in: query
@@ -4194,12 +4581,19 @@ paths:
         - in: query
           name: refresh
           schema: { type: boolean, default: false }
-          description: When true, rebuild trust_interaction_edge_weights before comparing.
+          description: When true, rebuild trust_interaction_edge_weights within the admitted comparison transaction.
       responses:
         '200':
           description: Rank correlation and top-N overlap report
         '400':
           $ref: '#/components/responses/Error'
+        '503':
+          description: The comparison is already running, exceeds its time budget, or the graph or refresh inputs exceed the 10,000-row budget.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+
 components:
   parameters:
     Viewer:
@@ -4274,6 +4668,17 @@ components:
         id: { type: string, pattern: '^[a-z0-9.-]+$' }
         name: { type: string }
         description: { type: string }
+    AudienceCount:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [ready, pending, stale, unknown, unavailable] }
+        count: { type: integer, minimum: 0, description: Present only with ready status. Zero is a valid assessed count. }
+        observed_at: { type: string, format: date-time }
+        computed_at: { type: string, format: date-time }
+        policy: { type: string }
+        generation: { type: integer, format: int64 }
+        reason: { type: string }
     OpenRankingPubkey:
       type: string
       pattern: '^[0-9a-f]{64}$'

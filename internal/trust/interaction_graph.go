@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -33,6 +34,17 @@ func RefreshInteractionEdgeWeights(ctx context.Context, pool *pgxpool.Pool) (int
 	)); err != nil {
 		return 0, fmt.Errorf("set interaction edge statement_timeout: %w", err)
 	}
+	updated, err := refreshInteractionEdgeWeightsTx(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit interaction edge refresh: %w", err)
+	}
+	return updated, nil
+}
+
+func refreshInteractionEdgeWeightsTx(ctx context.Context, tx pgx.Tx) (int64, error) {
 	if _, err := tx.Exec(ctx, `DELETE FROM trust_interaction_edge_weights`); err != nil {
 		return 0, fmt.Errorf("clear interaction edge weights: %w", err)
 	}
@@ -88,17 +100,11 @@ func RefreshInteractionEdgeWeights(ctx context.Context, pool *pgxpool.Pool) (int
 	if err != nil {
 		return 0, fmt.Errorf("rebuild interaction edge weights: %w", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit interaction edge refresh: %w", err)
-	}
 	return tag.RowsAffected(), nil
 }
 
-func loadInteractionWeights(ctx context.Context, pool *pgxpool.Pool) (map[string]map[string]float64, error) {
-	if pool == nil {
-		return nil, fmt.Errorf("postgres pool is required")
-	}
-	rows, err := pool.Query(ctx, `
+func loadInteractionWeights(ctx context.Context, source graphRowsQueryer) (map[string]map[string]float64, error) {
+	rows, err := source.Query(ctx, `
 		SELECT src_pubkey, dst_pubkey, weight
 		FROM trust_interaction_edge_weights
 	`)
@@ -196,20 +202,12 @@ type InteractionRankComparison struct {
 	FollowInteractionTop []string `json:"follow_interaction_top"`
 }
 
-// CompareFollowAndInteractionRanks computes an operator-facing comparison of
-// follow-only PageRank versus follow+interaction PageRank on the current graph.
-func CompareFollowAndInteractionRanks(ctx context.Context, pool *pgxpool.Pool, topN int) (InteractionRankComparison, error) {
-	if topN <= 0 {
-		topN = 100
-	}
-	adjacency, nodeSet, err := LoadAdjacencyFromPostgres(ctx, pool)
-	if err != nil {
-		return InteractionRankComparison{}, err
-	}
-	interaction, err := loadInteractionWeights(ctx, pool)
-	if err != nil {
-		return InteractionRankComparison{}, err
-	}
+func compareInteractionGraphRanks(
+	adjacency map[string][]string,
+	nodeSet map[string]struct{},
+	interaction map[string]map[string]float64,
+	topN int,
+) InteractionRankComparison {
 	followOnly := computeIterativeGlobalRank(adjacency, cloneNodeSet(nodeSet))
 	mergedNodes := cloneNodeSet(nodeSet)
 	mergedWeighted := mergeWeightedAdjacency(adjacencyToWeighted(adjacency), interaction, mergedNodes)
@@ -242,7 +240,7 @@ func CompareFollowAndInteractionRanks(ctx context.Context, pool *pgxpool.Pool, t
 		SpearmanCorrelation:  corr,
 		FollowOnlyTop:        followTop,
 		FollowInteractionTop: mergedTop,
-	}, nil
+	}
 }
 
 func cloneNodeSet(in map[string]struct{}) map[string]struct{} {

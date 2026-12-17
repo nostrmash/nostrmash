@@ -489,7 +489,7 @@ groups:
           slo: capacity-planning
         annotations:
           summary: "Storage pressure is high"
-          description: "Database size exceeds 90% of the configured STORAGE_PRESSURE_CAPACITY_BYTES budget for 10m. The storage governor is running aggressive retention; review high-growth tiers (nostrmash_storage_tier_bytes) and consider raising capacity or tightening retention."
+          description: "Database size exceeds 90% of the configured STORAGE_PRESSURE_CAPACITY_BYTES budget for 10m. Verify physical free space, check the applied governor level and compare volume growth before admitting maintenance."
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashStoragePressureCritical
@@ -499,8 +499,8 @@ groups:
           severity: critical
           slo: capacity-planning
         annotations:
-          summary: "Storage pressure critical: candidate ingest paused"
-          description: "Storage pressure level 4 (pause_candidate) for 5m. Candidate-expanding ingest is paused and the gate is forced trusted_only. Operator intervention required: expand storage or reduce retained data."
+          summary: "Database storage pressure is critical"
+          description: "Database storage pressure level 4 for 5m. Check filesystem availability and active maintenance. Ingestion retains its configured gate. Follow the storage incident procedure."
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashRelayIntelStatsStale

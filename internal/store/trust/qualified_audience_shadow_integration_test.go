@@ -1,0 +1,72 @@
+package trust_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/nostrmash/nostrmash/internal/store/trust"
+)
+
+func TestQualificationOneShotBindsExpiryWithholdsAndDoesNotRetry(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	seed := strings.Repeat("a", 64)
+	if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES ($1)", seed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops)
+		VALUES ($1,0,true,0)`, seed); err != nil {
+		t.Fatal(err)
+	}
+	assertPhase := func(generation int64, phase string) {
+		t.Helper()
+		var actual int64
+		var state string
+		if err := pool.QueryRow(ctx, "SELECT generation,phase FROM qualified_audience_publication WHERE singleton").Scan(&actual, &state); err != nil ||
+			actual != generation || state != phase {
+			t.Fatalf("publication=%d/%s error=%v; want %d/%s", actual, state, err, generation, phase)
+		}
+	}
+	recorded := 0
+	progress, err := s.RunQualifiedAudienceShadow(ctx, func(p trust.QualifiedAudienceProgress) error {
+		recorded++
+		assertPhase(p.Generation, "ready")
+		var bounded bool
+		if err := pool.QueryRow(ctx, `SELECT expires_at BETWEEN now() AND now()+interval '3 minutes'
+			FROM qualified_audience_publication WHERE singleton`).Scan(&bounded); err != nil || !bounded {
+			t.Fatalf("shadow capture expiry not bounded: %t %v", bounded, err)
+		}
+		return nil
+	})
+	if err != nil || progress.Generation != 1 || progress.Phase != "ready" || recorded != 1 {
+		t.Fatalf("completed shadow result=%#v logs=%d error=%v", progress, recorded, err)
+	}
+	assertPhase(1, "disabled")
+
+	stopped := errors.New("injected pressure stop")
+	_, err = s.RunQualifiedAudienceShadow(ctx, func(trust.QualifiedAudienceProgress) error { return stopped })
+	if !errors.Is(err, stopped) {
+		t.Fatalf("hard stop not surfaced: %v", err)
+	}
+	assertPhase(2, "disabled")
+
+	if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET phase='draining'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.RunQualifiedAudienceShadow(ctx, func(trust.QualifiedAudienceProgress) error {
+		t.Fatal("previous abandoned generation retried")
+		return nil
+	})
+	if err == nil {
+		t.Fatal("previous non-disabled generation did not block a new one")
+	}
+	assertPhase(2, "draining")
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.RunQualifiedAudienceShadow(cancelled, func(trust.QualifiedAudienceProgress) error { return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled shadow did work: %v", err)
+	}
+	assertPhase(2, "draining")
+}

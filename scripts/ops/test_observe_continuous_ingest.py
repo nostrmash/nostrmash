@@ -1,0 +1,214 @@
+from copy import deepcopy
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import runpy
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+
+observer = runpy.run_path(str(Path(__file__).with_name("observe-continuous-ingest.py")))
+FAMILIES = observer["FAMILIES"]
+evaluate = observer["evaluate"]
+validate_budget = observer["validate_budget"]
+AdmissionRecovery = observer["AdmissionRecovery"]
+WorkloadQueues = observer["WorkloadQueues"]
+REVIEWED_QUEUES = {
+    "foreground": dict(low=5, high=10, max_age_seconds=20),
+    "author-analytics": dict(low=5, high=10, max_age_seconds=240),
+    "profile-statistics": dict(low=20, high=100, max_age_seconds=240),
+}
+
+
+class ContinuousIngestObservationTest(unittest.TestCase):
+    def setUp(self):
+        self.budget = dict(epoch="fresh", postgres_container="a1234", postgres_system_id="42", mount_id="8:1",
+                           meili_path="/var/lib/search", meili_baseline_bytes=7_509_438_464,
+                           meili_growth_ceiling_bytes=250_000_000, meili_drain_bytes=30_000_000,
+                           other_reserved_bytes=5_000_000_000,
+                           families={name: dict(outstanding_and_peak_bytes=350_000_000, ceiling_bytes=1_000_000_000)
+                                     for name in FAMILIES})
+        self.sample = dict(postgres_system_id="42", mount_id="8:1", free=560_000_000_000,
+                           pg_bytes=40_000_000, meili_bytes=7_510_438_464, retained_wal=7_331_000_000,
+                           temporary_bytes=0, pending=0, qualification_held=True,
+                           wal_position=50_000_000, monotonic=15,
+                           tables={name: 40_960 for tables in FAMILIES.values() for name in tables})
+        self.previous = dict(self.sample, monotonic=10, wal_position=40_000_000)
+        validate_budget(self.budget)
+
+    def test_pinned_queue_policy_survives_restart_and_rejects_host_drift(self):
+        policy_path = Path(__file__).with_name("continuous-ingest-queue-policy.json")
+        load_budget = observer["load_budget"]
+        with TemporaryDirectory() as temporary:
+            budget_path = Path(temporary) / "budget.json"
+            budget_path.write_text(json.dumps(self.budget))
+            first = load_budget(budget_path, policy_path)
+            self.assertEqual(first, load_budget(budget_path, policy_path))
+            self.assertEqual(first["queue_budgets"]["search"], dict(high=20, low=5, max_age_seconds=20))
+            for name in ("epoch", "mount_id", "postgres_system_id", "families"):
+                self.assertEqual(first[name], self.budget[name])
+            budget_path.write_text(json.dumps(first))
+            self.assertEqual(first, load_budget(budget_path, policy_path))
+            budget_path.write_text(json.dumps(dict(self.budget, queue_budgets=REVIEWED_QUEUES)))
+            with self.assertRaisesRegex(ValueError, "disagree"):
+                load_budget(budget_path, policy_path)
+            with self.assertRaises(FileNotFoundError):
+                load_budget(budget_path, Path(temporary) / "missing-policy.json")
+
+    def test_resource_report_accounts_for_reservations_without_changing_hold_protocol(self):
+        at = datetime(2026, 12, 16, 18, 30, tzinfo=timezone.utc)
+        report = observer["resource_report"](self.budget, dict(self.sample, observed_at=at))
+        self.assertEqual(report["observed_at"], at.isoformat())
+        self.assertEqual(report["wal_position_bytes"], self.sample["wal_position"])
+        self.assertEqual(report["retained_wal_bytes"], self.sample["retained_wal"])
+        self.assertEqual(set(report["families"]), set(FAMILIES))
+        self.assertEqual(report["families"]["graph_history"], dict(allocated_bytes=81_920,
+                             committed_bytes=350_081_920, ceiling_bytes=1_000_000_000))
+        self.assertNotIn("allow", report)
+        self.assertNotIn("postgres_system_id", report)
+
+    def test_meili_fixed_allocation_is_counted_once_and_measured_increment_is_bounded(self):
+        self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], []))
+        self.sample["meili_bytes"] = self.budget["meili_baseline_bytes"] + 220_000_000
+        self.assertIn("meili-incremental-allocation", evaluate(self.budget, self.sample, self.previous)[0])
+        self.sample["pg_bytes"] = 322_000_000_000
+        self.assertIn("durable-ceiling", evaluate(self.budget, self.sample, self.previous)[0])
+
+    def test_family_warning_and_affordable_migration_hold_include_outstanding_capacity(self):
+        self.sample["tables"]["applied_stat_deltas"] = 400_000_000
+        self.assertEqual(evaluate(self.budget, self.sample, self.previous), ([], ["claims"]))
+        self.budget["families"]["claims"]["ceiling_bytes"] = 750_000_000
+        self.assertIn("family-claims", evaluate(self.budget, self.sample, self.previous)[0])
+
+    def test_rate_queue_mount_and_pressure_fail_closed(self):
+        for field, value, reason in (
+            ("mount_id", "9:3", "resource-identity"), ("pending", 10, "outstanding-derivation"),
+            ("monotonic", 25, "generated-wal"), ("wal_position", 210_000_000, "generated-wal"),
+            ("free", 105_999_999_999, "physical-reserve"), ("qualification_held", False, "qualification-fence"),
+            ("retained_wal", 8_000_000_000, "retained-wal-or-temp"), ("temporary_bytes", 1 << 30, "retained-wal-or-temp"),
+        ):
+            with self.subTest(field=field):
+                sample = dict(self.sample)
+                sample[field] = value
+                self.assertIn(reason, evaluate(self.budget, sample, self.previous)[0])
+        self.assertIn("no-comparable-wal-sample", evaluate(self.budget, self.sample, None)[0])
+
+    def test_missing_relation_and_missing_family_review_cannot_admit(self):
+        sample = deepcopy(self.sample)
+        sample["tables"]["trusted_profile_discovery_candidates"] = None
+        with self.assertRaises(ValueError):
+            evaluate(self.budget, sample, self.previous)
+        del self.budget["families"]["sql_search"]
+        with self.assertRaises(ValueError):
+            validate_budget(self.budget)
+
+    def test_capture_preserves_the_combined_queue_count_and_reports_its_parts(self):
+        counts = dict(derivation=3, search=2, author_analytics=0, profile_statistics=5)
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            budget = dict(self.budget, mount_id=observer["identity"](directory), meili_path=temporary)
+            postgres = CompletedProcess([], 0, stdout=json.dumps(dict(outstanding_queues=counts)))
+            meili = CompletedProcess([], 0, stdout="7509438464\tfixture\n")
+            with patch("subprocess.run", side_effect=[postgres, meili]):
+                sample = observer["capture"](budget, directory)
+        self.assertEqual(sample["pending"], 10)
+        self.assertEqual(sample["outstanding_queues"], counts)
+
+    def test_queue_drain_reopens_at_low_watermark_with_healthy_resources(self):
+        recovery = AdmissionRecovery()
+        self.assertFalse(recovery.observe([], True))
+        self.assertFalse(recovery.observe([], True))
+        self.assertTrue(recovery.observe([], True))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+        self.assertFalse(recovery.observe([], False))
+        self.assertTrue(recovery.observe([], True))
+        self.assertTrue(recovery.observe([], False))
+        self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+
+    def test_queue_between_watermarks_keeps_existing_recovery(self):
+        recovery = AdmissionRecovery()
+        self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+        self.assertFalse(recovery.observe([], False))
+        self.assertFalse(recovery.observe([], False))
+        self.assertTrue(recovery.observe([], False))
+
+    def test_unavailable_or_unsafe_resources_require_fresh_confirmation(self):
+        for unsafe in ("measurement-unavailable", "generated-wal", "qualification-fence"):
+            with self.subTest(unsafe=unsafe):
+                recovery = AdmissionRecovery()
+                for _ in range(3):
+                    recovery.observe([], True)
+                self.assertFalse(recovery.observe(["outstanding-derivation"], False))
+                self.assertFalse(recovery.observe([unsafe, "outstanding-derivation"], False))
+                self.assertFalse(recovery.observe([], True))
+                self.assertFalse(recovery.observe([], True))
+                self.assertTrue(recovery.observe([], True))
+
+    def test_workload_budget_fences_foreground_and_profile_independently(self):
+        state = WorkloadQueues(REVIEWED_QUEUES)
+        counts = dict(derivation=1, search=1, author_analytics=1, profile_statistics=32)
+        ages = dict(derivation=1, search=4, author_analytics=50, profile_statistics=160)
+        sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages)
+        budget = dict(self.budget, queue_budgets=REVIEWED_QUEUES)
+        validate_budget(budget)
+        self.assertEqual(evaluate(budget, dict(self.sample, pending=35), self.previous), ([], []))
+        self.assertEqual(state.observe(sample), ([], False))
+        counts.update(derivation=9, profile_statistics=100)
+        self.assertEqual(state.observe(sample), (["queue-foreground-depth", "queue-profile-statistics-depth"], False))
+        counts.update(derivation=1, profile_statistics=21)
+        self.assertEqual(state.observe(sample), (["queue-profile-statistics-drain"], False))
+        counts["profile_statistics"] = 20
+        self.assertEqual(state.observe(sample), ([], True))
+
+    def test_worker_stall_holds_at_low_depth_until_old_work_drains(self):
+        state = WorkloadQueues(REVIEWED_QUEUES)
+        queues = dict(derivation=0, search=0, author_analytics=0, profile_statistics=1)
+        ages = dict(derivation=0, search=0, author_analytics=0, profile_statistics=240)
+        sample = dict(outstanding_queues=queues, oldest_queue_seconds=ages)
+        self.assertEqual(state.observe(sample), (["queue-profile-statistics-age"], True))
+        ages["profile_statistics"] = 0
+        queues["profile_statistics"] = 0
+        self.assertEqual(state.observe(sample), ([], True))
+        del ages["search"]
+        with self.assertRaises(KeyError):
+            state.observe(sample)
+
+    def test_explicit_search_budget_keeps_search_and_derivation_independent(self):
+        limits = dict(REVIEWED_QUEUES, search=dict(low=5, high=20, max_age_seconds=20))
+        budget = dict(self.budget, queue_budgets=limits)
+        validate_budget(budget)
+        query = observer["queue_query"](budget)
+        self.assertIn("FROM jobs WHERE status IN ('pending','running') LIMIT 10", query)
+        self.assertIn("FROM pending_meilisearch_syncs  LIMIT 20", query)
+        self.assertEqual(query.count("FROM pending_meilisearch_syncs "), 1)
+
+        counts = dict(derivation=1, search=10, author_analytics=0, profile_statistics=0)
+        ages = dict(derivation=1, search=8, author_analytics=0, profile_statistics=0)
+        sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages)
+        state = WorkloadQueues(limits)
+        self.assertEqual(state.observe(sample), ([], False))
+        counts["derivation"] = 10
+        self.assertEqual(state.observe(sample), (["queue-foreground-depth"], False))
+        counts.update(derivation=0, search=20)
+        self.assertEqual(state.observe(sample), (["queue-search-depth"], False))
+        counts["search"] = 6
+        self.assertEqual(state.observe(sample), (["queue-search-drain"], False))
+        counts["search"] = 5
+        self.assertEqual(state.observe(sample), ([], True))
+        ages["search"] = 20
+        self.assertEqual(state.observe(sample), (["queue-search-age"], True))
+
+    def test_reviewed_workload_limits_and_query_caps(self):
+        budget = dict(self.budget, queue_budgets=deepcopy(REVIEWED_QUEUES))
+        query = observer["queue_query"](budget)
+        self.assertIn("FROM pending_profile_stats_recomputes  LIMIT 100", query)
+        self.assertIn("FROM pending_meilisearch_syncs  LIMIT 10", query)
+        budget["queue_budgets"]["profile-statistics"]["low"] = 100
+        with self.assertRaises(ValueError):
+            validate_budget(budget)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -208,14 +209,14 @@ func TestWSGateway_CacheUserProfileUsesRelayFallbackOnLocalMiss(t *testing.T) {
 	}, WSGatewayOptions{
 		QueryOptions: query.ServiceOptions{
 			FallbackReader: query.AdaptFallbackReader(primalFakeFallbackReader{
-				fetchProfilesByPubkeysFn: func(_ context.Context, pubkeys []string) (map[string]store.ProfileProjection, error) {
-					return map[string]store.ProfileProjection{
-						"pk1": {
+				fetchProfilesByPubkeysFn: func(_ context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
+					return map[string]readmodel.ObservedProfile{
+						"pk1": {Profile: readmodel.Profile{
 							Pubkey:            "pk1",
 							MetadataEventID:   "evt_meta_fallback",
 							MetadataCreatedAt: 1700000002,
 							ProfileJSON:       json.RawMessage(`{"name":"fallback"}`),
-						},
+						}},
 					}, nil
 				},
 			}),
@@ -269,14 +270,14 @@ func TestWSGateway_CacheUserInfosUsesRelayFallbackOnLocalMiss(t *testing.T) {
 	}, WSGatewayOptions{
 		QueryOptions: query.ServiceOptions{
 			FallbackReader: query.AdaptFallbackReader(primalFakeFallbackReader{
-				fetchProfilesByPubkeysFn: func(_ context.Context, pubkeys []string) (map[string]store.ProfileProjection, error) {
-					return map[string]store.ProfileProjection{
-						"pk1": {
+				fetchProfilesByPubkeysFn: func(_ context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
+					return map[string]readmodel.ObservedProfile{
+						"pk1": {Profile: readmodel.Profile{
 							Pubkey:            "pk1",
 							MetadataEventID:   "evt_meta_fallback",
 							MetadataCreatedAt: 1700000003,
 							ProfileJSON:       json.RawMessage(`{"name":"fallback_batch"}`),
-						},
+						}},
 					}, nil
 				},
 			}),

@@ -230,3 +230,111 @@ func jsonString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
 }
+
+func TestFetchBoundedPageKeepsPartialDataWhenRelayExceedsFrameBudget(t *testing.T) {
+	url := startTestRelay(t, func(_ context.Context, conn *websocket.Conn) {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var req []json.RawMessage
+		if err := json.Unmarshal(raw, &req); err != nil || len(req) != 4 {
+			t.Errorf("expected two independent filters: %s (%v)", raw, err)
+			return
+		}
+		var sub string
+		if err := json.Unmarshal(req[1], &sub); err != nil {
+			t.Error(err)
+			return
+		}
+		for range 3 {
+			if err := conn.WriteJSON([]any{"EVENT", sub, map[string]string{"id": "test"}}); err != nil {
+				return
+			}
+		}
+	})
+	page, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url, []PageRequest{
+		{Kinds: []int{3}, Authors: []string{"a"}, Limit: 1},
+		{Kinds: []int{3}, Authors: []string{"b"}, Limit: 1},
+	}, PageLimits{Timeout: time.Second, FrameBytes: 512, TotalBytes: 1024, Frames: 2})
+	if err == nil || page.EOSESeen || len(page.Events) != 2 || page.BytesRead <= 0 {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
+
+func TestFetchBoundedPageClosedNeverActsLikeEOSE(t *testing.T) {
+	url := startTestRelay(t, func(_ context.Context, conn *websocket.Conn) {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var req []json.RawMessage
+		if err := json.Unmarshal(raw, &req); err != nil || len(req) < 2 {
+			return
+		}
+		_ = conn.WriteJSON([]any{"CLOSED", req[1], "rate-limited"})
+	})
+	page, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url, []PageRequest{
+		{Kinds: []int{3}, Authors: []string{"a"}, Limit: 1},
+	}, PageLimits{Timeout: time.Second, FrameBytes: 512, TotalBytes: 1024, Frames: 4})
+	if err == nil || page.EOSESeen {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
+
+func TestFetchBoundedPageReturnsHTTPThrottleWithRetryAfter(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "42")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	page, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), []PageRequest{
+		{Kinds: []int{3}, Authors: []string{"a"}, Limit: 1},
+	}, PageLimits{Timeout: time.Second, FrameBytes: 512, TotalBytes: 1024, Frames: 4})
+	if !errors.Is(err, ErrRelayRateLimited) || page.EOSESeen || page.RetryAfter != 42*time.Second {
+		t.Fatalf("page=%+v err=%v", page, err)
+	}
+}
+
+func TestFetchBoundedPageCapsWebSocketControlTraffic(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		read  int64
+		write int64
+	}{
+		{name: "inbound pings", read: 1 << 10, write: 16 << 10},
+		{name: "outbound pongs", read: 16 << 10, write: 1 << 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			url := startTestRelay(t, func(_ context.Context, conn *websocket.Conn) {
+				if _, err := readReqSubID(conn); err != nil {
+					return
+				}
+				for range 32 {
+					if err := conn.WriteControl(websocket.PingMessage, []byte(strings.Repeat("x", 100)), time.Now().Add(time.Second)); err != nil {
+						return
+					}
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+				_, _, _ = conn.ReadMessage()
+			})
+			got, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url,
+				[]PageRequest{{Kinds: []int{3}, Authors: []string{"aa"}, Limit: 1}},
+				PageLimits{Timeout: time.Second, FrameBytes: 1024, TotalBytes: 2048, Frames: 2, WireReadBytes: tc.read, WireWriteBytes: tc.write})
+			if !errors.Is(err, ErrRelayPageCapped) || got.EOSESeen || got.BytesRead != 0 {
+				t.Fatalf("control flood result: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestFetchBoundedPageCapsUpgradeBytes(t *testing.T) {
+	url := startTestRelay(t, func(_ context.Context, _ *websocket.Conn) {})
+	got, err := (WebsocketFetcher{}).FetchBoundedPage(t.Context(), url,
+		[]PageRequest{{Kinds: []int{3}, Authors: []string{"aa"}, Limit: 1}},
+		PageLimits{Timeout: time.Second, FrameBytes: 1024, TotalBytes: 2048, Frames: 2, WireReadBytes: 64, WireWriteBytes: 1024})
+	if err == nil || got.EOSESeen {
+		t.Fatalf("upgrade result: %+v, %v", got, err)
+	}
+}
