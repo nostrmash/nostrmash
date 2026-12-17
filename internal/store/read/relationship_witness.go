@@ -20,6 +20,10 @@ func (s *Read) RevalidateFollowWitnesses(ctx context.Context, witnesses []readmo
 }
 
 func verifyRelationshipWitnesses(ctx context.Context, db contactEvidenceReader, witnesses []readmodel.FollowWitness) (readmodel.FollowWitnessValidation, error) {
+	return verifyRelationshipWitnessesForGraph(ctx, db, witnesses, false)
+}
+
+func verifyRelationshipWitnessesForGraph(ctx context.Context, db contactEvidenceReader, witnesses []readmodel.FollowWitness, binaryShadow bool) (readmodel.FollowWitnessValidation, error) {
 	if len(witnesses) < 1 || len(witnesses) > readmodel.MaxFollowWitnesses {
 		return readmodel.FollowWitnessValidation{}, fmt.Errorf("witness count must be between 1 and %d", readmodel.MaxFollowWitnesses)
 	}
@@ -29,11 +33,20 @@ func verifyRelationshipWitnesses(ctx context.Context, db contactEvidenceReader, 
 	events, expected := make([]string, len(witnesses)), make([]bool, len(witnesses))
 	for i, w := range witnesses {
 		followers[i], followed[i], events[i], expected[i] = w.FollowerPubkey, w.FollowedPubkey, w.SourceEventID, w.Status == "present"
+		if binaryShadow {
+			_, followerOK := binaryGraphArgument(followers[i])
+			_, followedOK := binaryGraphArgument(followed[i])
+			binaryShadow = followerOK && followedOK
+		}
 	}
 	// The requested width changes join plans materially. A cached generic
 	// plan estimates only a handful of input rows, then can cross nested
 	// scans of witness sets when finalizing thousands of pairs.
-	rows, err := db.Query(ctx, witnessVerificationSQL, pgx.QueryExecModeExec, followers, followed, events, expected)
+	sql := witnessVerificationSQL
+	if binaryShadow {
+		sql = binaryWitnessVerificationSQL
+	}
+	rows, err := db.Query(ctx, sql, pgx.QueryExecModeExec, followers, followed, events, expected)
 	if err != nil {
 		return readmodel.FollowWitnessValidation{}, fmt.Errorf("verify relationship witnesses: %w", err)
 	}
@@ -64,7 +77,7 @@ func verifyRelationshipWitnesses(ctx context.Context, db contactEvidenceReader, 
 // Recheck the latest accepted ID and timestamps, the projection coordinate and
 // the requested pair's projected membership and edge provenance. The forward
 // and inverse checks use the same statement snapshot and compare both states.
-const witnessVerificationSQL = `
+const witnessVerificationPrefix = `
 	WITH witnesses AS MATERIALIZED (
 		SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::bool[])
 			WITH ORDINALITY AS w(follower, followed, event_id, expected, ord)
@@ -103,12 +116,27 @@ const witnessVerificationSQL = `
 		JOIN sources s ON s.pubkey=w.follower
 		LEFT JOIN projected p ON p.pubkey=w.follower
 		LEFT JOIN LATERAL (
+`
+
+const witnessVerificationLegacyEdge = `
 			SELECT source_event_id, contact_list_created_at FROM follower_edges
 			WHERE followed_pubkey=w.followed AND follower_pubkey=w.follower
 			LIMIT 1
+`
+
+const witnessVerificationBinaryEdge = `
+			SELECT encode(source,'hex') AS source_event_id, contact_list_created_at FROM follower_edges_binary
+			WHERE followed=decode(w.followed,'hex') AND follower=decode(w.follower,'hex')
+			LIMIT 1
+`
+
+const witnessVerificationSuffix = `
 		) fe ON s.source_status='ready' AND s.event_id=w.event_id
 	)
 	SELECT count(*), statement_timestamp(), array_agg(ord ORDER BY ord) FILTER (WHERE reason IS NOT NULL),
 	       array_agg(reason ORDER BY ord) FILTER (WHERE reason IS NOT NULL)
 	FROM checks
 `
+
+const witnessVerificationSQL = witnessVerificationPrefix + witnessVerificationLegacyEdge + witnessVerificationSuffix
+const binaryWitnessVerificationSQL = witnessVerificationPrefix + witnessVerificationBinaryEdge + witnessVerificationSuffix
