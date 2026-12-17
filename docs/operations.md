@@ -226,6 +226,31 @@ Repeat the inventory after the rollout completes and no build is in progress.
 Resolve additions at the next successful rollout review rather than retaining
 every intermediate build.
 
+#### Recover guarded hydration on the current release
+
+Use the production environment of the epoch Compose application. Save the
+running source revision and pin and inventory both serving image IDs before
+changing flags. Keep the profile admission socket configured for API and
+ingestor. Keep the API mount read-only, the ingestor mount writable and
+`API_RELAY_FALLBACK_READ_ONLY=true`.
+
+| Recovery mode | `NOSTRMASH_EVENT_ADMISSION_ENABLED` | `NOSTRMASH_THREAD_ADMISSION_ENABLED` |
+|---|---|---|
+| Direct public kind-1 persistence and local threads | `true` | `false` |
+| Read-only event fallback and local threads | `false` | `false` |
+
+Set both values explicitly, keep the current reviewed source revision and
+redeploy with Coolify. A Compose deployment can recreate containers and build
+new image IDs when environment variables change. Check the deployment log,
+then verify the running revision, role health, schema, socket bindings, receipt
+lease and effective flags. Keep profile persistence, accepted canonical events
+and pending derivation and search work intact. Check a local signed read and
+the selected direct, thread and pagination behavior. Inventory the new IDs
+after verification. This path also works after old controller images have been
+cleaned up. Coolify's image rollback list has its own commit-tag eligibility
+rules and uses the current runtime configuration. Verify availability in the
+controller before using image rollback. [Coolify rollback behavior](https://coolify.io/docs/applications/deployments/rollbacks)
+
 Image totals, writable layers, persistent volumes and build cache describe
 different parts of Docker accounting. Shared image layers and build cache can
 overlap. The inventory reports shared layer use without pricing those layers as
