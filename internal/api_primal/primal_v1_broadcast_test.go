@@ -7,13 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-
-	"github.com/gorilla/websocket"
-	"github.com/nostrmash/nostrmash/internal/relaypublish"
-	"github.com/nostrmash/nostrmash/internal/store"
 	"testing"
 
+	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/relaypublish"
+	"github.com/nostrmash/nostrmash/internal/store"
 )
 
 type broadcastPersister struct {
