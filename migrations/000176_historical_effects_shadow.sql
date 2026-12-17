@@ -7,6 +7,7 @@ CREATE TABLE historical_effect_scope (
     filter_version text NOT NULL CHECK (filter_version <> ''),
     derivation_version integer NOT NULL CHECK (derivation_version > 0),
     authority_from date,
+    prune_sealed boolean NOT NULL DEFAULT false,
     closed_through date NOT NULL,
     CHECK (closed_through >= first_day - 1),
     CHECK (authority_from IS NULL OR authority_from = first_day)
@@ -296,6 +297,9 @@ END $$;
 CREATE FUNCTION historical_open_day(d date) RETURNS boolean
 LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 BEGIN
+    IF EXISTS (SELECT FROM historical_effect_days WHERE day=d) THEN
+        RETURN false;
+    END IF;
     PERFORM pg_advisory_xact_lock(1760334147, d - date '2000-01-01');
     INSERT INTO historical_effect_days(day,epoch,authoritative)
     SELECT d,epoch,authority_from IS NOT NULL FROM historical_effect_scope
