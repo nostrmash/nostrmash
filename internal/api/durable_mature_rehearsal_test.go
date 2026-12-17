@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
@@ -34,7 +35,16 @@ func TestDurableMatureKindCalendar(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("7.2 million memberships loaded in %v", time.Since(begin))
-	h := Handlers{pool: pool}
+	backgroundConfig := pool.Config()
+	backgroundConfig.MaxConns = 1
+	backgroundConfig.MinConns = 0
+	backgroundConfig.MinIdleConns = 0
+	background, err := pgxpool.NewWithConfig(ctx, backgroundConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(background.Close)
+	h := Handlers{pool: pool, kindCalendarPool: background}
 	for _, label := range []string{"first", "warm"} {
 		run, cancel := context.WithTimeout(ctx, kindCalendarBudget)
 		start := time.Now()
