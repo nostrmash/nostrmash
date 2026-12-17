@@ -21,7 +21,7 @@ func (h Handlers) GetEventByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := h.service.GetEventByID(r.Context(), eventID)
+	raw, err := h.service.GetDirectEventByID(r.Context(), eventID)
 	if err != nil {
 		if query.IsNotFound(err) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "event not found")
@@ -109,10 +109,11 @@ func (h Handlers) GetThreadView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	thread, err := h.service.GetThread(r.Context(), query.ThreadRequest{
-		EventID:  eventID,
-		Limit:    limit,
-		MaxDepth: maxDepth,
-		Cursor:   cursor,
+		HydrateFirstPage: true,
+		EventID:          eventID,
+		Limit:            limit,
+		MaxDepth:         maxDepth,
+		Cursor:           cursor,
 	})
 	if err != nil {
 		if errors.Is(err, query.ErrThreadEventNotFound) {

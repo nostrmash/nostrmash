@@ -176,13 +176,14 @@ func projectTagEnrichmentTx(
 	createdAt int64,
 	tags [][]string,
 ) error {
+	labels := parseSelfLabels(tags)
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM event_labels
 		WHERE event_id = $1 AND is_self
 	`, eventID); err != nil {
 		return err
 	}
-	for _, label := range parseSelfLabels(tags) {
+	for _, label := range labels {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO event_labels (
 				event_id, labeler_pubkey, namespace, label, is_self, target_type, target_value
@@ -193,12 +194,18 @@ func projectTagEnrichmentTx(
 			return err
 		}
 	}
+	// No aggregate can change without one of these immutable signed inputs.
+	// Preserve claims even for malformed candidates and labels with no
+	// detected language, since repairs must not reapply a possible delta.
+	if !hasTagEnrichmentInput(kind, tags) {
+		return nil
+	}
 	claimed, err := claimStatDeltaTx(ctx, tx, eventID, "tag_enrichment")
 	if err != nil || !claimed {
 		return err
 	}
 	day := time.Unix(createdAt, 0).UTC().Format("2006-01-02")
-	if n := len(parseSelfLabels(tags)); n > 0 {
+	if n := len(labels); n > 0 {
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO labels_daily (day, label_count) VALUES ($1::date, $2)
 			ON CONFLICT (day) DO UPDATE SET label_count = labels_daily.label_count + EXCLUDED.label_count
@@ -226,7 +233,7 @@ func projectTagEnrichmentTx(
 			return err
 		}
 	}
-	for _, label := range parseSelfLabels(tags) {
+	for _, label := range labels {
 		if !strings.EqualFold(label.Namespace, "ISO-639-1") || label.Label == "" {
 			continue
 		}
@@ -260,6 +267,29 @@ func projectTagEnrichmentTx(
 		}
 	}
 	return nil
+}
+
+// Keep this negative test consistent with the current projection semantics.
+// Extending the set of inputs requires an explicit replay decision.
+func hasTagEnrichmentInput(kind int, tags [][]string) bool {
+	for _, tag := range tags {
+		if len(tag) == 0 {
+			continue
+		}
+		switch tag[0] {
+		case "l":
+			return true
+		case "emoji":
+			if kind == 0 || kind == 1 || kind == 7 {
+				return true
+			}
+		case "e", "p":
+			if len(tag) >= 3 && strings.Contains(tag[2], "://") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func replaceExternalIdentitiesTx(ctx context.Context, tx pgx.Tx, pubkey string, tags [][]string) error {

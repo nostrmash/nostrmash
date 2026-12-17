@@ -18,6 +18,16 @@ func (s Service) GetEventByID(ctx context.Context, id string) (raw json.RawMessa
 	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: s.fallbackPolicy()}.GetEventByID(ctx, id)
 }
 
+// GetDirectEventByID is reserved for the public single-event handler.
+func (s Service) GetDirectEventByID(ctx context.Context, id string) (json.RawMessage, error) {
+	return s.directEventService().GetEventByID(ctx, id)
+}
+
+func (s Service) directEventService() eventService {
+	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister,
+		guardedLookup: s.guardedEventLookup, policy: s.fallbackPolicy()}
+}
+
 func (s Service) GetEventBatch(ctx context.Context, ids []string) (out map[string]json.RawMessage, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.get_event_batch")
 	defer func() { span.End(err) }()

@@ -43,18 +43,31 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		observeFallbackAttemptByEntity(fallbackEntityEvent)
-		foundByID, fallbackErr := s.fallback.FetchEventsByIDs(budgetCtx, []string{eventID})
+		var raw json.RawMessage
+		var fallbackErr error
+		if s.guardedLookup != nil {
+			raw, fallbackErr = s.guardedLookup(budgetCtx, eventID)
+		} else {
+			var foundByID map[string]json.RawMessage
+			foundByID, fallbackErr = s.fallback.FetchEventsByIDs(budgetCtx, []string{eventID})
+			raw = foundByID[eventID]
+		}
 		if fallbackErr != nil {
+			if errors.Is(fallbackErr, readmodel.ErrEventWithheld) {
+				break
+			}
 			lastErr = fallbackErr
 			if budgetCtx.Err() != nil {
 				break
 			}
 			continue
 		}
-		if raw, ok := foundByID[eventID]; ok {
+		if len(raw) > 0 {
 			fallbackSpan.End(nil)
 			observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultHit, time.Since(started))
-			s.persistFallbackEvent(ctx, eventID, raw)
+			if s.guardedLookup == nil {
+				s.persistFallbackEvent(ctx, eventID, raw)
+			}
 			return raw, nil
 		}
 		if budgetCtx.Err() != nil {

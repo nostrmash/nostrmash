@@ -15,6 +15,9 @@ import (
 // does not exist. store re-exports this value so both layers share one sentinel.
 var ErrNotFound = errors.New("not found")
 
+// ErrEventWithheld means an observed event must not be exposed as a lookup hit.
+var ErrEventWithheld = errors.New("event observation withheld")
+
 // Profile is a projected profile read model (metadata event plus provenance).
 type Profile struct {
 	Pubkey            string
@@ -35,6 +38,12 @@ type RelayEventObservation struct {
 	RawJSON    json.RawMessage
 	RelayURL   string
 	ObservedAt time.Time
+}
+
+// ObservedEvent carries the usable read response and its attributable receipts.
+type ObservedEvent struct {
+	RawJSON           json.RawMessage
+	RelayObservations []RelayEventObservation
 }
 
 // HashtagSuggestion is a lightweight hashtag suggestion entry.

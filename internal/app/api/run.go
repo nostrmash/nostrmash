@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +25,9 @@ import (
 	"github.com/nostrmash/nostrmash/internal/meili"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/relaylookup"
 	"github.com/nostrmash/nostrmash/internal/relaypublish"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
@@ -191,12 +194,58 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
+	var guardedEventLookup func(context.Context, string) (json.RawMessage, error)
 	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
 		client, err := hydration.NewProfileAdmissionClient(path)
 		if err != nil {
 			return err
 		}
 		profilePersister = client
+		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
+			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
+				observations, err := lookupClient.FetchObservedEventsByIDs(ctx, []string{eventID})
+				if err != nil {
+					return nil, err
+				}
+				observation := observations[eventID]
+				if len(observation.RawJSON) == 0 {
+					return nil, nil
+				}
+				var event struct {
+					Pubkey    string     `json:"pubkey"`
+					Kind      int        `json:"kind"`
+					CreatedAt int64      `json:"created_at"`
+					Tags      [][]string `json:"tags"`
+				}
+				if err := json.Unmarshal(observation.RawJSON, &event); err != nil {
+					return nil, err
+				}
+				if event.Kind != 1 {
+					return observation.RawJSON, nil
+				}
+				visible, err := queryStore.GuardedNoteVisible(ctx, eventID, event.Pubkey, event.CreatedAt)
+				if err != nil {
+					return nil, err
+				}
+				if !visible || nostr.ParseEventAttributes(eventID, event.Tags).Expired(time.Now().Unix()) {
+					return nil, readmodel.ErrEventWithheld
+				}
+				if slices.ContainsFunc(event.Tags, func(tag []string) bool {
+					return len(tag) != 0 && tag[0] == "-"
+				}) {
+					return observation.RawJSON, nil
+				}
+				if len(observation.RelayObservations) > 0 {
+					if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
+						if errors.Is(err, readmodel.ErrEventWithheld) {
+							return nil, err
+						}
+						log.Debug("event_lookup_admission_delayed", "error", err)
+					}
+				}
+				return observation.RawJSON, nil
+			}
+		}
 	} else if !cfg.RelayFallback.ReadOnly {
 		profilePersister = queryStore
 		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
@@ -205,6 +254,8 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		FallbackReader:                  query.AdaptFallbackReader(fallbackReader),
 		FallbackProfilePersister:        profilePersister,
 		FallbackEventPersister:          eventPersister,
+		GuardedEventLookup:              guardedEventLookup,
+		ThreadAdmissionEnabled:          cfg.RelayFallback.ThreadAdmission,
 		FallbackFetchTrustMode:          cfg.Shared.TrustPolicy.FallbackFetchMode,
 		FallbackFetchMinimumScore:       cfg.Shared.TrustPolicy.MinimumScore,
 		FallbackFetchMaxHops:            cfg.Shared.TrustPolicy.MaxHops,

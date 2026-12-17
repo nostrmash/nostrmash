@@ -62,6 +62,10 @@ func (s Service) GetEventWithProvenance(ctx context.Context, eventID string) (Ev
 	if eventID == "" {
 		return EventWithProvenanceResult{}, fmt.Errorf("event id is required")
 	}
+	return s.getEventWithProvenance(ctx, eventID, true)
+}
+
+func (s Service) getEventWithProvenance(ctx context.Context, eventID string, useFallback bool) (EventWithProvenanceResult, error) {
 	event, err := s.reader.GetEventWithProvenance(ctx, eventID)
 	if err == nil {
 		relays := make([]model.EventRelay, 0, len(event.Relays))
@@ -78,12 +82,18 @@ func (s Service) GetEventWithProvenance(ctx context.Context, eventID string) (Ev
 			Consistency: "strong",
 		}, nil
 	}
-	if !errors.Is(err, readmodel.ErrNotFound) {
+	if !useFallback || !errors.Is(err, readmodel.ErrNotFound) {
 		return EventWithProvenanceResult{}, err
 	}
-	raw, fallbackErr := eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: s.fallbackPolicy()}.GetEventByID(ctx, eventID)
+	raw, fallbackErr := s.directEventService().fetchMissingEvent(ctx, eventID, err)
 	if fallbackErr != nil {
 		return EventWithProvenanceResult{}, readmodel.ErrNotFound
+	}
+	if s.guardedEventLookup != nil {
+		stored, err := s.getEventWithProvenance(ctx, eventID, false)
+		if !errors.Is(err, readmodel.ErrNotFound) {
+			return stored, err
+		}
 	}
 	return EventWithProvenanceResult{
 		Event:       s.enrichEventRawWithCounts(ctx, eventID, raw),

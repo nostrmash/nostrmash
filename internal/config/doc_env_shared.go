@@ -35,7 +35,21 @@ func configEnvDocsShared() []EnvVarDoc {
 			Runtimes:     []string{"api", "ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "Opt in to guarded signed profile persistence with an absolute Unix socket path shared only by the API and continuous ingestor. Event and thread fallback stays read-only even with the socket configured. Clear the path to disable profile persistence in the epoch-managed stack.",
+			Description:  "Opt in to guarded signed profile persistence with an absolute Unix socket path shared only by the API and continuous ingestor. Clear the path to disable lookup persistence in the epoch-managed stack.",
+		},
+		{
+			Name:         "NOSTRMASH_EVENT_ADMISSION_ENABLED",
+			Runtimes:     []string{"api", "ingestor"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Enable guarded persistence for direct exact-ID public kind-1 lookups through the existing profile admission socket.",
+		},
+		{
+			Name:         "NOSTRMASH_THREAD_ADMISSION_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Allow one exact-ID focus or ancestor lookup per initial thread request when guarded event admission is enabled.",
 		},
 		{
 			Name:         "METRICS_ADDR",

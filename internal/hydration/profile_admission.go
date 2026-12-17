@@ -33,6 +33,12 @@ type ProfileObservation struct {
 	Receipt   readmodel.RelayEventObservation
 }
 
+// EventObservation binds a signed receipt to one requested event ID.
+type EventObservation struct {
+	EventID string
+	Receipt readmodel.RelayEventObservation
+}
+
 type ProfileAdmissionClient struct {
 	client *http.Client
 	slot   chan struct{}
@@ -56,33 +62,43 @@ func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
 }
 
 func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) error {
+	return c.persistObservations(ctx, "/profile", profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
+		return ProfileObservation{Pubkey: profile.Pubkey, EventID: profile.MetadataEventID,
+			CreatedAt: profile.MetadataCreatedAt, Receipt: receipt}
+	})
+}
+
+func (c *ProfileAdmissionClient) PersistFallbackEventObservations(ctx context.Context, id string, receipts []readmodel.RelayEventObservation) error {
+	return c.persistObservations(ctx, "/event", receipts, func(receipt readmodel.RelayEventObservation) any {
+		return EventObservation{EventID: id, Receipt: receipt}
+	})
+}
+
+func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route string, observations []readmodel.RelayEventObservation, envelope func(readmodel.RelayEventObservation) any) error {
 	select {
 	case c.slot <- struct{}{}:
 		defer func() { <-c.slot }()
 	default:
-		return errors.New("profile admission caller is busy")
+		return errors.New("lookup admission caller is busy")
 	}
-	if len(profile.RelayObservations) == 0 || len(profile.RelayObservations) > maxProfileObservations {
-		return errors.New("profile admission requires bounded signed relay observations")
+	if len(observations) == 0 || len(observations) > maxProfileObservations {
+		return errors.New("lookup admission requires bounded signed relay observations")
 	}
 	ctx, cancel := context.WithTimeout(ctx, profileAdmissionTimeout)
 	defer cancel()
-	receipts := slices.Clone(profile.RelayObservations)
+	receipts := slices.Clone(observations)
 	slices.SortStableFunc(receipts, func(a, b readmodel.RelayEventObservation) int {
 		return a.ObservedAt.Compare(b.ObservedAt)
 	})
 	for _, receipt := range receipts {
 		if len(receipt.RawJSON) > maxProfileObservationSize {
-			return errors.New("profile observation exceeds the frame limit")
+			return errors.New("relay observation exceeds the frame limit")
 		}
-		payload, err := json.Marshal(ProfileObservation{
-			Pubkey: profile.Pubkey, EventID: profile.MetadataEventID,
-			CreatedAt: profile.MetadataCreatedAt, Receipt: receipt,
-		})
+		payload, err := json.Marshal(envelope(receipt))
 		if err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://admission/profile", bytes.NewReader(payload))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://admission"+route, bytes.NewReader(payload))
 		if err != nil {
 			return err
 		}
@@ -92,8 +108,11 @@ func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, pro
 			return err
 		}
 		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden {
+			return readmodel.ErrEventWithheld
+		}
 		if resp.StatusCode != http.StatusNoContent {
-			return fmt.Errorf("profile admission responded with HTTP %d", resp.StatusCode)
+			return fmt.Errorf("lookup admission responded with HTTP %d", resp.StatusCode)
 		}
 	}
 	return nil
@@ -176,41 +195,25 @@ func (w *receiptWindow) allow(now time.Time) bool {
 	return true
 }
 
+// ServeProfileAdmission serves guarded profile lookups on a private socket.
 func ServeProfileAdmission(ctx context.Context, listener net.Listener, receiptInterval time.Duration, admit func(context.Context, ProfileObservation) error) error {
+	return ServeLookupAdmission(ctx, listener, receiptInterval, admit, nil)
+}
+
+// ServeLookupAdmission shares a single request slot and receipt window across both lookup routes.
+func ServeLookupAdmission(ctx context.Context, listener net.Listener, receiptInterval time.Duration,
+	admitProfile func(context.Context, ProfileObservation) error, admitEvent func(context.Context, EventObservation) error) error {
 	slot := make(chan struct{}, 1)
 	window := receiptWindow{interval: receiptInterval}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /profile", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case slot <- struct{}{}:
-			defer func() { <-slot }()
-		default:
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProfileObservationSize+4096))
-		decoder.DisallowUnknownFields()
-		var observation ProfileObservation
-		if err := decoder.Decode(&observation); err != nil || len(observation.Receipt.RawJSON) > maxProfileObservationSize {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if !window.allow(time.Now()) {
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		request, cancel := context.WithTimeout(r.Context(), profileAdmissionTimeout)
-		defer cancel()
-		if err := admit(request, observation); err != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
+	mux.HandleFunc("POST /profile", lookupAdmissionHandler(slot, &window, admitProfile, func(observation ProfileObservation) int {
+		return len(observation.Receipt.RawJSON)
+	}))
+	if admitEvent != nil {
+		mux.HandleFunc("POST /event", lookupAdmissionHandler(slot, &window, admitEvent, func(observation EventObservation) int {
+			return len(observation.Receipt.RawJSON)
+		}))
+	}
 	server := http.Server{Handler: mux, ReadHeaderTimeout: time.Second, ReadTimeout: 2 * time.Second,
 		WriteTimeout: 6 * time.Second, IdleTimeout: 2 * time.Second, MaxHeaderBytes: 4096,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -233,4 +236,42 @@ func ServeProfileAdmission(ctx context.Context, listener net.Listener, receiptIn
 		return nil
 	}
 	return err
+}
+
+func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, admit func(context.Context, T) error, size func(T) int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxProfileObservationSize+4096))
+		decoder.DisallowUnknownFields()
+		var observation T
+		if err := decoder.Decode(&observation); err != nil || size(observation) > maxProfileObservationSize {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !window.allow(time.Now()) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		request, cancel := context.WithTimeout(r.Context(), profileAdmissionTimeout)
+		defer cancel()
+		if err := admit(request, observation); err != nil {
+			if r.URL.Path == "/event" && errors.Is(err, readmodel.ErrEventWithheld) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
