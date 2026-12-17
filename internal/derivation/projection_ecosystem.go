@@ -52,6 +52,13 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `
+		SELECT historical_apply_kind($1,$2::date,'stored'),
+		       historical_apply_attributes($1,$2::date,$3,$4,$5,$6,$7)
+	`, eventID, day, writeVersion, attrs.Client, attrs.ProxyProtocol, attrs.ContentWarning,
+		attrs.PowTarget > 0 && attrs.PowBits >= attrs.PowTarget); err != nil {
+		return fmt.Errorf("apply historical stored effects: %w", err)
+	}
 	var targetKind any
 	if attrs.TargetKind != nil {
 		targetKind = *attrs.TargetKind
