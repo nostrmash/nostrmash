@@ -4,7 +4,7 @@
 
 ## Implementation and verification
 
-All application branches start on released main, with independent PRs. This evidence branch carries planning, scripts and synthetic fixtures.
+All application branches start on released main, with independent PRs. This evidence branch carries planning, scripts and synthetic fixtures. The four candidates were also combined in an isolated worktree on schema 175. Focused publication, duplicate, list-order, subscription, deletion and qualification tests passed together. Latest protected benchmarks and API/WS load results were checked on the individual heads. Full hosted suites and matched operational funding are release gates.
 
 |Change|Result and evidence|Release gate|
 |---|---|---|
@@ -54,7 +54,7 @@ The [SQL marker screen](../../../benchmarks/durable/lifecycle_coverage_probe.sql
 ## Durable gates
 
 - **H.** On isolated migrated PostgreSQL, exact cross-lane shadow and disposable authority cases, seal drain/replay denial, calendar retained-author union, miss and window checks at 16/64 MiB, and connection budget reservation passed. Need exact-head writer-fence rehearsal during cut, sealed-frontier independent restore, bounded foreground qualification and separately approved opt-in reader. No calendar switch.
-- **G.** Binary signed mirrored winner, cascade, rollback, tied deep pagination, Compact ranking parity, legacy/binary witness replay and signed audience cases passed. In the 8,192-edge hot-hub fixture the wide layout used 10.469 MB and binary plus proofs 8.110 MB, ~22.5% lower. A 42k-edge certificate fixture proved in ~264 ms on this local setup. The binary-only **write** path and hot/cold production-sized latency/WAL tails remain open. No mirrored production rollout.
+- **G.** Binary signed mirrored winner, cascade, rollback, tied deep pagination, Compact ranking parity, legacy/binary witness replay and signed audience cases passed. In the 8,192-edge hot-hub fixture the wide layout used 10.469 MB and binary plus proofs 8.110 MB, ~22.5% lower. A 42k-edge certificate fixture proved in ~264 ms on this local setup. 500 alternating warm reads per cursor shape measured legacy → binary p95 97.6→101.9 µs for the first page and 101.0→110.0 µs deep in the tied hub. The latter is +8.9%, beyond the 5% comparison threshold in this fixture. Repeat across cache and aged conditions before any reader switch. The binary-only **write** path and hot/cold production-sized latency/WAL tails remain open. No mirrored production rollout.
 - **P.** Age/floor eligibility, one successor per rotation and concurrent build/resume passed in disposable PostgreSQL. At 90-day detail with the modeled 2% tail, the incremental Y3 aged-note-index opportunity drops to ~.06/.30 GB in sampled/content-heavy mixes. Confirm both API contracts, old fallback, mixed plan caches, coexistence and measured net benefit before deciding on a production build.
 - **S.** Got three passing redaction, high-water and immutability tests on deployed #210 exporter. The 57 protected task records remain the recovery baseline. The live task threshold needs a secure current read. Independent restoration of a current generation, external UID retry ownership and funded held-state replay remain prerequisites. The 500-task deletion pilot stays held.
 
