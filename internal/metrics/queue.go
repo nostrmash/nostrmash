@@ -23,6 +23,8 @@ var (
 
 	profileStatsSweeperBatchDuration *prometheus.HistogramVec
 	profileStatsSweeperProcessed     *prometheus.CounterVec
+	profileStatsClaimDuration        *prometheus.HistogramVec
+	profileStatsExpiredClaims        prometheus.Counter
 
 	authorAnalyticsPending          prometheus.Gauge
 	authorAnalyticsPendingOldestAge prometheus.Gauge
@@ -119,6 +121,15 @@ func registerQueueMetrics() {
 		},
 		[]string{"result"},
 	)
+	profileStatsClaimDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_worker_profile_stats_claim_duration_seconds",
+		Help:    "Time from a profile-stats claim to completion, deferral, or error.",
+		Buckets: prometheus.DefBuckets,
+	}, []string{"result"})
+	profileStatsExpiredClaims = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "nostrmash_worker_profile_stats_expired_claims_total",
+		Help: "Profile-stats claims replaced after their recovery lease expired.",
+	})
 	authorAnalyticsPending = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "nostrmash_pending_author_analytics_recomputes",
@@ -157,6 +168,8 @@ func registerQueueMetrics() {
 		meilisearchSweeperProcessed,
 		profileStatsSweeperBatchDuration,
 		profileStatsSweeperProcessed,
+		profileStatsClaimDuration,
+		profileStatsExpiredClaims,
 		authorAnalyticsPending,
 		authorAnalyticsPendingOldestAge,
 		profileStatsPending,
@@ -261,4 +274,16 @@ func ObserveProfileStatsSweeperBatch(result string, processed int, d time.Durati
 	if processed > 0 {
 		profileStatsSweeperProcessed.WithLabelValues(result).Add(float64(processed))
 	}
+}
+
+// ObserveProfileStatsClaim records time spent on a claim by processing outcome.
+func ObserveProfileStatsClaim(result string, d time.Duration) {
+	ensureRegistered()
+	profileStatsClaimDuration.WithLabelValues(result).Observe(d.Seconds())
+}
+
+// IncProfileStatsExpiredClaim counts replacement of an expired claim.
+func IncProfileStatsExpiredClaim() {
+	ensureRegistered()
+	profileStatsExpiredClaims.Inc()
 }

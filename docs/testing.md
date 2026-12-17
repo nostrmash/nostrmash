@@ -37,6 +37,47 @@ Why this is pinned: `go.mod` uses `toolchain go1.26.10` and CI/Docker run the sa
 | Perf-sensitive change | run the relevant benchmark/load scenario before and after, then store evidence with `make perf-collect` if needed |
 | Schema or rollout-sensitive change | pair this page with `migrations.md` and `RELEASE.md`, then run the highest-signal checks plus `make ci` |
 
+## Contact-list frontier replay
+
+Run the offline scheduling comparison with `go test ./internal/replay -run '^TestFrontierPolicy' -v -count=1`. The built-in fixture checks lane quotas, oldest-due exploration, single-bridge progress, hysteresis, incomplete trust runs, concentrated support and spam reclassification. It assigns hypothetical outcomes for deterministic regression coverage.
+
+Record candidate data separately on an authorized isolated snapshot. Set `NOSTRMASH_FRONTIER_REPLAY_FILE` to an 8 MiB or smaller JSON fixture and run `TestFrontierPolicyReplayRecorded` to compare three schedules over the same candidates and per-cycle author budget. The test only reads the specified local file.
+
+```json
+{
+  "author_budget": 6,
+  "cycles": [
+    {
+      "sequence": 1,
+      "complete": true,
+      "candidates": [
+        {
+          "author": "sample-001",
+          "cohort": "single-bridge",
+          "lane": "discovery",
+          "due": 1,
+          "crawl_hop": 3,
+          "genuine_hop": 2,
+          "seed_rank_band": true,
+          "global_rank_band": false,
+          "support_groups": ["bridge-a"],
+          "legacy_audience": 24,
+          "synthetic_admission": false,
+          "spam": false,
+          "known_outcome": "new_valid_list"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use stable opaque author labels if the experiment does not need public pubkeys. Supply the discovery, refresh and retry states from the same existing crawler candidate window for all variants. Record `due` and `sequence` on a common cycle clock and reuse the author, lane and due value for the same work across snapshots. Use `genuine_min_hops` once the reachability snapshot has been validated against active seeds. Keep synthetic admission separately. Build rank bands from the named, published algorithm and generation. An unavailable band supplies no positive evidence. Use `null` for unassessed genuine reachability. Build support groups from bounded incoming probes on a pinned voter set with genuine reachability and moderation. Map ungrouped supporters to one shared empty group and retain group definitions and the probe cap with the experiment. Shared groups are a concentration measure for scheduling.
+
+Each scheduling cycle evaluates the latest available completed inputs. Use `complete: false` for a cycle without a fresh complete trust observation. Fresh moderation can still remove experimental priority. The replay compares the bounded age-based lane order with a legacy large-audience proxy and a candidate using genuine reachability, rank bands, capped supporting groups and a reserved discovery slot. The candidate's score bands and two-run entry and exit are experiment hypotheses. They affect neither the runtime crawler nor voting, ingest admission or retention.
+
+Use `new_valid_list`, `complete_unchanged` or `failed` for outcomes from independent bounded observations. Leave `known_outcome` empty when unobserved. The aggregate output reports selected and observed outcomes, new lists, moderation and synthetic-admission exposure, and the longest observed unserved wait by lane and cohort. The same outcomes should be available for independently sampled candidates from all three orders before comparing yield. The fixture does not model relay traffic, queue admissions caused by newly fetched lists or publication cost. Staging must measure useful lists per request and byte, held-out community coverage and worst-lane wait at equal traffic before any production priority trial.
+
 ## Race test policy (enforced in CI)
 
 CI runs `make test-race-policy`, which executes:
@@ -192,6 +233,22 @@ To preserve load-test outputs with a benchmark snapshot in one run:
 ```bash
 PERF_COLLECT_INCLUDE_LOADTEST=1 make perf-collect
 ```
+
+## Relationship witness replay
+
+Use a disposable PostgreSQL instance and run:
+
+```bash
+go test ./internal/store/read -run '^TestRelationshipWitnessReplay$' -bench '^BenchmarkRelationshipWitnessReplay$' -benchtime=5x -benchmem
+```
+
+The test-only prototype revalidates a bounded set of previously verified directed outcomes in one PostgreSQL statement. Each witness contains the source and target, its expected present or absent outcome, and the accepted source event ID from an earlier signed-evidence check. The application must own these witnesses. A client assertion is insufficient.
+
+The read uses the existing capped latest-accepted-event lookup and probes the replaceable coordinate, contact-list projection and edge provenance. It compares current membership for both expected outcomes, including a repair that changes a projection under the same event ID. The already-verified source payload is immutable under its event ID and is not parsed again. A repair of canonical payload storage would invalidate prior proofs and require full verification. The result accounts for every requested witness or fails. Changed and inconsistent pairs require fresh signed-evidence verification.
+
+The benchmark covers 2,000 and 8,000 pairs with distinct authors and one shared 3,000-degree author. PostgreSQL generic plan selection timed out on the 8,000-distinct workload with the 1.5-second guard. Per-request planning avoids that observed failure. These fixture limits do not establish production capacity. Measure cold and warm plans, CPU, memory, queue pressure and concurrent batch behavior on representative data before exposing a larger supported workflow.
+
+A production consumer still needs a bounded authenticated contract and durable ownership of the candidate-set identity, verified witnesses, checkpoint expiry and pending work. Final approval must revalidate all decision-relevant witnesses in one snapshot, then bind that decision to the exact candidate set and an idempotent final action. Commits after the revalidation snapshot can change local evidence. The customer policy must define the permitted decision boundary and revalidation after a delayed or restarted finalization. The experiment adds no storage or endpoint and does not change current SmartFlowSocial limits.
 
 ## Contract drift (routes vs OpenAPI)
 

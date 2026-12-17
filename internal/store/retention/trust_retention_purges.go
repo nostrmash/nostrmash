@@ -14,8 +14,10 @@ import (
 // (min_hops IS NOT NULL) older than trustedBefore, unqualified rows older
 // than untrustedBefore. Candidates are bulk-refreshed with every trust
 // snapshot, so steady-state rows keep a fresh projected_at and survive; only
-// rows a refresh no longer touches decay out. Both tables are rebuildable
-// from the trust snapshot plus discovery stats.
+// rows a refresh no longer touches decay out. A batch skips rows owned by a
+// concurrent publisher. Later passes can recover any rows still expired.
+// Selection happens before locking to cap the number of lock attempts. Both
+// tables are rebuildable from the trust snapshot plus discovery stats.
 func (s *Retention) PurgeStaleTrustedDiscoveryCandidates(
 	ctx context.Context,
 	trustedBefore time.Time,
@@ -34,10 +36,10 @@ func (s *Retention) PurgeStaleTrustedDiscoveryCandidates(
 
 	var total int64
 	noteStarted := time.Now()
-	var noteDeleted int64
+	var notes retentiondb.PurgeStaleTrustedNoteDiscoveryCandidatesRow
 	err := s.guarded(ctx, func(q *retentiondb.Queries) error {
 		var err error
-		noteDeleted, err = q.PurgeStaleTrustedNoteDiscoveryCandidates(ctx, retentiondb.PurgeStaleTrustedNoteDiscoveryCandidatesParams{
+		notes, err = q.PurgeStaleTrustedNoteDiscoveryCandidates(ctx, retentiondb.PurgeStaleTrustedNoteDiscoveryCandidatesParams{
 			TrustedBefore:   tsz(trustedBefore.UTC()),
 			UntrustedBefore: tsz(untrustedBefore.UTC()),
 			RowLimit:        int32(limit),
@@ -48,13 +50,14 @@ func (s *Retention) PurgeStaleTrustedDiscoveryCandidates(
 	if err != nil {
 		return 0, fmt.Errorf("purge stale trusted note discovery candidates: %w", err)
 	}
-	total += noteDeleted
+	metrics.SetTrustedCandidateRetentionDeferred("note", notes.Attempted-notes.Deleted)
+	total += notes.Deleted
 
 	profileStarted := time.Now()
-	var profileDeleted int64
+	var profiles retentiondb.PurgeStaleTrustedProfileDiscoveryCandidatesRow
 	err = s.guarded(ctx, func(q *retentiondb.Queries) error {
 		var err error
-		profileDeleted, err = q.PurgeStaleTrustedProfileDiscoveryCandidates(ctx, retentiondb.PurgeStaleTrustedProfileDiscoveryCandidatesParams{
+		profiles, err = q.PurgeStaleTrustedProfileDiscoveryCandidates(ctx, retentiondb.PurgeStaleTrustedProfileDiscoveryCandidatesParams{
 			TrustedBefore:   tsz(trustedBefore.UTC()),
 			UntrustedBefore: tsz(untrustedBefore.UTC()),
 			RowLimit:        int32(limit),
@@ -65,7 +68,8 @@ func (s *Retention) PurgeStaleTrustedDiscoveryCandidates(
 	if err != nil {
 		return total, fmt.Errorf("purge stale trusted profile discovery candidates: %w", err)
 	}
-	return total + profileDeleted, nil
+	metrics.SetTrustedCandidateRetentionDeferred("profile", profiles.Attempted-profiles.Deleted)
+	return total + profiles.Deleted, nil
 }
 
 // PurgeIdleAccountStates deletes low-value account_states rows: accounts still

@@ -23,6 +23,20 @@ type Profile struct {
 	ProfileJSON       json.RawMessage
 }
 
+// ObservedProfile carries signed provenance for a profile fetched from a relay.
+type ObservedProfile struct {
+	Profile
+	RelayObservations []RelayEventObservation `json:"-"`
+}
+
+// RelayEventObservation is the original signed payload and local receipt
+// time from a specific relay subscription.
+type RelayEventObservation struct {
+	RawJSON    json.RawMessage
+	RelayURL   string
+	ObservedAt time.Time
+}
+
 // HashtagSuggestion is a lightweight hashtag suggestion entry.
 type HashtagSuggestion struct {
 	Hashtag       string `json:"hashtag"`

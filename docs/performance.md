@@ -191,6 +191,35 @@ If a change touches thread assembly or reply pagination:
 3. Check API route latency or WS request timing if the change affects transport shaping.
 4. Use traces to separate store time from query assembly time before concluding where the regression lives.
 
+## Compact iterative trust ranking
+
+The optional PostgreSQL follow-only worker path replaces string adjacency and its duplicate weighted map with run-local integer IDs and contiguous adjacency. Score staging and promotion are shared. Use the same input and host to compare the two paths.
+
+```bash
+NOSTRMASH_RANK_BENCH_FULL=1 go test ./internal/trust -run '^TestCompactRankingDegreeSkewedParity$' -v -count=1
+NOSTRMASH_RANK_BENCH_FULL=1 go test ./internal/trust -run '^$' -bench '^BenchmarkTrustDegreeSkewedRanking$' -benchmem -benchtime=1x -count=3
+NOSTRMASH_RANK_BENCH_POSTGRES=1 go test ./internal/trust -run '^TestRuntime_DegreeSkewedRankingPostgres$' -v -count=1
+```
+
+The PostgreSQL measurement requires a disposable `TEST_DATABASE_URL`. Values `1`, `2`, and `3` for `NOSTRMASH_RANK_BENCH_POSTGRES` load 425,600, 851,200, or 1,276,800 degree-skewed edges. Each mode gets an identical fixture in a separate schema and completes cleanup before the next fixture. Choose a scale after allowing for the indexed graph, WAL growth, database scratch space, and the host's operating reserve. The smaller fixture measured about 465 MB for the edge table and indexes. At that density the largest fixture would use about 1.4 GB before scratch and WAL.
+
+The harness triggers the real worker run and claims the PostgreSQL-only sync, compute, and promote jobs. It records the initial input-edge count, then reads the existing stage histograms for graph loading, adjacency and weights, rank iteration, score staging, publication, and recount. It verifies exact score bits and order, the current publication generation, stage cleanup, and the observed and qualified counts against independently seeded input. Cycle one uses a freshly loaded fixture. Cycles two and three repeat on the same worker and graph. The database and OS caches retain activity from fixture creation. Stage heap gauges are boundary samples. Measure worker peak RSS, GC, cgroup pressure, and database effects separately.
+
+The full in-memory fixture generates 667,840 nodes and 34,730,656 follow edges, with ten communities, cross-community hubs, dangling nodes and twenty seeds. It times adjacency construction and iteration. The reference models text decoding by allocating the follower and followed strings per row. The compact path copies a pubkey at its first occurrence. Use the PostgreSQL lifecycle harness to measure database transport, staging and publication.
+
+| Apple M4 Pro, Go 1.26.12 | Reference | Compact |
+| --- | ---: | ---: |
+| Median of three full-size iterations with graph construction | 79.50 s | 2.15 s |
+| Allocated bytes per operation | 8.90 GB | 0.622 GB |
+| Allocation count per operation | 72.5 million | 0.673 million |
+| Maximum process RSS in separate single-mode runs | 5.03 GB | 0.619 GB |
+| Compute and stage on local PostgreSQL 18, one warmed pair | 1.017 s | 0.376 s |
+| Compute through publication and recount, same PostgreSQL pair | 1.220 s | 0.568 s |
+
+All full-size ranks and scores matched exactly, with zero measured L1 and maximum score delta and total mass 1.000000000000068. The earlier PostgreSQL pair published 10,000 identical ordered scores from 425,600 edges. The isolated lifecycle tests also verify that a failed compact publish leaves the last complete generation readable.
+
+Before considering a worker canary, compare complete graph scan, stage, publish and recount under representative concurrent load and collect actual worker RSS, heap, GC, cgroup memory pressure, and DB resource use (see [Trust runs](operations.md#trust-runs)). The synthetic CPU and memory figures do not price database traffic or establish a production-safe expansion budget.
+
 ## Repeatable load-test suite
 
 The repo now includes a small repeatable load-test suite in [`../loadtest`](../loadtest) with scenario wrappers in `make`:
@@ -351,3 +380,11 @@ The staged test model pins one electorate and serves a null qualified count thro
 The replay uses one synthetic graph writer, a single pinned generation and a simulated publisher disconnect. It does not measure PostgreSQL crash recovery, concurrent repair and retention, sustained dirty growth, actual voter turnover, overlapping generations, process memory, or database-wide WAL. Verify that every live, repair, rebuild, and retention writer participates in the fence before relying on this model. Use measured production voter turnover and sustained mixed workloads to decide whether qualified withholding and drain costs fit the agreed budget.
 
 Keep historical tuning narratives in PRs, perf artifacts, or issue threads rather than in this doc. This page is the standing reference for how to measure and evaluate performance work, not a changelog of past optimizations.
+
+## Contact-list crawler pilot sizing
+
+Keep the baseline and approvals in the [execution ledger](design/social-graph-integrity.md#execution-ledger-and-dependency-gates). Sample the existing monitoring panels plus `scripts/ops/crawl-pilot-pg-baseline.sql` at fixed times on the authorized database. Compute WAL, read, write, temporary-space and archive-failure deltas only within a matching reset epoch. Gather retained WAL bytes separately from the monitoring filesystem sampler. Times from `pg_stat_database` require I/O timing to be enabled. Use host-level metrics when it is off. Check CPU, I/O, lock, queue, API and trust publication behavior with normal maintenance running. The calculator does not grant a lease.
+
+Use `python3 scripts/ops/crawl-pilot-budget.py INPUT.json` with integer measurements. Review the input and raw evidence alongside its output. Use decimal bytes. Supply recovery reserve, minimum runway days, available disk, other daily growth, additional retained WAL peak and in-flight drain under the names in `scripts/ops/test_crawl_pilot_budget.py`. The same fixture enumerates the independent hourly and daily WAL, relay and queue measurements and the incremental per-author resource bounds. Its values are for testing only. A nonpositive capacity estimate exits 1. Missing measurements are errors rather than inferred zeros. Maintain the existing 100 GB operating floor and seven-day runway as minimums. A positive estimate is a proposed ceiling subject to the remaining stop, traffic and SLO budgets in the plan.
+
+The ingestor can reserve worst-case authors, requests, bytes and edges using a finite process-bound lease. A resource breach, stale heartbeat or expired lease arrests further dispatch. Reserve work before any writes or network sends and leave room for accepted events still awaiting projection. A worker restart requires a fresh process-bound grant. This package supplies the tested guard and sizing calculation. The crawler integration enforces the grant at the dispatch boundary. Use `scripts/ops/crawl-pilot-observer.py` from the existing authorized monitoring host to renew the lease's pressure heartbeat. Its input has `prometheus` (the approved base URL), the same `lease` and `max_requests_per_relay` used by the ingestor, and `checks`. Each check supplies a `name`, a PromQL instant-vector `query`, source-sample `age_query` in seconds, `max_age_seconds`, and an approved `min` or `max`. Combine related measurements as bounded aggregate controls. Set those controls using the capacity worksheet and existing SLOs. Missing, stale, non-finite, ambiguous, or excessive observations publish an unsafe result and stop renewal. A crashed or unreachable observer leaves only a brief expiring heartbeat. Exercise this with staging data before any production pilot. The observer never modifies the lease, the ingestor configuration, or production workload.

@@ -92,10 +92,15 @@ type replaceableCapabilities struct {
 }
 
 type socialCapabilities struct {
-	userFollowing     isUserFollowingCapability
-	mutualFollows     mutualFollowsCapability
-	mutualFollowsPage mutualFollowsPageCapability
-	followersPage     followersPageCapability
+	followEvidence       followEvidenceCapability
+	followWitness        followWitnessCapability
+	mutualCandidates     mutualCandidateCapability
+	userFollowing        isUserFollowingCapability
+	mutualFollows        mutualFollowsCapability
+	mutualFollowsPage    mutualFollowsPageCapability
+	mutualFollowSnapshot mutualFollowSnapshotCapability
+	followersPage        followersPageCapability
+	observedAudience     observedAudienceCapability
 }
 
 type eventCapabilities struct {

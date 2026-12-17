@@ -86,6 +86,22 @@ func TestProjectEventAttributesAndProfileFields(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT platform FROM profile_external_identities WHERE pubkey = $1`, author).Scan(&platform); err != nil || platform != "github" {
 		t.Fatalf("platform=%s err=%v", platform, err)
 	}
+	if _, err := pool.Exec(ctx, "UPDATE nip05_verifications SET status='verified', checked_at=now() WHERE pubkey=$1", author); err != nil {
+		t.Fatal(err)
+	}
+	replacement := newEventForTest("attr_profile_next", author, base.Unix()+1, 0, nil,
+		`{"name":"Ada","nip05":"ada@new.example"}`, base.Add(time.Second))
+	if err := insertEvents(t, ctx, pgStore, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := handlers.ProjectProfileFields(ctx, replacement.ID); err != nil {
+		t.Fatal(err)
+	}
+	var checked bool
+	if err := pool.QueryRow(ctx, "SELECT nip05, status, checked_at IS NOT NULL FROM nip05_verifications WHERE pubkey=$1", author).
+		Scan(&domain, &status, &checked); err != nil || domain != "ada@new.example" || status != "pending" || checked {
+		t.Fatalf("replacement proof = %q, %q, checked=%t, err=%v", domain, status, checked, err)
+	}
 }
 
 func TestProjectGroupMessageAndPoll(t *testing.T) {

@@ -85,8 +85,8 @@ type Querier interface {
 	// is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
 	// cost tracks deletable backlog, not total table size.
 	PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEventRelaysParams) (int64, error)
-	PurgeStaleTrustedNoteDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedNoteDiscoveryCandidatesParams) (int64, error)
-	PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedProfileDiscoveryCandidatesParams) (int64, error)
+	PurgeStaleTrustedNoteDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedNoteDiscoveryCandidatesParams) (PurgeStaleTrustedNoteDiscoveryCandidatesRow, error)
+	PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedProfileDiscoveryCandidatesParams) (PurgeStaleTrustedProfileDiscoveryCandidatesRow, error)
 	// Candidates are stamped into replaceable_event_purge when a newer version
 	// displaces the current winner, and when a losing version is derived. Cost follows the queued
 	// backlog, not the size of events. The queue has no foreign key, so this

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -53,7 +54,7 @@ func TestGetEventByID_LocalMissRelayFallbackSuccess(t *testing.T) {
 
 type apiFakeFallbackReader struct {
 	fetchEventsByIDsFn       func(context.Context, []string) (map[string]json.RawMessage, error)
-	fetchProfilesByPubkeysFn func(context.Context, []string) (map[string]store.ProfileProjection, error)
+	fetchProfilesByPubkeysFn func(context.Context, []string) (map[string]readmodel.ObservedProfile, error)
 }
 
 func (f apiFakeFallbackReader) FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error) {
@@ -63,9 +64,9 @@ func (f apiFakeFallbackReader) FetchEventsByIDs(ctx context.Context, ids []strin
 	return f.fetchEventsByIDsFn(ctx, ids)
 }
 
-func (f apiFakeFallbackReader) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]store.ProfileProjection, error) {
+func (f apiFakeFallbackReader) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
 	if f.fetchProfilesByPubkeysFn == nil {
-		return map[string]store.ProfileProjection{}, nil
+		return map[string]readmodel.ObservedProfile{}, nil
 	}
 	return f.fetchProfilesByPubkeysFn(ctx, pubkeys)
 }

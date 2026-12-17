@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -20,14 +21,14 @@ func TestGetProfileByPubkey_LocalMissRelayFallbackSuccess(t *testing.T) {
 		MaxBatchSize: 10,
 		QueryOptions: query.ServiceOptions{
 			FallbackReader: query.AdaptFallbackReader(apiFakeFallbackReader{
-				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]store.ProfileProjection, error) {
-					return map[string]store.ProfileProjection{
-						"pk_1": {
+				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
+					return map[string]readmodel.ObservedProfile{
+						"pk_1": {Profile: readmodel.Profile{
 							Pubkey:            "pk_1",
 							MetadataEventID:   "evt_meta_1",
 							MetadataCreatedAt: 100,
 							ProfileJSON:       json.RawMessage(`{"name":"alice"}`),
-						},
+						}},
 					}, nil
 				},
 			}),

@@ -19,9 +19,12 @@ var (
 	retentionLastSuccess         *prometheus.GaugeVec
 	retentionConsecutiveFailures *prometheus.GaugeVec
 	retentionPurgedRowsTotal     *prometheus.CounterVec
-	jobsRowsByStatusType         *prometheus.GaugeVec
-	jobsOldestFinishedAgeByStat  *prometheus.GaugeVec
+
+	jobsRowsByStatusType        *prometheus.GaugeVec
+	jobsOldestFinishedAgeByStat *prometheus.GaugeVec
 )
+
+var trustedCandidateRetentionDeferred *prometheus.GaugeVec
 
 func registerStorageMetrics() {
 	storageDatabaseBytes = prometheus.NewGauge(
@@ -93,6 +96,10 @@ func registerStorageMetrics() {
 		},
 		[]string{"target"},
 	)
+	trustedCandidateRetentionDeferred = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_trusted_candidate_retention_batch_deferred_rows",
+		Help: "Rows selected but not deleted in the last successful candidate retention batch, including locked or refreshed rows.",
+	}, []string{"projection"})
 	jobsRowsByStatusType = prometheus.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "nostrmash_jobs_rows",
@@ -119,6 +126,7 @@ func registerStorageMetrics() {
 		retentionPurgeRunsTotal,
 		retentionInterval, retentionLastSuccess, retentionConsecutiveFailures,
 		retentionPurgedRowsTotal,
+		trustedCandidateRetentionDeferred,
 		jobsRowsByStatusType,
 		jobsOldestFinishedAgeByStat,
 	)
@@ -231,4 +239,10 @@ func SetJobsOldestFinishedAgeSeconds(status string, seconds float64) {
 		seconds = 0
 	}
 	jobsOldestFinishedAgeByStat.WithLabelValues(status).Set(seconds)
+}
+
+// SetTrustedCandidateRetentionDeferred reports the selected rows left for a later pass.
+func SetTrustedCandidateRetentionDeferred(projection string, rows int64) {
+	ensureRegistered()
+	trustedCandidateRetentionDeferred.WithLabelValues(projection).Set(float64(rows))
 }

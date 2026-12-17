@@ -426,6 +426,42 @@ func (s *Store) GetDesiredActiveRelays(ctx context.Context) ([]string, error) {
 	return urls, nil
 }
 
+// ListGuardedLiveRelays uses current eligibility and fresh probe evidence.
+// A relay that repeatedly failed in the real subscription with no checkpoint
+// progress is tried after other eligible relays with the same manual priority.
+// The checkpoint evidence survives ingestor restarts.
+func (s *Store) ListGuardedLiveRelays(ctx context.Context, filterGroup string) ([]string, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.normalized_url
+		FROM relay_registry r
+		LEFT JOIN ingest_checkpoints c
+		  ON c.relay_url = r.normalized_url AND c.mode = 'live' AND c.filter_group = $1
+		WHERE r.admission_state IN ('active', 'pinned')
+		  AND r.manual_policy NOT IN ('blocked', 'drained')
+		  AND r.last_probe_status = 'ok' AND r.last_eose_ok IS TRUE
+		  AND r.last_probe_at >= now() - interval '30 minutes'
+		ORDER BY (r.manual_policy = 'pinned') DESC,
+		         CASE WHEN c.status = 'disconnected' AND c.last_error_at IS NOT NULL
+		                   AND c.reconnect_count >= 3 AND c.last_progress_at IS NULL
+		              THEN 1 ELSE 0 END,
+		         r.score DESC, r.normalized_url ASC
+		LIMIT 64
+	`, filterGroup)
+	if err != nil {
+		return nil, fmt.Errorf("list guarded live relays: %w", err)
+	}
+	defer rows.Close()
+	var urls []string
+	for rows.Next() {
+		var url string
+		if err := rows.Scan(&url); err != nil {
+			return nil, err
+		}
+		urls = append(urls, url)
+	}
+	return urls, rows.Err()
+}
+
 // PublishDesiredSet atomically records a new desired active relay set snapshot.
 func (s *Store) PublishDesiredSet(ctx context.Context, relayURLs []string, source, notes string) error {
 	urlsJSON, err := json.Marshal(relayURLs)
@@ -634,82 +670,34 @@ func (s *Store) ListFastHealthyLookupRelays(ctx context.Context, limit int) ([]s
 	return out, rows.Err()
 }
 
-// ListRelaysForProbing returns relays that should be probed this cycle.
-//
-// The probe budget is split between two pools:
-//
-//   - live (probation/active/pinned): keeps admission-relevant health data
-//     fresh, stalest relay first.
-//   - discovery (candidate/inactive): evaluates relays that have never (or
-//     least recently) been probed so candidates can actually advance.
-//
-// The previous single-tier query ordered by popularity before staleness,
-// which pinned every cycle's entire budget to the same top-N most-referenced
-// probation relays: production accumulated ~3.4k candidates of which only 4
-// had ever been probed, freezing dynamic relay discovery entirely. Ordering
-// by staleness first rotates each pool; popularity only breaks ties.
-func (s *Store) ListRelaysForProbing(ctx context.Context, limit int) ([]RelayRecord, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	liveBudget := (limit + 1) / 2
-	discoveryBudget := limit - liveBudget
-	rows, err := s.pool.Query(ctx, `
-		WITH live AS (
-			SELECT url_key, normalized_url, discovered_at, last_seen_at,
-			       source_seed, source_user_list, source_manual,
-			       manual_policy, admission_state,
-			       score, distinct_user_ref_count, weighted_user_ref_score,
-			       last_probe_at, last_probe_status,
-			       last_connect_ok, last_subscribe_ok, last_eose_ok,
-			       avg_connect_latency_ms, avg_eose_latency_ms,
-			       probe_fail_rate, yield_score, duplicate_ratio,
-			       score_components_json, capability_summary_json, notes_json,
-			       updated_at
+// ListRelaysForProbing ranks each pool by its oldest observation. Active
+// freshness gets the first slots while probation and discovery can advance
+// independently. A zero active budget retains the combined live pool.
+// Failed observations advance the same clock, so restarts and a permanently
+// failing endpoint cannot take another regular probe before it is due.
+func (s *Store) ListRelaysForProbing(ctx context.Context, activeBudget, liveBudget, discoveryBudget int, dueBefore time.Time) ([]RelayRecord, error) {
+	records, err := s.queryRelayRecords(ctx, `
+		SELECT `+relayRecordSelectList+`
+		FROM (VALUES
+			(1, $1::integer, ARRAY['active', 'pinned']),
+			(2, $2::integer, CASE WHEN $1 = 0 THEN ARRAY['probation', 'active', 'pinned'] ELSE ARRAY['probation'] END),
+			(3, $3::integer, ARRAY['candidate', 'inactive'])
+		) AS pools(priority, budget, states)
+		CROSS JOIN LATERAL (
+			SELECT `+relayRecordSelectList+`
 			FROM relay_registry
-			WHERE manual_policy != 'blocked'
-			  AND admission_state IN ('probation', 'active', 'pinned')
-			ORDER BY
-				COALESCE(last_probe_at, '1970-01-01'::timestamptz) ASC,
-				distinct_user_ref_count DESC
-			LIMIT $1
-		), discovery AS (
-			SELECT url_key, normalized_url, discovered_at, last_seen_at,
-			       source_seed, source_user_list, source_manual,
-			       manual_policy, admission_state,
-			       score, distinct_user_ref_count, weighted_user_ref_score,
-			       last_probe_at, last_probe_status,
-			       last_connect_ok, last_subscribe_ok, last_eose_ok,
-			       avg_connect_latency_ms, avg_eose_latency_ms,
-			       probe_fail_rate, yield_score, duplicate_ratio,
-			       score_components_json, capability_summary_json, notes_json,
-			       updated_at
-			FROM relay_registry
-			WHERE manual_policy != 'blocked'
-			  AND admission_state IN ('candidate', 'inactive')
-			ORDER BY
-				COALESCE(last_probe_at, '1970-01-01'::timestamptz) ASC,
-				distinct_user_ref_count DESC
-			LIMIT $2
-		)
-		SELECT * FROM live
-		UNION ALL
-		SELECT * FROM discovery
-	`, liveBudget, discoveryBudget)
+			WHERE admission_state = ANY(pools.states)
+			  AND manual_policy NOT IN ('blocked', 'drained')
+			  AND (last_probe_at IS NULL OR last_probe_at <= $4)
+			ORDER BY last_probe_at ASC NULLS FIRST, distinct_user_ref_count DESC, url_key ASC
+			LIMIT pools.budget
+		) AS target
+		ORDER BY pools.priority, last_probe_at ASC NULLS FIRST, distinct_user_ref_count DESC, url_key ASC
+	`, activeBudget, liveBudget, discoveryBudget, dueBefore)
 	if err != nil {
 		return nil, fmt.Errorf("list relays for probing: %w", err)
 	}
-	defer rows.Close()
-
-	var out []RelayRecord
-	for rows.Next() {
-		rec, err := scanRelayRecordFromRows(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, rec)
-	}
-	return out, rows.Err()
+	return records, nil
 }
 
 // relayRecordSelectList is the column order scanRelayRecordFromRows expects.

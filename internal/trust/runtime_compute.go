@@ -31,50 +31,98 @@ func (r *Runtime) executeGlobalScoresRun(ctx context.Context, runID int64, snaps
 		return nil
 	}
 
-	var adjacency map[string][]string
-	var nodeSet map[string]struct{}
-	if r.enableRedisSync && r.redis != nil && strings.TrimSpace(snapshotRef) != "" && snapshotRef != "postgres-only" {
-		adjacency, nodeSet, err = r.loadAdjacencyFromRedis(ctx, runID, snapshotRef)
-		if err != nil {
-			return err
-		}
-	} else {
-		adjacency, nodeSet, err = r.loadAdjacencyFromPostgres(ctx)
-		if err != nil {
-			return err
-		}
-	}
-
-	teleport, err := r.globalTeleport(ctx, nodeSet)
+	ranked, followerEdges, err := r.computeGlobalRanking(ctx, runID, snapshotRef)
 	if err != nil {
 		return err
 	}
-
-	var ranked []rankNode
-	if r.enableInteractionGraph {
-		if _, err := RefreshInteractionEdgeWeights(ctx, r.pool); err != nil {
-			return err
-		}
-		interaction, err := loadInteractionWeights(ctx, r.pool)
-		if err != nil {
-			return err
-		}
-		weighted := mergeWeightedAdjacency(adjacencyToWeighted(adjacency), interaction, nodeSet)
-		ranked = ComputePersonalizedRankWeighted(weighted, nodeSet, teleport, rankDamping)
-	} else {
-		ranked = ComputePersonalizedRank(adjacency, nodeSet, teleport, rankDamping)
-	}
-	followerEdges := int64(0)
-	for _, neighbors := range adjacency {
-		followerEdges += int64(len(neighbors))
-	}
-
-	if err := r.persistComputeResults(ctx, runID, snapshotRef, ranked, followerEdges); err != nil {
+	stageStarted := time.Now()
+	err = r.persistComputeResults(ctx, runID, snapshotRef, ranked, followerEdges)
+	metrics.ObserveTrustComputeStage("score_staging", time.Since(stageStarted), err)
+	if err != nil {
 		return err
 	}
 	metrics.ObserveWorkerJobExecution(jobs.JobTypeTrustComputeGlobalScore, "success", time.Since(started))
 	metrics.ObserveTrustPhaseDuration(RunPhaseCompute, "success", time.Since(started))
 	return nil
+}
+
+func (r *Runtime) computeGlobalRanking(ctx context.Context, runID int64, snapshotRef string) ([]rankNode, int64, error) {
+	fromRedis := r.enableRedisSync && r.redis != nil && strings.TrimSpace(snapshotRef) != "" && snapshotRef != "postgres-only"
+	if r.enableCompactRanking && !fromRedis && !r.enableInteractionGraph {
+		graph, err := loadCompactGraphFromPostgres(ctx, r.pool)
+		if err != nil {
+			return nil, 0, err
+		}
+		var teleport map[string]float64
+		if r.enableSeedTeleport {
+			teleport, err = r.seedTeleport(ctx)
+			if err != nil {
+				return nil, 0, err
+			}
+		}
+		var stats rankIterationStats
+		started := time.Now()
+		ranked, err := rankCompactGraph(ctx, graph, teleport, !r.enableSeedTeleport, rankDamping, &stats)
+		observeRanking("compact", started, stats, err)
+		return ranked, int64(len(graph.targets)), err
+	}
+
+	started := time.Now()
+	var err error
+	var adjacency map[string][]string
+	var nodeSet map[string]struct{}
+	if fromRedis {
+		adjacency, nodeSet, err = r.loadAdjacencyFromRedis(ctx, runID, snapshotRef)
+	} else {
+		adjacency, nodeSet, err = r.loadAdjacencyFromPostgres(ctx)
+	}
+
+	metrics.ObserveTrustComputeStage("legacy_adjacency", time.Since(started), err)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	teleport, err := r.globalTeleport(ctx, nodeSet)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	var interaction map[string]map[string]float64
+	if r.enableInteractionGraph {
+		started = time.Now()
+		if _, err := RefreshInteractionEdgeWeights(ctx, r.pool); err != nil {
+			metrics.ObserveTrustComputeStage("interaction_refresh", time.Since(started), err)
+			return nil, 0, err
+		}
+		interaction, err = loadInteractionWeights(ctx, r.pool)
+		metrics.ObserveTrustComputeStage("interaction_refresh", time.Since(started), err)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	started = time.Now()
+	weighted := adjacencyToWeighted(adjacency)
+	if r.enableInteractionGraph {
+		weighted = mergeWeightedAdjacency(weighted, interaction, nodeSet)
+	}
+	metrics.ObserveTrustComputeStage("legacy_weights", time.Since(started), nil)
+	started = time.Now()
+	var stats rankIterationStats
+	ranked := computeWeightedRank(weighted, nodeSet, teleport, rankDamping, &stats)
+	observeRanking("reference", started, stats, nil)
+	followerEdges := int64(0)
+	for _, neighbors := range adjacency {
+		followerEdges += int64(len(neighbors))
+	}
+
+	return ranked, followerEdges, nil
+}
+
+func observeRanking(implementation string, started time.Time, stats rankIterationStats, err error) {
+	metrics.ObserveTrustComputeStage(implementation+"_rank", time.Since(started), err)
+	if err == nil && stats.iterations > 0 {
+		metrics.ObserveTrustRankIterations(implementation, stats.iterations, stats.residual, stats.iterationTime, stats.sortTime)
+	}
 }
 
 // globalTeleport picks the teleport vector for the global rank: uniform
@@ -86,6 +134,10 @@ func (r *Runtime) globalTeleport(ctx context.Context, nodeSet map[string]struct{
 	if !r.enableSeedTeleport {
 		return uniformTeleport(nodeSet), nil
 	}
+	return r.seedTeleport(ctx)
+}
+
+func (r *Runtime) seedTeleport(ctx context.Context) (map[string]float64, error) {
 	seeds, err := loadActiveSeeds(ctx, r.pool)
 	if err != nil {
 		return nil, err

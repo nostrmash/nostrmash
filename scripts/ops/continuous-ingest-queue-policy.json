@@ -1,0 +1,6 @@
+{
+  "foreground": {"high": 10, "low": 5, "max_age_seconds": 20},
+  "search": {"high": 20, "low": 5, "max_age_seconds": 20},
+  "author-analytics": {"high": 10, "low": 5, "max_age_seconds": 240},
+  "profile-statistics": {"high": 100, "low": 20, "max_age_seconds": 240}
+}
