@@ -1,6 +1,6 @@
 # Long-term storage and useful ingestion
 
-**Decision for the next implementation • 17 December 2026 UTC • awaiting approval.** Start here. The [release ledger](resource-efficiency-v2-execution.md#release-acceptance-and-handoff-17-dec) owns P1–P5. The [worksheet](resource-efficiency-v2-evidence.md) owns observations, reproducible scenarios and the [family register](resource-efficiency-v2-evidence.md#ownership-and-loss-register). This plan changes no production policy.
+**Execution specification • 17 December 2026 UTC.** See the [implementation ledger](resource-efficiency-v2-evidence.md#implementation-ledger) for current PR and production evidence. The owner authorized A–C, E offline and Meilisearch lifecycle work. D and production changes to deletion, history, budget and coverage require their separate decisions. The [release ledger](resource-efficiency-v2-execution.md#release-acceptance-and-handoff-17-dec) owns P1–P5. The [worksheet](resource-efficiency-v2-evidence.md) owns observations, reproducible scenarios and the [family register](resource-efficiency-v2-evidence.md#ownership-and-loss-register). This plan changes no production policy.
 
 ## Verdict
 
