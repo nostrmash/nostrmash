@@ -280,8 +280,32 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 		t.Logf("%s writes=900 documents_updated=%d wal_bytes=%d postgres_cpu_usec=%d wall_ms=%d write_p95_us=%d fallback_p95_us=%d",
 			pass.name, updates, wal, relayFixtureCPU(t)-cpuBefore, time.Since(started).Milliseconds(), writes[854], reads[27])
 	}
-	// The old readers become authoritative only after projection repair.
-	run(`SELECT refresh_search_document_relay(relay_url) FROM (SELECT DISTINCT relay_url FROM ingest_checkpoints) q`)
+	// Exercise a disappeared legacy row and a newly active relay while the
+	// candidate is serving, then backfill both populations before rollback.
+	run("ALTER TABLE ingest_checkpoints DISABLE TRIGGER trg_search_document_relay_upsert")
+	run("ALTER TABLE ingest_checkpoints DISABLE TRIGGER trg_search_document_relay_delete")
+	run(`DELETE FROM ingest_checkpoints WHERE relay_url='wss://relay-8.test'`)
+	checkpoint(10, "new-group", at.Add(3*time.Hour), 0)
+	var legacyHasGone, liveHasGone, legacyHasNew, liveHasNew bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM search_documents WHERE entity_type='relay' AND entity_id='wss://relay-8.test'),
+		       EXISTS(SELECT 1 FROM search_documents_live WHERE entity_type='relay' AND entity_id='wss://relay-8.test'),
+		       EXISTS(SELECT 1 FROM search_documents WHERE entity_type='relay' AND entity_id='wss://relay-10.test'),
+		       EXISTS(SELECT 1 FROM search_documents_live WHERE entity_type='relay' AND entity_id='wss://relay-10.test')
+	`).Scan(&legacyHasGone, &liveHasGone, &legacyHasNew, &liveHasNew); err != nil ||
+		!legacyHasGone || liveHasGone || legacyHasNew || !liveHasNew {
+		t.Fatalf("concurrent reader generations failed their expected pre-repair boundaries: %v", err)
+	}
+	run(`
+		BEGIN;
+		ALTER TABLE ingest_checkpoints ENABLE TRIGGER trg_search_document_relay_upsert;
+		ALTER TABLE ingest_checkpoints ENABLE TRIGGER trg_search_document_relay_delete;
+		SELECT refresh_search_document_relay(relay_url) FROM (
+			SELECT relay_url FROM ingest_checkpoints
+			UNION SELECT entity_id FROM search_documents WHERE entity_type='relay'
+		) keys;
+		COMMIT;
+	`)
 	restored, err := r.SearchDocuments(ctx, "relay", 100)
 	if err != nil {
 		t.Fatal(err)
