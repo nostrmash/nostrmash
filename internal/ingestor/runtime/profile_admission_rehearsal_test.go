@@ -53,7 +53,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	var free atomic.Uint64
 	free.Store(continuousMinimumFree)
 	r.admission = &continuousAdmission{config: cfg.Runtime, attempts: attempts,
-		slot: make(chan struct{}, 1), available: func() (uint64, error) { return free.Load(), nil }}
+		slot: make(chan struct{}, 1), baseline: []string{"wss://one.example", "wss://two.example"}, available: func() (uint64, error) { return free.Load(), nil }}
 	lease := continuousLease{"fresh", "8:1", "42", time.Now(), &hold}
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
 	path := filepath.Join(dir, "p.sock")
@@ -172,10 +172,11 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 		t.Fatalf("search retried the wrong canonical event: %v", recovered.eventIDs)
 	}
 
-	noteAuthor, noteID, noteRaw := rehearsalSignedEvent(t, 11, seen.Unix()+1, 1, "guarded exact note")
+	noteSeen := time.Now().UTC().Truncate(time.Microsecond).Add(-2 * time.Second)
+	noteAuthor, noteID, noteRaw := rehearsalSignedEvent(t, 11, noteSeen.Unix(), 1, "guarded exact note")
 	noteReceipts := []readmodel.RelayEventObservation{
-		{RawJSON: noteRaw, RelayURL: "wss://two.example", ObservedAt: seen.Add(time.Second)},
-		{RawJSON: noteRaw, RelayURL: "wss://one.example", ObservedAt: seen},
+		{RawJSON: noteRaw, RelayURL: "wss://two.example", ObservedAt: noteSeen.Add(time.Second)},
+		{RawJSON: noteRaw, RelayURL: "wss://one.example", ObservedAt: noteSeen},
 	}
 	if err := r.trustedSet.Refresh(ctx, &fakeTrustedLoader{pubkeys: []string{noteAuthor}}); err != nil {
 		t.Fatal(err)
@@ -212,7 +213,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	`, noteRaw, noteID).Scan(&sameNote, &observed, &jobs, &checkpoints); err != nil {
 		t.Fatal(err)
 	}
-	if !sameNote || !observed.Equal(seen) || jobs != 1 || checkpoints != 0 {
+	if !sameNote || !observed.Equal(noteSeen) || jobs != 1 || checkpoints != 0 {
 		t.Fatalf("note parity=%t first=%s jobs=%d checkpoints=%d", sameNote, observed, jobs, checkpoints)
 	}
 	worker = derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{MeiliClient: &hydrationSearchRecorder{offline: true}})
@@ -227,6 +228,28 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	if synced, picked, err := worker.DrainPendingNoteMeilisearchSyncBatch(ctx, 10); synced != 1 || picked != 1 || err != nil ||
 		!slices.Equal(recovered.eventIDs, []string{noteID}) {
 		t.Fatalf("note search recovery synced=%d picked=%d ids=%v err=%v", synced, picked, recovered.eventIDs, err)
+	}
+	now := time.Now().UTC()
+	deleter, deletedID, deletedRaw := rehearsalSignedEvent(t, 11, now.Unix(), 1, "deleted exact note")
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deletion_events (event_id, deleter_pubkey, target_event_id, created_at, derivation_version)
+		VALUES ('fixture-tombstone', $1, $2, $3, 1)
+	`, deleter, deletedID, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	deletedReceipt := readmodel.RelayEventObservation{RawJSON: deletedRaw, RelayURL: "wss://unconfigured.example", ObservedAt: now}
+	if err := client.PersistFallbackEventObservations(ctx, deletedID, []readmodel.RelayEventObservation{deletedReceipt}); err == nil {
+		t.Fatal("unconfigured relay admitted")
+	}
+	deletedReceipt.RelayURL = "wss://one.example"
+	lease.ObservedAt = time.Now()
+	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
+	attempts <- time.Now()
+	if err := client.PersistFallbackEventObservations(ctx, deletedID, []readmodel.RelayEventObservation{deletedReceipt}); !errors.Is(err, readmodel.ErrEventWithheld) {
+		t.Fatalf("deleted event receipt was not withheld: %v", err)
+	}
+	if _, err := r.eventStore.GetEventRawByID(ctx, deletedID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("deleted note became canonical: %v", err)
 	}
 }
 

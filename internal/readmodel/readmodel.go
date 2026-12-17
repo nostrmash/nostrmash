@@ -15,6 +15,9 @@ import (
 // does not exist. store re-exports this value so both layers share one sentinel.
 var ErrNotFound = errors.New("not found")
 
+// ErrEventWithheld means an observed event must not be exposed as a lookup hit.
+var ErrEventWithheld = errors.New("event observation withheld")
+
 // Profile is a projected profile read model (metadata event plus provenance).
 type Profile struct {
 	Pubkey            string

@@ -53,6 +53,9 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 			raw = foundByID[eventID]
 		}
 		if fallbackErr != nil {
+			if errors.Is(fallbackErr, readmodel.ErrEventWithheld) {
+				break
+			}
 			lastErr = fallbackErr
 			if budgetCtx.Err() != nil {
 				break

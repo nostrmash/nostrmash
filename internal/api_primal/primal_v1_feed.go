@@ -154,10 +154,11 @@ func (g WSGateway) primalV1Thread(ctx context.Context, kwargs map[string]any) ([
 	limit := toBoundedPositiveInt(kwargs["limit"], 20, 100)
 	offset := toBoundedNonNegativeInt(kwargs["offset"], 0, 10000)
 	view, err := g.query.GetThreadWindow(ctx, query.ThreadWindowRequest{
-		EventID:  eventID,
-		Limit:    limit,
-		Offset:   offset,
-		MaxDepth: 1,
+		HydrateFirstPage: true,
+		EventID:          eventID,
+		Limit:            limit,
+		Offset:           offset,
+		MaxDepth:         1,
 	})
 	if err != nil {
 		return nil, errors.New("error")

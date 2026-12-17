@@ -141,7 +141,7 @@ func TestRequestedEventObservationUsesCanonicalAdmission(t *testing.T) {
 		t.Fatal("refused lookup changed durable event state")
 	}
 	processor.SetTrustGate(TrustGateModeOpen, nil, nil)
-	for _, observedAt := range []time.Time{received, received.Add(-time.Hour)} {
+	for _, observedAt := range []time.Time{received, received.Add(-time.Second)} {
 		if err := processor.HandleEventObservation(t.Context(), "wss://relay.one", payload, observedAt, event.Event.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -192,6 +192,11 @@ func (f *fakeStore) InsertCanonicalEventWithResult(
 	f.canonicalWrites++
 	f.lastRelay, f.lastSeenAt, f.lastEvent = relayURL, relaySeenAt, event
 	return store.CanonicalInsertResult{EventInserted: inserted}, nil
+}
+
+func (f *fakeStore) InsertGuardedNote(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (store.CanonicalInsertResult, error) {
+	return f.InsertCanonicalEventWithResult(ctx, event, tags, relayURL, seenAt)
 }
 
 func (f *fakeStore) InsertInvalidEvent(ctx context.Context, invalid model.InvalidEvent) error {

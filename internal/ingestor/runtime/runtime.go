@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,9 @@ type runner struct {
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
+	if cfg.Shared.EventAdmissionEnabled && (cfg.Shared.ProfileAdmissionSocket == "" || cfg.Runtime.ContinuousAdmission == "") {
+		return errors.New("guarded event admission requires the lookup socket and continuous admission")
+	}
 	if cfg.Runtime.BootstrapPlan != "" && cfg.Runtime.ContinuousAdmission != "" {
 		return errors.New("bootstrap and continuous live admission are mutually exclusive")
 	}
@@ -689,13 +693,13 @@ func (r runner) admitProfileObservation(ctx context.Context, observation hydrati
 }
 
 func (r runner) admitEventObservation(ctx context.Context, observation hydration.EventObservation) error {
-	if len(r.kinds) == 0 {
-		return errors.New("event lookup admission requires configured event kinds")
+	if !slices.Contains(r.kinds, 1) || !slices.Contains(r.admission.baseline, observation.Receipt.RelayURL) {
+		return errors.New("event lookup admission requires a configured public-note relay")
 	}
 	return r.admitLookupObservation(ctx, observation.Receipt.RelayURL, observation.Receipt.RawJSON,
 		func(write context.Context, relayURL string, payload []byte) error {
 			return r.processor.HandleEventObservation(write, relayURL, payload, observation.Receipt.ObservedAt,
-				observation.EventID, r.kinds...)
+				observation.EventID, 1)
 		})
 }
 

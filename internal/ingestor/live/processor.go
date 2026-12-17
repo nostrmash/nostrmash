@@ -15,6 +15,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
@@ -279,7 +280,8 @@ func (p *Processor) HandleEventObservation(ctx context.Context, relayURL string,
 }
 
 func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
-	if seenAt.IsZero() || seenAt.After(time.Now()) {
+	now := time.Now()
+	if seenAt.IsZero() || seenAt.After(now) || (lookup.profile == nil && now.Sub(seenAt) > 10*time.Second) {
 		return errors.New("invalid relay observation time")
 	}
 	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup)
@@ -309,6 +311,13 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		if len(lookup.kinds) > 0 && !slices.Contains(lookup.kinds, result.Event.Kind) {
 			return errors.New("signed observation is outside the configured event kinds")
 		}
+		if lookup.profile == nil {
+			if result.Event.Kind != 1 || slices.ContainsFunc(result.Event.Tags, func(tag []string) bool {
+				return len(tag) != 0 && tag[0] == "-"
+			}) {
+				return readmodel.ErrEventWithheld
+			}
+		}
 	}
 	if result.Valid() {
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
@@ -334,7 +343,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				}
 			}
 			if lookup != nil {
-				return errors.New("relay observation was withheld by canonical admission")
+				return readmodel.ErrEventWithheld
 			}
 			return nil
 		}
@@ -365,7 +374,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				}
 			}
 			if lookup != nil {
-				return errors.New("relay observation was withheld by canonical admission")
+				return readmodel.ErrEventWithheld
 			}
 			return nil
 		}
@@ -416,7 +425,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				return nil
 			}
 		}
-		if attrs.Expired(seenAt.Unix()) {
+		if attrs.Expired(seenAt.Unix()) || (lookup != nil && lookup.profile == nil && attrs.Expired(time.Now().Unix())) {
 			metrics.IncIngestOutcome("expired")
 			p.log.Debug(
 				"ingest_event_expired",
@@ -435,7 +444,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				}
 			}
 			if lookup != nil {
-				return errors.New("relay observation was withheld by canonical admission")
+				return readmodel.ErrEventWithheld
 			}
 			return nil
 		}
@@ -451,13 +460,17 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			InsertedAt:  seenAt,
 		}
 
-		outcome, err := p.store.InsertCanonicalEventWithResult(
-			ctx,
-			event,
-			result.Event.Tags,
-			relayURL,
-			seenAt,
-		)
+		insert := p.store.InsertCanonicalEventWithResult
+		if lookup != nil && lookup.profile == nil {
+			store, ok := p.store.(interface {
+				InsertGuardedNote(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
+			})
+			if !ok {
+				return errors.New("canonical store does not support guarded note admission")
+			}
+			insert = store.InsertGuardedNote
+		}
+		outcome, err := insert(ctx, event, result.Event.Tags, relayURL, seenAt)
 		if err != nil {
 			return fmt.Errorf("store canonical event: %w", err)
 		}
@@ -478,6 +491,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		if outcome.ReplyBlocked {
 			p.gatedCount.Add(1)
 			metrics.IncIngestOutcome("spam_reply_blocked")
+			if lookup != nil && lookup.profile == nil {
+				return readmodel.ErrEventWithheld
+			}
 			return nil
 		}
 		if lookup != nil && outcome.SkipRelaySightings {

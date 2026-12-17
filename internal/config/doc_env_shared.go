@@ -42,7 +42,14 @@ func configEnvDocsShared() []EnvVarDoc {
 			Runtimes:     []string{"api", "ingestor"},
 			Required:     false,
 			DefaultValue: "false",
-			Description:  "Enable guarded persistence for supported direct exact-ID event lookups through the existing profile admission socket. Batch, search and thread fallback stay read-only.",
+			Description:  "Enable guarded persistence for direct exact-ID public kind-1 lookups through the existing profile admission socket.",
+		},
+		{
+			Name:         "NOSTRMASH_THREAD_ADMISSION_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Allow one exact-ID focus or ancestor lookup per initial thread request when guarded event admission is enabled.",
 		},
 		{
 			Name:         "METRICS_ADDR",

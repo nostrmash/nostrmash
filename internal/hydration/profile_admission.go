@@ -108,6 +108,9 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 			return err
 		}
 		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden {
+			return readmodel.ErrEventWithheld
+		}
 		if resp.StatusCode != http.StatusNoContent {
 			return fmt.Errorf("lookup admission responded with HTTP %d", resp.StatusCode)
 		}
@@ -262,6 +265,10 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		request, cancel := context.WithTimeout(r.Context(), profileAdmissionTimeout)
 		defer cancel()
 		if err := admit(request, observation); err != nil {
+			if r.URL.Path == "/event" && errors.Is(err, readmodel.ErrEventWithheld) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
@@ -37,6 +38,39 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	relayURL string,
 	relaySeenAt time.Time,
 ) (outcome CanonicalInsertResult, err error) {
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, false)
+}
+
+// GuardedNoteVisible checks current local visibility for a signed kind-1 miss.
+// The canonical writer repeats this check in the admission transaction.
+func (s *PostgresStore) GuardedNoteVisible(ctx context.Context, id, pubkey string, createdAt int64) (bool, error) {
+	return guardedNoteVisible(ctx, s.pool, id, pubkey, createdAt)
+}
+
+func guardedNoteVisible(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, id, pubkey string, createdAt int64) (bool, error) {
+	var visible bool
+	err := q.QueryRow(ctx, `
+		SELECT NOT relay_intel_deleted($2, 1, '', $1, $3)
+		   AND NOT EXISTS (SELECT FROM account_states WHERE pubkey=$2 AND state='blocked')
+		   AND NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$2)
+	`, id, pubkey, createdAt).Scan(&visible)
+	return visible, err
+}
+
+// InsertGuardedNote uses the canonical writer with the additional visible
+// public-note check. This entry point serves authenticated exact-ID receipts.
+func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (CanonicalInsertResult, error) {
+	if event.Kind != 1 {
+		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
+	}
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, true)
+}
+
+func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, relaySeenAt time.Time, guardedNote bool) (outcome CanonicalInsertResult, err error) {
 	started := time.Now()
 	ctx, span := traceutil.StartSpan(ctx, "store.insert_canonical_event")
 	defer func() {
@@ -58,6 +92,15 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if guardedNote {
+		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
+		if err != nil {
+			return outcome, err
+		}
+		if !visible {
+			return outcome, readmodel.ErrEventWithheld
+		}
+	}
 	outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
 	if err != nil {
 		return outcome, err

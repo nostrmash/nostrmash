@@ -5,6 +5,7 @@ services:
     environment:
       NOSTRMASH_PROFILE_ADMISSION_SOCKET: ${NOSTRMASH_PROFILE_ADMISSION_SOCKET:-}
       NOSTRMASH_EVENT_ADMISSION_ENABLED: ${NOSTRMASH_EVENT_ADMISSION_ENABLED:-false}
+      NOSTRMASH_THREAD_ADMISSION_ENABLED: ${NOSTRMASH_THREAD_ADMISSION_ENABLED:-false}
     volumes:
       - type: bind
         source: /data/nostrmash-cutover-eca49f6/continuous-live/profile-admission
