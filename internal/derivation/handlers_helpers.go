@@ -13,8 +13,12 @@ import (
 )
 
 func (h *Handlers) loadEventTags(ctx context.Context, eventID string) ([][]string, error) {
+	return loadEventTags(ctx, h.pool, eventID)
+}
+
+func loadEventTags(ctx context.Context, q queryRower, eventID string) ([][]string, error) {
 	var rawEvent string
-	if err := h.pool.QueryRow(ctx, `SELECT raw_json::text FROM events WHERE id = $1`, eventID).Scan(&rawEvent); err != nil {
+	if err := q.QueryRow(ctx, `SELECT raw_json::text FROM events WHERE id = $1`, eventID).Scan(&rawEvent); err != nil {
 		return nil, fmt.Errorf("load raw event for derivation: %w", err)
 	}
 	var payload struct {
