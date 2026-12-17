@@ -135,7 +135,7 @@ func testHistoricalEffectAcrossLanes(t *testing.T, authoritative bool) {
 			t.Fatalf("old replay current projection=%v historical effect=%v err=%v", canonical, historical, err)
 		}
 		// A partial restore with authoritative days and a missing scope
-		// must never silently resume the legacy incrementers.
+		// must never silently resume the legacy writers.
 		if _, err := pool.Exec(ctx, "DELETE FROM historical_effect_scope"); err != nil {
 			t.Fatal(err)
 		}
