@@ -106,6 +106,11 @@ func signedEventPayload(t *testing.T, kind int, createdAt int64, tags [][]string
 	if err != nil {
 		t.Fatalf("new private key: %v", err)
 	}
+	return signedEventPayloadForKey(t, priv, kind, createdAt, tags)
+}
+
+func signedEventPayloadForKey(t *testing.T, priv *btcec.PrivateKey, kind int, createdAt int64, tags [][]string) []byte {
+	t.Helper()
 	pubkey := hex.EncodeToString(schnorr.SerializePubKey(priv.PubKey()))
 	content := "hello"
 	canonical, err := json.Marshal([]any{0, pubkey, createdAt, kind, tags, content})
