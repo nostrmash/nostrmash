@@ -25,19 +25,33 @@ func TestDurableHistoricalWriteCost(t *testing.T) {
 		census[i] = signedHistoryEvent(t, key, 0, date.Add(time.Duration(i)*time.Second), now,
 			fmt.Sprintf(`{"name":"durable census %d"}`, i))
 	}
-	modes := []string{"legacy", "shadow", "authority"}
-	for pair := range 3 {
+	modes := []string{"legacy", "shadow", "authority", "text_authority"}
+	for pair := range 5 {
 		for i := range modes {
 			mode := modes[(pair+i)%len(modes)]
 			t.Run(fmt.Sprintf("%d_%s", pair+1, mode), func(t *testing.T) {
 				ctx := t.Context()
 				pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 				derivationbootstrap.MustMigrate(t, ctx, pool, "durable-history-cost")
+				if mode == "text_authority" {
+					// Keep the full exact contract, keys and indexes. This
+					// control stores the 64 UTF-8 bytes instead of decoding them.
+					if _, err := pool.Exec(ctx, `
+						CREATE OR REPLACE FUNCTION historical_exact_key(id text) RETURNS bytea
+						LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+						    SELECT CASE WHEN id COLLATE "C" ~ '^[0-9a-f]{64}$'
+						                THEN decode('01','hex') || convert_to(id,'UTF8')
+						                ELSE decode('01' || repeat('00',32),'hex') || convert_to(id,'UTF8') END
+						$$
+					`); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if mode != "legacy" {
 					if _, err := pool.Exec(ctx, `
 						INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through,authority_from)
 						VALUES('history-test',$1::date,'fixture',1,$1::date-1,CASE WHEN $2 THEN $1::date END)
-					`, day, mode == "authority"); err != nil {
+					`, day, mode == "authority" || mode == "text_authority"); err != nil {
 						t.Fatal(err)
 					}
 					if _, err := pool.Exec(ctx, "SELECT historical_open_day($1::date)", day); err != nil {
