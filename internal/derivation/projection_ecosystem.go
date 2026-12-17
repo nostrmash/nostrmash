@@ -213,18 +213,6 @@ func (h *Handlers) projectProfileFieldsWithVersion(ctx context.Context, eventID 
 	if kind != 0 {
 		return nil
 	}
-	var createdAt int64
-	var content string
-	var winnerID string
-	if err := h.pool.QueryRow(ctx, `
-		SELECT id, created_at, content FROM events
-		WHERE pubkey = $1 AND kind = 0
-		ORDER BY created_at DESC, id ASC
-		LIMIT 1
-	`, pubkey).Scan(&winnerID, &createdAt, &content); err != nil {
-		return fmt.Errorf("load latest profile content: %w", err)
-	}
-	fields := parseProfileFields(content)
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin profile fields tx: %w", err)
@@ -235,6 +223,17 @@ func (h *Handlers) projectProfileFieldsWithVersion(ctx context.Context, eventID 
 	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, `SELECT relay_intel_lock_coordinate($1, 0, '')`, pubkey); err != nil {
+		return fmt.Errorf("lock profile fields coordinate: %w", err)
+	}
+	winnerID, createdAt, content, found, err := loadAuthoritativeReplaceable(ctx, tx, pubkey, 0, "")
+	if err != nil {
+		return fmt.Errorf("load authoritative profile content: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	fields := parseProfileFields(content)
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO profile_fields (
 			pubkey, name, display_name, nip05, nip05_local, nip05_domain, lud16, lud16_domain,
@@ -285,7 +284,7 @@ func (h *Handlers) projectProfileFieldsWithVersion(ctx context.Context, eventID 
 	`, pubkey, fields.NIP05, fields.NIP05Domain); err != nil {
 		return fmt.Errorf("schedule nip05 verification: %w", err)
 	}
-	identityTags, err := h.loadEventTags(ctx, winnerID)
+	identityTags, err := loadEventTags(ctx, tx, winnerID)
 	if err != nil {
 		return err
 	}

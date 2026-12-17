@@ -104,6 +104,54 @@ func TestProjectEventAttributesAndProfileFields(t *testing.T) {
 	}
 }
 
+func TestProfileFieldsUseSameWinnerAsCanonicalMetadata(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	handlers := derivation.NewHandlers(pool)
+	pgStore := store.NewPostgresStore(pool)
+	now := time.Now().UTC()
+	author := strings.Repeat("ab", 32)
+	winner := newEventForTest("profile-b", author, now.Unix(), 0, [][]string{{"i", "github:winner"}},
+		`{"name":"winner","nip05":"winner@example.org"}`, now)
+	tied := newEventForTest("profile-a", author, now.Unix(), 0, [][]string{{"i", "github:tied"}},
+		`{"name":"tied","nip05":"tied@example.org"}`, now)
+	deleted := newEventForTest("profile-z", author, now.Unix()+1, 0, [][]string{{"i", "github:deleted"}},
+		`{"name":"deleted","nip05":"deleted@example.org"}`, now)
+	if err := insertEvents(t, ctx, pgStore, winner, tied, deleted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deletion_events (event_id, deleter_pubkey, target_event_id, created_at, derivation_version)
+		VALUES ('profile-tombstone', $1, $2, $3, 1)
+	`, author, deleted.ID, now.Unix()+2); err != nil {
+		t.Fatal(err)
+	}
+	// A tied event has landed but its bundle has not committed the winner.
+	// A late profile repair must use the same winner as the canonical view.
+	for _, step := range []struct{ event, name string }{{winner.ID, "winner"}, {tied.ID, "tied"}} {
+		if err := handlers.UpdateReplaceableState(ctx, step.event); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.ProjectProfilesLatest(ctx, winner.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.ProjectProfileFields(ctx, winner.ID); err != nil {
+			t.Fatal(err)
+		}
+		var metadata, name, nip05, identity string
+		if err := pool.QueryRow(ctx, `
+			SELECT p.metadata_event_id, f.name, n.nip05, i.identity
+			FROM profiles_latest p JOIN profile_fields f USING (pubkey)
+			JOIN nip05_verifications n USING (pubkey)
+			JOIN profile_external_identities i USING (pubkey) WHERE p.pubkey=$1
+		`, author).Scan(&metadata, &name, &nip05, &identity); err != nil ||
+			metadata != step.event || name != step.name || identity != step.name || nip05 != step.name+"@example.org" {
+			t.Fatalf("canonical=%q fields=%q verification=%q identity=%q err=%v", metadata, name, nip05, identity, err)
+		}
+	}
+}
+
 func TestProjectGroupMessageAndPoll(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
