@@ -153,12 +153,8 @@ func TestProfileFieldsUseSameWinnerAsCanonicalMetadata(t *testing.T) {
 	`, author, deleted.ID, now.Unix()+2); err != nil {
 		t.Fatal(err)
 	}
-	// A tied event has landed but its bundle has not committed the winner.
-	// A late profile repair must use the same winner as the canonical view.
-	for _, step := range []struct{ event, name string }{{winner.ID, "winner"}, {tied.ID, "tied"}} {
-		if err := handlers.UpdateReplaceableState(ctx, step.event); err != nil {
-			t.Fatal(err)
-		}
+	assertProjection := func(event, expectedName string) {
+		t.Helper()
 		if err := handlers.ProjectProfilesLatest(ctx, winner.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -172,10 +168,76 @@ func TestProfileFieldsUseSameWinnerAsCanonicalMetadata(t *testing.T) {
 			JOIN nip05_verifications n USING (pubkey)
 			JOIN profile_external_identities i USING (pubkey) WHERE p.pubkey=$1
 		`, author).Scan(&metadata, &name, &nip05, &identity); err != nil ||
-			metadata != step.event || name != step.name || identity != step.name || nip05 != step.name+"@example.org" {
+			metadata != event || name != expectedName || identity != expectedName || nip05 != expectedName+"@example.org" {
 			t.Fatalf("canonical=%q fields=%q verification=%q identity=%q err=%v", metadata, name, nip05, identity, err)
 		}
 	}
+	// With no canonical row, the lower ID wins the tie and the newer
+	// tombstoned event is skipped. A committed canonical row takes priority.
+	assertProjection(tied.ID, "tied")
+	for _, step := range []struct{ event, name string }{{winner.ID, "winner"}, {tied.ID, "tied"}} {
+		if err := handlers.UpdateReplaceableState(ctx, step.event); err != nil {
+			t.Fatal(err)
+		}
+		assertProjection(step.event, step.name)
+	}
+
+	// A delayed repair must wait for the same coordinate lock as the winner
+	// writer, then take all fields from the replacement committed under it.
+	replacement := newEventForTest("profile-next", author, now.Unix()+2, 0,
+		[][]string{{"i", "github:next"}}, `{"name":"next","nip05":"next@example.org"}`, now)
+	if err := insertEvents(t, ctx, pgStore, replacement); err != nil {
+		t.Fatal(err)
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(lockCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(lockCtx, `SELECT relay_intel_lock_coordinate($1, 0, '')`, author); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int32
+	if err := tx.QueryRow(lockCtx, "SELECT pg_backend_pid()").Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- handlers.ProjectProfileFields(lockCtx, winner.ID) }()
+	for {
+		var waiting bool
+		if err := pool.QueryRow(lockCtx, `
+			SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype='advisory' AND NOT granted AND $1=ANY(pg_blocking_pids(pid)))
+		`, blocker).Scan(&waiting); err != nil {
+			t.Fatalf("profile repair did not wait for the canonical writer: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("profile repair completed before the canonical writer: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if _, err := tx.Exec(lockCtx, `
+		UPDATE replaceable_state SET event_id=$2, created_at=$3 WHERE pubkey=$1 AND kind=0 AND d_tag=''
+	`, author, replacement.ID, now.Unix()+2); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(lockCtx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := pool.QueryRow(ctx, "SELECT name FROM profile_fields WHERE pubkey=$1", author).Scan(&name); err != nil || name != "next" {
+		t.Fatalf("waiting repair read a stale winner: %q, %v", name, err)
+	}
+	assertProjection(replacement.ID, "next")
 }
 
 func TestProjectGroupMessageAndPoll(t *testing.T) {

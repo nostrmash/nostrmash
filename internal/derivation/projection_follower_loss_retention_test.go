@@ -60,11 +60,45 @@ func TestNewLossSurvivesFirstLossRetentionDeadline(t *testing.T) {
 	}
 	readLoss()
 	recorded := recordedAt
-	if err := handlers.ProjectContactListsLatest(ctx, "loss-new"); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"loss-new", "loss-first"} {
+		if err := handlers.ProjectContactListsLatest(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project("loss-same-time", newLoss, false)
+	readLoss()
+	if !recordedAt.Equal(recorded) {
+		t.Fatalf("duplicate, stale or tied loss moved retention clock: %v → %v", recorded, recordedAt)
+	}
+
+	project("loss-second-regain", now.Add(-time.Hour), true)
+	var gainSource string
+	if err := pool.QueryRow(ctx, `
+		SELECT source_event_id FROM follower_gain_events
+		WHERE followed_pubkey=$1 AND follower_pubkey=$2
+	`, target, follower).Scan(&gainSource); err != nil || gainSource != "loss-regain" {
+		t.Fatalf("first observed gain changed: %q, %v", gainSource, err)
 	}
 	readLoss()
 	if !recordedAt.Equal(recorded) {
-		t.Fatalf("replay moved loss retention clock: %v → %v", recorded, recordedAt)
+		t.Fatalf("regain changed the prior loss retention clock: %v → %v", recorded, recordedAt)
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE follower_loss_events SET created_at=now()-interval '35 days 1 second'
+		WHERE followed_pubkey=$1 AND follower_pubkey=$2
+	`, target, follower); err != nil {
+		t.Fatal(err)
+	}
+	if err := handlers.RefreshEcosystemDailyRollup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := handlers.ProjectContactListsLatest(ctx, "loss-new"); err != nil {
+		t.Fatal(err)
+	}
+	var exists bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT FROM follower_loss_events WHERE followed_pubkey=$1 AND follower_pubkey=$2)
+	`, target, follower).Scan(&exists); err != nil || exists {
+		t.Fatalf("expired loss survived the rollup or was recreated by replay: %v, %v", exists, err)
 	}
 }
