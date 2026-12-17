@@ -207,7 +207,7 @@ func (m *Manager) monitorConnection(ctx context.Context, relayURL string, conn C
 			}
 			m.MarkProgress(relayURL)
 			if m.handler != nil {
-				if err := m.safeHandleRelayMessage(ctx, relayURL, message.Payload); err != nil {
+				if err := m.safeHandleRelayMessage(message.withSubscriptionEvidence(ctx), relayURL, message.Payload); err != nil {
 					coverage.fail()
 					m.log.Warn(
 						"relay_message_handler_failed",

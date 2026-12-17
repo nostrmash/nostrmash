@@ -2,7 +2,7 @@ package live
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,15 +11,15 @@ import (
 
 func TestDedupCacheLRUEviction(t *testing.T) {
 	cache := newDedupCache(3)
-	cache.Add("a", "pk-a")
-	cache.Add("b", "pk-b")
-	cache.Add("c", "pk-c")
+	cache.Add(dedupEntry{id: "a", pubkey: "pk-a"})
+	cache.Add(dedupEntry{id: "b", pubkey: "pk-b"})
+	cache.Add(dedupEntry{id: "c", pubkey: "pk-c"})
 
 	// Touch "a" so "b" becomes the eviction candidate.
 	if _, ok := cache.Get("a"); !ok {
 		t.Fatal("expected hit for a")
 	}
-	cache.Add("d", "pk-d")
+	cache.Add(dedupEntry{id: "d", pubkey: "pk-d"})
 
 	if _, ok := cache.Get("b"); ok {
 		t.Fatal("expected b to be evicted as least recently used")
@@ -39,7 +39,7 @@ func TestDedupCacheDisabled(t *testing.T) {
 		t.Fatal("size 0 must disable the cache")
 	}
 	var nilCache *dedupCache
-	nilCache.Add("a", "pk-a")
+	nilCache.Add(dedupEntry{id: "a", pubkey: "pk-a"})
 	if _, ok := nilCache.Get("a"); ok {
 		t.Fatal("nil cache must never hit")
 	}
@@ -145,22 +145,27 @@ func TestProcessorDedupIgnoresUnknownAndInvalidPayloads(t *testing.T) {
 		t.Fatal("invalid payload must not be cached")
 	}
 
-	// Junk reusing a cached (verified) ID is skipped safely: the ID is the
-	// content hash of the stored event, so the body is irrelevant.
+	// A matching known-ID and header is a sighting. The fast path does
+	// not claim to verify the rest of the relay frame.
 	if err := p.Handle(context.Background(), "wss://relay.one", []byte(validEventFixture)); err != nil {
 		t.Fatalf("valid handle: %v", err)
 	}
-	forged := []byte(fmt.Sprintf(
-		`{"id":%q,"created_at":1700000002,"pubkey":"ff","kind":1,"content":"forged"}`,
-		"c108c0bfe77ffc3c0e07f1056d0b5d008e2b4e2a8c4197af5b8c7e3582d41f74",
-	))
-	if err := p.Handle(context.Background(), "wss://relay.one", forged); err != nil {
-		t.Fatalf("forged handle: %v", err)
+	var frame map[string]any
+	if err := json.Unmarshal([]byte(validEventFixture), &frame); err != nil {
+		t.Fatal(err)
+	}
+	frame["content"] = "unverified replacement body"
+	sighting, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Handle(context.Background(), "wss://relay.one", sighting); err != nil {
+		t.Fatalf("sighting handle: %v", err)
 	}
 	if len(store.invalidWrites) != 1 {
-		t.Fatalf("forged duplicate must not hit validation, got %d invalid writes", len(store.invalidWrites))
+		t.Fatalf("known-ID sighting should skip full validation, got %d invalid writes", len(store.invalidWrites))
 	}
 	if len(store.provenanceWrites) != 1 || !strings.Contains(store.provenanceWrites[0], "37ce94259421d17a13e04382205c6061323ebc6bbfa46aab1f73e6f93c774a5e") {
-		t.Fatalf("forged duplicate provenance must use the verified pubkey, got %v", store.provenanceWrites)
+		t.Fatalf("cached sighting provenance must use the verified pubkey, got %v", store.provenanceWrites)
 	}
 }

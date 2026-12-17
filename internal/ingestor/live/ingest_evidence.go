@@ -46,6 +46,8 @@ func evidenceKind(kind int) string {
 		return "note"
 	case 1111:
 		return "comment"
+	case 30311:
+		return "live_activity"
 	case 20, 21, 22, 30023, 34235, 34236:
 		return "media_or_article"
 	case 5:
@@ -57,4 +59,15 @@ func evidenceKind(kind int) string {
 	default:
 		return "other"
 	}
+}
+
+func observeSubscriptionMatch(ctx context.Context, kind int, cached bool) {
+	outcome := relay.SubscriptionMismatch(ctx, kind)
+	if outcome == "" {
+		return
+	}
+	if cached {
+		outcome += "_cached_id"
+	}
+	observeIngestEvidence(ctx, kind, outcome)
 }
