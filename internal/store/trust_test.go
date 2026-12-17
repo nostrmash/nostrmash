@@ -330,6 +330,8 @@ func TestTrustQualifiedDiscoveryProjection_RefreshAndQueryModes(t *testing.T) {
 		newDiscoveryTrustEvent("untrusted_note", "author_untrusted", now.Add(-80*time.Minute), 1, nil),
 		newDiscoveryTrustEvent("trusted_note_reply", "replier", now.Add(-70*time.Minute), 1, [][]string{{"e", "trusted_note", "", "reply"}}),
 		newDiscoveryTrustEvent("untrusted_note_reply", "replier2", now.Add(-60*time.Minute), 1, [][]string{{"e", "untrusted_note", "", "reply"}}),
+		newDiscoveryTrustEvent("trusted_window_note", "author_trusted", now.Add(-30*24*time.Hour+time.Minute), 1, nil),
+		newDiscoveryTrustEvent("trusted_old_note", "author_trusted", now.Add(-32*24*time.Hour), 1, nil),
 	}
 	for _, event := range notes {
 		if err := s.InsertCanonicalEvent(ctx, event, extractDiscoveryTagsForStoreTest(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
@@ -410,6 +412,22 @@ func TestTrustQualifiedDiscoveryProjection_RefreshAndQueryModes(t *testing.T) {
 	}
 	if !preferTrusted[0].Trusted || preferTrusted[0].Note.EventID != "trusted_note" {
 		t.Fatalf("expected trusted note to rank first in prefer_trusted mode, got %#v", preferTrusted)
+	}
+	var oldCandidate bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM trusted_note_discovery_candidates
+		WHERE event_id='trusted_old_note')`).Scan(&oldCandidate); err != nil || oldCandidate {
+		t.Fatalf("old note candidate=%t err=%v", oldCandidate, err)
+	}
+	month, ready, err := s.GetTrustQualifiedTrendingNotes(ctx, 30*24*time.Hour, "", 10, 0,
+		"trusted_only", storetrust.TrustQualificationPolicy{MaxHops: 3, MinimumScore: 0.5}, time.Hour)
+	if err != nil || !ready || len(month) != 2 || month[0].Note.EventID != "trusted_note" ||
+		month[1].Note.EventID != "trusted_window_note" {
+		t.Fatalf("unexpected 30-day ranking: %#v ready=%t err=%v", month, ready, err)
+	}
+	page, ready, err := s.GetTrustQualifiedTrendingNotes(ctx, 30*24*time.Hour, "", 1, 1,
+		"trusted_only", storetrust.TrustQualificationPolicy{MaxHops: 3, MinimumScore: 0.5}, time.Hour)
+	if err != nil || !ready || len(page) != 1 || page[0].Note.EventID != month[1].Note.EventID {
+		t.Fatalf("unexpected second page: %#v ready=%t err=%v", page, ready, err)
 	}
 
 	if _, err := pool.Exec(ctx, `

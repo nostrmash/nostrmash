@@ -23,6 +23,9 @@ func TestTrustedDiscoveryProjection_RebuildMatchesBaselineAfterTruncate(t *testi
 	events := []model.Event{
 		newEventForTest("trusted_proj_note_1", "author_alpha", now.Add(-2*time.Hour).Unix(), 1, nil, "note 1", now.Add(-2*time.Hour)),
 		newEventForTest("trusted_proj_note_2", "author_beta", now.Add(-90*time.Minute).Unix(), 1, nil, "note 2", now.Add(-90*time.Minute)),
+		newEventForTest("trusted_proj_note_30d", "author_alpha", now.Add(-30*24*time.Hour+time.Minute).Unix(), 1, nil, "note 30", now),
+		newEventForTest("trusted_proj_note_margin", "author_alpha", now.Add(-31*24*time.Hour+time.Minute).Unix(), 1, nil, "note margin", now),
+		newEventForTest("trusted_proj_note_old", "author_alpha", now.Add(-31*24*time.Hour-time.Minute).Unix(), 1, nil, "note old", now),
 	}
 	for _, event := range events {
 		if err := pgStore.InsertCanonicalEvent(ctx, event, extractTagsFromRaw(t, event.RawJSON), "wss://relay.one", event.FirstSeenAt); err != nil {
@@ -73,6 +76,13 @@ func TestTrustedDiscoveryProjection_RebuildMatchesBaselineAfterTruncate(t *testi
 		assertActiveAndTargetVersion(t, ctx, pool, derivationName, 2, 2)
 	}
 	baselineNotes := readTrustedNoteProjectionRows(t, ctx, pool)
+	gotIDs := make(map[string]bool)
+	for _, row := range baselineNotes {
+		gotIDs[row.EventID] = true
+	}
+	if !gotIDs["trusted_proj_note_30d"] || !gotIDs["trusted_proj_note_margin"] || gotIDs["trusted_proj_note_old"] {
+		t.Fatalf("unexpected note candidate window: %v", gotIDs)
+	}
 	baselineProfiles := readTrustedProfileProjectionRows(t, ctx, pool)
 
 	if _, err := pool.Exec(ctx, `
