@@ -38,7 +38,7 @@ query("SET search_path=bounded")
 query("""CREATE UNLOGGED TABLE seed AS
          SELECT encode(sha256(int4send(i)),'hex') id,
                 encode(sha256(int4send(i%10000)),'hex') author,
-                (i/1000)::bigint day, i%1000 AS slot,
+                (i/1000)::bigint AS day, i%1000 AS slot,
                 CASE WHEN i%5<>0 THEN (i%7)::text END lang,
                 (i%29)::float8 score1,(i%31)::float8 score7,(i%37)::float8 score30
          FROM generate_series(0,364999) i""")
