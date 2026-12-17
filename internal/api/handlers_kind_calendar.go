@@ -130,7 +130,7 @@ func (h Handlers) refreshKindCalendar(now, end time.Time, key string) {
 }
 
 func (h Handlers) kindCalendarHasCapacity() bool {
-	if h.pool == nil {
+	if h.pool == nil || h.kindCalendarPool == nil || h.kindCalendarPool == h.pool {
 		return false
 	}
 	stats := h.pool.Stat()
@@ -145,7 +145,10 @@ type kindCalendarFacts struct {
 }
 
 func (h Handlers) buildKindCalendar(ctx context.Context, end time.Time) (map[int]kindCalendarResult, error) {
-	tx, err := h.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if !h.kindCalendarHasCapacity() {
+		return nil, fmt.Errorf("calendar refresh unavailable under database pressure")
+	}
+	tx, err := h.kindCalendarPool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}

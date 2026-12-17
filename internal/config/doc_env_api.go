@@ -58,6 +58,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable short-TTL response caching for public discovery trending and stats endpoints.",
 		},
 		{
+			Name:         "API_KIND_CALENDAR_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Enable bounded v2 kind calendar refreshes in a dedicated connection within the existing API pool budget. Requires discovery caching.",
+		},
+		{
 			Name:         "API_DISCOVERY_CACHE_MAX_ENTRIES",
 			Runtimes:     []string{"api"},
 			Required:     false,
