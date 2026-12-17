@@ -58,7 +58,9 @@ func TestBinaryGraphMirrorsSignedWinnerAndSeed(t *testing.T) {
 		}
 		return e
 	}
-	tags := make([][]string, 4096)
+	// Each tag is 73-ish bytes. Stay inside the normal signed payload
+	// limit while driving a large atomic replacement.
+	tags := make([][]string, 3400)
 	for i := range tags {
 		tags[i] = []string{"p", fmt.Sprintf("%064x", i+1000)}
 	}

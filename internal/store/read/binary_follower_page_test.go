@@ -70,4 +70,11 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM follower_edges_binary").Scan(&binary); err != nil || binary != size {
 		t.Fatalf("after rollback: binary=%d err=%v", binary, err)
 	}
+	var legacyBytes, binaryBytes, proofBytes int64
+	if err := pool.QueryRow(ctx, `
+		SELECT pg_total_relation_size('follower_edges'),pg_total_relation_size('follower_edges_binary'),
+		       pg_total_relation_size('graph_source_proofs')`).Scan(&legacyBytes, &binaryBytes, &proofBytes); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("8200-scale fixture bytes: legacy=%d binary=%d proofs=%d", legacyBytes, binaryBytes, proofBytes)
 }
