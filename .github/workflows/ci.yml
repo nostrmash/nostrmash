@@ -79,13 +79,15 @@ jobs:
           exit 1
 
       - name: Rehearse the full profile repair cohort
-        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/profile-repair-queue'
+        if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'resource-efficiency-v2/profile-repair-')
         env:
           REHEARSAL_POSTGRES: ${{ job.services.postgres.id }}
         run: |
+          set -o pipefail
+          rehearsal_status=0
           echo 'Postgres CPU before'
           docker exec "$REHEARSAL_POSTGRES" cat /sys/fs/cgroup/cpu.stat
-          go test -tags integration_rehearsal ./internal/worker/runtime -run '^TestProfileRepairFullDrain$' -count=1 -v -timeout=10m | tee "$RUNNER_TEMP/profile-repair.log"
+          go test -tags integration_rehearsal ./internal/worker/runtime -run '^TestProfileRepairFullDrain$' -count=1 -v -timeout=10m | tee "$RUNNER_TEMP/profile-repair.log" || rehearsal_status=$?
           echo 'Postgres CPU after'
           docker exec "$REHEARSAL_POSTGRES" cat /sys/fs/cgroup/cpu.stat
           python3 -B - "$RUNNER_TEMP/profile-repair.log" <<'PYTHON'
@@ -116,6 +118,7 @@ jobs:
           else:
               raise RuntimeError("lease simulation did not recover")
           PYTHON
+          exit "$rehearsal_status"
 
       - name: Verify gofmt and import ordering
         run: make fmt-check imports-check
