@@ -41,3 +41,5 @@ jobs:
         run: go test -count=1 -run '^TestDurableGraphRestartCold$' -v ./internal/store/read
       - name: Price integrated signed replacement during coexistence
         run: go test -count=1 -run '^TestDurableIntegratedGraphReplacementCost$' -v ./internal/derivation
+      - name: Recover interrupted signer copy through live replacements
+        run: go test -count=1 -run '^TestDurableGraphRepairAfterInterruptedCopy$' -v ./internal/derivation
