@@ -2,6 +2,8 @@
 
 **17 December 2026 UTC · design and hosted feasibility only.** This is the next programme after the [sustainability tranche](resource-efficiency-v2-sustainability.md). The [execution ledger](resource-efficiency-v2-execution.md#operational-checkpoint-17-dec) and [operational worksheet](resource-efficiency-v2-evidence.md#17-december-operational-checkpoint) at `c72467a5d8e34aa0ee10973c0d5312eb2e070d05` supersede the reported `11464c4`. For implementation, branch again from current main. The branch adds documentation and synthetic experiments only.
 
+The [implementation record](resource-efficiency-v2-evidence.md#durable-architecture-implementation-17-dec) tracks staged releases, hosted checks, search evidence and the latest funding comparison.
+
 ## Decision
 
 **No measured architecture funds three years of indefinite broad retention.** Keep broad local acquisition. Spend the next engineering cycle on the permanent cost of each new relationship, the lifetime of daily counting evidence and the number of copies of an old note's ranking keys. Keep the signed JSON. A 24-hour purge removes displaced versions but leaves distinct coordinates, graph membership, carried statistics, first observations and successful task records. The reset earns zero credit.

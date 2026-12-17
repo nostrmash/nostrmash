@@ -1106,3 +1106,34 @@ UIDs through a complete client inventory or owner attestation.
 Repeat the bounded UID eligibility, synchronization and conflict checks
 immediately before any authorized pilot. Preserve the November snapshot
 and all indexed documents.
+
+## Durable architecture implementation, 17 Dec
+
+The [durable architecture specification](resource-efficiency-v2-durable-architecture.md) remains the contract. Structural changes are staged on separate branches for reviewed cutovers. The forecast remains the published sensitivity. Refit after verified aged allocation, refill and longitudinal state growth.
+
+### Operating stock and scheduled review
+
+The 19:05 UTC observer reported PostgreSQL **2,297,444,031 B**, Meilisearch **7,695,998,976 B**, root available **541,245,444,096 B**, retained WAL **402,653,184 B**, visible scratch zero. Including 1.680 GB existing commitments, **11.673443007 GB** is committed against 55 GB. Unspent growth headroom under 55 GB is **43.326556993 GB**, or **2.586556993 GB** after charging the documented 40.74 GB adverse week. The engine allows **2.783439488 GB** more, including its 30 MB drain charge. Physical low, recovery, WAL and scratch reserves are priced as before. Direct catalog read verified schema 175. API, ingestor, worker and trust worker were healthy and shared release image `fd85524d1d01` for `9e14012356abed87c97d3b6b308353d8e08ca5f0`.
+
+Policy v1 still hashes to `d0cf391a6aca43412d6d908a482ba9cce70ba739c1817c3b38a2579c7b8c627f`. A fresh observer heartbeat allowed intake. Ten shared attempts/s, one write slot, two ordinary workers, seven configured and two dynamic relays remain in force. The 100 GB physical reserve, 330 GB normal ceiling, 55 GB combined cap and 3 GB incremental Meili allowance are in force. The alert service exited successfully at 19:00:05 UTC. The 18 Dec observation begins 07:55 UTC. The 09:00 UTC advance notice and 20 Dec advisory remain due.
+
+| Family | Committed GB | Matched daily growth MB, 12 h / 6 h / 2 h | Doubled runway at 2 h rate | Seven-day bound at maximum matched slope |
+|---|---:|---|---:|---:|
+| Feed and discovery | .217203 | 71.71 / 71.91 / 67.14 | 7.69 d | 1.224 GB against 1.25 GB |
+| Expanded tags | .148693 | 57.08 / 53.31 / 52.85 | 8.05 d | .948 GB against 1.00 GB |
+| Edges | .796120 | 235.24 / 230.34 / 214.35 | 10.39 d | 4.089 GB against 5.25 GB |
+| Profiles | .227266 | 100.89 / 121.39 / 63.67 | 10.00 d | 1.927 GB against 1.50 GB |
+| Queues | .083770 | −1.70 / .43 / 2.24 | 204 d | .115 GB against 1.00 GB |
+| Meilisearch live allocation | 7.695999 | 131.65 / 113.01 / 100.55 | 13.84 d | 9.539 GB against 10.479 GB after reserving drain |
+
+Two-hour combined stock growth was ~1.084 GB/day, six-hour ~1.307 and 12-hour ~1.529. Six-hour profile growth includes the initial correction drain. At the two-hour rate the seven-day doubled profile requirement is ~1.119 GB. If the measured six-hour maximum persists in a fully post-repair window, profiles would need about **1.927 GB**, subject to refresh and separate approval. The previous feed-only replacement does not address this. Feed's current matched bound fits the existing cap with ~26 MB to spare. Refresh all families after the scheduled observation and apply the existing funding, recovery and alert criteria.
+
+The ordinary 18:52 pass removed 2,000 + 1,409 versions. The two completion messages spanned ~2.91 s. The last complete orphan scan and its heap/index reuse limits are recorded above. The new purge count does not establish a scan denominator, overdue cohort age, or physical reuse.
+
+### Search evidence and remaining restore boundary
+
+At ~19:03 UTC Meilisearch 1.56.0 returned 742,439 tasks, high UID 742,438 and no enqueued or processing work. At 19:04:43 UTC two bounded GETs preserved **16 failed/canceled and 47 lifecycle receipts**, 57 unique after overlap, as a root-only 17,698-byte redacted artifact on the existing host. Capture included index create/delete, cancellation and November snapshot receipts. Success-only settings history is excluded from that receipt artifact. Successful settings can be inspected separately and current index settings can be checked against their SQL-side desired definitions. The capture preserves receipt evidence through the scheduler's automatic deletion, while same-host failure remains a separate recovery risk.
+
+The [recovery exporter](https://github.com/nostrmash/nostrmash/pull/210) repeats this bounded inventory with failsafe publishing. It checks engine version, UID and cursor continuity and a stable task high-water read. Run it from the search network namespace with supplied read-capable credentials and a new protected output path. Keep the existing private artifact and its digest available to operators. If more than 2,000 receipts match a protected filter, stop and price an independently repeatable capture.
+
+The November generation is the proved restore for the previously matched historical UID set. SQL-backed rebuild can regenerate supported current search documents, but pending-only SQL queues cannot recover all acknowledged post-snapshot changes including deletions, and rebuilding cannot regenerate original Meili task IDs. First obtain provider inventory and an independently restorable current generation, including an explicit search + SQL cut. Alternatively price one isolated same-version capture and restore against the original baseline and the still-live November copy. The provisional 26 GB rehearsal exceeds the measured funded margin. The remaining independent prerequisite is positive evidence from operator and external clients with built-in admin/master access that no retry depends on the selected UIDs. Keep the pilot held. The automatic cleanup threshold remains about 15–17 days away at the earlier observed flow.
