@@ -903,3 +903,68 @@ retention, the trust refresh, repair and other writers. Retained WAL
 was .470 GB at both endpoints. Wider intervals cannot attribute all these
 bytes to repair. Startup retention removed 2,920 canonical versions in
 two batches. The 18 Dec observation and transition alert remained armed.
+
+**Consecutive trust refreshes and matched live comparison.** The next
+scheduled trust snapshot completed at 17:22:14 UTC after the successful
+16:52 startup snapshot. It reported 32,837 rows. The trusted recount
+producer remained at 24,464 cumulative marks through 17:27:11 UTC.
+The prior production refresh increased that producer by 23,448. The
+new refresh therefore added zero recount marks. It still did other
+legitimate work. Discovery rescore marked 49 between the bracketing
+reads and other producers were active. The live sample briefly held
+180 forced and 20 ordinary items. The profile depth hold lasted about
+eight seconds and the last read had seven pending, zero forced and a
+42.7-second oldest mark. The independent graph sample was again 512/512
+for incoming, outgoing and trusted counts. Worker successes advanced
+from 26,351 to 26,927 over the bracketing interval. Ordinary work took
+place during the interval.
+
+| Matched approximately 29-minute window | Queue inserts | Queue updates | Queue deletes | Total queue writes | Cluster WAL generated |
+|---|---:|---:|---:|---:|---:|
+| 16:20:44–16:49:28, before the fix | 55,764 | 3,745 | 55,756 | 115,265 | 978,646,240 B |
+| 16:58:22–17:27:11, after initial drain | 4,466 | 2,414 | 4,466 | 11,346 | 874,691,872 B |
+
+Observed repair queue writes fell about 90%. Cluster-generated WAL
+was about 11% lower across these two windows. The measured windows
+included other concurrent workloads. Retained WAL was .470 GB at the
+post-drain endpoints, and the repair queue allocation returned to
+24,076,288 bytes versus 24,035,328 before rollout. Continue observation
+for steadier allocation and WAL attribution before booking durable
+savings. The healthy public Native and Primal probes repeated after the
+routine refresh. [Main CI](https://github.com/nostrmash/nostrmash/actions/runs/50106168727)
+
+**Final funding readback.** At 17:25:21 UTC physical free space was
+541.310358 GB, PG 2.229254 GB, Meili 7.689183 GB, retained WAL .469762 GB
+and scratch zero. Including existing commitments, **11.598437 GB of
+55 GB** was committed and **43.401563 GB** remained. Meili headroom
+was 2.790255 GB. Policy v1 still matches `d0cf391a6aca`. The current
+transition alert reported success and the 18 Dec 07:55 observation
+timer remained armed. The lease was open at 17:26:23.
+
+The raw 30-minute profiles slope was 407.98 MB/day because its initial
+sample was taken during the bulk repair. Measure that family again from
+the post-drain stock. It rose from 101,605,376 to 102,965,248 bytes
+between 17:00:12 and 17:25:21, or approximately 77.91 MB/day. Feed and
+discovery grew from 111,132,672 to 113,033,216 bytes in that interval.
+At 108.89 MB/day and 1.036967 GB headroom it has about 9.52 normal or
+4.76 doubled days. Expanded tags had .855026 GB left and 15.39 normal
+or 7.69 doubled days at the highest matched rate. Graph-edge headroom
+was 4.469396 GB, profiles 1.277035 GB and queues .916279 GB. Queue
+growth remained flat or negative over the longer paired windows.
+The transient raw profile extrapolation merits checking sooner if
+another wave occurs. The next scheduled 18 Dec measure can distinguish
+any recurrence from the one-time materialization.
+
+Keep present caps through the 18 Dec check. If the measured feed rate
+persists, seven doubled days require about 1.5244 GB of incremental
+feed allocation. The existing 100 MB commitment stays reserved. Round
+the approximately 1.7374 GB required total to exactly
+**1,750,000,000 bytes** for feed and discovery only, subject to refreshed
+measurements covering the entire approved interval. This case funds the
+current commitment and about 12.6 MB additional variance above the
+estimated requirement. Reprice if costs exceed that margin. The
+matched aggregate doubled estimate including current commitments is about
+34.28 GB before separately reserved operations. Keep all other limits.
+Review seven days after activation and roll back to the signed prior
+budget under an admission hold if needed. The 18 Dec 09:00 advance
+review and 20 Dec 09:00 UTC advisory remain the decision points.

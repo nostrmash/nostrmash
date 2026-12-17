@@ -406,11 +406,19 @@ All 512 sampled repaired profiles matched the graph. Production lineage,
 live repair allocation, watcher throughput and remaining steady-cycle
 comparison are in the [tranche worksheet](resource-efficiency-v2-evidence.md#17-december-continuation-tranche).
 The #205 fallback passed hosted checks and was superseded by the combined
-release. #201 remains the historical unpaced draft with the failed gate
-recorded.
+release. GitHub recorded #201 as merged by ancestry at the same commit
+through #206. The failed unpaced gate remains in its run history.
 
 The two draft workstreams passed hosted correctness tests. The 20-second
 Meilisearch cadence and the checkpoint-backed search fallback each missed
 their decision criteria. The live task-history pilot remains recovery-gated.
 The Native v2 and receipt candidates await evidence and product approval.
 Recurring retention and budget reviews remain on the existing calendar.
+
+At 17:27 UTC the second consecutive trust refresh was verified in
+production. The prior 23,448-recount-mark burst did not recur. Observed
+queue writes were about 90% lower across matched 29-minute windows.
+The sample graph parity passed again. Main CI, performance and build
+passed on the deployed SHA. All evidence, longer-term measurement
+limits and the conditional feed-only funding proposal are in the
+[worksheet](resource-efficiency-v2-evidence.md#17-december-continuation-tranche).
