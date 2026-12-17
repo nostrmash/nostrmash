@@ -404,3 +404,221 @@ Claims retained 571,546 estimated live tuples after deletion, with 50,940 dead a
 | Combined | 43.5554 | 1,114.34 / 1,260.23 / 1,556.94 / 1,721.98 | 25.29 / 12.65 |
 
 On this sample only, among the three previously identified candidate increases, feed needs a seven-day doubled requirement of 1.118 GB against 1.047 GB left. A time-limited 1.50 GB total family cap would fund that case after rounding. Refresh the actual rates and funded envelope before the 18 Dec decision. Use the higher earlier case as a sensitivity. At 15:00 all application roles, edge and Meili were healthy and origin readiness confirmed the exact revision. A local public readiness retry returned HTTP 200 after intermittent connection timeouts. The host-origin public probe received a CDN challenge. The full public signed-event, thread, search and Primal EOSE smoke then passed again on the same release. The funding and independent recovery checks remain on the existing calendar.
+
+## 17 December continuation tranche
+
+### Active policy and matched stock
+
+At 15:39:46 UTC the live observer reported 543.524811 GB available, 2.136930 GB
+PostgreSQL, 7.679414 GB Meilisearch, .503316 GB retained WAL and zero scratch.
+With the existing 1.680 GB commitments, 11.496344 GB of 55 GB was committed
+and 43.503656 GB remained. Meili's 7.509438 GB baseline and .030 GB drain
+reservation leave 2.800024 GB of its 3 GB incremental allowance. Policy v1
+hash is `d0cf391a6aca43412d6d908a482ba9cce70ba739c1817c3b38a2579c7b8c627f`.
+The physical reserve is 100 GB and normal durable ceiling is 330 GB. Service
+configuration still uses 10 shared attempts/s, one write slot, two ordinary
+workers and seven configured plus two dynamic relays.
+
+| Family | Ceiling, GB | Allocation trend, MB/day at 30m / 2h / 6h / 12h | Headroom, GB | Highest sample runway / doubled |
+|---|---:|---|---:|---:|
+| Graph edges | 5.25 | 401.94 / 340.21 / 256.40 / 251.02 | 4.480881 | 11.15 / 5.57 days |
+| Expanded tags | 1 | 84.45 / 56.21 / 53.34 / 55.94 | .858598 | 10.17 / 5.08 days |
+| Profiles | 1.50 | 52.00 / 50.15 / 69.99 / 66.56 | 1.297253 | 18.54 / 9.27 days |
+| Feed and discovery | 1.25 | 66.86 / 64.82 / 72.24 / 75.89 | 1.044143 | 13.76 / 6.88 days |
+| Queues | 1 | -14.08 / -31.77 / .29 / -.72 | .916427 | Allocation essentially flat over 6/12 hours |
+| Meili incremental | 3 | 93.06 / 105.24 / 137.40 / 134.67 | 2.800024 | 20.38 / 10.19 days |
+| Combined | 55 | 1450.98 / 1418.07 / 1565.61 / 1684.90 | 43.503656 | 25.82 / 12.91 days |
+
+The nearest pre-existing samples were used for each window. Rates include
+live operations and reusable allocation. They are planning sensitivities.
+A graph-edge slope warning was visible while the lease was open. A transient
+author-analytics drain hold cleared. The transition alert service returned
+success at 15:40:03 and its persistent timer remained armed. The separately
+installed legacy storage/reply-check unit has exit status 1 because its relay
+probe calls a helper in the old `nostrmash_ops` schema. The V2 observer and
+transition alert have independent success signals. Check the ownership of
+that legacy unit before retiring or adapting it. No operational change was
+made to it.
+
+If this four-window peak repeats on 18 Dec, seven doubled days would require
+5.627160 GB graph-edge growth, 1.182300 GB tag growth and 1.062460 GB
+feed/discovery growth. With commitments that is approximately 6.396279,
+1.323702 and 1.268317 GB total family allocations. A single seven-day proposal
+would round the caps to **6,500,000,000**, **1,500,000,000** and
+**1,500,000,000 bytes** respectively. Profiles and Meili fund this instance
+of the stress case, before substituting the measured profile rehearsal
+increment. Aggregate committed use would be about 35.1 GB based on doubled
+matched aggregate growth. Reprice the peak allocation, WAL, scratch and
+drain against the full approved envelope at the scheduled review. Retain the
+existing budget if fresh inputs fund the horizon. If a replacement is needed,
+seek one time-limited decision, expire after seven days from activation,
+apply only after the existing shadow and denial tests, and restore the
+signed prior identity under a hold if rollback is required. Escalate at 48
+hours of runway or an unfunded install window.
+
+### Profile repair validation inputs
+
+A read-only recount-shaped probe found 23,293 missing headers at 15:39 UTC
+with 78,468 qualifying graph edges. Trusted degree p50/p95/p99/max was
+1/12/34/109. A second sample found 23,296 targets, 78,474 qualifying edges
+and 83,684 total edges. The updated full-cohort fixture uses that degree
+distribution and additional untrusted edges with 24,615 targets. It runs the
+production sweeper with one worker, five-second polling and batches of ten.
+The observer policy consumes the sampled depth and age, including the low-water
+recovery state. The concurrent event read measures the DB component of
+foreground latency. The protected API and WS gates cover the separate
+application workload. Worker interruption is exercised with a new loop and an expired claim
+token. Reclaimed and abandoned claims both appear in the sampled history.
+
+### Meilisearch operator preflight
+
+The production engine reported v1.56.0 with no published host port. Filtered
+enumeration found an exact eligible first page of 500 successful July 29
+document addition/update tasks, across documents (160), notes (195) and
+profiles (145). The application waits on task IDs in process; durable retry
+reconstructs from SQL marks after restart. Current code search revealed no
+durable task-ID dependency in these paths. External recovery or retry use
+still needs positive owner or operator inventory evidence. November's
+3,090,678,815-byte archive predates the current search generation. The
+archive exists and the historical snapshot task succeeded. A bounded archive
+header check did not establish its internal version or prove recoverability
+of the current generation. No production task was removed.
+
+The operator draft verifies the installed version, cutoff, exact UID list,
+search task state and server deletion outcome, and keeps a locked durable
+attempt record. A lost response stops submission pending reconciliation.
+The proposed recurring lifecycle uses at most 500 verified IDs per
+operation and three submissions in a rolling hour. Stop if health or
+freshness dips, a maintenance or deploy overlaps, the recovery generation
+becomes stale or the exact deletion outcome is uncertain. Retain selected
+count, cutoff, digest, completion UID and selected index counts for audit.
+At 16,800 new tasks/day and 36,000 maximum deletions/day, excess retirement
+is possible if measured successful throughput remains higher than arrivals.
+Keep the recurring scheduler disabled until the single production pilot,
+same-version recovery evidence and one policy activation approval. Treat
+logical deletion and page reuse as separate observations. The budget
+continues to charge the full physical files.
+
+### Analytics and replay review boundaries
+
+The v1 Native route emits summed daily unique authors as `unique_authors`.
+Its documented wire behavior remains in place. The v2 draft uses complete
+UTC dates with an exclusive end at midnight, separately reports stored and
+census evidence and exposes exact union membership only as observed distinct
+authors when it reconciles with daily author memberships. The current schema
+has no positive proof of complete coverage across both lanes. The route
+remains unregistered. Retained raw evidence and a daily marker cannot prove
+unseen events, closed interval membership or completeness. Explorer and
+SmartFlowSocial consumers can remain on existing contracts. Any consumer
+migration requires launch evidence and an explicit opt-in while existing clients retain the v1 fields. The API fixture includes expiry, repeated and late authors,
+unreconciled lanes and a large 30-day window.
+
+The SQL candidate applies a 35-day application-time floor only to orphaned
+`kind_activity` and `event_attribute_daily` receipts. Normal claim cleanup
+can still run on the original schedule. The candidate is never called by the
+production job. This is a bounded replay guard for mutable observed windows.
+It cannot prove lifetime uniqueness after the floor expires. Retained
+population and reversible counters continue to follow canonical state and its
+existing reversals. Creator attribution keeps its separate 90/120-day
+supporting evidence. Census has its own event-ID receipt and expiry clock;
+`seen_day` is the event UTC date. The stored-event candidate has no effect on
+census re-entry. Never substitute first observation or membership from either
+lane for all-time unique acquisition.
+
+A closed period needs lane-by-lane completeness proof and a durable
+finalization record before evidence is compacted. Keep aggregate counts and
+their coverage through closure. Define whether a late item can reopen a
+funded exact period or remains recorded as an unapplied late observation.
+Keep missing evidence explicitly partial forever unless recovered exactly.
+Reject a fixed lifespan for all receipts, probabilistic suppression, and
+any deployment that mutates a closed historical bucket with an event whose
+exact first effect cannot be established. The exact compact fixture compares
+32-byte IDs plus projection identifiers and expiry with the existing text
+representation. It is a storage price and key-parity test. Persistent
+representation, historical contract and retention activation require
+separate review.
+
+### Stronger live retention and intake observations
+
+The 13:57 release-start pass removed 1,578 canonical versions. The next
+routine pass at 14:57 removed 2,000 and then 1,322 in separate batches, with
+no reported catch-up or failure. The first cutoff was 14:57:03 on the previous
+UTC date and the last deletion was reported at 14:57:07, about four seconds
+from the first cutoff clock. This is a useful larger complete drain alongside
+the prior six-hour claims pass. It supports keeping the existing maintenance
+path. Verify matched eligibility before claiming a mature throughput ceiling.
+
+At 15:38 the claims heap was 77,053,952 bytes and indexes 103,284,736 bytes.
+The next bounded read several minutes later found the same heap and
+103,448,576 bytes of indexes. Claims had no estimated dead rows after
+15:00 autovacuum, with 50,940 cumulative deletes and 637,222 inserts. This
+supports heap reuse over a short refill with another .164 MB of index
+allocation. Canonical heap also stayed at 123,813,888 bytes while indexes grew
+from 135,176,192 to 135,462,912 bytes. The repair queue indexes were unchanged
+at 23,814,144 bytes during that comparison. Cumulative pre-fix repair queue
+turnover reached 1,910,686 inserted and 1,960,534 deleted rows. The larger
+matched observations remain necessary for durable attribution.
+
+All nine slot series were active. The current ingestor process had 36,594
+recorded slot attempts since rollout. It recorded 3,411 inserted relay lists,
+620 inserted contact lists, 534 inserted notes, 49 inserted comments and 311
+inserted engagements. The note lane also reported 2,184 bridged, 3,461 gated
+and six duplicate outcomes. Outcomes are keepers, secondary paths or refusals
+as labelled by the live metric. They are separate from post-derivation
+survival and coverage. In a separate bounded 25-minute database sample there
+were 695 retained kind-10002 events, with 508 queued superseded and 187 current
+winners. Of 496 kind-0 events, 235 were queued and 261 current winners.
+The same sample held 152 kind-1 events, 138 kind-3 events and 50 reactions.
+This shows the cost of replaceable churn and some valuable fresh content.
+Current winner counts do not measure semantic change. Slot totals start at
+rollout and surviving source rows have a different denominator. Per-relay
+exclusivity and complete conversation coverage still need matched windows.
+The live ordering and acquisition scope stay in effect.
+
+The 15:48 UTC engine readback had **740,898 tasks**, of which **683,962**
+met the approved task status, type and 14-day age filters. From the 11:56
+sample the increase was 2,439, or about 15.1k/day across this short window.
+At that rate and the proposed ceiling, catching up these old records takes
+roughly 33 days of uninterrupted capacity. At the previous 16.8k/day input
+the calculation is roughly 36 days. Apply an overlap and load discount
+before relying on either interval. Physical database size was 4,589,461,504
+bytes and reported used size 4,568,956,928 bytes. The engine served 5,057
+generic documents, 4,826 notes and 16,486 profiles. The separate on-disk
+snapshot still accounts for 3.091 GB. SQL held 27,507 search document inserts
+and 175,712 updates on the relation's cumulative clock, against 128,118
+checkpoint updates. The counters have multiple producers. The paired
+checkpoint fixture isolates trigger writes. [Task deletion API](https://www.meilisearch.com/docs/reference/api/async-task-management/delete-tasks)
+
+The 30,000-pair disposable receipt comparison measured 8,585,216 bytes
+for text keys and 5,324,800 for compact exact keys, including an expiry
+index. That is about 286 and 177 bytes per pair in the controlled fixture.
+For each assumed rate of additional eligible carry-forward pairs, the
+incremental 35-day footprint is as follows.
+
+| Additional pairs/day | Bounded pairs | Text, GB | Compact, GB | Both representations, GB |
+|---:|---:|---:|---:|---:|
+| 25,000 | 875,000 | .250 | .155 | .406 |
+| 70,000 | 2,450,000 | .701 | .435 | 1.136 |
+| 160,000 | 5,600,000 | 1.603 | .994 | 2.597 |
+
+These are sensitivities over eligible missing-source pairs. The 50,940
+orphan deletes from the six-hour pass covered all projections and cannot
+be assigned to these two. Allow separate maintenance WAL, vacuum and
+allocation margin before deciding. Existing text receipt retention is the
+smallest isolated change. The compact side-table alternative needs
+transactional dual recording in the same commit, proof of coverage from a
+known start, byte-exact reconciliation at the read boundary, ageing and
+recovery checks before paying migration coexistence. Leave text authoritative
+during rollback. Avoid backfilling expired observations from surviving events.
+For a provider-independent recoverability decision, verify that both the
+coverage record and its supporting exact keys are recoverable as one generation.
+
+Explorer loads the v1 kind endpoint through
+`frontend/lib/api/endpoints/surfaces.ts` on its activity page and labels the
+field as authors in `frontend/components/stats/kind-family-list.tsx`.
+Migration needs a deliberate author-days label and a distinct observed count
+with coverage. SmartFlowSocial main at
+`bbd13262a212391a3b89fe208879edc1d70ba32b` uses user summaries for follower
+history and author/event endpoints for creator analytics in the reviewed
+integration. It has no dependency on this proposed v2 route. Public Native
+v1 remains the wire-compatibility commitment.

@@ -369,3 +369,25 @@ assumptions. Identify the lasting history and projection allocations that
 drive the remaining 330 GB gap. Keep distinct the live operating limits,
 short-lived queue growth, physical reclamation and steady-state durable
 growth. Preserve the existing product boundaries and deferred experiments.
+
+## Sustainability tranche execution record
+
+See the [current worksheet](resource-efficiency-v2-evidence.md#17-december-continuation-tranche)
+and [sustainability plan](resource-efficiency-v2-sustainability.md#current-tranche-execution-pointer).
+Continue the same schema-175 epoch and production safeguards. The latest
+approved scope covers the profile repair, a recovery-gated task-history
+pilot, profile batching, historical correctness candidates and disposable
+relay search work.
+
+| Workstream | Release and verification boundary |
+|---|---|
+| Profile repair | [#201](https://github.com/nostrmash/nostrmash/pull/201). Full production-shaped rehearsal, exact checks, funding and then live cohort verification. |
+| Search lifecycle and relay projection | [#204](https://github.com/nostrmash/nostrmash/pull/204). Disposable engine and SQL verification. The live pilot requires positive current recovery evidence. Recurring maintenance and trigger cutover require separate decisions. |
+| Historical analytics | [#203](https://github.com/nostrmash/nostrmash/pull/203). Calendar output and receipt candidates isolated. Production continues the v1 response and current receipt schedule. |
+| Retention and acquisition | Normal purge and orphan scans. Record matched debt and physical stock through the 18 Dec observation and 20 Dec advisory. |
+
+The operating baseline verified on 17 Dec had all four roles and edge on
+`6c1da523279e297e7e30eab6853f5884f94268b7`. Both app and edge had matching
+local rollback tags. The first large regular replaceable pass removed
+3,322 events in two batches. Funding, present cap identities, forecast
+assumptions and outstanding recovery evidence are in the current worksheet.
