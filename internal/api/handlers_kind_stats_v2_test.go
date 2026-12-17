@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -80,5 +81,51 @@ func TestKindCalendarStatsWindowValidation(t *testing.T) {
 				t.Fatalf("rejected calendar window: %d", w.Code)
 			}
 		})
+	}
+}
+
+// The working set includes repeat authors across dates and kinds, a date
+// outside the window, and rollup rows without either independent lane.
+func TestKindCalendarStatsMaximumWindow(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "maximum kind window"), "calendar_max_kind")
+	if err := dbmigrate.Migrate(ctx, pool, "test"); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now().UTC().Truncate(24 * time.Hour)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO kind_author_daily(day,kind,pubkey)
+		SELECT $1::date - (day::int), kind, md5(author::text)
+		FROM generate_series(0,30) AS day, generate_series(1,8) AS kind, generate_series(1,1000) AS author
+	`, end.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO kind_activity_daily(day,kind,event_count,unique_authors)
+		SELECT day,kind,count(*)*2,count(*) FROM kind_author_daily GROUP BY day,kind;
+		ANALYZE kind_author_daily;
+		ANALYZE kind_activity_daily;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	handler := Handlers{pool: pool}
+	w := httptest.NewRecorder()
+	start := time.Now()
+	handler.GetKindStatsV2(w, httptest.NewRequest("GET", "/api/v2/discovery/stats/kinds?window=30d", nil))
+	t.Logf("calendar kind stats 240000 memberships elapsed=%s", time.Since(start))
+	var got kindCalendarResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 200 {
+		t.Fatalf("status=%d body=%s err=%v", w.Code, w.Body, err)
+	}
+	if got.Coverage != (kindDayEvidence{Stored: "unknown", Census: "unknown", State: "partial"}) ||
+		len(got.Kinds) != 8 || got.WindowStart != end.AddDate(0, 0, -30).Format(time.DateOnly) ||
+		got.WindowEndExclusive != end.Format(time.DateOnly) {
+		t.Fatalf("unexpected maximum window: %+v", got)
+	}
+	for _, row := range got.Kinds {
+		if row.AuthorDays != 30000 || row.EventCount != 60000 || row.DistinctAuthors != nil ||
+			row.ObservedDistinct == nil || *row.ObservedDistinct != 1000 {
+			t.Fatalf("unexpected maximum window counts: %+v", row)
+		}
 	}
 }
