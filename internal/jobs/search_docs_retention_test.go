@@ -119,6 +119,9 @@ func TestSearchDocsPasses_PageUntilTheStoreReportsTheEnd(t *testing.T) {
 	if got := log.countInfo("search_docs_retention_trimmed"); got != 2 {
 		t.Fatalf("expected a trimmed log for each page that trimmed rows, got %d", got)
 	}
+	if got := log.countInfo("retention_scan_invocation"); got != 2 {
+		t.Fatalf("want one progress summary per wrapped scan, got %d", got)
+	}
 	if groomer.lastMaxBodyChars != cfg.BodyMaxChars || groomer.lastBatchLimit != cfg.BatchLimit {
 		t.Fatalf("unexpected args: maxBodyChars=%d batchLimit=%d", groomer.lastMaxBodyChars, groomer.lastBatchLimit)
 	}
