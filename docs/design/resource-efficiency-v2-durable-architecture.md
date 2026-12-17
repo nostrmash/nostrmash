@@ -1,8 +1,8 @@
 # NostrMash durable storage decisions
 
-**17 December 2026 UTC · design and hosted feasibility only.** This is the next programme after the [sustainability tranche](resource-efficiency-v2-sustainability.md). The [execution ledger](resource-efficiency-v2-execution.md#operational-checkpoint-17-dec) and [operational worksheet](resource-efficiency-v2-evidence.md#17-december-operational-checkpoint) at `c72467a5d8e34aa0ee10973c0d5312eb2e070d05` supersede the reported `11464c4`. For implementation, branch again from current main. The branch adds documentation and synthetic experiments only.
+**17 December 2026 UTC.** This programme follows the [sustainability tranche](resource-efficiency-v2-sustainability.md). The [execution ledger](resource-efficiency-v2-execution.md#operational-checkpoint-17-dec) and [operational worksheet](resource-efficiency-v2-evidence.md#17-december-operational-checkpoint) at `c72467a5d8e34aa0ee10973c0d5312eb2e070d05` supersede the reported `11464c4`.
 
-The [implementation record](resource-efficiency-v2-evidence.md#durable-architecture-implementation-17-dec) tracks staged releases, hosted checks, search evidence and the latest funding comparison.
+The owner approved authored-UTC-day closure for kind and attribute observations, opt-in v2 calendar statistics, integrated disposable graph and rank validation, and search recovery preparation. H, G and P have staged implementations. The read-only S exporter shipped in `9126db4baa987d14b972311b4e5fc17df6962fcc` on schema 175. Reviewed cutovers and retirement remain separate decisions. Use the [implementation record](resource-efficiency-v2-evidence.md#durable-architecture-implementation-17-dec) for exact heads, current production measurements, search prerequisites and the 18 December funding decision.
 
 ## Decision
 
