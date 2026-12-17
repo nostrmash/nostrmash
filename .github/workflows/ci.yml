@@ -102,15 +102,18 @@ jobs:
         if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/search-task-lifecycle'
         run: python3 -B scripts/ops/rehearse-meili-task-history.py
 
-      - name: Rehearse search write and lifecycle candidates
+      - name: Rehearse search task maintenance and profile cadence
         if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/search-experiments'
-        env:
-          REHEARSAL_POSTGRES: ${{ job.services.postgres.id }}
         run: |
-          go test ./internal/meili -run '^TestRelaySearchProjectionRehearsal$' -v -count=1
           python3 -B -m unittest discover -s scripts/ops -p 'test_meili_task_history.py'
           python3 -B scripts/ops/rehearse-meili-task-history.py
           python3 -B scripts/ops/rehearse-meili-profile-cadence.py
+
+      - name: Rehearse checkpoint-backed search
+        if: always() && github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/search-experiments'
+        env:
+          REHEARSAL_POSTGRES: ${{ job.services.postgres.id }}
+        run: go test ./internal/meili -run '^TestRelaySearchProjectionRehearsal$' -v -count=1
 
       - name: Verify the continuous ingest observer against the disposable schema
         env:

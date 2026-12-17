@@ -1,6 +1,7 @@
 package meili
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -135,9 +136,11 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			task, err := client.service.DeleteIndex(ctx, uid)
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			task, err := client.service.DeleteIndex(cleanupCtx, uid)
 			if err == nil {
-				err = client.waitForTask(ctx, task.TaskUID)
+				err = client.waitForTask(cleanupCtx, task.TaskUID)
 			}
 			if err != nil {
 				t.Error(err)
@@ -193,6 +196,19 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var enabled bool
+		var initialUpdates int
+		// Stats can include pending activity on a reused backend. Measure
+		// the delta and independently check the durable row-version witness.
+		if err := tx.QueryRow(ctx, `
+			SELECT count(*) FILTER (WHERE tgenabled='O')=2,
+			       pg_stat_get_xact_tuples_updated('search_documents'::regclass)
+			FROM pg_trigger WHERE tgrelid='ingest_checkpoints'::regclass
+			  AND tgname IN ('trg_search_document_relay_upsert','trg_search_document_relay_delete')
+		`).Scan(&enabled, &initialUpdates); err != nil || enabled != (pass.name == "control") {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("trigger state for %s: enabled=%t err=%v", pass.name, enabled, err)
+		}
 		writes, reads := make([]int64, 0, 900), make([]int64, 0, 30)
 		for index := range 900 {
 			start := time.Now()
@@ -218,8 +234,12 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 			}
 			reads = append(reads, time.Since(start).Microseconds())
 		}
-		var updates int
-		if err = tx.QueryRow(ctx, `SELECT pg_stat_get_xact_tuples_updated('search_documents'::regclass)`).Scan(&updates); err != nil {
+		var updates, changedRows int
+		if err = tx.QueryRow(ctx, `
+			SELECT pg_stat_get_xact_tuples_updated('search_documents'::regclass),
+			       count(*) FILTER (WHERE xmin::text::bigint=(pg_current_xact_id()::text::bigint % 4294967296))
+			FROM search_documents WHERE entity_type='relay'
+		`).Scan(&updates, &changedRows); err != nil {
 			_ = tx.Rollback(ctx)
 			t.Fatal(err)
 		}
@@ -230,8 +250,10 @@ func TestRelaySearchProjectionRehearsal(t *testing.T) {
 		if err := pool.QueryRow(ctx, "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::bigint", before).Scan(&wal); err != nil {
 			t.Fatal(err)
 		}
-		if (pass.name == "control" && updates != 900) || (pass.name == "candidate" && updates != 0) {
-			t.Fatalf("%s wrote %d SQL search documents", pass.name, updates)
+		updates -= initialUpdates
+		if (pass.name == "control" && (updates != 900 || changedRows != 8)) ||
+			(pass.name == "candidate" && (updates != 0 || changedRows != 0)) {
+			t.Fatalf("%s documents updated=%d changed rows=%d baseline stat=%d", pass.name, updates, changedRows, initialUpdates)
 		}
 		slices.Sort(writes)
 		slices.Sort(reads)
