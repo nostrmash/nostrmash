@@ -374,7 +374,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	if cfg.HTTP.MaxBatchSize != 200 || cfg.HTTP.RateLimitRPM != 240 || cfg.HTTP.RateLimitBurst != 60 {
 		t.Fatalf("unexpected api defaults: %#v", cfg.HTTP)
 	}
-	if cfg.KindCalendarEnabled {
+	if cfg.KindCalendar.Enabled {
 		t.Fatal("kind calendar refresh should be disabled by default")
 	}
 	if cfg.HTTP.DiscoveryRateLimitRPM != 90 ||
@@ -452,7 +452,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	if cfg.HTTP.MaxBatchSize != 75 {
 		t.Fatalf("unexpected max batch size: %d", cfg.HTTP.MaxBatchSize)
 	}
-	if !cfg.KindCalendarEnabled {
+	if !cfg.KindCalendar.Enabled {
 		t.Fatal("kind calendar refresh should accept explicit activation")
 	}
 	if cfg.HTTP.DiscoveryRateLimitRPM != 88 ||

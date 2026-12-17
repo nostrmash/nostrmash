@@ -7,6 +7,7 @@ services:
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
       API_VERSIONED_AUDIENCE_ENABLED: "false"
       API_KIND_CALENDAR_ENABLED: ${API_KIND_CALENDAR_ENABLED:-false}
+      API_KIND_CALENDAR_DATABASE_URL: ${API_KIND_CALENDAR_DATABASE_URL:-}
       # Only the optional private socket can persist profiles in this stack.
       API_RELAY_FALLBACK_ENABLED: ${NOSTRMASH_BOUNDED_RELAY_FALLBACK:-false}
       API_RELAY_FALLBACK_READ_ONLY: "true"

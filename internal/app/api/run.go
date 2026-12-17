@@ -53,7 +53,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 
 	database := cfg.Shared.Database
-	calendarEnabled := cfg.KindCalendarEnabled && cfg.DiscoveryCache.Enabled
+	calendarEnabled := cfg.KindCalendar.Enabled && cfg.DiscoveryCache.Enabled
 	if calendarEnabled {
 		database, err = reserveCalendarConnection(database)
 		if err != nil {
@@ -68,11 +68,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	metrics.RegisterDBPool(pool)
 	var calendarPool *pgxpool.Pool
 	if calendarEnabled {
-		background := pool.Config()
-		background.MaxConns = 1
-		background.MinConns = 0
-		background.MinIdleConns = 0
-		background.ConnConfig.RuntimeParams["application_name"] = "nostrmash-api-kind-calendar"
+		background, err := calendarPoolConfig(pool.Config(), cfg.KindCalendar.DatabaseURL)
+		if err != nil {
+			return err
+		}
 		calendarPool, err = pgxpool.NewWithConfig(ctx, background)
 		if err != nil {
 			return err
@@ -563,6 +562,26 @@ func reserveCalendarConnection(database config.DatabaseConfig) (config.DatabaseC
 	}
 	database.MaxConns--
 	return database, nil
+}
+
+func calendarPoolConfig(background *pgxpool.Config, credentialsURL string) (*pgxpool.Config, error) {
+	if credentialsURL != "" {
+		credentials, err := pgxpool.ParseConfig(credentialsURL)
+		if err != nil {
+			return nil, errors.New("invalid calendar database credentials URL")
+		}
+		source, role := background.ConnConfig, credentials.ConnConfig
+		if source.Host != role.Host || source.Port != role.Port || source.Database != role.Database {
+			return nil, errors.New("kind calendar credentials must target the serving database")
+		}
+		// Retain the serving database's TLS, routes and pool settings.
+		source.User, source.Password = role.User, role.Password
+	}
+	background.MaxConns = 1
+	background.MinConns = 0
+	background.MinIdleConns = 0
+	background.ConnConfig.RuntimeParams["application_name"] = "nostrmash-api-kind-calendar"
+	return background, nil
 }
 
 func envOrDefault(key, def string) string {

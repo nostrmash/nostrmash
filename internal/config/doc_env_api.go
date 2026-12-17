@@ -58,6 +58,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable short-TTL response caching for public discovery trending and stats endpoints.",
 		},
 		{
+			Name:         "API_KIND_CALENDAR_DATABASE_URL",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Credentials for a read-only calendar role on the serving database. Use a server-enforced scratch limit of at most 16 MiB for that role.",
+		},
+		{
 			Name:         "API_KIND_CALENDAR_ENABLED",
 			Runtimes:     []string{"api"},
 			Required:     false,
