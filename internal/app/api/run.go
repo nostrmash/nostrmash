@@ -309,14 +309,15 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	}
 	discoveryCacheEnabled := cfg.DiscoveryCache.Enabled
 	handlers, err := api.NewHandlersWithOptions(queryStore, api.HandlersOptions{
-		MaxBatchSize:           cfg.HTTP.MaxBatchSize,
-		Pool:                   pool,
-		QueryOptions:           queryOptions,
-		Hydration:              cfg.Hydration,
-		RelayCatalogFreshness:  cfg.RelayCatalogFreshness,
-		OpenRankingMaxScoreAge: cfg.OpenRanking.MaxScoreAge,
-		AudienceEnabled:        cfg.AudienceEnabled,
-		RelayIntel:             cfg.RelayIntel,
+		MaxBatchSize:             cfg.HTTP.MaxBatchSize,
+		Pool:                     pool,
+		QueryOptions:             queryOptions,
+		Hydration:                cfg.Hydration,
+		RelayCatalogFreshness:    cfg.RelayCatalogFreshness,
+		OpenRankingMaxScoreAge:   cfg.OpenRanking.MaxScoreAge,
+		OpenRankingSearchEnabled: cfg.OpenRanking.SearchEnabled,
+		AudienceEnabled:          cfg.AudienceEnabled,
+		RelayIntel:               cfg.RelayIntel,
 
 		RelationshipWitnessToken: cfg.HTTP.RelationshipWitnessToken,
 		CreatorAnalyticsToken:    cfg.HTTP.CreatorAnalyticsToken,
@@ -402,7 +403,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	adminMux := http.NewServeMux()
 	registerDeclaredRoutes(mux, adminMux, buildRouteDefinitions(pool, handlers, primalHandlers, primalWS, primalWSV1, cfg.PrimalWS.V1Enabled, adminHandlers))
 	if cfg.OpenRanking.Enabled {
-		registerDeclaredRoutes(mux, adminMux, openRankingRoutes(handlers))
+		registerDeclaredRoutes(mux, adminMux, openRankingRoutes(handlers, cfg.OpenRanking.SearchEnabled))
 	}
 	mux.Handle("/admin/", api.RequireBearerToken(strings.TrimSpace(cfg.HTTP.AdminBearerToken), adminMux))
 
@@ -432,7 +433,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		PersonalizedRPM: cfg.HTTP.PersonalizedRateLimitRPM,
 	}, handler)
 	if cfg.OpenRanking.Enabled {
-		handler = api.WithOpenRankingHTTP(handler)
+		handler = api.WithOpenRankingHTTP(handler, cfg.OpenRanking.SearchEnabled)
 	}
 	handler = api.LogRequests(log, handler)
 	handler = api.WithRequestID(handler)
