@@ -70,8 +70,8 @@ func loadProfileDocumentsByPubkeys(ctx context.Context, pool *pgxpool.Pool, pubk
 // searchDocumentColumns is selected by every branch below. An OR across
 // entity types made the planner sequentially scan search_documents (about
 // 6s and a multi-GB read per call). Each UNION ALL branch matches one index:
-// the primary key for note, profile, and hashtag, and the identity GIN for
-// identity_tokens.
+// the primary key for hashtag and the identity GIN for identity_tokens.
+// Notes and profiles are loaded separately for their dedicated indexes.
 const searchDocumentColumns = `
 	entity_type,
 	entity_id,
@@ -87,10 +87,6 @@ func loadSearchDocumentsForNote(ctx context.Context, pool *pgxpool.Pool, eventID
 	rows, err := pool.Query(ctx, `
 		SELECT `+searchDocumentColumns+`
 		FROM search_documents
-		WHERE entity_type = 'note' AND entity_id = $1
-		UNION ALL
-		SELECT `+searchDocumentColumns+`
-		FROM search_documents
 		WHERE entity_type = 'hashtag' AND entity_id IN (
 			SELECT hashtag FROM event_hashtags WHERE event_id = $1
 		)
@@ -102,8 +98,8 @@ func loadSearchDocumentsForNote(ctx context.Context, pool *pgxpool.Pool, eventID
 	return scanSearchDocuments(rows)
 }
 
-// loadSearchDocumentsForBatch returns all search_documents touched by a
-// batch of note event IDs and profile pubkeys in a single round-trip.
+// loadSearchDocumentsForBatch returns the generic documents for a batch
+// of note event IDs and profile pubkeys in one round-trip.
 // Rows are deduplicated on (entity_type, entity_id) so the same hashtag
 // referenced by multiple notes only appears once in the resulting
 // upsert payload.
@@ -117,14 +113,6 @@ func loadSearchDocumentsForBatch(
 		return nil, nil
 	}
 	rows, err := pool.Query(ctx, `
-		SELECT `+searchDocumentColumns+`
-		FROM search_documents
-		WHERE entity_type = 'note' AND entity_id = ANY($1::text[])
-		UNION ALL
-		SELECT `+searchDocumentColumns+`
-		FROM search_documents
-		WHERE entity_type = 'profile' AND entity_id = ANY($2::text[])
-		UNION ALL
 		SELECT `+searchDocumentColumns+`
 		FROM search_documents
 		WHERE entity_type = 'hashtag' AND entity_id IN (
@@ -145,10 +133,6 @@ func loadSearchDocumentsForBatch(
 
 func loadSearchDocumentsForProfile(ctx context.Context, pool *pgxpool.Pool, pubkey string) ([]SearchDocument, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT `+searchDocumentColumns+`
-		FROM search_documents
-		WHERE entity_type = 'profile' AND entity_id = $1
-		UNION ALL
 		SELECT `+searchDocumentColumns+`
 		FROM search_documents
 		WHERE entity_type = 'identity' AND identity_tokens && ARRAY[$1]::text[]

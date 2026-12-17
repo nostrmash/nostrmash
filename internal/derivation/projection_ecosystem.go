@@ -874,11 +874,9 @@ func (h *Handlers) recordAuthorFirstSeenTx(ctx context.Context, tx pgx.Tx, pubke
 		INSERT INTO author_first_seen (pubkey, first_seen_at, first_event_id)
 		VALUES ($1, to_timestamp($2::double precision), $3)
 		ON CONFLICT (pubkey) DO UPDATE
-		SET first_event_id = CASE
-		        WHEN EXCLUDED.first_seen_at < author_first_seen.first_seen_at THEN EXCLUDED.first_event_id
-		        ELSE author_first_seen.first_event_id
-		    END,
-		    first_seen_at = LEAST(author_first_seen.first_seen_at, EXCLUDED.first_seen_at)
+		SET first_event_id = EXCLUDED.first_event_id,
+		    first_seen_at = EXCLUDED.first_seen_at
+		WHERE EXCLUDED.first_seen_at < author_first_seen.first_seen_at
 	`, pubkey, createdAt, eventID)
 	if err != nil {
 		return fmt.Errorf("upsert author first seen: %w", err)

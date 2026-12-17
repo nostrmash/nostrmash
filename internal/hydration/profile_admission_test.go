@@ -6,11 +6,64 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
+
+func TestLookupRoutesShareReceiptQuota(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "nml-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "lookup.sock")
+	listener, release, err := ListenForProfileAdmission(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	stopped := make(chan error, 1)
+	events := make(chan EventObservation, 3)
+	go func() {
+		stopped <- ServeLookupAdmission(ctx, listener, time.Hour,
+			func(context.Context, ProfileObservation) error { return nil },
+			func(_ context.Context, obs EventObservation) error {
+				events <- obs
+				return nil
+			})
+	}()
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	client, err := NewProfileAdmissionClient(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := readmodel.RelayEventObservation{RawJSON: []byte(`{"sig":"original"}`), RelayURL: "wss://one.example", ObservedAt: time.Now()}
+	profile := readmodel.ObservedProfile{RelayObservations: []readmodel.RelayEventObservation{receipt}}
+	if err := client.PersistFallbackProfile(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := client.PersistFallbackEventObservations(ctx, "wanted", []readmodel.RelayEventObservation{receipt}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := client.PersistFallbackEventObservations(ctx, "wanted", []readmodel.RelayEventObservation{receipt}); err == nil ||
+		!strings.Contains(err.Error(), "HTTP 429") {
+		t.Fatalf("event lookup received an independent quota: %v", err)
+	}
+	if len(events) != 2 || (<-events).EventID != "wanted" || (<-events).EventID != "wanted" {
+		t.Fatal("incorrect event observation reached the shared listener")
+	}
+}
 
 func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 	root, err := os.MkdirTemp("/tmp", "nmp-")

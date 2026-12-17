@@ -164,7 +164,7 @@ func (s *Trust) RefreshTrustGraphSnapshot(ctx context.Context, maxHops int) (Tru
 	// blocked the retention pipeline (observed in production). If a
 	// projection refresh fails, the snapshot is already live and the next
 	// loop iteration retries the projections.
-	if err := s.runProjectionRefresh(ctx, "trusted note discovery", refreshTrustedNoteDiscoveryProjectionTx); err != nil {
+	if err := s.runProjectionRefresh(ctx, "trusted note discovery", RefreshTrustedNoteDiscoveryProjectionTx); err != nil {
 		return TrustGraphSnapshotRefreshResult{}, err
 	}
 	if err := s.runProjectionRefresh(ctx, "trusted profile discovery", refreshTrustedProfileDiscoveryProjectionTx); err != nil {

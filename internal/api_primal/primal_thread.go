@@ -37,7 +37,7 @@ func (g WSGateway) resolveLongFormContentThreadView(ctx context.Context, kwargs 
 	if eventID == "" {
 		return nil, errors.New("request failed")
 	}
-	threadBase, collectedReplies, err := g.collectThreadRepliesDescending(ctx, eventID, maxDepth)
+	threadBase, collectedReplies, err := g.collectThreadRepliesDescending(ctx, eventID, maxDepth, cursor == nil && offset == 0)
 	if err != nil {
 		return nil, errors.New("request failed")
 	}
@@ -70,6 +70,7 @@ func (g WSGateway) collectThreadRepliesDescending(
 	ctx context.Context,
 	eventID string,
 	maxDepth int,
+	hydrate bool,
 ) (query.ThreadView, []json.RawMessage, error) {
 	const fetchPageSize = 100
 	var out query.ThreadView
@@ -78,7 +79,11 @@ func (g WSGateway) collectThreadRepliesDescending(
 	firstPage := true
 	seenCursors := map[string]struct{}{}
 	for {
-		page, err := g.query.GetThreadView(ctx, eventID, fetchPageSize, maxDepth, ascCursor)
+		fetch := g.query.GetThreadView
+		if firstPage && hydrate {
+			fetch = g.query.GetDirectThreadView
+		}
+		page, err := fetch(ctx, eventID, fetchPageSize, maxDepth, ascCursor)
 		if err != nil {
 			return query.ThreadView{}, nil, err
 		}
