@@ -4,6 +4,8 @@
 
 The owner approved authored-UTC-day closure for kind and attribute observations, opt-in v2 calendar statistics, integrated disposable graph and rank validation, and search recovery preparation. H, G and P have staged implementations. The read-only S exporter shipped in `9126db4baa987d14b972311b4e5fc17df6962fcc` on schema 175. Reviewed cutovers and retirement remain separate decisions. Use the [implementation record](resource-efficiency-v2-evidence.md#durable-architecture-implementation-17-dec) for exact heads, current production measurements, search prerequisites and the 18 December funding decision.
 
+The [PR consolidation ledger](pr-backlog-consolidation-2026-12-17.md) maps current drafts to their release decisions and preserves earlier comparison branches, benchmark results and reopening criteria.
+
 ## Decision
 
 **No measured architecture funds three years of indefinite broad retention.** Keep broad local acquisition. Spend the next engineering cycle on the permanent cost of each new relationship, the lifetime of daily counting evidence and the number of copies of an old note's ranking keys. Keep the signed JSON. A 24-hour purge removes displaced versions but leaves distinct coordinates, graph membership, carried statistics, first observations and successful task records. The reset earns zero credit.
