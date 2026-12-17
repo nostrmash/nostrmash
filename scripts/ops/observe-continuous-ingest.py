@@ -20,6 +20,10 @@ WORK_BYTES = GB
 RESERVE = 100 * GB
 DURABLE_CEILING = 330 * GB
 MAX_MEILI_ALLOWANCE = 250_000_000
+TRANSITION_FAMILY_LIMIT = 7 * GB
+TRANSITION_MEILI_LIMIT = 3 * GB
+TRANSITION_DURABLE_LIMIT = 55 * GB
+TRANSITION_WARNING_SECONDS = 48 * 3600
 WAL_LIMIT = 8 * GB
 TEMP_LIMIT = 1 << 30
 WAL_RATE = 27_000_000
@@ -120,6 +124,47 @@ def validate_budget(budget):
             byte_value(limit, "max_age_seconds", minimum=1)
 
 
+def apply_transition(budget, transition):
+    """Only override approved ceilings, bound to the exact legacy policy."""
+    required = {"version", "epoch", "mount_id", "postgres_system_id", "meili_path",
+                "meili_baseline_bytes", "legacy", "families", "meili_growth_ceiling_bytes",
+                "durable_ceiling_bytes", "review_at", "decision"}
+    if not isinstance(transition, dict) or set(transition) != required or type(transition["version"]) is not int or transition["version"] != 1:
+        raise ValueError("unknown or incomplete continuous transition")
+    for key in ("epoch", "mount_id", "postgres_system_id", "meili_path", "meili_baseline_bytes"):
+        if transition[key] != budget[key]:
+            raise ValueError("transition identity mismatch")
+    legacy = {key: budget[key] for key in ("families", "meili_growth_ceiling_bytes",
+                                          "meili_drain_bytes", "other_reserved_bytes", "queue_budgets")}
+    if transition["legacy"] != legacy or set(transition["families"]) != FAMILIES.keys():
+        raise ValueError("transition does not match the reviewed legacy policy")
+    if not isinstance(transition["decision"], str) or not transition["decision"].strip():
+        raise ValueError("transition requires a recorded decision")
+    review_at = datetime.fromisoformat(transition["review_at"])
+    if review_at.utcoffset() is None:
+        raise ValueError("transition review time requires a zone")
+    families = {name: dict(family, ceiling_bytes=byte_value(transition["families"], name,
+                                                          minimum=family["ceiling_bytes"],
+                                                          maximum=TRANSITION_FAMILY_LIMIT))
+                for name, family in budget["families"].items()}
+    return dict(budget, families=families, meili_growth_ceiling_bytes=byte_value(
+        transition, "meili_growth_ceiling_bytes", minimum=budget["meili_growth_ceiling_bytes"],
+        maximum=TRANSITION_MEILI_LIMIT), transition_durable_ceiling_bytes=byte_value(
+            transition, "durable_ceiling_bytes", minimum=1, maximum=TRANSITION_DURABLE_LIMIT),
+                transition_review_at=review_at)
+
+
+def durable_commitment(budget):
+    return (budget["meili_drain_bytes"]
+            + sum(family["outstanding_and_peak_bytes"] for family in budget["families"].values()))
+
+
+def near_limit(allocated, ceiling, previous, elapsed):
+    return (allocated * 4 >= ceiling * 3
+            or (previous is not None and 0 < elapsed
+                and (allocated - previous) * TRANSITION_WARNING_SECONDS >= (ceiling - allocated) * elapsed))
+
+
 class WorkloadQueues:
     def __init__(self, limits):
         self.limits = limits
@@ -153,18 +198,36 @@ class WorkloadQueues:
         return holds, below_low
 
 
-def evaluate(budget, sample, previous):
+def evaluate(budget, sample, previous, trend=None):
     holds = []
     warnings = []
     if sample["mount_id"] != budget["mount_id"] or sample["postgres_system_id"] != budget["postgres_system_id"]:
         return ["resource-identity"], warnings
-    if sample["free"] - budget["other_reserved_bytes"] < RESERVE + WORK_BYTES:
+    transition_ceiling = budget.get("transition_durable_ceiling_bytes")
+    commitment = durable_commitment(budget) if transition_ceiling is not None else WORK_BYTES
+    work = max(WORK_BYTES, commitment)
+    if sample["free"] - budget["other_reserved_bytes"] < RESERVE + work:
         holds.append("physical-reserve")
-    if sample["pg_bytes"] + sample["meili_bytes"] + WORK_BYTES >= DURABLE_CEILING:
+    durable = sample["pg_bytes"] + sample["meili_bytes"]
+    if durable + work >= DURABLE_CEILING:
         holds.append("durable-ceiling")
     meili_growth = max(0, sample["meili_bytes"] - budget["meili_baseline_bytes"])
-    if meili_growth + budget["meili_drain_bytes"] >= budget["meili_growth_ceiling_bytes"]:
+    meili_committed = meili_growth + budget["meili_drain_bytes"]
+    if meili_committed >= budget["meili_growth_ceiling_bytes"]:
         holds.append("meili-incremental-allocation")
+    elapsed = sample["monotonic"] - trend["monotonic"] if trend is not None else 0
+    if transition_ceiling is not None:
+        if durable + commitment >= transition_ceiling:
+            holds.append("transition-durable-ceiling")
+        prev_durable = trend["pg_bytes"] + trend["meili_bytes"] + commitment if trend else None
+        prev_meili = (max(0, trend["meili_bytes"] - budget["meili_baseline_bytes"])
+                      + budget["meili_drain_bytes"]) if trend else None
+        if near_limit(durable + commitment, transition_ceiling, prev_durable, elapsed):
+            warnings.append("transition-durable")
+        if near_limit(meili_committed, budget["meili_growth_ceiling_bytes"], prev_meili, elapsed):
+            warnings.append("meili-incremental")
+        if sample["observed_at"] >= budget["transition_review_at"]:
+            warnings.append("transition-review-due")
     if sample["retained_wal"] >= WAL_LIMIT or sample["temporary_bytes"] >= TEMP_LIMIT:
         holds.append("retained-wal-or-temp")
     if previous is None or sample["postgres_system_id"] != previous["postgres_system_id"]:
@@ -184,6 +247,11 @@ def evaluate(budget, sample, previous):
         forecast = allocated + family["outstanding_and_peak_bytes"]
         if forecast >= min(750_000_000, family["ceiling_bytes"]):
             warnings.append(name)
+        if transition_ceiling is not None:
+            prev_family = (sum(byte_value(trend["tables"], table) for table in tables)
+                           + family["outstanding_and_peak_bytes"]) if trend else None
+            if near_limit(forecast, family["ceiling_bytes"], prev_family, elapsed):
+                warnings.append(f"transition-{name}")
         if forecast >= family["ceiling_bytes"]:
             holds.append(f"family-{name}")
     return holds, warnings
@@ -304,6 +372,7 @@ def resource_report(budget, sample):
 
 def run(budget, output, reader_gid):
     previous = None
+    trend = None
     recovery = AdmissionRecovery()
     workload_queues = WorkloadQueues(budget["queue_budgets"]) if "queue_budgets" in budget else None
     last_status = None
@@ -313,7 +382,7 @@ def run(budget, output, reader_gid):
         below_low = False
         try:
             sample = capture(budget, output.parent)
-            holds, warnings = evaluate(budget, sample, previous)
+            holds, warnings = evaluate(budget, sample, previous, trend)
             if workload_queues is None:
                 below_low = sample["pending"] <= QUEUE_RECOVERY_LOW_WATERMARK
             elif holds != ["resource-identity"]:
@@ -323,6 +392,7 @@ def run(budget, output, reader_gid):
             at = sample["observed_at"]
         except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
             previous = None
+            trend = None
             holds, warnings = ["measurement-unavailable"], []
         allow = recovery.observe(holds, below_low)
         PUBLISH(output, reader_gid, dict(epoch=budget["epoch"], mount_id=budget["mount_id"],
@@ -342,7 +412,27 @@ def run(budget, output, reader_gid):
                 and (last_resource_report is None or sample["monotonic"] - last_resource_report >= RESOURCE_REPORT_SECONDS)):
             print(json.dumps(resource_report(budget, sample)), flush=True)
             last_resource_report = sample["monotonic"]
+            if trend is None or sample["monotonic"] - trend["monotonic"] >= 1800:
+                trend = sample
         time.sleep(4)
+
+
+def shadow(legacy, transition, directory):
+    """Compare four bounded captures and exercise admission recovery without publishing."""
+    previous = None
+    queues = WorkloadQueues(transition["queue_budgets"])
+    recovery = AdmissionRecovery()
+    for index in range(REQUIRED_HEALTHY_OBSERVATIONS + 1):
+        sample = capture(legacy, directory)
+        old_holds, _ = evaluate(legacy, sample, previous)
+        holds, warnings = evaluate(transition, sample, previous)
+        queue_holds, below_low = queues.observe(sample)
+        print(json.dumps(dict(legacy_holds=old_holds + queue_holds, transition_holds=holds + queue_holds,
+                              warnings=warnings, allow=recovery.observe(holds + queue_holds, below_low))),
+              flush=True)
+        previous = sample
+        if index < REQUIRED_HEALTHY_OBSERVATIONS:
+            time.sleep(4)
 
 
 def main():
@@ -351,9 +441,19 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--reader-gid", type=int, required=True)
     parser.add_argument("--queue-policy", type=Path, help="versioned independent queue budgets")
+    parser.add_argument("--transition", type=Path, help="reviewed continuous-only ceiling overrides")
+    parser.add_argument("--shadow", action="store_true", help="compare with legacy without publishing")
     args = parser.parse_args()
     try:
         budget = load_budget(args.budget, args.queue_policy)
+        if args.transition is not None:
+            transition = apply_transition(budget, json.loads(args.transition.read_text()))
+            if args.shadow:
+                shadow(budget, transition, args.output.parent)
+                return 0
+            budget = transition
+        elif args.shadow:
+            raise ValueError("shadow requires a transition")
         with args.output.with_name(args.output.name + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             run(budget, args.output, args.reader_gid)

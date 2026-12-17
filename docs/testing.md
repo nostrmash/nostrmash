@@ -41,6 +41,47 @@ Point `TEST_DATABASE_URL` to isolated PostgreSQL. To exercise the pinned npub.wo
 | Perf-sensitive change | run the relevant benchmark/load scenario before and after, then store evidence with `make perf-collect` if needed |
 | Schema or rollout-sensitive change | pair this page with `migrations.md` and `RELEASE.md`, then run the highest-signal checks plus `make ci` |
 
+## Contact-list frontier replay
+
+Run the offline scheduling comparison with `go test ./internal/replay -run '^TestFrontierPolicy' -v -count=1`. The built-in fixture checks lane quotas, oldest-due exploration, single-bridge progress, hysteresis, incomplete trust runs, concentrated support and spam reclassification. It assigns hypothetical outcomes for deterministic regression coverage.
+
+Record candidate data separately on an authorized isolated snapshot. Set `NOSTRMASH_FRONTIER_REPLAY_FILE` to an 8 MiB or smaller JSON fixture and run `TestFrontierPolicyReplayRecorded` to compare three schedules over the same candidates and per-cycle author budget. The test only reads the specified local file.
+
+```json
+{
+  "author_budget": 6,
+  "cycles": [
+    {
+      "sequence": 1,
+      "complete": true,
+      "candidates": [
+        {
+          "author": "sample-001",
+          "cohort": "single-bridge",
+          "lane": "discovery",
+          "due": 1,
+          "crawl_hop": 3,
+          "genuine_hop": 2,
+          "seed_rank_band": true,
+          "global_rank_band": false,
+          "support_groups": ["bridge-a"],
+          "legacy_audience": 24,
+          "synthetic_admission": false,
+          "spam": false,
+          "known_outcome": "new_valid_list"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use stable opaque author labels if the experiment does not need public pubkeys. Supply the discovery, refresh and retry states from the same existing crawler candidate window for all variants. Record `due` and `sequence` on a common cycle clock and reuse the author, lane and due value for the same work across snapshots. Use `genuine_min_hops` once the reachability snapshot has been validated against active seeds. Keep synthetic admission separately. Build rank bands from the named, published algorithm and generation. An unavailable band supplies no positive evidence. Use `null` for unassessed genuine reachability. Build support groups from bounded incoming probes on a pinned voter set with genuine reachability and moderation. Map ungrouped supporters to one shared empty group and retain group definitions and the probe cap with the experiment. Shared groups are a concentration measure for scheduling.
+
+Each scheduling cycle evaluates the latest available completed inputs. Use `complete: false` for a cycle without a fresh complete trust observation. Fresh moderation can still remove experimental priority. The replay compares the bounded age-based lane order with a legacy large-audience proxy and a candidate using genuine reachability, rank bands, capped supporting groups and a reserved discovery slot. The candidate's score bands and two-run entry and exit are experiment hypotheses. They affect neither the runtime crawler nor voting, ingest admission or retention.
+
+Use `new_valid_list`, `complete_unchanged` or `failed` for outcomes from independent bounded observations. Leave `known_outcome` empty when unobserved. The aggregate output reports selected and observed outcomes, new lists, moderation and synthetic-admission exposure, and the longest observed unserved wait by lane and cohort. The same outcomes should be available for independently sampled candidates from all three orders before comparing yield. The fixture does not model relay traffic, queue admissions caused by newly fetched lists or publication cost. Staging must measure useful lists per request and byte, held-out community coverage and worst-lane wait at equal traffic before any production priority trial.
+
 ## Race test policy (enforced in CI)
 
 CI runs `make test-race-policy`, which executes:
