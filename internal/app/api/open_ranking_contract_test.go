@@ -32,8 +32,8 @@ func TestOpenRankingProviderContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(handlers))
-	server := api.WithOpenRankingHTTP(api.WithDBAcquireBudget(pool, mux))
+	registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(handlers, false))
+	server := api.WithOpenRankingHTTP(api.WithDBAcquireBudget(pool, mux), false)
 	doc := openapitest.Document(t)
 	request := func(method, path, body string, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -115,11 +115,22 @@ func TestOpenRankingProviderContract(t *testing.T) {
 		Pubkey string
 		Rank   float64
 	}
+	assertTTL := func(rec *httptest.ResponseRecorder, max int) {
+		t.Helper()
+		var result struct{ TTL int }
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.TTL < 1 || result.TTL > max {
+			t.Fatalf("expected TTL in [1,%d], got %d: %v", max, result.TTL, err)
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("body TTL must not enable an HTTP cache")
+		}
+	}
 	native, err := pgStore.GetTrustScore(ctx, scoreKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stats := request(http.MethodPost, api.OpenRankingStatsPath, statsBody, http.StatusOK)
+	assertTTL(stats, 60)
 	var profile result
 	if err := json.Unmarshal(stats.Body.Bytes(), &profile); err != nil || profile != (result{scoreKey, native.Score}) {
 		t.Fatalf("stats result %+v, native score %+v, decode error %v", profile, native, err)
@@ -133,6 +144,7 @@ func TestOpenRankingProviderContract(t *testing.T) {
 	rank := func(body string) []result {
 		t.Helper()
 		rec := request(http.MethodPost, api.OpenRankingRankPath, body, http.StatusOK)
+		assertTTL(rec, 60)
 		var payload struct{ Results []result }
 		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 			t.Fatal(err)
@@ -167,6 +179,11 @@ func TestOpenRankingProviderContract(t *testing.T) {
 		t.Fatalf("unexpected maximum-size batch, length %d", len(results))
 	}
 
+	smokeNpubWorldClient(t, server, scoreKey, false)
+
+	exec(`UPDATE trust_runs SET finished_at = now() - interval '3 hours' + interval '30 seconds' WHERE id = $1`, runID)
+	assertTTL(request(http.MethodPost, api.OpenRankingStatsPath, statsBody, http.StatusOK), 30)
+	assertTTL(request(http.MethodPost, api.OpenRankingRankPath, batchBody+"}", http.StatusOK), 30)
 	exec(`INSERT INTO trust_runs (derivation_name, target_version, status) VALUES ('test', 1, 'failed')`)
 	request(http.MethodPost, api.OpenRankingStatsPath, statsBody, http.StatusOK)
 	exec(`UPDATE trust_runs SET finished_at = now() - interval '4 hours' WHERE id = $1`, runID)

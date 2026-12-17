@@ -17,6 +17,10 @@ Why this is pinned: `go.mod` uses `toolchain go1.26.10` and CI/Docker run the sa
    - `compatibility.md`
    - `../RELEASE.md`
 
+## Open Ranking client smoke test
+
+Point `TEST_DATABASE_URL` to isolated PostgreSQL. To exercise the pinned npub.world client, install its pinned `open-ranking` and `lru-cache` dependencies in a temporary directory, copy its `src/lib/open-ranking.js` there as an ESM file, and set `NOSTRMASH_NPUB_WORLD_RANKER` to that file. Run `go test ./internal/app/api -run '^TestOpenRanking' -count=1`. The client uses a loopback server and the fixture database while the test checks advertised capabilities, request handling and response caching. Run the full npub.world application against staging before a production capability rollout.
+
 ## Decide what to run
 
 | If your change touches... | Start with | Then add |
