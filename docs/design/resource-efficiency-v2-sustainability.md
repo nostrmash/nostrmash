@@ -145,10 +145,11 @@ existing calendar. The draft historical API and receipt changes have
 separate product decisions. Relay search trigger cutover and recurring task
 history maintenance have independent approval gates.
 
-The paced repair release and two consecutive live snapshots are recorded
-in the [execution ledger](resource-efficiency-v2-execution.md#release-acceptance-17-dec).
-The 18 Dec funding review should use post-drain profile rates and check
-whether the feed/discovery family needs the proposed seven-day replacement.
-For search, verify current recovery access before dispatching the already
-approved bounded pilot. The next historical decision is focused on
-lane coverage and per-projection correction horizons.
+The [operational checkpoint](resource-efficiency-v2-execution.md#operational-checkpoint-17-dec)
+links the paced repair release, three live refreshes and the scoped
+November search recovery rehearsal. The 18 Dec funding review should
+use post-drain profile rates and fresh stress measurements for the
+conditionally approved seven-day feed/discovery cap. The bounded search
+pilot still requires current-generation recovery and external retry
+evidence. The next historical decision remains focused on lane coverage
+and per-projection correction horizons.

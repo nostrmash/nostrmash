@@ -968,3 +968,141 @@ matched aggregate doubled estimate including current commitments is about
 Review seven days after activation and roll back to the signed prior
 budget under an admission hold if needed. The 18 Dec 09:00 advance
 review and 20 Dec 09:00 UTC advisory remain the decision points.
+
+## 17 December operational checkpoint
+
+These are 17 Dec 2026 measurements. The scheduled 18 Dec observation
+and advance-alert review are due at 07:55–09:55 and 09:00 UTC,
+respectively. The collector timer was armed. The periodic transition
+alert service last succeeded at 18:00:03 UTC on 17 Dec. Read the next
+day's delivery result separately. The 20 Dec 09:00 UTC advisory stays
+on the calendar.
+
+### Scheduled profile and retention work
+
+Production and main share release
+`9e14012356abed87c97d3b6b308353d8e08ca5f0`, schema 175. The third
+consecutive trust refresh completed at 17:52:14 UTC, with 33,014 rows
+in 1.841 seconds. The trusted follower recount counter rose from
+24,464 to 24,477. The earlier unfixed comparison added 23,448. The
+aggregate counter cannot assign a cause to each of the 13 new marks.
+At 18:02:06 UTC, 88 items were pending, two were forced, the oldest
+was 154.18 seconds old and zero exceeded the existing 240-second
+threshold. Worker successes reached 31,766, up from 26,927 at the
+17:27 check. The admission lease was open after the short pressure
+holds cleared. All 512 sampled graph profiles matched authoritative
+incoming, outgoing and trusted follower counts. Use the same producer,
+age and parity checks after the scheduled window. These measurements
+show that the earlier recount burst stayed absent through the third
+refresh and ordinary processing continued.
+
+The normal replaceable-event purge ran at 17:52:13–15 UTC. It removed
+3,338 versions in two batches of 2,000 and 1,338. No maintenance run
+was forced. For 18 Dec, report completed passes, newly eligible
+and remaining debt, oldest eligible age, protected and missing rows,
+and bounded orphan-scan results where present. Compare co-aged heap
+and index allocation after refill before crediting physical reuse.
+
+### Active funding and conditional decision
+
+| 17 Dec 18:00:31 UTC | Bytes |
+|---|---:|
+| Current physical free | 541,282,373,632 |
+| Comparable trailing physical low | 537,185,468,416 |
+| PostgreSQL | 2,257,065,663 |
+| Meilisearch | 7,692,447,744 |
+| PostgreSQL retained WAL | 452,984,832 |
+| Visible PostgreSQL scratch | 0 |
+| Combined PG and Meili including 1,680,000,000 in commitments | 11,629,513,407 |
+| Remaining from 55,000,000,000 combined | 43,370,486,593 |
+| Remaining Meili increment after existing drain | 2,786,990,720 |
+| Feed and discovery physical allocation | 115,048,448 |
+| Feed and discovery including 100,000,000 commitment | 215,048,448 |
+| Feed and discovery remaining under active cap | 1,034,951,552 |
+
+Active policy v1 SHA-256 is
+`d0cf391a6aca43412d6d908a482ba9cce70ba739c1817c3b38a2579c7b8c627f`.
+The 100 GB physical reserve, 330 GB normal durable ceiling, 55 GB
+transition ceiling and 3 GB Meili increase over the original
+7,509,438,464-byte baseline stay in place. Family caps in bytes are
+6,500,000,000 canonical, 2,500,000,000 claims, 2,750,000,000 relay,
+5,250,000,000 graph edges, 1,750,000,000 graph history,
+1,500,000,000 profiles and 1,250,000,000 feed/discovery. Graph lists,
+tags, hashtags, URLs, references, queues, historical projections and
+SQL search are each at 1,000,000,000. Meili's 30,000,000-byte drain,
+all other commitments, workload guards and SGI holds stay in place.
+Intake remains ten shared attempts per second with one write slot, two
+ordinary workers and seven configured plus two dynamic relays.
+
+Matched 30-minute, two-hour, six-hour and twelve-hour feed growth was
+91.14, 93.97, 77.40 and 72.79 MB/day. At the maximum observed rate,
+the existing cap gives about 11.01 normal or 5.51 doubled days.
+The seven-day doubled allocation plus present commitment would require
+approximately 1.531 GB, leaving about 219 MB below 1.750 GB. This is
+a preflight before the scheduled funding review. The live policy is
+unchanged. All 17 observer unit tests and the isolated feed-only
+checks passed, including denial at 1,750,000,000 bytes, the 75%
+warning, expiry warning and exact prior-policy denial after rollback.
+The future live shadows, lease and alert delivery still need verification.
+
+At the 18 Dec decision use fresh comparable growth for every family,
+the lower comparable physical low, separate deployment, recovery,
+WAL, scratch and drain provisions, and the documented 40.74 GB
+aggregate adverse-growth floor or higher measured stress. Require the
+current 330 GB and 55 GB ceilings and Meili increment to fund the
+interval with commitments. If the present feed cap funds it, keep
+v1. If only a higher feed cap is needed, the approved replacement is
+exactly 1,750,000,000 bytes for seven days, after the operational
+checks in the [execution record](resource-efficiency-v2-execution.md#operational-checkpoint-17-dec).
+If any necessary funding test fails, record exact required bytes, the
+limiting family or guard, remaining runway and latest safe decision time.
+
+### Search pilot recovery and retry evidence
+
+Live Meilisearch was healthy at 1.56.0 and had 741,946 task records with
+zero enqueued or processing at the sample. The service had no published
+host port or public proxy route. Key inventory found four built-in keys
+and no custom keys. Application retries wait on pending UIDs in process
+and use durable SQL re-marking for recovery. Independent confirmation
+covering external and operator clients with built-in admin or master
+access remains outstanding.
+
+The 1 Nov snapshot was mounted read-only and restored on the existing
+host with the exact installed image in an isolated network namespace,
+with CPU and memory bounded. Readiness took about 40 seconds. The
+restored store used 8,980,713,472 bytes and exposed 640,494 historical
+task records. The same eligible sorted set of 500 old successful
+document-addition/update tasks was present in the archive and live API.
+The witness SHA-256 of the compact JSON array plus newline was
+`9684d8d4929bdccfb5b412c156fbe4e0acfb4968ce94640521d096a38265540b`.
+The pilot operator's canonical JSON digest must be computed separately
+from the fresh exact candidate set. The November generation predates
+the current searchable corpus.
+
+The isolated logical export of this older generation was stopped at
+12,411,076,608 allocated bytes combined with the restored store.
+Temporary task and batch streams alone reached about 2.413 GB.
+An archive file existed at interruption. A complete export, import
+and search synchronization catch-up were unverified. Only the private
+rehearsal container and staging were removed. The original November
+snapshot remained unchanged at 3,090,678,815 bytes and live search
+remained healthy. No live export or task removal was submitted.
+The version-pinned snapshot implementation targets the incumbent
+`data.ms.snapshot` under the current configuration. Protect that file.
+A supported logical dump uses a separate archive but also serializes
+tasks and batches through temporary files. [Installed-version snapshot mechanism](https://github.com/meilisearch/meilisearch/blob/v1.56.0/crates/index-scheduler/src/scheduler/process_snapshot_creation.rs),
+[installed-version dump mechanism](https://github.com/meilisearch/meilisearch/blob/v1.56.0/crates/index-scheduler/src/scheduler/process_dump_creation.rs)
+
+**Pilot held.** Obtain either independently verified current recovery
+coverage or a separately protected current-generation artifact with
+the same engine and a funded capture and isolated restore rehearsal.
+Verify index identity, settings, document and scoped task parity,
+then replay to the current SQL synchronization watermark and confirm
+search and durable retry. Before any live capture require an explicit
+peak allowance for completed capture, restore and abort, a supported
+safe interruption procedure and healthy shared resources. Separately
+verify that external or operator retries do not depend on these old
+UIDs through a complete client inventory or owner attestation.
+Repeat the bounded UID eligibility, synchronization and conflict checks
+immediately before any authorized pilot. Preserve the November snapshot
+and all indexed documents.

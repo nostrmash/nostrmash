@@ -422,3 +422,62 @@ The sample graph parity passed again. Main CI, performance and build
 passed on the deployed SHA. All evidence, longer-term measurement
 limits and the conditional feed-only funding proposal are in the
 [worksheet](resource-efficiency-v2-evidence.md#17-december-continuation-tranche).
+
+### Operational checkpoint, 17 Dec
+
+The production revision remains
+`9e14012356abed87c97d3b6b308353d8e08ca5f0` on schema 175. The latest
+scheduled refresh verified 512/512 authoritative profile results,
+ordinary repair freshness within the 240-second guard and 13 new
+recount marks versus the pre-fix comparison of 23,448. The latest
+normal replaceable pass removed 3,338 records. Exact production
+measurements, active ceilings and search recovery evidence are in
+the [operational worksheet](resource-efficiency-v2-evidence.md#17-december-operational-checkpoint).
+
+[#205](https://github.com/nostrmash/nostrmash/pull/205) closed as
+superseded by [#206](https://github.com/nostrmash/nostrmash/pull/206).
+The architectural evidence remains available in
+[#203](https://github.com/nostrmash/nostrmash/pull/203) and
+[#204](https://github.com/nostrmash/nostrmash/pull/204).
+
+The profile rehearsal uses Bash pipe failure handling and returns
+the captured benchmark status after printing diagnostics.
+A known failed hosted run is red and the exact paced and merged main
+runs passed. The narrow adjacent audit found no equivalent masked
+benchmark exits in the trust lifecycle, retention/restore, projection
+or structural benchmark paths reviewed. The remaining default-shell
+coverage summary is diagnostic. The coverage test and policy checks
+retain their own exit status. [Failed unpaced run](https://github.com/nostrmash/nostrmash/actions/runs/50101051397),
+[exact paced run](https://github.com/nostrmash/nostrmash/actions/runs/50101118717),
+[merged main run](https://github.com/nostrmash/nostrmash/actions/runs/50106168727),
+[workflow shell semantics](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsshell)
+
+The 18 Dec observation and 09:00 UTC advance alert still await their
+scheduled times at this checkpoint. The continuation is scheduled
+for 18 Dec 10:05 UTC after the observation window. Read the existing
+retention-followup and transition-alert journals, freshness, matched
+family stock and observed lease transitions. Use normal scheduled
+maintenance. If alert delivery fails, verify the existing route and
+report the failure. Preserve the 20 Dec 09:00 UTC advisory.
+
+The current feed/discovery limit is 1,250,000,000 bytes. It stays there
+until the scheduled review establishes both necessity and affordability.
+The only conditionally approved adjustment is 1,750,000,000 bytes
+for seven days. Price the whole operating interval with unchanged
+commitments and independently funded recovery. Compare the live and
+proposed overrides in shadow, each against the original bound baseline.
+Verify that only the feed cap, seven-day review timestamp and decision
+metadata differ. Keep a durable prior-policy rollback reference.
+If the checks pass, use the [existing single-publisher runbook](../operations.md#fresh-database-bootstrap).
+Verify lease denial and recovery, normal writer consumption, the alert
+route and the review before expiry. On failure restore the exact prior
+override under a hold and keep intake held if the old ceiling is crossed.
+If the specific cap is insufficient or another family is unfunded,
+leave v1 active and publish the exact required funding.
+
+The November search snapshot restored successfully in isolation, with
+the full bounded candidate UID set recovered. The live task pilot
+remains held for current-generation capture and scope-specific restore
+proof, plus positive evidence on external or operator task-ID retry.
+There was no production search deletion, snapshot change, rebuild
+or budget activation during this checkpoint.
