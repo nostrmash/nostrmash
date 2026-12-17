@@ -19,6 +19,7 @@ CREATE TABLE historical_effect_days (
     authoritative boolean NOT NULL DEFAULT false,
     revision bigint NOT NULL DEFAULT 0,
     sealed_at timestamptz,
+    evidence_retired_at timestamptz,
     -- Coverage credentials only describe locally recorded admission.
     -- A missing lane acknowledgement makes even a zero-work day partial.
     stored_covered boolean NOT NULL DEFAULT false,
@@ -29,6 +30,8 @@ CREATE TABLE historical_effect_days (
     observed_count bigint,
     CHECK ((sealed_at IS NULL) = (observed_count IS NULL))
 );
+CREATE INDEX historical_effect_days_pending_retirement ON historical_effect_days(day)
+    WHERE sealed_at IS NOT NULL AND evidence_retired_at IS NULL;
 
 CREATE TABLE historical_effects (
     -- Validated lowercase IDs use 32 bytes. Noncanonical legacy IDs use
@@ -391,19 +394,54 @@ CREATE FUNCTION historical_prune_sealed(d date, batch integer) RETURNS integer
 LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
 DECLARE
     removed integer;
+    cleaned integer;
+    atom_authoritative boolean;
 BEGIN
     IF batch NOT BETWEEN 1 AND 10000 THEN
         RAISE EXCEPTION 'invalid historical cleanup batch';
     END IF;
     PERFORM pg_advisory_xact_lock(1760334147, d - date '2000-01-01');
-    IF NOT EXISTS (SELECT FROM historical_effect_days b JOIN historical_effect_scope s ON b.epoch=s.epoch
-                  WHERE b.day=d AND b.sealed_at IS NOT NULL AND d<=s.closed_through) THEN
+    SELECT b.authoritative INTO atom_authoritative
+    FROM historical_effect_days b JOIN historical_effect_scope s ON b.epoch=s.epoch
+    WHERE b.day=d AND b.sealed_at IS NOT NULL AND b.evidence_retired_at IS NULL
+      AND d<=s.closed_through AND s.prune_sealed;
+    IF NOT FOUND THEN
         RETURN 0;
     END IF;
     DELETE FROM historical_effects e USING (
         SELECT event_key FROM historical_effects WHERE day=d ORDER BY event_key LIMIT batch
     ) victims WHERE e.event_key=victims.event_key AND e.day=d;
     GET DIAGNOSTICS removed = ROW_COUNT;
+    IF removed>0 THEN RETURN removed; END IF;
+    DELETE FROM historical_kind_members m USING (
+        SELECT kind,pubkey FROM historical_kind_members WHERE day=d ORDER BY kind,pubkey LIMIT batch
+    ) victims WHERE (m.day,m.kind,m.pubkey)=(d,victims.kind,victims.pubkey);
+    GET DIAGNOSTICS cleaned = ROW_COUNT;
+    removed := removed + cleaned;
+    DELETE FROM historical_client_members m USING (
+        SELECT client,pubkey FROM historical_client_members WHERE day=d ORDER BY client,pubkey LIMIT batch
+    ) victims WHERE (m.day,m.client,m.pubkey)=(d,victims.client,victims.pubkey);
+    GET DIAGNOSTICS cleaned = ROW_COUNT;
+    removed := removed + cleaned;
+    IF removed>0 THEN RETURN removed; END IF;
+    IF atom_authoritative THEN
+        -- Published stats remain in their compatible public tables.
+        DELETE FROM historical_attribute_totals a USING (
+            SELECT kind,client,proxy,warning,pow FROM historical_attribute_totals WHERE day=d
+            ORDER BY kind,client,proxy,warning,pow LIMIT batch
+        ) victims WHERE (a.day,a.kind,a.client,a.proxy,a.warning,a.pow)=
+                    (d,victims.kind,victims.client,victims.proxy,victims.warning,victims.pow);
+        GET DIAGNOSTICS cleaned = ROW_COUNT;
+        removed := removed + cleaned;
+        DELETE FROM historical_kind_totals k USING (
+            SELECT kind FROM historical_kind_totals WHERE day=d ORDER BY kind LIMIT batch
+        ) victims WHERE (k.day,k.kind)=(d,victims.kind);
+        GET DIAGNOSTICS cleaned = ROW_COUNT;
+        removed := removed + cleaned;
+    END IF;
+    IF removed=0 THEN
+        UPDATE historical_effect_days SET evidence_retired_at=clock_timestamp(),revision=revision+1 WHERE day=d;
+    END IF;
     RETURN removed;
 END $$;
 

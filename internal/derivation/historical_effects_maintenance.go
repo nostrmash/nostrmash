@@ -57,13 +57,15 @@ func (h *Handlers) advanceHistoricalEffects(parent context.Context) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'"); err != nil {
 			return err
 		}
-		// Evidence is the indexed driver. Empty sealed dates are skipped
-		// without an unbounded scan over the historical day dimension.
+		// Select the next incomplete date by its partial index. An
+		// interrupted run resumes the next pending family of this date.
 		_, err := tx.Exec(ctx, `
 			SELECT historical_prune_sealed(d.day, 5000)
 			FROM (
-				SELECT e.day FROM historical_effects e CROSS JOIN historical_effect_scope s
-				WHERE e.day<=s.closed_through AND s.prune_sealed ORDER BY e.day,e.event_key LIMIT 1
+				SELECT b.day FROM historical_effect_days b
+				JOIN historical_effect_scope s ON s.epoch=b.epoch
+				WHERE b.sealed_at IS NOT NULL AND b.evidence_retired_at IS NULL
+				  AND b.day<=s.closed_through AND s.prune_sealed ORDER BY b.day LIMIT 1
 			) AS d
 		`)
 		return err
