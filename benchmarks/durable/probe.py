@@ -2,7 +2,6 @@
 import hashlib
 import json
 import math
-import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -71,7 +70,7 @@ def key(i):
 
 
 def calendar():
-    # 120k and 240k memberships/day with 75% returning keys each day.
+    # 240k memberships/day with 75% returning keys each day.
     # Absolute identity is deterministic, including across day boundaries.
     for table, field, expression in [
             ("members", "text", "encode(identity,'hex')"),
