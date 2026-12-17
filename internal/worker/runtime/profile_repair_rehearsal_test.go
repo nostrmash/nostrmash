@@ -35,16 +35,30 @@ func TestProfileRepairFullDrain(t *testing.T) {
 	exec(`
 		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
 		SELECT 'repair-list-'||i,'repair-follower-'||i,3,1,'','','{}'
-		FROM generate_series(0,32) i;
+		FROM generate_series(0,111) i;
 		INSERT INTO trust_pubkeys_latest(pubkey,min_hops)
-		SELECT 'repair-follower-'||i,1 FROM generate_series(0,32) i;
+		SELECT 'repair-follower-'||i,1 FROM generate_series(0,110) i;
 		INSERT INTO pending_profile_stats_recomputes(pubkey,marked_at)
 		VALUES ('repair-empty-unforced',now()-interval '1 hour');
 	`)
+	// The production cohort measured on 17 December had trusted degree
+	// p50/p95/p99/max 1/12/34/109 and 5,210 additional nontrusted edges.
 	exec(`
 		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
-		SELECT 'repair-target-'||i,'repair-follower-'||(i%32),'repair-list-'||(i%32),1,1
-		FROM generate_series(1,$1::integer) i
+		SELECT 'repair-target-'||i,'repair-follower-'||signer,'repair-list-'||signer,1,1
+		FROM (
+			SELECT i,(i+edge)%110 AS signer
+			FROM generate_series(1,$1::integer) i
+			CROSS JOIN LATERAL generate_series(0,CASE
+				WHEN i%1000 < 680 THEN 0
+				WHEN i%1000 < 920 THEN 3
+				WHEN i%1000 < 960 THEN 11
+				WHEN i%1000 < 980 THEN 19
+				WHEN i%1000 < 998 THEN 33
+				ELSE 108 END) edge
+			UNION ALL
+			SELECT i,111 FROM generate_series(1,$1::integer) i WHERE i%100<23
+		) workload
 	`, targets)
 	size := func() (int64, int64, int64, int64) {
 		t.Helper()
@@ -156,7 +170,7 @@ func TestProfileRepairFullDrain(t *testing.T) {
 		t.Logf("queue elapsed_ms=%d depth=%d oldest_s=%.3f", time.Since(started).Milliseconds(), depth, age)
 		if !changed && depth < targets-100 {
 			exec(`INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
-				VALUES ('repair-target-24615','repair-follower-32','repair-list-32',1,1)`)
+				VALUES ('repair-target-24615','repair-follower-110','repair-list-110',1,1)`)
 			recount()
 			var mark time.Time
 			if err := pool.QueryRow(ctx, `SELECT marked_at FROM pending_profile_stats_recomputes
