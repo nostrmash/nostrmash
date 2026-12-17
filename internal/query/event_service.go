@@ -8,10 +8,11 @@ import (
 )
 
 type eventService struct {
-	reader    EventReader
-	fallback  FallbackReader
-	persister FallbackEventPersister
-	policy    fallbackPolicyRuntime
+	reader        EventReader
+	fallback      FallbackReader
+	persister     FallbackEventPersister
+	guardedLookup func(context.Context, string) (json.RawMessage, error)
+	policy        fallbackPolicyRuntime
 }
 
 // NewEventService constructs an event-only orchestration service from a narrow dependency.

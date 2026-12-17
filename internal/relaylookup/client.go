@@ -233,6 +233,64 @@ func (c *Client) FetchEventsByIDs(ctx context.Context, ids []string) (map[string
 	return filterRequestedValidatedEvents(events, requestedSet, c.log), nil
 }
 
+// FetchObservedEventsByIDs returns validated events and attributable receipts.
+// The read-only response can still use a valid signed event whose delivery
+// could not be tied to the requested relay subscription.
+func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (map[string]readmodel.ObservedEvent, error) {
+	requested := normalizeStrings(ids)
+	observations := make(map[string]readmodel.ObservedEvent)
+	if !c.Enabled() || len(requested) == 0 {
+		return observations, nil
+	}
+	page, err := c.collectRelayPages(ctx, c.EventRelays(), map[string]any{"ids": requested}, len(requested), c.maxFanout)
+	if err != nil {
+		return nil, err
+	}
+	requestedSet := make(map[string]struct{}, len(requested))
+	for _, id := range requested {
+		requestedSet[id] = struct{}{}
+	}
+	type receiptKey struct{ eventID, relayURL string }
+	first := make(map[receiptKey]readmodel.RelayEventObservation, len(page.events))
+	for _, receipt := range page.events {
+		event, raw, err := validateFetchedEvent(receipt.RawJSON)
+		if err != nil {
+			continue
+		}
+		if _, ok := requestedSet[event.ID]; !ok {
+			continue
+		}
+		if _, ok := observations[event.ID]; !ok {
+			observations[event.ID] = readmodel.ObservedEvent{RawJSON: raw}
+		}
+		if receipt.RelayURL == "" || receipt.ObservedAt.IsZero() {
+			continue
+		}
+		key := receiptKey{eventID: event.ID, relayURL: receipt.RelayURL}
+		if previous, ok := first[key]; !ok || receipt.ObservedAt.Before(previous.ObservedAt) {
+			first[key] = receipt
+		}
+	}
+	for key, receipt := range first {
+		observation := observations[key.eventID]
+		observation.RelayObservations = append(observation.RelayObservations, receipt)
+		observations[key.eventID] = observation
+	}
+	for id, observation := range observations {
+		slices.SortFunc(observation.RelayObservations, func(a, b readmodel.RelayEventObservation) int {
+			if chronological := a.ObservedAt.Compare(b.ObservedAt); chronological != 0 {
+				return chronological
+			}
+			return strings.Compare(a.RelayURL, b.RelayURL)
+		})
+		if len(observation.RelayObservations) > 0 {
+			observation.RawJSON = observation.RelayObservations[0].RawJSON
+			observations[id] = observation
+		}
+	}
+	return observations, nil
+}
+
 // FetchEventsByAuthor fetches recent events authored by one pubkey from the
 // configured event relays. Results are validated, filtered to the requested
 // author and kinds, and deduplicated by event id. Used by the query-layer

@@ -68,6 +68,35 @@ func TestGetThreadReturnsThreadEventNotFoundForMissingRoot(t *testing.T) {
 	}
 }
 
+func TestThreadHydrationOnlyResolvesOneLocalHeadGap(t *testing.T) {
+	raw := json.RawMessage(`{"id":"focus","kind":1,"tags":[["e","parent","","reply"]]}`)
+	present := false
+	reader := fakeThreadReader{
+		getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+			if !present {
+				return nil, store.ErrNotFound
+			}
+			return raw, nil
+		},
+		getEventAncestorsFn: func(context.Context, string, int) ([]json.RawMessage, []string, error) {
+			return nil, []string{"ancillary", "parent"}, nil
+		},
+	}
+	var requested []string
+	svc := threadService{reader: reader, hydrate: func(_ context.Context, id string) {
+		requested = append(requested, id)
+		present = true
+	}}
+	if _, _, missing, err := svc.loadHead(t.Context(), "focus", 3); err != nil ||
+		len(missing) != 2 || len(requested) != 1 || requested[0] != "focus" {
+		t.Fatalf("focus gap missing=%v requested=%v err=%v", missing, requested, err)
+	}
+	if _, _, _, err := svc.loadHead(t.Context(), "focus", 3); err != nil ||
+		len(requested) != 2 || requested[1] != "parent" {
+		t.Fatalf("parent gap requested=%v err=%v", requested, err)
+	}
+}
+
 func TestGetThreadWindowSmallThread(t *testing.T) {
 	t.Parallel()
 	svc := NewThreadService(fakeThreadReader{
