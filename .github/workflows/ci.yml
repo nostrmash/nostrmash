@@ -231,6 +231,12 @@ jobs:
           RUN_COALESCING_PROBE: "1"
         run: go test ./internal/derivation -run '^Test(DirtyMarkCoalescesOnlyBeforeClaim|PendingMarkWALProbe)$' -count=1 -v -timeout=90s
 
+      - name: Measure storage continuation target work
+        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/projection-writes'
+        run: |
+          git fetch --no-tags --depth=1 origin cfd1bd8041a9e5f9f0057b6d74d5411211ea567c
+          python3 -B scripts/ops/probe-v2-projection-work.py
+
       - name: Run tests with coverage profile
         run: |
           mkdir -p .tmp/ci
