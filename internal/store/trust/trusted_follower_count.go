@@ -143,6 +143,8 @@ func recountTrustedFollowerCountsOnce(ctx context.Context, pool *pgxpool.Pool, p
 		ON CONFLICT (pubkey) DO UPDATE SET
 		    requires_public_stats = true,
 		    marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
+		   OR NOT pending_profile_stats_recomputes.requires_public_stats
 	`)
 	if err != nil {
 		return fmt.Errorf("apply witnessed trusted follower counts: %w", err)

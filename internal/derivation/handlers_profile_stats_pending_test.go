@@ -11,6 +11,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/store/trust"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
 
@@ -178,6 +179,99 @@ func TestPurgeProjectionlessPending_KeepsRealAuthors(t *testing.T) {
 	}
 	if profileLeft != 1 {
 		t.Fatalf("alice profile queue row = %d, want 1", profileLeft)
+	}
+}
+
+// A follower-only profile with an explicit repair is not projectionless
+// for the profile stats worker. Dropping its mark makes the next recount
+// queue the same missing header again.
+func TestProjectionlessGroomingPreservesForcedFollowerRepair(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "repair-fixture")
+	incremental := true
+	h := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		IncrementalProfilePublicStats: &incremental,
+	})
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
+		VALUES ('repair-list','known-follower',3,1,'','','{}');
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		VALUES ('follower-only','known-follower','repair-list',1,1);
+		INSERT INTO trust_pubkeys_latest(pubkey,min_hops) VALUES ('known-follower',1);
+		INSERT INTO pending_profile_stats_recomputes(pubkey) VALUES ('empty-unforced');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	policy := trust.TrustedFollowerPolicy{MaxHops: 3}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, policy); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := h.PurgeProjectionlessPending(ctx, 10); err != nil || deleted != 1 {
+		t.Fatalf("want only empty unforced row removed, deleted=%d err=%v", deleted, err)
+	}
+	if drained, err := h.DrainPendingProfileStatsBatch(ctx, 10); err != nil || drained != 1 {
+		t.Fatalf("forced repair drained=%d err=%v", drained, err)
+	}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, policy); err != nil {
+		t.Fatal(err)
+	}
+	var followers, trusted, pending int
+	if err := pool.QueryRow(ctx, `
+		SELECT follower_count, trusted_follower_count, (SELECT count(*) FROM pending_profile_stats_recomputes)
+		FROM profile_public_stats WHERE pubkey='follower-only'
+	`).Scan(&followers, &trusted, &pending); err != nil || followers != 1 || trusted != 1 || pending != 0 {
+		t.Fatalf("followers=%d trusted=%d pending=%d err=%v", followers, trusted, pending, err)
+	}
+}
+
+func TestProjectionlessGroomingPreservesProductionSizedForcedBacklog(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "repair-cohort")
+	incremental := true
+	h := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		IncrementalProfilePublicStats: &incremental,
+	})
+	const targets, batch = 24615, 10
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
+		SELECT 'cohort-list-'||i,'cohort-follower-'||i,3,1,'','','{}'
+		FROM generate_series(0,31) i;
+		INSERT INTO trust_pubkeys_latest(pubkey,min_hops)
+		SELECT 'cohort-follower-'||i,1 FROM generate_series(0,31) i;
+		INSERT INTO pending_profile_stats_recomputes(pubkey,marked_at)
+		VALUES ('cohort-empty-unforced',now()-interval '1 hour');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		SELECT 'cohort-target-'||i,'cohort-follower-'||(i%32),'cohort-list-'||(i%32),1,1
+		FROM generate_series(1,$1::integer) i
+	`, targets); err != nil {
+		t.Fatal(err)
+	}
+	policy := trust.TrustedFollowerPolicy{MaxHops: 3}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, policy); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := h.PurgeProjectionlessPending(ctx, 500); err != nil || deleted != 1 {
+		t.Fatalf("want only empty unforced row removed, deleted=%d err=%v", deleted, err)
+	}
+	if drained, err := h.DrainPendingProfileStatsBatch(ctx, batch); err != nil || drained != batch {
+		t.Fatalf("initial cohort batch processed=%d err=%v", drained, err)
+	}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, policy); err != nil {
+		t.Fatal(err)
+	}
+	var pending, forced, completed int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*), count(*) FILTER(WHERE requires_public_stats),
+		       (SELECT count(*) FROM profile_public_stats WHERE follower_count=1 AND trusted_follower_count=1)
+		FROM pending_profile_stats_recomputes
+	`).Scan(&pending, &forced, &completed); err != nil || pending != targets-batch || forced != pending || completed != batch {
+		t.Fatalf("pending=%d forced=%d correctly repaired=%d err=%v", pending, forced, completed, err)
 	}
 }
 
