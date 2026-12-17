@@ -258,6 +258,14 @@ func (s Service) SearchNotes(ctx context.Context, params NotesSearchParams) (out
 	return rows, nil
 }
 
+// SearchIndexedProfiles uses native profile order and identity resolution
+// while restricting direct lookups to indexed data. Anonymous provider
+// searches must not initiate relay reads or persistence on a profile miss.
+func (s Service) SearchIndexedProfiles(ctx context.Context, params ProfileSearchParams) ([]Profile, error) {
+	s.fallback = nil
+	return s.SearchProfiles(ctx, params)
+}
+
 func (s Service) SearchProfiles(ctx context.Context, params ProfileSearchParams) (out []Profile, err error) {
 	ctx, span := traceutil.StartSpan(ctx, "query.search_profiles")
 	defer func() { span.End(err) }()

@@ -365,6 +365,20 @@ Why this level of strictness now:
 - Compatibility/load surfaces are valuable as directional signals but not universally deterministic gates yet.
 - This mechanism preserves evidence and introduces optional strictness only when a release manager explicitly opts in.
 
+## Qualification recount comparison
+
+Run the opt-in PostgreSQL experiments against a disposable database specified by `TEST_DATABASE_URL`. Each uses 425,600 follow edges with varying degrees and 120,000 stats rows. The static comparison tests four voter-change samples across a bounded fresh recount, an aggregate into rebuildable staging with bounded application, and differential invalidation and recomputation. The live replay uses the same 80-voter turnover as the static moderate sample and runs 256 follow and unfollow transactions while staged publication is in progress. It tests an uninterrupted pass and a publisher session loss after ten application pages.
+
+```bash
+NOSTRMASH_QUALIFICATION_BENCH=1 go test ./internal/store/trust -run '^(TestQualificationRecountStrategies|TestStagedQualificationLiveReplay|TestStagedQualificationWithholdsAndRecovers)$' -v -count=1
+```
+
+All exercised strategies must match an absolute recount after completion. For the live replay, compare qualified withholding duration, dirty-drain time, graph-write latency, largest publisher statement, statement WAL, shared and temporary blocks, and auxiliary relation bytes. The publisher WAL sums instrumented staging, count, and dirty-delete statements. Live graph and dirty-mark writes, generation locks and commit records require separate measurement. The transient sample includes the dirty and aggregate relations immediately before drain.
+
+The staged test model pins one electorate and serves a null qualified count throughout apply and drain. It leaves observed counts readable. A restarted publisher acquires the session fence and rebuilds the aggregate from scratch. Profile graph writers share the generation fence with one another and mark affected targets atomically with the mutation. The publisher rechecks each target under the existing profile statistics lock namespace and compare-and-deletes the claimed revision. Creating an observed baseline after the stage cursor also requires a dirty mark. Publication takes a short exclusive generation fence and checks for remaining marks after acquisition. A blocked or incomplete pass keeps the metric pending. A genuinely missing observed baseline remains unknown.
+
+The replay uses one synthetic graph writer, a single pinned generation and a simulated publisher disconnect. It does not measure PostgreSQL crash recovery, concurrent repair and retention, sustained dirty growth, actual voter turnover, overlapping generations, process memory, or database-wide WAL. Verify that every live, repair, rebuild, and retention writer participates in the fence before relying on this model. Use measured production voter turnover and sustained mixed workloads to decide whether qualified withholding and drain costs fit the agreed budget.
+
 Keep historical tuning narratives in PRs, perf artifacts, or issue threads rather than in this doc. This page is the standing reference for how to measure and evaluate performance work, not a changelog of past optimizations.
 
 ## Contact-list crawler pilot sizing
