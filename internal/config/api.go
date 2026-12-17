@@ -8,15 +8,15 @@ import (
 )
 
 type APIConfig struct {
-	Shared              SharedConfig
-	HTTP                APIHTTPConfig
-	PrimalWS            APIPrimalWSConfig
-	Relay               APIRelayConfig
-	RelayFallback       APIRelayFallbackConfig
-	DiscoveryCache      APIDiscoveryCacheConfig
-	KindCalendarEnabled bool
-	Meilisearch         MeilisearchConfig
-	Hydration           HydrationConfig
+	Shared         SharedConfig
+	HTTP           APIHTTPConfig
+	PrimalWS       APIPrimalWSConfig
+	Relay          APIRelayConfig
+	RelayFallback  APIRelayFallbackConfig
+	DiscoveryCache APIDiscoveryCacheConfig
+	KindCalendar   APIKindCalendarConfig
+	Meilisearch    MeilisearchConfig
+	Hydration      HydrationConfig
 	// RelayCatalogFreshness is how recently a read probe must have succeeded
 	// for GET /api/v1/relays/catalog. Same env var as the worker probe loop.
 	RelayCatalogFreshness time.Duration
@@ -121,6 +121,11 @@ type APIDiscoveryCacheConfig struct {
 	TrendingTTL    time.Duration
 	StatsTTL       time.Duration
 	PublicStatsTTL time.Duration
+}
+
+type APIKindCalendarConfig struct {
+	Enabled     bool
+	DatabaseURL string
 }
 
 type MeilisearchConfig struct {
@@ -355,7 +360,10 @@ func LoadAPI() (APIConfig, error) {
 			StatsTTL:       discoveryStatsTTL,
 			PublicStatsTTL: discoveryPublicStatsTTL,
 		},
-		KindCalendarEnabled: getEnvBool("API_KIND_CALENDAR_ENABLED", false),
+		KindCalendar: APIKindCalendarConfig{
+			Enabled:     getEnvBool("API_KIND_CALENDAR_ENABLED", false),
+			DatabaseURL: strings.TrimSpace(getEnv("API_KIND_CALENDAR_DATABASE_URL", "")),
+		},
 		Meilisearch: MeilisearchConfig{
 			Enabled:      getEnvBool("MEILI_ENABLED", false),
 			URL:          strings.TrimSpace(getEnv("MEILI_URL", "")),

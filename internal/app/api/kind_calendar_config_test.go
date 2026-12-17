@@ -3,6 +3,7 @@ package appapi
 import (
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
 )
 
@@ -27,5 +28,23 @@ func TestReserveCalendarConnection(t *testing.T) {
 				t.Fatalf("remaining foreground budget = %d, err = %v, want %d", got.MaxConns, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestCalendarPoolRetainsServingConnectionPolicy(t *testing.T) {
+	source, err := pgxpool.ParseConfig("postgres://api:fake@localhost/test?sslmode=require&pool_min_conns=2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := calendarPoolConfig(source.Copy(), "postgres://calendar:fake@other/test"); err == nil {
+		t.Fatal("foreign database address was accepted")
+	}
+	got, err := calendarPoolConfig(source.Copy(), "postgres://calendar:fake@localhost/test?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ConnConfig.User != "calendar" || got.ConnConfig.TLSConfig == nil ||
+		got.MaxConns != 1 || got.MinConns != 0 || got.MinIdleConns != 0 {
+		t.Fatal("calendar pool failed to inherit serving transport policy or apply its resource bound")
 	}
 }

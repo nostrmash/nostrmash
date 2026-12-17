@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -73,6 +75,47 @@ func TestKindCalendarCompletedDatesAndRetainedUnion(t *testing.T) {
 	var actual kindCalendarResult
 	if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil || w.Code != http.StatusOK || actual.Revision != windows[30].Revision {
 		t.Fatalf("calendar cache read: HTTP %d %+v %v", w.Code, actual, err)
+	}
+
+	var schema string
+	if err := pool.QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	reader := pgx.Identifier{schema + "_reader"}.Sanitize()
+	if _, err := pool.Exec(ctx, "CREATE ROLE "+reader+" NOLOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanup, "DROP OWNED BY "+reader+"; DROP ROLE "+reader); err != nil {
+			t.Error(err)
+		}
+	})
+	namespace := pgx.Identifier{schema}.Sanitize()
+	if _, err := pool.Exec(ctx, "GRANT USAGE ON SCHEMA "+namespace+" TO "+reader+
+		"; GRANT SELECT ON "+namespace+".kind_author_daily, "+namespace+".kind_activity_daily TO "+reader); err != nil {
+		t.Fatal(err)
+	}
+	for _, ceiling := range []string{"16MB", "64MB"} {
+		t.Run(ceiling, func(t *testing.T) {
+			restricted := pool.Config()
+			restricted.MaxConns = 1
+			restricted.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+				_, err := conn.Exec(ctx, "SET temp_file_limit='"+ceiling+"'; SET ROLE "+reader)
+				return err
+			}
+			background, err := pgxpool.NewWithConfig(t.Context(), restricted)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(background.Close)
+			h.kindCalendarPool = background
+			_, err = h.buildKindCalendar(t.Context(), end)
+			if (err == nil) != (ceiling == "16MB") {
+				t.Fatalf("calendar with scratch ceiling %s returned %v", ceiling, err)
+			}
+		})
 	}
 }
 

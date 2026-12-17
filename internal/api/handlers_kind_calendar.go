@@ -166,10 +166,15 @@ func (h Handlers) buildKindCalendar(ctx context.Context, end time.Time) (map[int
 	`); err != nil {
 		return nil, err
 	}
-	// Abort before querying if the deployment cannot set a hard scratch
-	// bound. Hosted validation gives the background role this setting.
-	if _, err := tx.Exec(ctx, "SET LOCAL temp_file_limit='16MB'"); err != nil {
+	var scratchKB int
+	if err := tx.QueryRow(ctx, "SELECT setting::int FROM pg_settings WHERE name='temp_file_limit'").Scan(&scratchKB); err != nil {
 		return nil, err
+	}
+	if scratchKB < 0 || scratchKB > 16*1024 {
+		// Abort before querying if a hard bound cannot be established.
+		if _, err := tx.Exec(ctx, "SET LOCAL temp_file_limit='16MB'"); err != nil {
+			return nil, err
+		}
 	}
 	start := end.AddDate(0, 0, -30)
 	firstDay, endDay := start.Format(time.DateOnly), end.Format(time.DateOnly)

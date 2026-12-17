@@ -18,6 +18,7 @@ Do not hand-edit this file.
 | `API_DISCOVERY_CACHE_STATS_TTL` | `api` | optional | `10m` | TTL for cached public stats responses. |
 | `API_DISCOVERY_CACHE_SUGGESTION_TTL` | `api` | optional | `60s` | TTL for cached public suggestion responses. |
 | `API_DISCOVERY_CACHE_TRENDING_TTL` | `api` | optional | `60s` | Compatibility alias for bundle/discovery/suggestion TTL defaults. |
+| `API_KIND_CALENDAR_DATABASE_URL` | `api` | optional | `-` | Credentials for a read-only calendar role on the serving database. Use a server-enforced scratch limit of at most 16 MiB for that role. |
 | `API_KIND_CALENDAR_ENABLED` | `api` | optional | `false` | Enable bounded v2 kind calendar refreshes in a dedicated connection within the existing API pool budget. Requires discovery caching. |
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
