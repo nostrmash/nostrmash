@@ -87,9 +87,33 @@ func TestGuardedReconcilerKeepsBaselineAndReplacesBoundedCandidates(t *testing.T
 	assertRelays(seed, first)
 	r.reconcileOnce(ctx)
 	assertRelays(seed, first, second)
+	firstManager := r.managers[first]
+	seedSlot, firstSlot, secondSlot := r.managers[seed].evidenceSlot, firstManager.evidenceSlot, r.managers[second].evidenceSlot
+	if seedSlot == 0 || firstSlot == 0 || secondSlot == 0 ||
+		seedSlot == firstSlot || seedSlot == secondSlot || firstSlot == secondSlot {
+		t.Fatalf("shared or unassigned slots: %d, %d, %d", seedSlot, firstSlot, secondSlot)
+	}
+
+	// Reordering candidates does not change the attribution of a retained relay.
+	provider.SetURLs([]string{second, first})
+	assignment := r.assignment
+	r.reconcileOnce(ctx)
+	if r.assignment != assignment {
+		t.Fatal("an unchanged desired set began a new assignment")
+	}
+
 	provider.SetURLs([]string{second, replacement})
 	r.reconcileOnce(ctx)
 	assertRelays(seed, second, replacement)
+	select {
+	case <-firstManager.done:
+	default:
+		t.Fatal("rotated the slot before its manager drained")
+	}
+	if r.assignment != assignment+1 || r.managers[replacement].evidenceSlot != firstSlot ||
+		r.managers[seed].evidenceSlot != seedSlot || r.managers[second].evidenceSlot != secondSlot {
+		t.Fatal("the replacement did not take just the departed relay's slot")
+	}
 	provider.err = errors.New("registry unavailable")
 	r.reconcileOnce(ctx)
 	assertRelays(seed)

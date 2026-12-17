@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,6 +24,9 @@ func (f DesiredSetFunc) GetDesiredActiveRelays(ctx context.Context) ([]string, e
 const (
 	dynamicFailureLimit = 3
 	dynamicCooldown     = 10 * time.Minute
+	// This is an upper bound on metric cardinality. The admission policy
+	// separately decides whether another relay may be connected.
+	maxEvidenceSlots = 20
 )
 
 // Reconciler dynamically adds and removes relay connections to match a desired set,
@@ -45,12 +49,14 @@ type Reconciler struct {
 	cooling      map[string]time.Time
 	fallbackURLs []string
 	healthy      int
+	assignment   uint64
 }
 
 type managedRelay struct {
-	cancel   context.CancelFunc
-	done     chan struct{}
-	draining bool
+	cancel       context.CancelFunc
+	done         chan struct{}
+	draining     bool
+	evidenceSlot int
 }
 
 // ReconcilerConfig controls reconciliation behavior.
@@ -251,13 +257,52 @@ func (r *Reconciler) guardedDesired(candidates []string) []string {
 	return urls
 }
 
+type evidenceSlotKey struct{}
+
+// EvidenceSlot identifies the bounded slot assigned to a guarded relay.
+// Other producers, including hydration, have no assignment.
+func EvidenceSlot(ctx context.Context) string {
+	slot, _ := ctx.Value(evidenceSlotKey{}).(string)
+	return slot
+}
+
+// freeEvidenceSlotLocked assigns a slot only after the previous manager using
+// it has finished. The slot has no influence on relay selection or admission.
+func (r *Reconciler) freeEvidenceSlotLocked() int {
+	if !r.guarded {
+		return 0
+	}
+	var used [maxEvidenceSlots + 1]bool
+	for _, manager := range r.managers {
+		used[manager.evidenceSlot] = true
+	}
+	for i := 1; i < len(used); i++ {
+		if !used[i] {
+			return i
+		}
+	}
+	return 0
+}
+
 func (r *Reconciler) startRelayLocked(parentCtx context.Context, relayURL string) {
 	relayCtx, cancel := context.WithCancel(parentCtx)
 	done := make(chan struct{})
-	r.managers[relayURL] = &managedRelay{cancel: cancel, done: done}
+	slot := r.freeEvidenceSlotLocked()
+	r.managers[relayURL] = &managedRelay{cancel: cancel, done: done, evidenceSlot: slot}
 
+	var label string
+	if slot != 0 {
+		label = strconv.Itoa(slot)
+		r.assignment++
+		relayCtx = context.WithValue(relayCtx, evidenceSlotKey{}, label)
+		metrics.SetIngestRelaySlotAssignment(label, r.assignment)
+		r.log.Info("ingest_relay_slot_assigned", "slot", label, "assignment", r.assignment, "relay_url", relayURL)
+	}
 	go func() {
 		defer close(done)
+		if label != "" {
+			defer metrics.SetIngestRelaySlotAssignment(label, 0)
+		}
 		if r.guarded {
 			defer func() {
 				statusCtx, cancel := context.WithTimeout(context.WithoutCancel(relayCtx), 2*time.Second)

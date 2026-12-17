@@ -1239,6 +1239,18 @@ reports commits and elapsed time since the current invocation began. An
 invocation can resume an earlier pass. Check the persisted schedule and
 process resets when summing observations across restarts.
 
+For a useful-ingestion shadow comparison, record guarded attempts and
+outcomes using `nostrmash_ingest_live_relay_slot_attempts_total` and
+`nostrmash_ingest_live_relay_slot_outcomes_total`. The counters have fixed
+slots, with kind and outcome labels where applicable. Map them privately
+using the ingestor's `ingest_relay_slot_assigned` logs. The
+`nostrmash_ingest_live_relay_slot_assignment` gauge is zero for an inactive
+slot. Counters remain cumulative through slot reuse. Discard deltas across a
+change in assignment, process restart, or a gap that prevents attribution.
+Use subscription coverage for matched time on air. Existing lane counters
+include hydration and remain unchanged. Exclusivity and durable survival
+still require the bounded, separately matched source cohorts.
+
 ## Physical storage pressure
 
 Use actual filesystem available bytes from the mount that contains the workload. The DB ratio tracks database allocation. It omits separate retained WAL, spill files, Meilisearch and other shared consumers. At level 4, new hydration is denied by the existing level-3 behavior and the worker can run existing retention. Candidate intake still follows its configured gate. Check the physical alerts and running jobs independently.
