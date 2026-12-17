@@ -622,3 +622,218 @@ with coverage. SmartFlowSocial main at
 history and author/event endpoints for creator analytics in the reviewed
 integration. It has no dependency on this proposed v2 route. Public Native
 v1 remains the wire-compatibility commitment.
+
+**Matched 15:57 routine retention pass.** Using the same preceding-day
+15:57 cutoff, the 15:52:58 indexed prefix contained 1,972 eligible rows
+and 28 still protected by residence. The eligible sample comprised
+1,081 kind-10002, 548 kind-0 and 343 kind-3 versions. The oldest
+kind-10002 source was 12,238 seconds past its residence frontier. This
+clock measures source eligibility age. Actual time spent in the queue
+depends on when each version was superseded. The 15:57 worker removed
+2,000 and then 1,487 events at 15:57:05 and 15:57:07, with no error or
+catch-up reported. The same bounded prefix at 15:57:20 had zero eligible
+rows and 2,000 residence-protected rows. This resolved the observed
+prefix debt in an ordinary cycle. The complete population still needs
+the scheduled cohort comparisons.
+
+Table counters recorded 3,487 event and queue deletes, 4,778 relay
+provenance deletes, 67 tag deletes and 5,258 follower-edge deletes.
+Canonical and claims heap allocations stayed at 123,813,888 and
+77,053,952 bytes. Their indexes grew by 204,800 and 172,032 bytes.
+Claim and SQL search deletes stayed unchanged through this replaceable
+pass; their scheduled cleanup is separate. Cluster WAL generation was
+284,987,032 bytes across the 262-second observation, including the trust
+refresh, profile work and live ingest. Attribute it to the whole window.
+The last measured retained WAL was .503316 GB at 15:39.
+
+The same 262-second window had 269 checkpoint updates and 333 SQL search
+document updates. Migration 36's checkpoint trigger rewrites one relay
+row on each checkpoint update when the projection exists. This relation
+counter supports the isolated fixture's importance. It captures other
+writers too. About one checkpoint update per second would be ~85k relay
+document updates/day at a comparable rate. Any WAL avoidance calculated
+from the paired fixture remains a sensitivity rather than production savings.
+
+**Matched slot shadow, 15:55:27–15:57:25.** All nine assignments matched.
+Across 957 attempts, the counters added 13 inserted notes, seven
+engagements, 102 relay lists and 22 profiles. Slots 3, 8 and 9 accounted for
+93 relay lists and two notes. Slot 6 contributed three notes and three
+engagements from 122 attempts. This short interval straddles a normal
+retention and trust cycle. Freshness obligations, unseen overlapping
+sightings, provenance and connected conversation survival need longer
+comparisons before an ordering decision. Keep all existing relay slots.
+
+**#201 full drain and foreground gate.** Hosted rehearsal at `443e77f`
+completed 24,615 repairs in 141.406 seconds with all authoritative follower
+and trusted counts matching. The queue emptied after worker interruption,
+restart and concurrent graph/recount changes. Two additional recounts
+left zero pending repairs. Postgres cgroup used 74.573 CPU seconds across
+the hosted measurement, which includes fixture preparation and control
+reads. The repair generated 45,201,768 WAL bytes, added 7,667,712 header
+bytes, 3,530,752 discovery/graph bytes and 5,226,496 queue bytes. It first
+reopened the queue-only admission model at 140.405 seconds, with all
+other resource checks held healthy in the model. The first, lower-fan-out
+run took 309.586 seconds because one interrupted claim aged to its
+lease boundary. Replaying all four observer sampling phases gives a
+152–156-second initial hold and one additional 60-second age hold before
+all work completed. These observations are separate interruption cases.
+
+The header allocation measured with short synthetic keys is a lower
+price for serving pubkeys. A conservative production planning charge
+uses ~34 MB across about 42k existing header rows, or ~20 MB for 24,615
+additional headers, doubled to 40 MB for variance and churn. Apply another
+15 MB for the measured discovery/graph allocations with margin and
+20 MB temporary queue allocation. The initial repair's 45.2 MB generated
+WAL is not retained WAL. At four times that generation within one cohort,
+keep at least 181 MB of separate WAL headroom above the measured quiet
+stock before authorizing a release. The capped profile and queue families
+and the 55 GB envelope can fund these increments on the observed stock.
+The observer charges standalone discovery/graph tables through the total
+PostgreSQL limit, rather than the named feed/discovery family.
+
+At the weighted head, exact repository-wide CI, protected performance,
+build and WS/API checks passed. In the loaded direct database sample,
+p95 was 406 μs versus 429 μs idle, and p99 rose from 449 to 740 μs.
+The idle sample had 49 observations. The weighted result exceeds the
+shared relative p99 tolerance on this initial read probe. The combined
+deployment is held for a paired check with at least 500 measured requests
+per route in each control phase, using actual Native event and profile
+reads before, during and after the wide repair. Apply the same 1.05× p95
+and 1.10× p99 acceptance criteria. A prepared paced candidate gives
+consecutive full batches at least 85 ms between starts while preserving
+every pending obligation and the current queue clocks and guards. Use it
+only if the ordinary schedule remains blocked, and validate both latency
+and total drain with the same full-cohort fixture. A coalescence-only
+candidate preserves safe re-marking and can ship independently after
+exact hosted checks. [Weighted run](https://github.com/nostrmash/nostrmash/actions/runs/50091303138)
+
+**Meili disposable pilots and cadence result.** The hosted v1.56.0 exercise
+removed 384 finished synthetic document tasks while preserving the separately
+observed pending task and a failed task. A restart and same-version isolated
+snapshot import retained search hits and failure metadata. After refill, the
+bounded exact-UID operator removed 385 eligible fixture tasks, including one
+previously busy addition. Search parity held. Logical used bytes fell from
+3,223,552 to 2,437,120 across the exact batch while task file allocation
+stayed **1,196,032 bytes**. The combined fixture, backup and restore peak
+was 6,643,712 allocated bytes. These small fixtures demonstrate API behavior
+and existing page reuse potential. The production 4.5 GB task file and
+current independent restore costs require live-generation evidence.
+
+The anonymous mark trace contained 30 profile marks and three note marks.
+The 20-second profile-only trial used four instead of six profile tasks
+(.133 versus .200 tasks/document), with the same three note tasks and
+identical note dispatch times. Full 40-mark batches dispatched immediately
+and the disposable restart/retry cases kept the latest mark. Meili CPU
+fell from 91.8 ms to 78.9 ms and fixture allocation from .598 to .582 MB.
+Actual Meili task completion p95 rose from 138 to 191 ms and search p95
+was 1.52 versus 1.56 ms. Across all sampled phase offsets, simulated
+mark-to-dispatch p95/p99 rose from 9/9 to 18/19 seconds. The 20-second
+production search age guard leaves inadequate budget for task completion,
+retries, scheduling jitter and SQL work. **Reject a 20-second cadence** and
+keep the current note and profile workflow. The sample can miss marks
+consumed between observation ticks. It supports the freshness decision
+without claiming a sustained production task rate reduction.
+[Hosted search lifecycle test](https://github.com/nostrmash/nostrmash/actions/runs/50091540047)
+
+**Initial relay search benchmark.** The first successful ABBA comparison,
+with nine active relay URLs and a small mixed search corpus, changed
+materialized updates from 900 to zero per pass. Mean WAL was 373,752 versus
+124,520 bytes per 900 checkpoint changes (−67%). PG cgroup CPU fell from
+180.8 to 86.0 ms mean. The two control and two candidate write p95s were
+300/278 and 153/158 μs. Fallback p95 was 659/414 and 897/501 μs, too
+variable and sparse to accept a migration. Exact mixed ranking, concurrent
+reader behavior and real Meilisearch rebuild results agreed in the fixture.
+At the measured production checkpoint rate, that WAL delta would equate
+to approximately 23 MB/day generated WAL if the effect carried over.
+That is an operating write reduction, with little direct durable
+allocation benefit. The full-corpus replay and changed-group rollback
+additions are in the latest draft. [Initial paired run](https://github.com/nostrmash/nostrmash/actions/runs/50091540047)
+
+**Relay search cutover price and boundaries.** The disposable reader projects
+relay title, alias, identity tokens, popularity, freshness and text vector from
+checkpoint rows. `internal/store/read/search_documents.go` serves the
+mixed SQL fallback and `internal/meili/sync_stream.go` serves the generic
+full rebuild. Incremental note/profile loading in `internal/meili/sync_load.go`
+uses hashtag and identity rows only. Hashtag signals and the SQL orphan scan
+have independent predicates. `internal/api/admin_status.go` also reports
+whole-table row count and the physical projection's `MAX(updated_at)`.
+Its materialization clock differs from relay checkpoint freshness. Keep
+that distinction in the existing operator response and verify the full
+SQL rebuild in `RebuildSearchDocuments` as part of any writer cutover.
+
+A future reviewed migration can install the view first with a ≤150 ms DDL
+lock wait and retain both legacy triggers. Use a single snapshot to verify
+projected rows, stable tie behavior, mixed ranking and keyset pagination.
+Switch all serving fallback and rebuild readers together under the same
+compatible release before disabling either trigger. Preserve the legacy
+branch while rolling out and retain its rows through the rollback window.
+Before handing reads back to an old release, re-enable both triggers and
+reconcile the union of current checkpoint relay URLs and legacy relay
+document IDs in one bounded transaction. This handles disappeared URL
+groups and newly active URLs. Refuse cutover on any output discrepancy,
+task retries that lose groups or materially worse fallback tails. The view
+itself has no relation copy or rewrite. Price the simultaneous legacy
+projection and any approved rollback or Meili rebuild before dispatch.
+Production triggers, rows and schema remain in service during this tranche.
+
+**Populated relay search decision.** With 27,000 mixed search rows, control
+WAL averaged 520,852 bytes per 900 checkpoint updates and the candidate
+147,752 bytes (−72%). The candidate still generated zero relay document
+updates and reduced the checkpoint write p95 from 249–272 to 154–165 μs.
+The mixed pass increased PostgreSQL CPU from 1.203–1.223 to
+1.318–1.373 seconds. Fallback p95 rose from 37.7–37.8 to 43.7–45.0 ms.
+The populated fallback misses the 1.05× p95 ceiling, with an absolute
+cost of about 6–7 ms. Keep production triggers and readers in service.
+Revisit only if the write benefit becomes operationally material and a
+checkpoint-backed query avoids the measured fallback penalty. The latest
+disposable rollback case reconciles both disappeared legacy groups and
+new active groups. No cutover approval is requested for this result.
+[Populated benchmark](https://github.com/nostrmash/nostrmash/actions/runs/50093860815)
+
+The repeated disposable Meili run confirmed the same 9/9 versus
+18/19-second dispatch tails, with task completion p95 varying by runner.
+The exact deletion reduced reported used bytes by .840 MB while task
+files again stayed fixed at 1,196,032 allocated bytes. The latest PR
+passed its full hosted suite. The provider console required a fresh
+authenticated session. Provider backup inventory and current-generation
+restore proof remain unavailable. Continue to hold the one live pilot.
+
+**Historical analytics exact-head result.** The draft at `d307567`
+passed build, protected performance, WS/API, coverage and race checks.
+The 30-day fixture reconciled 240,000 author memberships across eight
+kinds in 284 ms in its disposable database. The test excluded the current
+date, deduplicated repeated authors across dates and exposed only exact
+observed membership with incomplete lane coverage. Signed replay and the
+candidate receipt boundary both passed. The result is a measured maximum
+window fixture, with production route registration gated on reliable
+coverage evidence. [Exact hosted run](https://github.com/nostrmash/nostrmash/actions/runs/50093852447)
+
+**Corrected #201 release gate.** At `0c17784` the real Native reads
+recorded event p95/p99 of 1,462/2,035 μs under repair, compared with
+means of 1,353/1,658 μs at baseline. Profile reads recorded 552/982 μs
+against 627/675 μs baseline. The hosted run's shell reported success
+because `tee` masked the benchmark's failed Go exit status. Inspection
+of the raw logs caught the discrepancy before merge. The gate now
+propagates the status and the combined PR is back in draft.
+[Exact unpaced rehearsal](https://github.com/nostrmash/nostrmash/actions/runs/50095710739)
+
+The same run drained all 24,615 targets in 168.570 seconds, generated
+44,455,416 WAL bytes and allocated 7,675,904 header bytes, 3,538,944
+discovery/graph bytes and 5,226,496 queue bytes. The cgroup reported
+101.18 CPU seconds including preparation and controls. The oldest
+pending mark peaked at 167.569 seconds and 4-second observer replay
+showed a 168–172-second hold. Exact values and restart behavior support
+funding. The foreground tail remains the release gate.
+
+[#205](https://github.com/nostrmash/nostrmash/pull/205) at `d819170`
+is the independent coalescence release path. It preserves the forced
+intent, mutates re-marked claimed rows, leaves repeated unclaimed forced
+marks untouched and keeps committed producer telemetry. The remaining
+groomer change is in [#201](https://github.com/nostrmash/nostrmash/pull/201)
+and the [paced branch](https://github.com/nostrmash/nostrmash/pull/206).
+The paced test uses identical acceptance limits and 85 ms minimum spacing
+between consecutive ten-item batch starts. This allows up to 117
+repairs/s with the current one worker. Pure spacing would add about
+209 seconds for all 24,615 items before start and interruption costs.
+Any release requires total measurements, full outstanding-state
+reconciliation and foreground gates on the exact candidate.
