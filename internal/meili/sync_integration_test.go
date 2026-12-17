@@ -11,6 +11,42 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
+func TestIncrementalSearchLoadsOnlyGenericDocuments(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "meili"), "meili-generic")
+	if err := store.Migrate(ctx, pool, "meili-test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO events (id, pubkey, kind, created_at, sig, content, raw_json)
+		VALUES ('note-a','author-a',1,100,'sig','','{}'), ('note-b','author-a',1,101,'sig','','{}');
+		INSERT INTO event_hashtags (event_id, author_pubkey, hashtag, created_at, derivation_version)
+		VALUES ('note-a','author-a','topic',100,1), ('note-b','author-a','topic',101,1);
+		INSERT INTO search_documents (entity_type, entity_id, identity_tokens, popularity)
+		VALUES ('note','note-a','{}',0), ('note','note-b','{}',0),
+		       ('profile','author-a','{}',0), ('hashtag','topic','{}',2),
+		       ('identity','a@example.org',ARRAY['author-a'],0)
+		ON CONFLICT (entity_type, entity_id) DO UPDATE
+		SET identity_tokens=EXCLUDED.identity_tokens, popularity=EXCLUDED.popularity
+	`); err != nil {
+		t.Fatal(err)
+	}
+	note, err := loadSearchDocumentsForNote(ctx, pool, "note-a")
+	if err != nil || len(note) != 1 || note[0].EntityType != "hashtag" || note[0].EntityID != "topic" {
+		t.Fatalf("note generic documents: %v, %v", note, err)
+	}
+	profile, err := loadSearchDocumentsForProfile(ctx, pool, "author-a")
+	if err != nil || len(profile) != 1 || profile[0].EntityType != "identity" || profile[0].EntityID != "a@example.org" {
+		t.Fatalf("profile generic documents: %v, %v", profile, err)
+	}
+	batch, err := loadSearchDocumentsForBatch(ctx, pool, []string{"note-a", "note-b"}, []string{"author-a"})
+	if err != nil || len(batch) != 2 || batch[0].EntityType != note[0].EntityType ||
+		batch[0].EntityID != note[0].EntityID || batch[1].EntityType != profile[0].EntityType ||
+		batch[1].EntityID != profile[0].EntityID {
+		t.Fatalf("batch generic documents: %v, %v", batch, err)
+	}
+}
+
 // TestSyncEventsBatchAndSearch_Smoke drives a real Meilisearch index+search
 // round-trip against a real Postgres: it seeds a note event, syncs it into
 // Meilisearch via SyncEventsBatch, then searches for it through the Searcher

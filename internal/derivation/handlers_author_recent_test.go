@@ -60,4 +60,12 @@ func TestProjectAuthorRecentEvent_OrderByCreatedAtDescIDDesc(t *testing.T) {
 			t.Fatalf("unexpected author ordering: got=%v want=%v", gotIDs, wantIDs)
 		}
 	}
+	var firstEvent string
+	var firstTime int64
+	if err := pool.QueryRow(ctx, `
+		SELECT first_event_id, extract(epoch FROM first_seen_at)::bigint
+		FROM author_first_seen WHERE pubkey='author_ordering'
+	`).Scan(&firstEvent, &firstTime); err != nil || firstEvent != "aaaa" || firstTime != 1000 {
+		t.Fatalf("first seen id=%q timestamp=%d err=%v", firstEvent, firstTime, err)
+	}
 }
