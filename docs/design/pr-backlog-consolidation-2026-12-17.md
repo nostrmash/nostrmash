@@ -4,6 +4,10 @@ The opening inventory comprised **38 NostrMash**, **two Explorer** and **one Sma
 
 PR activity, local worktree ownership and the published release and experiment ledgers informed dispositions. GitHub has no reliable indicator for unpublished agent work. The product-lifecycle investigation, pending architecture cutovers and paused SGI PRs are protected.
 
+## Actions recorded
+
+GitHub confirmed 18 NostrMash closures. Five were already implemented in the released path, one was superseded, five were rejected, and seven were archived as deferred candidates. The 20 retained PRs consist of 16 paused SGI PRs and four open durable architecture PRs for H, G, P and S.
+
 ## NostrMash inventory
 
 The main comparison gives commits behind and ahead at inventory time. GitHub mergeability and check results describe each original PR and base. Historical green checks support provenance, while any release requires validation against the proposed main tree.
@@ -56,7 +60,7 @@ The main comparison gives commits behind and ahead at inventory time. GitHub mer
 | [56](https://github.com/nostrmash/nostrmash-web/pull/56) Avoid nonce-ineligible cache work on public renders | [6243ea285164](https://github.com/nostrmash/nostrmash-web/commit/6243ea285164ffef8eaeb19219340fcc6699b1a7) → main | 11 / 2, clean | [quality pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49149684891/job/151193476024), [signed relay pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49149684779/job/151193474789), [Worker build pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49149684891/job/151194374967), [browser pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49149684891/job/151194375031) | Explorer | **Merge candidate.** Per-request nonce documents skip ineligible cache work, retain private CSP response policy and keep flight and prefetch paths. NIP-19 normalization reuses the checked input. The original hosted comparison held backend calls at 580 per 100 renders and measured 4.21 → 4.23 Workerd CPU seconds. Local repeats removed about 250 cache reads per 300 visits at 1,740 backend calls and zero R2 writes. The production CPU effect remains unmeasured. |
 | [59](https://github.com/nostrmash/nostrmash-web/pull/59) Verify Explorer search behavior during a cold dataset bootstrap | [b5f9ac699bd2](https://github.com/nostrmash/nostrmash-web/commit/b5f9ac699bd2e60ad1712d72578dd050ad5ea9a9) → main | 1 / 1, clean | [quality pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49638596154/job/152878969049), [signed relay pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49638596200/job/152878970021), [Worker build pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49638596154/job/152881027783), [browser pass](https://github.com/nostrmash/nostrmash-web/actions/runs/49638596154/job/152881027979) | Explorer | **Include through #56.** Playwright verifies empty search results and distinguishes a 503 from an empty corpus. The old browser and Worker builds passed. The combined release preserves both this fixture and the performance workload’s separate busy-index response. |
 
-The proposed combined head is `721f24165523becbc1ac8d6c70ae6194bb8f5040`, tree `85c212d52bca768bd80daa47bbd0595233867c99`. [Candidate CI](https://github.com/nostrmash/nostrmash-web/actions/runs/50152757812) · [Signed-relay CI](https://github.com/nostrmash/nostrmash-web/actions/runs/50152757580)
+Explorer #56 merged the combined head `721f24165523becbc1ac8d6c70ae6194bb8f5040`, tree `85c212d52bca768bd80daa47bbd0595233867c99`. [Candidate CI](https://github.com/nostrmash/nostrmash-web/actions/runs/50152757812) · [Signed-relay CI](https://github.com/nostrmash/nostrmash-web/actions/runs/50152757580)
 
 ## SmartFlowSocial inventory
 
@@ -71,3 +75,106 @@ The proposed combined head is `721f24165523becbc1ac8d6c70ae6194bb8f5040`, tree `
 - The old standalone profile repair fallback #205 was already closed. #201 and paced #206 are merged. #189 and cached hosted CI #194 are reachable through #155. The independent search evidence exporter #210 is merged. #204 owns the remaining scoped task-history operator. [Released storage and recovery evidence](resource-efficiency-v2-evidence.md#durable-architecture-implementation-17-dec)
 - The WAL compression workflow belongs to the closed #195 branch. The durable probe workflow belongs to historical proof commits. The durable integration rehearsal remains on the disposable integration branch and verifies the current combined architecture candidates. Main contains the supported repository CI, release, migration and performance workflows. Removing the temporary files from evidence branches would change the archived test trees.
 - The original production audit and the pre-reset roadmap retain their historical scope. The execution ledger, sustainability plan and durable architecture plan carry current decisions. This record updates PR status without rewriting older measurements or the paused SGI ledger. [Selection decisions](resource-efficiency-v2-execution.md#selection-decisions) · [Durable architecture](resource-efficiency-v2-durable-architecture.md)
+
+## Production verification
+
+- At 20:46–20:47 UTC Coolify reported the **API, ingestor, worker, trust worker and Meilisearch healthy**. The four application roles shared image `104bbc781fa9`, with commit `9126db4baa987d14b972311b4e5fc17df6962fcc` in the release logs. The migration audit confirmed `000175_drop_legacy_events_content_vector.sql` as its highest migration. Both previous app and edge rollback pins were present. Public API health and readiness returned HTTP 200. The admission controller reported `queue-author-analytics-drain` with eight outstanding analytics jobs and oldest age near 82 seconds. Production limits and the drain control were left in service.
+- Explorer #56 merged at 20:48:59 UTC as `f95c33909e1ba8edd8f6d549bfff1fac7d82f3f3`. Main's tree matches the tested `85c212d52bca768bd80daa47bbd0595233867c99` and contains the original #59 commit. The matched hosted Worker comparison measured 4.10 → 4.02 process CPU seconds and 580 backend calls per 100 renders for both. Browser runs passed 111 desktop and 10 mobile tests. The last verified Explorer rollback target before the merge was commit `e8b5ee6bb213c578e96615851a9112e9d69a00bc` on Worker version `af555898-118b-466b-88e0-6c3fabf48373`. [Candidate quality, Worker and browser CI](https://github.com/nostrmash/nostrmash-web/actions/runs/50152757812) · [Previous production release](https://github.com/nostrmash/nostrmash-web/actions/runs/50134218851)
+
+## Historical branch inventory
+
+These remote tips matched merged PR heads and were reachable from the respective reviewed main branch. They were neither the head nor the base of an open PR, were absent from local worktree checkouts, and are listed as cleanup candidates. Retained recovery, SGI and integration branches, named development branches, and live rollback references are excluded from this list. Closed experiment branches listed above continue to pin evidence.
+
+<details>
+<summary>NostrMash merged branch candidates (62)</summary>
+
+- #11 `feat/watchdog-heartbeats`
+- #17 `feat/relay-intelligence`
+- #22 `perf/relay-intelligence-validation`
+- #23 `codex/relay-intelligence-release`
+- #25 `codex/relay-intelligence-repair-index`
+- #27 `codex/relay-intelligence-stats-timeout`
+- #29 `codex/relay-intelligence-stats-plan`
+- #34 `fix/relay-manager-configuration-contract`
+- #72 `analytics/account-week-evidence`
+- #73 `analytics/creator-milestones`
+- #74 `analytics/post-age-curves`
+- #75 `analytics/calendar-engagement`
+- #76 `analytics/resurfaced-conversations`
+- #77 `analytics/series-participation`
+- #78 `analytics/metric-dictionary`
+- #79 `analytics/covered-cohorts`
+- #80 `analytics/index-timing`
+- #81 `feature/open-ranking-provider`
+- #82 `analytics/shared-contract-fixture`
+- #83 `analytics/article-age`
+- #84 `analytics/milestone-replay`
+- #85 `analytics/live-relay-checkpoints`
+- #86 `docs/open-ranking-readme`
+- #87 `analytics/canonical-count-batch`
+- #88 `analytics/source-coverage`
+- #89 `analytics/public-formats`
+- #90 `analytics/poll-retained-responses`
+- #100 `analytics/bounded-weekly-evidence`
+- #125 `analytics/creator-performance`
+- #129 `analytics/follower-timezones`
+- #131 `analytics/hourly-follower-activity`
+- #132 `analytics/share-observation-windows`
+- #133 `analytics/top-accounts`
+- #135 `analytics/follower-posting-fallback`
+- #138 `analytics/bounded-follower-sample`
+- #141 `analytics/work-day-history`
+- #142 `analytics/quote-returning-participants`
+- #143 `analytics/across-series-participation`
+- #144 `analytics/share-follow-sequences`
+- #151 `resource-efficiency-v2/storage-shadow`
+- #152 `resource-efficiency-v2/author-activity-windows`
+- #153 `resource-efficiency-v2/trust-retention`
+- #171 `resource-efficiency-v2/new-epoch-main-reconcile`
+- #172 `resource-efficiency-v2/bounded-relay-lookup`
+- #173 `resource-efficiency-v2/guarded-dynamic-relays`
+- #174 `resource-efficiency-v2/continuous-lane-telemetry`
+- #175 `resource-efficiency-v2/guarded-relay-envelope`
+- #176 `resource-efficiency-v2/signed-fallback-profiles`
+- #177 `resource-efficiency-v2/coolify-epoch-bind`
+- #178 `codex/live-reconnect-clock`
+- #179 `codex/dynamic-live-relay-cooldown`
+- #180 `codex/admission-queue-breakdown`
+- #182 `codex/contact-profile-mark-coalescing`
+- #183 `codex/admission-workload-budgets`
+- #184 `codex/guarded-relay-checkpoint-priority`
+- #185 `codex/profile-claim-lock-preflight`
+- #186 `codex/v2-guarded-worker-relay`
+- #187 `codex/v2-split-search-admission`
+- #188 `codex/v2-relay-probe-deadlines`
+- #190 `codex/v2-observer-resource-samples`
+- #192 `codex/v2-event-hydration-receipts`
+- #194 `codex/v2-ci-registry`
+
+</details>
+
+<details>
+<summary>Explorer merged branch candidates (20)</summary>
+
+- #11 `feat/relay-manager-v2`
+- #12 `codex/relay-manager-legacy-source`
+- #14 `codex/relay-manager-product`
+- #15 `codex/relay-manager-redesign`
+- #16 `codex/relay-manager-guided-setup`
+- #17 `codex/guided-relay-evidence`
+- #18 `codex/explorer-popular-relays`
+- #22 `codex/deploy-hashtag-notes-performance`
+- #23 `codex/isolate-hashtag-cache-by-version`
+- #24 `codex/fix-entity-flight-navigation`
+- #25 `codex/reduce-profile-render-cpu`
+- #26 `codex/profile-on-demand`
+- #28 `codex/reduce-entity-api-work`
+- #30 `codex/lean-public-reads`
+- #33 `codex/avoid-caching-incomplete-threads`
+- #47 `analytics/metric-dictionary`
+- #48 `docs/open-ranking-provider`
+- #52 `perf/frontend-cost-efficiency`
+- #53 `perf/frontend-cold-render`
+- #55 `perf/frontend-public-admission`
+
+</details>
