@@ -184,6 +184,52 @@ BEGIN
     RETURN true;
 END $$;
 
+-- An explicit open-day correction uses recorded original dimensions. A
+-- rebuild cannot silently replace a historical observation with a new parser.
+CREATE FUNCTION historical_correct_attributes(id text, d date, expected_version integer,
+    new_version integer, new_client text, new_proxy text, new_warning boolean, new_pow boolean)
+RETURNS boolean LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+DECLARE
+    original historical_effects%ROWTYPE;
+    event_id bytea := historical_exact_key(id);
+BEGIN
+    IF new_version <= expected_version THEN
+        RAISE EXCEPTION 'historical correction must advance the expected version';
+    END IF;
+    PERFORM pg_advisory_xact_lock(1760334147, d - date '2000-01-01');
+    IF NOT EXISTS (
+        SELECT FROM historical_effect_days b JOIN historical_effect_scope s ON b.epoch=s.epoch
+        WHERE b.day=d AND s.closed_through<d AND b.sealed_at IS NULL
+    ) THEN
+        RETURN false;
+    END IF;
+    SELECT * INTO original FROM historical_effects
+        WHERE day=d AND event_key=event_id AND attribute_applied_at IS NOT NULL FOR UPDATE;
+    IF NOT FOUND OR original.attribute_version<>expected_version THEN
+        RETURN false;
+    END IF;
+    UPDATE historical_attribute_totals SET events=events-1
+        WHERE (day,kind,client,proxy,warning,pow)=(d,original.kind,original.client,original.proxy,original.warning,original.pow)
+          AND events>0;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'historical correction lacks original aggregate';
+    END IF;
+    DELETE FROM historical_attribute_totals
+        WHERE (day,kind,client,proxy,warning,pow)=(d,original.kind,original.client,original.proxy,original.warning,original.pow)
+          AND events=0;
+    UPDATE historical_effects SET attribute_applied_at=NULL WHERE event_key=event_id;
+    IF original.client<>'' AND original.client<>new_client AND NOT EXISTS (
+        SELECT FROM historical_effects
+        WHERE day=d AND author=original.author AND client=original.client AND attribute_applied_at IS NOT NULL
+    ) THEN
+        DELETE FROM historical_client_members WHERE (day,client,pubkey)=(d,original.client,original.author);
+    END IF;
+    IF NOT historical_apply_attributes(id,d,new_version,new_client,new_proxy,new_warning,new_pow) THEN
+        RAISE EXCEPTION 'historical correction failed to apply replacement';
+    END IF;
+    RETURN true;
+END $$;
+
 -- SQL entry points used by restore and the disposable maintenance rehearsal.
 -- Run these with short lock/statement timeouts from a maintenance connection.
 CREATE FUNCTION historical_open_day(d date) RETURNS boolean

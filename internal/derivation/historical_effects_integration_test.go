@@ -86,6 +86,24 @@ func TestHistoricalEffectShadowAcrossLanes(t *testing.T) {
 		       (SELECT sum(author_days) FROM historical_kind_totals),
 		       (SELECT sum(events) FROM historical_attribute_totals)
 	`).Scan)
+	var oldVersion int
+	if err := pool.QueryRow(ctx, "SELECT attribute_version FROM historical_effects WHERE event_key=historical_exact_key($1)", ev.ID).Scan(&oldVersion); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		var applied bool
+		err := pool.QueryRow(ctx, "SELECT historical_correct_attributes($1,$2::date,$3,$4,'corrected','',false,false)",
+			ev.ID, d, oldVersion, oldVersion+1).Scan(&applied)
+		if err != nil || applied != want {
+			t.Fatalf("correction applied=%v, want %v err=%v", applied, want, err)
+		}
+	}
+	var oldClients, newClients int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FILTER(WHERE client<>'corrected'),count(*) FILTER(WHERE client='corrected')
+		FROM historical_client_members`).Scan(&oldClients, &newClients); err != nil || oldClients != 0 || newClients != 1 {
+		t.Fatalf("attribute membership after correction: old=%d new=%d err=%v", oldClients, newClients, err)
+	}
 }
 
 func assertHistoryShadowCounts(t *testing.T, scan func(...any) error) {
@@ -112,8 +130,8 @@ func TestHistoricalSealDrainsThenRejectsReplayAfterEvidenceExpiry(t *testing.T) 
 		{`INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through)
 		  VALUES('shadow-test',$1::date,'fixture',1,$1::date-1)`, []any{d}},
 		{`INSERT INTO historical_effect_days(day,epoch) VALUES($1::date,'shadow-test')`, []any{d}},
-		// Represents the durable obligation that survived fifty worker
-		// restarts or rolled-back attempts while the day grew ineligible.
+		// Represents a durable obligation accepted before the day became
+		// ineligible to admit new effects.
 		{`INSERT INTO historical_effects(event_key,day,kind,author,stored_at)
 		  VALUES(historical_exact_key($1),$2::date,0,$3,$2::date)`, []any{ev.ID, d, ev.Pubkey}},
 	}

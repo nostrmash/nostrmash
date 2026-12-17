@@ -58,6 +58,7 @@ type Handlers struct {
 	discoveryCache           *discoveryResponseCache
 	personalizedCache        *discoveryResponseCache
 	accountStatsCache        *discoveryResponseCache
+	kindCalendar             *kindCalendarRefresh
 	publicStatsMemo          *publicStatsMemo
 	cacheConfig              discoveryCacheConfig
 	cacheLookupObserver      cacheLookupObserver
@@ -148,6 +149,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		pool:                     options.Pool,
 		maxBatchSize:             maxBatchSize,
 		discoveryCache:           discoveryCache,
+		kindCalendar:             &kindCalendarRefresh{},
 		personalizedCache:        personalizedCache,
 		publicStatsMemo:          statsMemo,
 		accountStatsCache:        accountStatsCache,

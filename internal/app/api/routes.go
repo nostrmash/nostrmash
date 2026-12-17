@@ -219,6 +219,7 @@ func buildRouteDefinitions(
 		newPublicRoute("GET /api/v1/discovery/stats/relay-software", true, http.HandlerFunc(handlers.GetRelaySoftwareStats)),
 		newPublicRoute("GET /api/v1/discovery/stats/media-hosts", true, http.HandlerFunc(handlers.GetMediaHostStats)),
 		newPublicRoute("GET /api/v1/discovery/stats/kinds", true, http.HandlerFunc(handlers.GetKindStats)),
+		newPublicRoute("GET /api/v2/discovery/stats/kinds", true, http.HandlerFunc(handlers.GetKindStatsV2)),
 		newPublicRoute("GET /api/v1/profiles/{pubkey}/labels", true, http.HandlerFunc(handlers.GetProfileLabels)),
 		newPublicRoute("GET /api/v1/discovery/network/stats", true, http.HandlerFunc(handlers.GetNetworkStats)),
 		newPublicRoute("GET /api/v1/discovery/content/stats", true, http.HandlerFunc(handlers.GetContentStats)),
