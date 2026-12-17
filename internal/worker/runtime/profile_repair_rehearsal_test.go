@@ -85,8 +85,8 @@ func TestProfileRepairFullDrain(t *testing.T) {
 		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json)
 		VALUES (repeat('e',64),repeat('f',64),1,1,'','','{"kind":1}'),
 		       (repeat('d',64),repeat('f',64),0,1,'','','{"kind":0}');
-		INSERT INTO profiles_latest(pubkey,metadata_event_id,metadata_created_at,profile_json)
-		VALUES (repeat('f',64),repeat('d',64),1,'{"name":"repair-foreground"}');
+		INSERT INTO profiles_latest(pubkey,metadata_event_id,metadata_created_at,profile_json,derivation_version)
+		VALUES (repeat('f',64),repeat('d',64),1,'{"name":"repair-foreground"}',1);
 	`)
 	foreground, err := api.NewHandlers(store.NewPostgresStore(pool), 10)
 	if err != nil {
