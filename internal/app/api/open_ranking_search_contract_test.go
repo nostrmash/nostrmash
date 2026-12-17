@@ -14,6 +14,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/api"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/openapitest"
@@ -116,7 +117,7 @@ func TestOpenRankingIndexedSearchContract(t *testing.T) {
 
 type searchFallbackProbe struct{ calls int }
 
-func (p *searchFallbackProbe) FetchProfilesByPubkeys(context.Context, []string) (map[string]query.Profile, error) {
+func (p *searchFallbackProbe) FetchProfilesByPubkeys(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
 	p.calls++
 	return nil, errors.New("unexpected relay profile fallback")
 }
