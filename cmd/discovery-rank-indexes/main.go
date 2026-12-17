@@ -19,12 +19,14 @@ import (
 
 func main() {
 	var floor string
+	var current string
 	flag.StringVar(&floor, "floor", "", "UTC date (defaults to 31 complete days ago)")
+	flag.StringVar(&current, "rotate-from", "", "active verified UTC floor for the 91-day rotation check")
 	build := flag.Bool("build", false, "build missing indexes after verifying an approved operating window")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Getenv("DATABASE_URL"), floor, *build); err != nil {
+	if err := run(ctx, os.Getenv("DATABASE_URL"), floor, current, *build); err != nil {
 		slog.Error("discovery rank generation", "error", err)
 		os.Exit(1)
 	}
@@ -54,14 +56,36 @@ func (i rankIndex) predicate(floor int64) string {
 	return predicate
 }
 
-func run(ctx context.Context, databaseURL, rawFloor string, build bool) error {
-	today := time.Now().UTC().Truncate(24 * time.Hour)
+func nextFloor(today time.Time, rawFloor, current string) (time.Time, string, error) {
+	if rawFloor != "" && current != "" {
+		return time.Time{}, "", errors.New("use either --floor or --rotate-from")
+	}
+	if current != "" {
+		active, err := time.Parse(time.DateOnly, current)
+		if err != nil || active.After(today.AddDate(0, 0, -31)) || active.Before(today.AddDate(0, 0, -121)) {
+			return time.Time{}, "", errors.New("invalid or overdue active floor; use a fresh --floor for recovery")
+		}
+		if !active.After(today.AddDate(0, 0, -91)) {
+			// A fixed successor is idempotent even when validation and
+			// deployment take several runs.
+			return active.AddDate(0, 0, 60), current, nil
+		}
+		return active, current, nil
+	}
 	if rawFloor == "" {
 		rawFloor = today.AddDate(0, 0, -31).Format(time.DateOnly)
 	}
 	day, err := time.Parse(time.DateOnly, rawFloor)
 	if err != nil || day.Before(today.AddDate(0, 0, -121)) || day.After(today.AddDate(0, 0, -31)) {
-		return errors.New("floor must be a UTC date between 31 and 121 days ago")
+		return time.Time{}, "", errors.New("floor must be a UTC date between 31 and 121 days ago")
+	}
+	return day, "", nil
+}
+
+func run(ctx context.Context, databaseURL, floor, current string, build bool) error {
+	day, prior, err := nextFloor(time.Now().UTC().Truncate(24*time.Hour), floor, current)
+	if err != nil {
+		return err
 	}
 	if databaseURL == "" {
 		return errors.New("DATABASE_URL is required")
@@ -93,6 +117,18 @@ func run(ctx context.Context, databaseURL, rawFloor string, build bool) error {
 	if err := db.QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
 		return err
 	}
+	if prior != "" {
+		active, _ := time.Parse(time.DateOnly, prior)
+		for _, index := range generation(active) {
+			valid, err := verifyIndex(ctx, db, schema, index, active.Unix())
+			if err != nil {
+				return err
+			}
+			if !valid {
+				return fmt.Errorf("active generation is missing %s; preserve fallback and investigate", index.name)
+			}
+		}
+	}
 	for _, index := range generation(day) {
 		valid, err := verifyIndex(ctx, db, schema, index, day.Unix())
 		if err != nil {
@@ -118,7 +154,7 @@ func run(ctx context.Context, databaseURL, rawFloor string, build bool) error {
 			return fmt.Errorf("build did not publish %s", index.name)
 		}
 	}
-	fmt.Printf("NOSTRMASH_DISCOVERY_RANK_FLOOR_UTC=%s\n", rawFloor)
+	fmt.Printf("NOSTRMASH_DISCOVERY_RANK_FLOOR_UTC=%s\n", day.Format(time.DateOnly))
 	return nil
 }
 

@@ -9,6 +9,26 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func TestRankRotationKeepsOneSuccessorUntilPublication(t *testing.T) {
+	active := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	for _, elapsed := range []int{89, 90, 91, 95, 121, 122} {
+		got, prior, err := nextFloor(active.AddDate(0, 0, elapsed), "", active.Format(time.DateOnly))
+		if elapsed == 122 {
+			if err == nil {
+				t.Fatal("overdue rotation did not require a fresh floor")
+			}
+			continue
+		}
+		want := active
+		if elapsed >= 91 {
+			want = active.AddDate(0, 0, 60)
+		}
+		if err != nil || !got.Equal(want) || prior != active.Format(time.DateOnly) {
+			t.Fatalf("age %d got %v, %q, %v, want %v", elapsed, got, prior, err, want)
+		}
+	}
+}
+
 func TestRankIndexGenerationConcurrentBuildAndResume(t *testing.T) {
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
