@@ -3,21 +3,22 @@ package metrics
 import "github.com/prometheus/client_golang/prometheus"
 
 var (
-	relayIntelRequests          *prometheus.CounterVec
-	relayIntelDuration          *prometheus.HistogramVec
-	relayIntelCache             *prometheus.CounterVec
-	relayIntelProjections       *prometheus.CounterVec
-	relayIntelDeclarers         *prometheus.GaugeVec
-	relayIntelStatsAge          prometheus.Gauge
-	relayIntelStatsFailures     *prometheus.CounterVec
-	relayIntelBackfill          *prometheus.CounterVec
-	relayIntelBackfillDone      *prometheus.GaugeVec
-	relayIntelCapabilities      *prometheus.CounterVec
-	relayIntelProbes            *prometheus.CounterVec
-	relayIntelFallbacks         *prometheus.CounterVec
-	relayIntelMembershipPending prometheus.Gauge
-	relayIntelOptimizeAdmission *prometheus.CounterVec
-	relayIntelOptimizeInFlight  prometheus.Gauge
+	relayIntelRequests            *prometheus.CounterVec
+	relayIntelDuration            *prometheus.HistogramVec
+	relayIntelCache               *prometheus.CounterVec
+	relayIntelProjections         *prometheus.CounterVec
+	relayIntelDeclarers           *prometheus.GaugeVec
+	relayIntelStatsAge            prometheus.Gauge
+	relayIntelStatsFailures       *prometheus.CounterVec
+	relayIntelBackfill            *prometheus.CounterVec
+	relayIntelBackfillDone        *prometheus.GaugeVec
+	relayIntelCapabilities        *prometheus.CounterVec
+	relayIntelProbes              *prometheus.CounterVec
+	relayIntelFallbacks           *prometheus.CounterVec
+	relayIntelMembershipPending   prometheus.Gauge
+	relayIntelMembershipUnchanged prometheus.Counter
+	relayIntelOptimizeAdmission   *prometheus.CounterVec
+	relayIntelOptimizeInFlight    prometheus.Gauge
 )
 
 func registerRelayIntelMetrics() {
@@ -111,6 +112,10 @@ func registerRelayIntelMetrics() {
 			Help: "Live relay heads whose membership integrity metadata is not yet recorded. Zero means the historical upgrade pass has no remaining eligible heads.",
 		},
 	)
+	relayIntelMembershipUnchanged = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "nostrmash_relay_intel_membership_unchanged_total",
+		Help: "Already-correct rows left intact by successful relay membership reconciliation statements.",
+	})
 	relayIntelOptimizeAdmission = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_relay_intel_optimize_admission_total",
@@ -138,6 +143,7 @@ func registerRelayIntelMetrics() {
 		relayIntelProbes,
 		relayIntelFallbacks,
 		relayIntelMembershipPending,
+		relayIntelMembershipUnchanged,
 		relayIntelOptimizeAdmission,
 		relayIntelOptimizeInFlight,
 	)
@@ -307,4 +313,9 @@ func itoa(value int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+func AddRelayIntelMembershipUnchanged(rows int64) {
+	ensureRegistered()
+	relayIntelMembershipUnchanged.Add(float64(rows))
 }

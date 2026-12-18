@@ -9,10 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 // Project writes the winning role projection for one event.
-// A losing event is a no-op. Replaying the winner replaces its memberships.
+// A losing event is a no-op. Replaying the winner reconciles its memberships.
 func Project(ctx context.Context, tx pgx.Tx, in EventInput) error {
 	if tx == nil || !HandlesKind(in.Kind) {
 		return nil
@@ -90,7 +92,7 @@ func Project(ctx context.Context, tx pgx.Tx, in EventInput) error {
 	if tag.RowsAffected() == 0 {
 		return nil
 	}
-	return replaceMembers(ctx, tx, head, parsed.Members)
+	return replaceMembers(ctx, tx, head, parsed.Members, memberCount)
 }
 
 // ErrNotReady means the role tables are not in this database yet.
@@ -279,41 +281,57 @@ func MembershipDigest(members []Membership) (int, string) {
 	return len(chosen), b.String()
 }
 
-func replaceMembers(ctx context.Context, tx pgx.Tx, head Head, members []Membership) error {
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM relay_role_memberships
-		WHERE pubkey = $1 AND source_kind = $2 AND d_tag = $3
-	`, head.Pubkey, head.SourceKind, head.DTag); err != nil {
-		return fmt.Errorf("delete relay role memberships: %w", err)
+func replaceMembers(ctx context.Context, tx pgx.Tx, head Head, members []Membership, distinctMembers int) error {
+	roles, keys := make([]string, len(members)), make([]string, len(members))
+	urls, types := make([]string, len(members)), make([]string, len(members))
+	sources, markers := make([]string, len(members)), make([]string, len(members))
+	public := make([]bool, len(members))
+	for i, member := range members {
+		roles[i], keys[i] = member.Role, member.URLKey
+		urls[i], types[i] = member.EndpointURL, member.EndpointType
+		sources[i], markers[i], public[i] = member.DeclarationSource, member.Marker, member.PublicSafe
 	}
-	for _, member := range members {
-		if member.DTag == "" {
-			member.DTag = head.DTag
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO relay_role_memberships (
-				pubkey, role, url_key, source_kind, d_tag,
-				endpoint_url, endpoint_type, source_event_id, created_at,
-				declaration_source, marker, public_safe
-			) VALUES (
-				$1, $2, $3, $4, $5,
-				$6, $7, $8, $9,
-				$10, $11, $12
-			)
-			ON CONFLICT (pubkey, role, url_key, source_kind, d_tag) DO UPDATE
-			SET endpoint_url = EXCLUDED.endpoint_url,
-			    endpoint_type = EXCLUDED.endpoint_type,
-			    source_event_id = EXCLUDED.source_event_id,
-			    created_at = EXCLUDED.created_at,
-			    declaration_source = EXCLUDED.declaration_source,
-			    marker = EXCLUDED.marker,
-			    public_safe = EXCLUDED.public_safe,
-			    updated_at = now()
-		`, member.Pubkey, member.Role, member.URLKey, member.SourceKind, member.DTag,
-			member.EndpointURL, member.EndpointType, member.SourceEventID, member.CreatedAt,
-			member.DeclarationSource, member.Marker, member.PublicSafe); err != nil {
-			return fmt.Errorf("insert relay role membership: %w", err)
-		}
+	// The caller holds the coordinate locks. The delete and upsert touch disjoint
+	// keys. Keep the last parsed row when multiple endpoints share one URL key.
+	result, err := tx.Exec(ctx, `
+		WITH desired AS MATERIALIZED (
+			SELECT DISTINCT ON (role, url_key) role, url_key, endpoint_url, endpoint_type,
+			       declaration_source, marker, public_safe
+			FROM unnest($6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::boolean[])
+			     WITH ORDINALITY AS m(role, url_key, endpoint_url, endpoint_type, declaration_source, marker, public_safe, position)
+			ORDER BY role, url_key, position DESC
+		), removed AS (
+			DELETE FROM relay_role_memberships AS existing
+			WHERE existing.pubkey = $1 AND existing.source_kind = $2 AND existing.d_tag = $3
+			  AND NOT EXISTS (SELECT 1 FROM desired WHERE desired.role = existing.role AND desired.url_key = existing.url_key)
+		)
+		INSERT INTO relay_role_memberships AS existing (
+			pubkey, role, url_key, source_kind, d_tag, endpoint_url, endpoint_type,
+			source_event_id, created_at, declaration_source, marker, public_safe
+		)
+		SELECT $1, role, url_key, $2, $3, endpoint_url, endpoint_type, $4, $5, declaration_source, marker, public_safe
+		FROM desired
+		ON CONFLICT (pubkey, role, url_key, source_kind, d_tag) DO UPDATE
+		SET endpoint_url = EXCLUDED.endpoint_url,
+		    endpoint_type = EXCLUDED.endpoint_type,
+		    source_event_id = EXCLUDED.source_event_id,
+		    created_at = EXCLUDED.created_at,
+		    declaration_source = EXCLUDED.declaration_source,
+		    marker = EXCLUDED.marker,
+		    public_safe = EXCLUDED.public_safe,
+		    updated_at = now()
+		WHERE (existing.endpoint_url, existing.endpoint_type, existing.source_event_id, existing.created_at,
+		       existing.declaration_source, existing.marker, existing.public_safe)
+		   IS DISTINCT FROM
+		      (EXCLUDED.endpoint_url, EXCLUDED.endpoint_type, EXCLUDED.source_event_id, EXCLUDED.created_at,
+		       EXCLUDED.declaration_source, EXCLUDED.marker, EXCLUDED.public_safe)
+	`, head.Pubkey, head.SourceKind, head.DTag, head.EventID, head.CreatedAt,
+		roles, keys, urls, types, sources, markers, public)
+	if err != nil {
+		return fmt.Errorf("reconcile relay role memberships: %w", err)
+	}
+	if unchanged := int64(distinctMembers) - result.RowsAffected(); unchanged > 0 {
+		metrics.AddRelayIntelMembershipUnchanged(unchanged)
 	}
 	return nil
 }
