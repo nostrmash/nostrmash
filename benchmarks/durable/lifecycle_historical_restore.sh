@@ -24,6 +24,16 @@ DATABASE_URL="postgres://nostrmash@/postgres?host=$root/s1&port=54905&sslmode=di
 "$psql" -XAt -v ON_ERROR_STOP=1 -h "$root/s1" -p 54905 -U nostrmash postgres <<'SQL'
 BEGIN;
 SET LOCAL TIME ZONE 'UTC';
+CREATE ROLE lifecycle_fixture_legacy NOLOGIN;
+CREATE ROLE lifecycle_fixture_writer NOLOGIN;
+GRANT USAGE ON SCHEMA public TO lifecycle_fixture_legacy, lifecycle_fixture_writer;
+GRANT SELECT, INSERT, UPDATE, DELETE ON client_author_daily, client_daily,
+    content_flags_daily, kind_activity_daily, kind_author_daily TO lifecycle_fixture_legacy;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO lifecycle_fixture_writer;
+LOCK TABLE client_author_daily, client_daily, content_flags_daily,
+    kind_activity_daily, kind_author_daily IN SHARE ROW EXCLUSIVE MODE NOWAIT;
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON client_author_daily, client_daily,
+    content_flags_daily, kind_activity_daily, kind_author_daily FROM lifecycle_fixture_legacy;
 INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,authority_from,closed_through,prune_sealed)
  VALUES ('restoration-fixture',current_date-40,'synthetic',1,current_date-40,current_date-41,true);
 INSERT INTO historical_effect_days(day,epoch,authoritative)
@@ -53,6 +63,24 @@ DO $$ BEGIN
  IF EXISTS(SELECT FROM historical_effects WHERE day=current_date-40) THEN RAISE EXCEPTION 'sealed effect not retired'; END IF;
  IF historical_admit(repeat('a',64),current_date-40,0,repeat('b',64),'census')<>'late' THEN RAISE EXCEPTION 'admitted sealed evidence'; END IF;
  IF historical_admit(repeat('e',64),current_date-40,0,repeat('b',64),'stored')<>'late' THEN RAISE EXCEPTION 'admitted first sighting to sealed day'; END IF;
+END $$;
+SET LOCAL ROLE lifecycle_fixture_legacy;
+DO $$ BEGIN
+ IF (SELECT event_count FROM kind_activity_daily WHERE day=current_date-40 AND kind=0) IS DISTINCT FROM 1::bigint
+ THEN RAISE EXCEPTION 'legacy reader lost the restored published count'; END IF;
+ BEGIN
+   INSERT INTO kind_activity_daily(day,kind,event_count,unique_authors) VALUES(current_date-34,0,1,1);
+   RAISE EXCEPTION 'restored worker bypassed the direct write fence';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+ BEGIN
+   PERFORM historical_apply_kind(repeat('c',64),current_date-34,'stored');
+   RAISE EXCEPTION 'restored worker bypassed the historical writer fence';
+ EXCEPTION WHEN insufficient_privilege THEN NULL;
+ END;
+END $$;
+SET LOCAL ROLE lifecycle_fixture_writer;
+DO $$ BEGIN
  IF NOT historical_apply_kind(repeat('c',64),current_date-34,'stored') THEN RAISE EXCEPTION 'open resume failed'; END IF;
  IF historical_apply_kind(repeat('c',64),current_date-34,'stored') THEN RAISE EXCEPTION 'duplicate application'; END IF;
  IF NOT historical_apply_attributes(repeat('c',64),current_date-34,1,'fixture','',false,false) THEN RAISE EXCEPTION 'open attributes resume failed'; END IF;
@@ -61,4 +89,4 @@ END $$;
 ROLLBACK;
 SQL
 du -sm "$source" "$backup"
-printf '%s\n' 'Restored sealed frontier and resumed accepted open obligations exactly once.'
+printf '%s\n' 'Restored sealed frontier, enforced writer privileges, and resumed accepted open obligations exactly once.'
