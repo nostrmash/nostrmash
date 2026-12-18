@@ -37,6 +37,30 @@ func TestTrustedFollowerRecountDoesNotFabricateMissingHeaders(t *testing.T) {
 		t.Fatalf("ready = %d, missing pending = %t, fabricated = %t, err = %v", readyCount, pending, fabricated, err)
 	}
 
+	// An existing unclaimed forced repair already requests an absolute
+	// recount. Once claimed, it must be re-marked for the token's CAS.
+	var original, stamp time.Time
+	const markedAt = `SELECT marked_at FROM pending_profile_stats_recomputes WHERE pubkey='recount-missing'`
+	if err := pool.QueryRow(ctx, markedAt).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, trust.TrustedFollowerPolicy{MaxHops: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, markedAt).Scan(&stamp); err != nil || !stamp.Equal(original) {
+		t.Fatalf("unclaimed forced repair was rewritten: %s vs %s, %v", stamp, original, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE pending_profile_stats_recomputes
+		SET claim_token=gen_random_uuid(), claimed_at=now() WHERE pubkey='recount-missing'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.RecountTrustedFollowerCounts(ctx, pool, trust.TrustedFollowerPolicy{MaxHops: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, markedAt).Scan(&stamp); err != nil || !stamp.After(original) {
+		t.Fatalf("claimed forced repair lost its new mark: %s vs %s, %v", stamp, original, err)
+	}
+
 	// Hold an existing counter-row write while the recount takes its
 	// staged snapshot. The staged graph sees one follower. When the live
 	// writer commits, the frozen value is obsolete and may not be applied.

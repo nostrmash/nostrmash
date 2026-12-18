@@ -226,6 +226,31 @@ Repeat the inventory after the rollout completes and no build is in progress.
 Resolve additions at the next successful rollout review rather than retaining
 every intermediate build.
 
+#### Recover guarded hydration on the current release
+
+Use the production environment of the epoch Compose application. Save the
+running source revision and pin and inventory both serving image IDs before
+changing flags. Keep the profile admission socket configured for API and
+ingestor. Keep the API mount read-only, the ingestor mount writable and
+`API_RELAY_FALLBACK_READ_ONLY=true`.
+
+| Recovery mode | `NOSTRMASH_EVENT_ADMISSION_ENABLED` | `NOSTRMASH_THREAD_ADMISSION_ENABLED` |
+|---|---|---|
+| Direct public kind-1 persistence and local threads | `true` | `false` |
+| Read-only event fallback and local threads | `false` | `false` |
+
+Set both values explicitly, keep the current reviewed source revision and
+redeploy with Coolify. A Compose deployment can recreate containers and build
+new image IDs when environment variables change. Check the deployment log,
+then verify the running revision, role health, schema, socket bindings, receipt
+lease and effective flags. Keep profile persistence, accepted canonical events
+and pending derivation and search work intact. Check a local signed read and
+the selected direct, thread and pagination behavior. Inventory the new IDs
+after verification. This path also works after old controller images have been
+cleaned up. Coolify's image rollback list has its own commit-tag eligibility
+rules and uses the current runtime configuration. Verify availability in the
+controller before using image rollback. [Coolify rollback behavior](https://coolify.io/docs/applications/deployments/rollbacks)
+
 Image totals, writable layers, persistent volumes and build cache describe
 different parts of Docker accounting. Shared image layers and build cache can
 overlap. The inventory reports shared layer use without pricing those layers as
@@ -1184,6 +1209,47 @@ Operationally that means:
 If projections are suspect after restore, rebuild them. If canonical raw storage is suspect, treat that as a data integrity incident.
 
 For release-time schema change risk decisions, follow [migrations.md](migrations.md) and [../RELEASE.md](../RELEASE.md) together.
+
+## Storage and retention observations
+
+Run `scripts/ops/observe-storage-relations.sql` as a read-only catalog report next
+to an existing observer sample. Supply the actual deployment SHA and budget
+digest. Keep the report private with the matched filesystem and Meilisearch
+sample. The lease publisher does not consume this report. Compare samples from
+the same database, release and budget. A changed filenode or reset counter
+breaks the series. Compare each index with its own prior allocation at similar
+live row counts. Use multiple vacuum and refill cycles before attributing
+stable physical allocation to reuse. Unclassified user tables and database
+bytes outside those relations are visible separately.
+
+Use `observe-replaceable-retention.sql` with matching `cutoff` and
+`frontier_start` around a scheduled sweep. Split a full 2,000-row section into
+smaller windows before treating the sample as exhaustive. The authored queue
+page can identify missing sources. A first-seen frontier cannot. The oldest
+eligible age is relative to the sampled cutoff.
+
+For claims and SQL search maintenance compare
+`nostrmash_retention_scan_rows_total{action="scanned"}`,
+`action="changed"` and `nostrmash_retention_scan_wraps_total`.
+These counters use the stored cursor target names
+`applied_stat_deltas`, `search_documents_orphan` and
+`search_documents_trim`. A wrap confirms a successful cursor reset,
+including on an empty final page. The `retention_scan_invocation` worker log
+reports commits and elapsed time since the current invocation began. An
+invocation can resume an earlier pass. Check the persisted schedule and
+process resets when summing observations across restarts.
+
+For a useful-ingestion shadow comparison, record guarded attempts and
+outcomes using `nostrmash_ingest_live_relay_slot_attempts_total` and
+`nostrmash_ingest_live_relay_slot_outcomes_total`. The counters have fixed
+slots, with kind and outcome labels where applicable. Map them privately
+using the ingestor's `ingest_relay_slot_assigned` logs. The
+`nostrmash_ingest_live_relay_slot_assignment` gauge is zero for an inactive
+slot. Counters remain cumulative through slot reuse. Discard deltas across a
+change in assignment, process restart, or a gap that prevents attribution.
+Use subscription coverage for matched time on air. Existing lane counters
+include hydration and remain unchanged. Exclusivity and durable survival
+still require the bounded, separately matched source cohorts.
 
 ## Physical storage pressure
 

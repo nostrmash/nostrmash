@@ -65,7 +65,8 @@ func (h *Handlers) recordFollowerListTransitionTx(
 			INSERT INTO follower_loss_events (followed_pubkey, follower_pubkey, lost_at)
 			SELECT followed, $2::text, $3::bigint FROM unnest($1::text[]) AS followed
 			ON CONFLICT (followed_pubkey, follower_pubkey) DO UPDATE
-			SET lost_at = GREATEST(follower_loss_events.lost_at, EXCLUDED.lost_at)
+			SET lost_at = EXCLUDED.lost_at, created_at = EXCLUDED.created_at
+			WHERE EXCLUDED.lost_at > follower_loss_events.lost_at
 		`, lost, author, winnerCreatedAt); err != nil {
 			return fmt.Errorf("record follower loss events for %s: %w", author, err)
 		}

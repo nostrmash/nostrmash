@@ -10,6 +10,10 @@ var ingestorBackgroundLoopPanicsTotal *prometheus.CounterVec
 var continuousIngestFrames *prometheus.CounterVec
 var continuousIngestHeld prometheus.Gauge
 var continuousIngestPhase *prometheus.HistogramVec
+var ingestClassOutcomes *prometheus.CounterVec
+var ingestRelaySlotAssignment *prometheus.GaugeVec
+var ingestRelaySlotAttempts *prometheus.CounterVec
+var ingestRelaySlotOutcomes *prometheus.CounterVec
 
 func registerIngestorLoopMetrics() {
 	ingestorBackgroundLoopPanicsTotal = prometheus.NewCounterVec(
@@ -32,7 +36,24 @@ func registerIngestorLoopMetrics() {
 		Help:    "Time spent waiting for the lease, write slot or rate token, or running the guarded processor, by lane. Waits include cancelled attempts.",
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .2, .5, 1, 2, 5, 15, 30, 60},
 	}, []string{"lane", "phase"})
-	registry.MustRegister(ingestorBackgroundLoopPanicsTotal, continuousIngestFrames, continuousIngestHeld, continuousIngestPhase)
+	ingestClassOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_ingest_class_outcomes_total",
+		Help: "Observed guarded ingestion results by bounded lane and verified kind class. Checkpoint errors can overlap an outcome.",
+	}, []string{"lane", "kind", "outcome"})
+	ingestRelaySlotAssignment = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_ingest_live_relay_slot_assignment",
+		Help: "Process-local assignment number for a guarded relay slot, or zero when it is inactive. Compare counter deltas only within an assignment.",
+	}, []string{"slot"})
+	ingestRelaySlotAttempts = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_ingest_live_relay_slot_attempts_total",
+		Help: "Guarded ingest attempts by reusable relay slot after obtaining an admission token.",
+	}, []string{"slot"})
+	ingestRelaySlotOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_ingest_live_relay_slot_outcomes_total",
+		Help: "Guarded outcomes by reusable relay slot and verified kind class. Checkpoint errors can overlap an outcome.",
+	}, []string{"slot", "kind", "outcome"})
+	registry.MustRegister(ingestorBackgroundLoopPanicsTotal, continuousIngestFrames, continuousIngestHeld,
+		continuousIngestPhase, ingestClassOutcomes, ingestRelaySlotAssignment, ingestRelaySlotAttempts, ingestRelaySlotOutcomes)
 }
 
 func IncContinuousIngestFrame(lane, stage string) {
@@ -60,4 +81,25 @@ func IncIngestorBackgroundLoopPanic(loop string) {
 		loop = "unknown"
 	}
 	ingestorBackgroundLoopPanicsTotal.WithLabelValues(loop).Inc()
+}
+
+func IncIngestClassOutcome(lane, kind, outcome string) {
+	ensureRegistered()
+	ingestClassOutcomes.WithLabelValues(lane, kind, outcome).Inc()
+}
+
+func SetIngestRelaySlotAssignment(slot string, assignment uint64) {
+	ensureRegistered()
+	ingestRelaySlotAssignment.WithLabelValues(slot).Set(float64(assignment))
+	ingestRelaySlotAttempts.WithLabelValues(slot)
+}
+
+func IncIngestRelaySlotAttempt(slot string) {
+	ensureRegistered()
+	ingestRelaySlotAttempts.WithLabelValues(slot).Inc()
+}
+
+func IncIngestRelaySlotOutcome(slot, kind, outcome string) {
+	ensureRegistered()
+	ingestRelaySlotOutcomes.WithLabelValues(slot, kind, outcome).Inc()
 }

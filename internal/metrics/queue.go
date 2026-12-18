@@ -6,6 +6,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+var profileDirtyRows *prometheus.CounterVec
+
 var (
 	queueOperationDuration       *prometheus.HistogramVec
 	queueOperationErrors         *prometheus.CounterVec
@@ -106,6 +108,12 @@ func registerQueueMetrics() {
 		},
 		[]string{"result"},
 	)
+	profileDirtyRows = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_profile_stats_dirty_rows_total",
+		Help: "Rows inserted or refreshed in the profile stats backlog by committed producer, excluding coalesced marks.",
+	}, []string{"producer"})
+	registry.MustRegister(profileDirtyRows)
+
 	profileStatsSweeperBatchDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "nostrmash_worker_profile_stats_sweeper_batch_duration_seconds",
@@ -286,4 +294,10 @@ func ObserveProfileStatsClaim(result string, d time.Duration) {
 func IncProfileStatsExpiredClaim() {
 	ensureRegistered()
 	profileStatsExpiredClaims.Inc()
+}
+
+// ObserveProfileDirtyRows counts committed dirty marks from bounded producer labels.
+func ObserveProfileDirtyRows(producer string, rows int64) {
+	ensureRegistered()
+	profileDirtyRows.WithLabelValues(producer).Add(float64(rows))
 }

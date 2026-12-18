@@ -130,6 +130,116 @@ func TestProjectEventAttributesAndProfileFields(t *testing.T) {
 	}
 }
 
+func TestProfileFieldsUseSameWinnerAsCanonicalMetadata(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	handlers := derivation.NewHandlers(pool)
+	pgStore := store.NewPostgresStore(pool)
+	now := time.Now().UTC()
+	author := strings.Repeat("ab", 32)
+	winner := newEventForTest("profile-b", author, now.Unix(), 0, [][]string{{"i", "github:winner"}},
+		`{"name":"winner","nip05":"winner@example.org"}`, now)
+	tied := newEventForTest("profile-a", author, now.Unix(), 0, [][]string{{"i", "github:tied"}},
+		`{"name":"tied","nip05":"tied@example.org"}`, now)
+	deleted := newEventForTest("profile-z", author, now.Unix()+1, 0, [][]string{{"i", "github:deleted"}},
+		`{"name":"deleted","nip05":"deleted@example.org"}`, now)
+	if err := insertEvents(t, ctx, pgStore, winner, tied, deleted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO deletion_events (event_id, deleter_pubkey, target_event_id, created_at, derivation_version)
+		VALUES ('profile-tombstone', $1, $2, $3, 1)
+	`, author, deleted.ID, now.Unix()+2); err != nil {
+		t.Fatal(err)
+	}
+	assertProjection := func(event, expectedName string) {
+		t.Helper()
+		if err := handlers.ProjectProfilesLatest(ctx, winner.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.ProjectProfileFields(ctx, winner.ID); err != nil {
+			t.Fatal(err)
+		}
+		var metadata, name, nip05, identity string
+		if err := pool.QueryRow(ctx, `
+			SELECT p.metadata_event_id, f.name, n.nip05, i.identity
+			FROM profiles_latest p JOIN profile_fields f USING (pubkey)
+			JOIN nip05_verifications n USING (pubkey)
+			JOIN profile_external_identities i USING (pubkey) WHERE p.pubkey=$1
+		`, author).Scan(&metadata, &name, &nip05, &identity); err != nil ||
+			metadata != event || name != expectedName || identity != expectedName || nip05 != expectedName+"@example.org" {
+			t.Fatalf("canonical=%q fields=%q verification=%q identity=%q err=%v", metadata, name, nip05, identity, err)
+		}
+	}
+	// With no canonical row, the lower ID wins the tie and the newer
+	// tombstoned event is skipped. A committed canonical row takes priority.
+	assertProjection(tied.ID, "tied")
+	for _, step := range []struct{ event, name string }{{winner.ID, "winner"}, {tied.ID, "tied"}} {
+		if err := handlers.UpdateReplaceableState(ctx, step.event); err != nil {
+			t.Fatal(err)
+		}
+		assertProjection(step.event, step.name)
+	}
+
+	// A delayed repair must wait for the same coordinate lock as the winner
+	// writer, then take all fields from the replacement committed under it.
+	replacement := newEventForTest("profile-next", author, now.Unix()+2, 0,
+		[][]string{{"i", "github:next"}}, `{"name":"next","nip05":"next@example.org"}`, now)
+	if err := insertEvents(t, ctx, pgStore, replacement); err != nil {
+		t.Fatal(err)
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(lockCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(lockCtx, `SELECT relay_intel_lock_coordinate($1, 0, '')`, author); err != nil {
+		t.Fatal(err)
+	}
+	var blocker int32
+	if err := tx.QueryRow(lockCtx, "SELECT pg_backend_pid()").Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- handlers.ProjectProfileFields(lockCtx, winner.ID) }()
+	for {
+		var waiting bool
+		if err := pool.QueryRow(lockCtx, `
+			SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype='advisory' AND NOT granted AND $1=ANY(pg_blocking_pids(pid)))
+		`, blocker).Scan(&waiting); err != nil {
+			t.Fatalf("profile repair did not wait for the canonical writer: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("profile repair completed before the canonical writer: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if _, err := tx.Exec(lockCtx, `
+		UPDATE replaceable_state SET event_id=$2, created_at=$3 WHERE pubkey=$1 AND kind=0 AND d_tag=''
+	`, author, replacement.ID, now.Unix()+2); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(lockCtx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := pool.QueryRow(ctx, "SELECT name FROM profile_fields WHERE pubkey=$1", author).Scan(&name); err != nil || name != "next" {
+		t.Fatalf("waiting repair read a stale winner: %q, %v", name, err)
+	}
+	assertProjection(replacement.ID, "next")
+}
+
 func TestProjectGroupMessageAndPoll(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))

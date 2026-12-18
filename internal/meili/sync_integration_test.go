@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	ms "github.com/meilisearch/meilisearch-go"
+
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
@@ -292,4 +294,53 @@ func keys(m map[string]struct{}) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestEnsureIndexSkipsMatchingSettingsAndRepairsDrift(t *testing.T) {
+	ctx := t.Context()
+	c, err := NewClient(Config{Enabled: true, URL: dbtest.MeiliURL(t, "settings"),
+		MasterKey: dbtest.MeiliMasterKey()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := meiliIndexSpecs()[0]
+	spec.UID = fmt.Sprintf("settings_fixture_%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if task, err := c.service.DeleteIndex(ctx, spec.UID); err == nil && task != nil {
+			_ = c.waitForTask(ctx, task.TaskUID)
+		}
+	})
+	checkTasks := func(want int64) {
+		t.Helper()
+		tasks, err := c.service.GetTasks(ctx, &ms.TasksQuery{
+			IndexUIDS: []string{spec.UID}, Types: []ms.TaskType{ms.TaskTypeSettingsUpdate}, Limit: 1,
+		})
+		if err != nil || tasks == nil || tasks.Total != want {
+			t.Fatalf("settings tasks=%+v want=%d err=%v", tasks, want, err)
+		}
+	}
+	for range 2 {
+		if err := c.ensureIndex(ctx, spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkTasks(1)
+	task, err := c.service.Index(spec.UID).UpdateSettings(ctx, &ms.Settings{SearchableAttributes: []string{"language"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whether this is still pending or has just applied, the startup check
+	// must ensure its own settings are the final ones.
+	if err := c.ensureIndex(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.waitForTask(ctx, task.TaskUID); err != nil {
+		t.Fatal(err)
+	}
+	checkTasks(3)
+	if !c.settingsAlreadyApplied(ctx, spec) {
+		t.Fatal("index settings were not restored")
+	}
 }

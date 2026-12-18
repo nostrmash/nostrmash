@@ -10,6 +10,33 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
+func TestIngestRelaySlotAssignmentSeparatesCounterWindows(t *testing.T) {
+	const slot = "20"
+	t.Cleanup(func() {
+		ingestRelaySlotAssignment.DeleteLabelValues(slot)
+		ingestRelaySlotAttempts.DeleteLabelValues(slot)
+		ingestRelaySlotOutcomes.DeleteLabelValues(slot, "note", "inserted")
+	})
+	SetIngestRelaySlotAssignment(slot, 3)
+	IncIngestRelaySlotAttempt(slot)
+	IncIngestRelaySlotOutcome(slot, "note", "inserted")
+	SetIngestRelaySlotAssignment(slot, 0)
+	SetIngestRelaySlotAssignment(slot, 4)
+	IncIngestRelaySlotAttempt(slot)
+
+	rec := httptest.NewRecorder()
+	Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	for _, line := range []string{
+		`nostrmash_ingest_live_relay_slot_assignment{slot="20"} 4`,
+		`nostrmash_ingest_live_relay_slot_attempts_total{slot="20"} 2`,
+		`nostrmash_ingest_live_relay_slot_outcomes_total{kind="note",outcome="inserted",slot="20"} 1`,
+	} {
+		if !strings.Contains(rec.Body.String(), line+"\n") {
+			t.Fatalf("scrape omitted %q", line)
+		}
+	}
+}
+
 func TestRetentionFailureStreakClearsOnEmptySuccessfulBatch(t *testing.T) {
 	const target = "test_retention_recovery"
 	SetRetentionInterval(target, time.Hour)
