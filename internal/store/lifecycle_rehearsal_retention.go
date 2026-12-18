@@ -1,0 +1,137 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/store/retention"
+)
+
+type LifecycleExpiryTrial struct {
+	Examined           int
+	Expired            int64
+	ExaminedTotal      int64
+	ExpiredTotal       int64
+	Complete           bool
+	ClosedBefore       int64
+	ProtectedByReason  map[string]int
+	ProtectedJSONBytes int64
+}
+
+// ExpireKind1 exercises bounded deletion and replay fencing on a disposable
+// generation. Cursor and totals advance in the same commit as the deletion.
+func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, limit int) (LifecycleExpiryTrial, error) {
+	var result LifecycleExpiryTrial
+	asOf = asOf.UTC().Truncate(time.Second)
+	if !asOf.After(time.Unix(0, 0)) || asOf.After(time.Now()) || limit < 1 || limit > 32 {
+		return result, errors.New("lifecycle expiry requires a past observation and a page of at most 32 rows")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	err := pgx.BeginTxFunc(ctx, r.store.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms';
+			SET LOCAL lock_timeout='150ms'; SET LOCAL temp_file_limit=0;
+			SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+			return err
+		}
+		closedBefore, err := r.readGeneration(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		result.ClosedBefore = closedBefore
+		horizon := r.policy.Retention[lifecycle.Canonical]
+		if horizon.Mode != lifecycle.Finite {
+			result.Complete = true
+			return nil
+		}
+
+		var scanAt time.Time
+		var cursor retention.LifecycleCursor
+		var custody []byte
+		if err := tx.QueryRow(ctx, `SELECT custody, scan_at, scan_seen_at, scan_id,
+			    scan_complete, scan_examined, scan_expired FROM lifecycle_rehearsal_policy WHERE singleton`).
+			Scan(&custody, &scanAt, &cursor.FirstSeenAt, &cursor.ID, &result.Complete, &result.ExaminedTotal, &result.ExpiredTotal); err != nil {
+			return err
+		}
+		if !scanAt.After(time.Unix(0, 0)) || result.Complete && asOf.After(scanAt) {
+			cursor = retention.LifecycleCursor{}
+			result.Complete, result.ExaminedTotal, result.ExpiredTotal = false, 0, 0
+		} else if !asOf.Equal(scanAt) {
+			return errors.New("lifecycle expiry requires the current scan boundary")
+		} else if result.Complete {
+			return nil
+		}
+		var evidence []LifecycleCustodyEvidence
+		if err := json.Unmarshal(custody, &evidence); err != nil {
+			return err
+		}
+		pins, err := lifecycleCustodyPins(evidence, time.Now(), asOf.AddDate(0, 0, -*horizon.Days))
+		if err != nil {
+			return err
+		}
+		req := retention.LifecyclePreviewRequest{Generation: r.policy.Generation,
+			AsOf: asOf, Days: *horizon.Days, Limit: limit, ProtectedIDs: pins}
+		if cursor.ID != "" {
+			req.After = cursor
+		}
+		rows, cutoff, err := retention.ScanLifecycleCandidates(ctx, tx, req)
+		if err != nil {
+			return err
+		}
+		ids := make([]string, 0, len(rows))
+		result.Examined = len(rows)
+		result.Complete = len(rows) < limit
+		result.ProtectedByReason = make(map[string]int)
+		for _, row := range rows {
+			cursor = row.Cursor
+			switch {
+			case !time.Unix(row.CreatedAt, 0).Before(cutoff):
+				result.ProtectedByReason["clock"]++
+			case len(row.Reasons) == 0:
+				ids = append(ids, row.Cursor.ID)
+				continue
+			default:
+				for _, reason := range row.Reasons {
+					result.ProtectedByReason[reason]++
+				}
+			}
+			result.ProtectedJSONBytes += row.JSONBytes
+		}
+		if len(ids) != 0 {
+			// The generation lock excludes other rehearsal writers between
+			// the dependency scan and the guarded delete.
+			deleted, err := tx.Exec(ctx, `
+				DELETE FROM events e WHERE e.id=ANY($1) AND e.kind=1
+				  AND e.created_at<$2 AND e.first_seen_at<$3
+				  AND e.raw_json->'tags'='[]'::jsonb
+				  AND NOT EXISTS (SELECT FROM replaceable_state w WHERE w.event_id=e.id)
+			`, ids, cutoff.Unix(), cutoff)
+			if err != nil {
+				return err
+			}
+			result.Expired = deleted.RowsAffected()
+			if result.Expired != int64(len(ids)) {
+				return errors.New("lifecycle expiry candidates changed inside the guarded page")
+			}
+			result.ClosedBefore = max(cutoff.Unix(), closedBefore)
+		}
+		if cursor.FirstSeenAt.IsZero() {
+			cursor.FirstSeenAt = time.Unix(0, 0)
+		}
+		result.ExaminedTotal += int64(result.Examined)
+		result.ExpiredTotal += result.Expired
+		_, err = tx.Exec(ctx, `UPDATE lifecycle_rehearsal_policy SET closed_before=$1, scan_at=$2,
+			scan_seen_at=$3, scan_id=$4, scan_complete=$5, scan_examined=$6, scan_expired=$7 WHERE singleton`,
+			result.ClosedBefore, asOf, cursor.FirstSeenAt, cursor.ID, result.Complete, result.ExaminedTotal, result.ExpiredTotal)
+		return err
+	})
+	if err != nil {
+		return LifecycleExpiryTrial{}, err
+	}
+	return result, nil
+}

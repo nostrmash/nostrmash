@@ -56,6 +56,7 @@ type Message struct {
 	StoredEvents  *StoredEventsBoundary
 	PrimaryAt     time.Time
 	PrimaryClosed bool
+	subscription  *subscriptionEvidence
 }
 
 // StoredEventsBoundary records the bounds from one acknowledged live REQ.

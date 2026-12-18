@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 type derivationDB interface {
@@ -18,10 +19,17 @@ type derivationDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+type surfaceLifecycleRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProjectSurface(context.Context, string, func(context.Context, pgx.Tx, string) error) error
+}
+
 type Handlers struct {
-	pool        derivationDB
-	primaryPool *pgxpool.Pool
-	meili       MeilisearchSyncer
+	pool             derivationDB
+	primaryPool      *pgxpool.Pool
+	meili            MeilisearchSyncer
+	lifecyclePreview lifecycle.Effective
+	surfaceRehearsal surfaceLifecycleRehearsal
 
 	// firstImport is scoped to an existing admission transaction. Work
 	// that leaves that transaction is forbidden in this execution mode.
@@ -56,6 +64,17 @@ type Handlers struct {
 	sweeperRefreshGap time.Duration
 }
 
+// WithSurfaceLifecycleRehearsal isolates the optional surface policy to the
+// same disposable pool as canonical intake. Serving roles use NewHandlers.
+func (h *Handlers) WithSurfaceLifecycleRehearsal(trial surfaceLifecycleRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("surface rehearsal requires the same disposable pool as the writer")
+	}
+	isolated := *h
+	isolated.surfaceRehearsal = trial
+	return &isolated, nil
+}
+
 type EventJobPayload = jobs.EventJobPayload
 
 type MeilisearchSyncer interface {
@@ -65,7 +84,8 @@ type MeilisearchSyncer interface {
 }
 
 type HandlersOptions struct {
-	MeiliClient MeilisearchSyncer
+	MeiliClient      MeilisearchSyncer
+	LifecyclePreview lifecycle.Effective
 	// AuthorAnalyticsWindows overrides the live author-analytics sweeper's
 	// window_days list. Values outside the schema CHECK ({7, 30, 90}) are
 	// dropped; an entirely-invalid list falls back to the package default.
@@ -110,6 +130,7 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 	handlers := &Handlers{
 		primaryPool:                      pool,
 		meili:                            options.MeiliClient,
+		lifecyclePreview:                 options.LifecyclePreview,
 		authorAnalyticsWindows:           normalizeAuthorAnalyticsWindows(options.AuthorAnalyticsWindows),
 		incrementalProfilePublicStats:    boolOptionOrDefault(options.IncrementalProfilePublicStats, true),
 		incrementalAuthorActivityDaily:   boolOptionOrDefault(options.IncrementalAuthorActivityDaily, true),

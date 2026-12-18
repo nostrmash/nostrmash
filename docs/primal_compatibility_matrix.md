@@ -66,7 +66,8 @@ Statuses: `supported_now` answers in the Primal kind shape, `stubbed` returns an
 | `user_followers`, `user_mentions`, `user_zaps*` | supported_now | Events, metadata, zap summaries (`10000129`), and a RANGE. |
 | `get_directmsg_contacts`, `get_directmsgs` | supported_now | Accepts `user_pubkey` and `receiver`/`sender`. RANGE `elements` preserve order. |
 | `get_media_metadata` | supported_now | Kind `10000119` from `imeta` tags and stored rows. Network fetch is off unless `PRIMAL_MEDIA_FETCH_ENABLED=true`. |
-| `broadcast_events`, `broadcast_reply` | supported_now | Validates, stores locally, publishes to the requested relays, returns kind `10000149`. |
+| `broadcast_events` | supported_now | Validates and attempts local storage, publishes to requested relays, returns kind `10000149`. Local OK reports the confirmed local result. Each remote OK comes from its own publish attempt. |
+| `broadcast_reply` | supported_now | Validates, republishes available referenced events or the input when none resolve, returns kind `10000149`. Local OK requires confirmed local availability of the selected event. |
 | `nip19_decode`, `trending_hashtags*` | supported_now | Kinds `10000173` and `10000160`. |
 | `membership_status` | stubbed | Kind `100001603` with `{"premium":false,"tier":"free"}`. |
 | `membership_*`, push tokens, NIP-46 queue, DVM feeds, `live_feed`, `poll_votes`, explore lists, `import_events`, `report_user`, `report_note` | stubbed | Empty EOSE. No wallet socket, premium purchase, or APNs delivery. Kind `1984` reports are ingested and readable on the native reports routes; these two cache calls do not publish them. |

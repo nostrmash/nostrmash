@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
@@ -24,32 +26,78 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 		return fmt.Errorf("handlers are not initialized")
 	}
 	var kind int
-	var pubkey, content string
-	var createdAt int64
-	if err := h.pool.QueryRow(ctx, `
-		SELECT kind, pubkey, created_at, content FROM events WHERE id = $1
-	`, eventID).Scan(&kind, &pubkey, &createdAt, &content); err != nil {
-		return fmt.Errorf("load event for surfaces: %w", err)
+	var err error
+	if h.surfaceRehearsal == nil {
+		kind, err = h.writeSurfaceProjection(ctx, h.pool, eventID, versionOverride)
+	} else {
+		err = h.surfaceRehearsal.ProjectSurface(ctx, eventID, func(ctx context.Context, tx pgx.Tx, id string) error {
+			projectedKind, err := h.writeSurfaceProjection(ctx, tx, id, versionOverride)
+			kind = projectedKind
+			return err
+		})
 	}
-	if !isSurfaceKind(kind) {
-		return nil
-	}
-	tags, err := h.loadEventTags(ctx, eventID)
 	if err != nil {
 		return err
 	}
-	var relayURL string
-	_ = h.pool.QueryRow(ctx, `
-		SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
-	`, eventID).Scan(&relayURL)
-	tx, err := h.pool.Begin(ctx)
+	switch kind {
+	case 10006, 10007, 10012, 10013, 10051, 10063, 10102, 30002:
+		return h.projectRelayIntelEvent(ctx, eventID)
+	}
+	return nil
+}
+
+// A rehearsal writes through a savepoint on the connection holding its
+// policy generation lock. The ordinary path opens its usual transaction.
+func (h *Handlers) writeSurfaceProjection(ctx context.Context, db derivationDB, eventID string, versionOverride *int) (int, error) {
+	var kind int
+	var pubkey, content string
+	var createdAt int64
+	started := time.Now()
+	if err := db.QueryRow(ctx, `
+		SELECT kind, pubkey, created_at,
+		       CASE WHEN kind IN (1068, 9041, 30315) THEN content ELSE '' END
+		FROM events WHERE id = $1
+	`, eventID).Scan(&kind, &pubkey, &createdAt, &content); err != nil {
+		return 0, fmt.Errorf("load event for surfaces: %w", err)
+	}
+	if !isSurfaceKind(kind) {
+		return 0, nil
+	}
+	sourceLatency := time.Since(started)
+	if h.lifecyclePreview.Application == "preview" {
+		if feature, optional := lifecycle.OptionalSurface(kind); optional {
+			intent := "desired_on"
+			if !h.lifecyclePreview.Features[feature] {
+				intent = "desired_off"
+			}
+			metrics.IncLifecyclePreview(string(feature), intent)
+		}
+	}
+	tags, err := loadEventTags(ctx, db, eventID)
 	if err != nil {
-		return fmt.Errorf("begin surfaces tx: %w", err)
+		return 0, err
+	}
+	var relayURL string
+	switch kind {
+	case 9, 11, 39000, 39001, 39002, 39003:
+		// The relay is part of the identity of a group. Other surfaces
+		// use signed data or resolve their own relay authority.
+		_ = db.QueryRow(ctx, `
+			SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
+		`, eventID).Scan(&relayURL)
+	default:
+		// One count here corresponds to one former relay lookup. A failed
+		// tag read exits above and would also have skipped that lookup.
+		metrics.ObserveDBOperation("surface_source_without_relay", "ok", sourceLatency)
+	}
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin surfaces tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := resolveDerivationWriteVersion(ctx, tx, DerivationSurfaces, SurfacesVersion,
 		"Project groups, live chat, polls, badges, goals, lists, labels, and file metadata", versionOverride); err != nil {
-		return err
+		return 0, err
 	}
 	switch kind {
 	case 9, 11:
@@ -95,16 +143,12 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 		err = projectMuteListTx(ctx, tx, pubkey, tags)
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit surfaces: %w", err)
+		return 0, fmt.Errorf("commit surfaces: %w", err)
 	}
-	switch kind {
-	case 10006, 10007, 10012, 10013, 10051, 10063, 10102, 30002:
-		return h.projectRelayIntelEvent(ctx, eventID)
-	}
-	return nil
+	return kind, nil
 }
 
 func isSurfaceKind(kind int) bool {

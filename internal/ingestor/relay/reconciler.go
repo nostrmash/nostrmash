@@ -394,7 +394,7 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 				continue
 			}
 			if r.handler != nil {
-				if err := r.handler(ctx, relayURL, message.Payload); err != nil {
+				if err := r.handler(message.withSubscriptionEvidence(ctx), relayURL, message.Payload); err != nil {
 					coverage.fail()
 					r.log.Warn("relay_reconciler_handler_failed",
 						"relay_url", relayURL,

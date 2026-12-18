@@ -73,7 +73,9 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$LDFLAGS" -o /out/ingestor ./cmd/ingestor; \
 		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$LDFLAGS" -o /out/worker ./cmd/worker; \
 		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$LDFLAGS" -o /out/trust_worker ./cmd/trust_worker; \
-		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$LDFLAGS" -o /out/migrate ./cmd/migrate \
+		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="$LDFLAGS" -o /out/migrate ./cmd/migrate; \
+		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lifecycle-policy ./cmd/lifecycle-policy; \
+		CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/lifecycle-audit ./cmd/lifecycle-audit \
 	'
 
 FROM alpine:3.25
@@ -87,6 +89,8 @@ COPY --from=build /out/ingestor /app/ingestor
 COPY --from=build /out/worker /app/worker
 COPY --from=build /out/trust_worker /app/trust_worker
 COPY --from=build /out/migrate /app/migrate
+COPY --from=build /out/lifecycle-policy /app/lifecycle-policy
+COPY --from=build /out/lifecycle-audit /app/lifecycle-audit
 
 USER nobody
 EXPOSE 8080

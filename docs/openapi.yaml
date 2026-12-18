@@ -152,6 +152,36 @@ paths:
     options:
       responses:
         '200': { description: CORS preflight }
+  /api/v1/capabilities:
+    get:
+      summary: Report active deployment capabilities and coverage knowledge
+      responses:
+        '200':
+          description: The running contract. Unknown history is distinct from an empty query result.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, applied_policy, features]
+                properties:
+                  version:
+                    type: integer
+                  applied_policy:
+                    type: string
+                  features:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [support, coverage]
+                      properties:
+                        support:
+                          type: string
+                          enum: [supported, temporarily_unavailable, unsupported, unknown]
+                        coverage:
+                          type: string
+                          enum: [unknown, partial, outside_retained_window, empty, available]
+                        v1_socket:
+                          type: boolean
   /api/v1/analytics/metrics:
     get:
       tags: [public]
