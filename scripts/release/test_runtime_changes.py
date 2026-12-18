@@ -50,6 +50,11 @@ class RuntimeChangesTest(unittest.TestCase):
                 os.chdir(work)
                 self.assertEqual("deploy", classifier.plan(deployed, proposed)["action"])
                 self.assertEqual("skip", classifier.plan(prior, proposed)["action"])
+                self.assertEqual("skip", classifier.plan(proposed, proposed)["action"])
+                for reason in classifier.FORCED_REASONS:
+                    with self.subTest(reason=reason):
+                        self.assertEqual({"action": "deploy", "reason": reason},
+                                         classifier.plan(proposed, proposed, reason))
             finally:
                 os.chdir(saved_path)
 

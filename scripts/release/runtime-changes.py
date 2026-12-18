@@ -9,6 +9,7 @@ import subprocess
 
 SHA = re.compile(r"[0-9a-f]{40}")
 QUERY_TEST = re.compile(r"internal/query/[^/]+_test\.go")
+FORCED_REASONS = ("infrastructure", "migration", "rollback")
 
 
 def runtime_paths(paths):
@@ -18,9 +19,14 @@ def runtime_paths(paths):
     )]
 
 
-def plan(deployed, proposed):
+def plan(deployed, proposed, forced_reason=None):
     if not SHA.fullmatch(deployed) or not SHA.fullmatch(proposed):
         raise ValueError("give exact deployed and proposed SHAs")
+    if forced_reason is not None:
+        if forced_reason not in FORCED_REASONS:
+            raise ValueError("unexpected deployment reason")
+        subprocess.run(["git", "cat-file", "-e", f"{proposed}^{{commit}}"], check=True)
+        return {"action": "deploy", "reason": forced_reason}
     ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", deployed, proposed], check=False)
     if ancestry.returncode == 1:
         return {"action": "deploy", "reason": "different_release_line"}
@@ -40,9 +46,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("deployed")
     parser.add_argument("proposed")
+    parser.add_argument("--force", choices=FORCED_REASONS, help="record an explicit operator deployment reason")
     args = parser.parse_args()
     try:
-        result = plan(args.deployed, args.proposed)
+        result = plan(args.deployed, args.proposed, args.force)
     except (ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Cannot classify release: {error}\n")
     print(json.dumps(result, sort_keys=True))
