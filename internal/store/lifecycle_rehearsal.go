@@ -24,6 +24,7 @@ type LifecycleRehearsal struct {
 	store                 *PostgresStore
 	policy                lifecycle.Effective
 	schema                string
+	proposalBound         bool
 	checkpointGroup       string
 	censusCheckpointGroup string
 }
@@ -33,15 +34,42 @@ func (r *LifecycleRehearsal) OwnsPool(pool *pgxpool.Pool) bool {
 }
 
 func (r *LifecycleRehearsal) readGeneration(ctx context.Context, tx pgx.Tx, exclusive bool) (int64, error) {
+	if err := r.fenceProposal(ctx, tx); err != nil {
+		return 0, err
+	}
+	return r.readInstalledGeneration(ctx, tx, exclusive)
+}
+
+func (r *LifecycleRehearsal) fenceProposal(ctx context.Context, tx pgx.Tx) error {
+	if !r.proposalBound {
+		return nil
+	}
+	// Always lock the authority row before the rehearsal row. A proposal
+	// change waits for previous policy decisions to commit or roll back.
+	var eligible bool
+	if err := tx.QueryRow(ctx, `SELECT coalesce(g.generation=$1 AND g.digest=$2,false)
+		FROM lifecycle_policy_state s
+		LEFT JOIN lifecycle_policy_generations g ON g.generation=s.proposed_generation
+		WHERE s.singleton AND s.active_generation=0 FOR SHARE OF s`,
+		r.policy.Generation, r.policy.Digest).Scan(&eligible); err != nil {
+		return fmt.Errorf("read proposed lifecycle generation: %w", err)
+	}
+	if !eligible {
+		return ErrLifecycleGeneration
+	}
+	return nil
+}
+
+func (r *LifecycleRehearsal) readInstalledGeneration(ctx context.Context, tx pgx.Tx, exclusive bool) (int64, error) {
 	query := `SELECT generation, digest, closed_before FROM lifecycle_rehearsal_policy
-	           WHERE singleton AND current_schema()=$1 FOR SHARE`
+	           WHERE singleton AND current_schema()=$1 AND proposal_bound=$2 FOR SHARE`
 	if exclusive {
 		query = `SELECT generation, digest, closed_before FROM lifecycle_rehearsal_policy
-		          WHERE singleton AND current_schema()=$1 FOR UPDATE`
+		          WHERE singleton AND current_schema()=$1 AND proposal_bound=$2 FOR UPDATE`
 	}
 	var generation, closedBefore int64
 	var digest string
-	if err := tx.QueryRow(ctx, query, r.schema).Scan(&generation, &digest, &closedBefore); err != nil {
+	if err := tx.QueryRow(ctx, query, r.schema, r.proposalBound).Scan(&generation, &digest, &closedBefore); err != nil {
 		return 0, fmt.Errorf("read lifecycle authority: %w", err)
 	}
 	if uint64(generation) != r.policy.Generation || digest != r.policy.Digest {

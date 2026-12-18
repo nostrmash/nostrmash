@@ -580,3 +580,51 @@ func TestLifecycleRehearsalClockAlternatives(t *testing.T) {
 		})
 	}
 }
+
+func TestLifecycleRehearsalFencesDurableProposalAfterTransition(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	db := store.NewPostgresStore(pool)
+	first := lifecycleFixturePolicy(t, 1, "balanced", "")
+	state, err := store.ProposeLifecyclePolicy(ctx, pool, first, store.LifecycleProposalRef{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := state.Proposed.LifecycleProposalRef
+	prior, err := db.InstallProposedLifecycleRehearsal(ctx, nil, from, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.OpenLifecycleRehearsal(ctx, first); err == nil {
+		t.Fatal("an environment policy opened a proposal-owned rehearsal")
+	}
+	seen := time.Now().UTC()
+	_, note := lifecycleSigned(t, 1, seen, "old process accepted its current generation")
+	lifecycleIngest(t, prior, note, seen, "canonical", true)
+	archive := lifecycleFixturePolicy(t, 2, "archive", "")
+	state, err = store.ProposeLifecyclePolicy(ctx, pool, archive, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.OpenProposedLifecycleRehearsal(ctx, from); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("a superseded proposal reopened: %v", err)
+	}
+	id, raw := lifecycleSigned(t, 1, seen, "new process must own this event")
+	if _, err := prior.Ingest(ctx, store.LifecycleIntake{Path: lifecycle.Background, RelayURL: "wss://relay.example.com", Payload: raw, SeenAt: seen}); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("stale process did not stop at the durable fence: %v", err)
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", id)
+	to := state.Proposed.LifecycleProposalRef
+	if _, err := db.InstallProposedLifecycleRehearsal(ctx, prior, to, nil); err != nil {
+		t.Fatal(err)
+	}
+	current, err := db.OpenProposedLifecycleRehearsal(ctx, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleIngest(t, current, raw, seen, "canonical", true)
+	state, err = store.ReadLifecycleAuthority(ctx, pool)
+	if err != nil || state.ActiveGeneration != 0 || state.AppliedPolicy != "legacy" {
+		t.Fatalf("rehearsal modified actual serving policy: %+v %v", state, err)
+	}
+}

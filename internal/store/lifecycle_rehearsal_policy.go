@@ -21,6 +21,7 @@ const lifecycleRehearsalSchema = `CREATE TABLE IF NOT EXISTS lifecycle_rehearsal
     digest text NOT NULL CHECK (length(digest)=64),
     closed_before bigint NOT NULL DEFAULT 0,
     custody jsonb NOT NULL,
+    proposal_bound boolean NOT NULL,
     scan_at timestamptz NOT NULL DEFAULT 'epoch',
     scan_seen_at timestamptz NOT NULL DEFAULT 'epoch',
     scan_id text NOT NULL DEFAULT '',
@@ -120,10 +121,25 @@ func (r *LifecycleRehearsal) bindSchema(ctx context.Context, tx pgx.Tx) error {
 
 // OpenLifecycleRehearsal reconnects to an already installed generation.
 func (s *PostgresStore) OpenLifecycleRehearsal(ctx context.Context, policy lifecycle.Effective) (*LifecycleRehearsal, error) {
+	return s.openLifecycleRehearsal(ctx, policy, false)
+}
+
+// OpenProposedLifecycleRehearsal resumes a disposable rehearsal bound to the
+// specified durable proposal. A newer proposal invalidates this generation.
+func (s *PostgresStore) OpenProposedLifecycleRehearsal(ctx context.Context, ref LifecycleProposalRef) (*LifecycleRehearsal, error) {
+	policy, err := s.rehearsalProposal(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.openLifecycleRehearsal(ctx, policy, true)
+}
+
+func (s *PostgresStore) openLifecycleRehearsal(ctx context.Context, policy lifecycle.Effective, proposalBound bool) (*LifecycleRehearsal, error) {
 	r, err := s.lifecycleRehearsal(policy)
 	if err != nil {
 		return nil, err
 	}
+	r.proposalBound = proposalBound
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -143,12 +159,41 @@ func (s *PostgresStore) OpenLifecycleRehearsal(ctx context.Context, policy lifec
 // Advancing takes the same row lock as expiry and leaves the replay frontier
 // intact. Any incomplete scan is re-evaluated in the new generation.
 func (s *PostgresStore) InstallLifecycleRehearsal(ctx context.Context, prior *LifecycleRehearsal, policy lifecycle.Effective, evidence []LifecycleCustodyEvidence) (*LifecycleRehearsal, error) {
+	return s.installLifecycleRehearsal(ctx, prior, policy, evidence, false)
+}
+
+// InstallProposedLifecycleRehearsal exercises the exact reviewed policy from
+// the durable authority in a disposable schema. It leaves service policy legacy.
+func (s *PostgresStore) InstallProposedLifecycleRehearsal(ctx context.Context, prior *LifecycleRehearsal, ref LifecycleProposalRef, evidence []LifecycleCustodyEvidence) (*LifecycleRehearsal, error) {
+	policy, err := s.rehearsalProposal(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.installLifecycleRehearsal(ctx, prior, policy, evidence, true)
+}
+
+func (s *PostgresStore) rehearsalProposal(ctx context.Context, ref LifecycleProposalRef) (lifecycle.Effective, error) {
+	if s == nil || s.pool == nil {
+		return lifecycle.Effective{}, errors.New("lifecycle rehearsal requires a database")
+	}
+	state, err := ReadLifecycleAuthority(ctx, s.pool)
+	if err != nil {
+		return lifecycle.Effective{}, err
+	}
+	if state.Proposed == nil || state.Proposed.LifecycleProposalRef != ref {
+		return lifecycle.Effective{}, ErrLifecycleGeneration
+	}
+	return state.Proposed.Policy, nil
+}
+
+func (s *PostgresStore) installLifecycleRehearsal(ctx context.Context, prior *LifecycleRehearsal, policy lifecycle.Effective, evidence []LifecycleCustodyEvidence, proposalBound bool) (*LifecycleRehearsal, error) {
 	r, err := s.lifecycleRehearsal(policy)
 	if err != nil {
 		return nil, err
 	}
+	r.proposalBound = proposalBound
 	if prior != nil {
-		if !prior.OwnsPool(s.pool) || r.policy.Generation <= prior.policy.Generation {
+		if !prior.OwnsPool(s.pool) || r.policy.Generation <= prior.policy.Generation || prior.proposalBound != proposalBound {
 			return nil, ErrLifecycleGeneration
 		}
 		if _, err := lifecycle.Compare(prior.policy, r.policy); err != nil {
@@ -171,18 +216,21 @@ func (s *PostgresStore) InstallLifecycleRehearsal(ctx context.Context, prior *Li
 		if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='150ms'"); err != nil {
 			return err
 		}
+		if err := r.fenceProposal(ctx, tx); err != nil {
+			return err
+		}
 		if prior == nil {
 			if _, err := tx.Exec(ctx, lifecycleRehearsalSchema); err != nil {
 				return err
 			}
-			tag, err := tx.Exec(ctx, `INSERT INTO lifecycle_rehearsal_policy (generation,digest,custody)
-				VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, r.policy.Generation, r.policy.Digest, custody)
+			tag, err := tx.Exec(ctx, `INSERT INTO lifecycle_rehearsal_policy (generation,digest,custody,proposal_bound)
+				VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, r.policy.Generation, r.policy.Digest, custody, r.proposalBound)
 			if err == nil && tag.RowsAffected() == 0 {
 				return ErrLifecycleGeneration
 			}
 			return err
 		}
-		if _, err := prior.readGeneration(ctx, tx, true); err != nil {
+		if _, err := prior.readInstalledGeneration(ctx, tx, true); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE lifecycle_rehearsal_policy
