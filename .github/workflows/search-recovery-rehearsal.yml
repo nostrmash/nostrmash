@@ -7,6 +7,8 @@ on:
       - 'scripts/ops/rehearse-meili-task-history.py'
       - 'scripts/ops/rehearse-meili-bounded-snapshot.py'
       - 'scripts/ops/verify-meili-recovery-bounds.py'
+      - 'scripts/ops/verify-meili-current-recovery.py'
+      - 'scripts/ops/test_verify_meili_current_recovery.py'
       - 'scripts/ops/fence-meili-recovery-deployments.py'
       - 'scripts/ops/track-meili-recovery-snapshot.py'
       - 'scripts/ops/test_track_meili_recovery_snapshot.py'
@@ -29,3 +31,5 @@ jobs:
         run: python3 -B scripts/ops/rehearse-meili-bounded-snapshot.py
       - name: Reconcile uncertain native snapshot dispatch without retrying capture
         run: python3 -B scripts/ops/test_track_meili_recovery_snapshot.py
+      - name: Verify the native snapshot cut and distinguish mutable search fields
+        run: python3 -B scripts/ops/test_verify_meili_current_recovery.py
