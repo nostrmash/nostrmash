@@ -41,6 +41,28 @@ def check_volume(mount: Path, backing: Path, maximum: int):
             "charged_bytes": allocated, "inode": [info.st_dev, info.st_ino]}
 
 
+def check_container(container: str, image_id: str, capture: Path, archive: Path):
+    if not re.fullmatch(r"[a-f0-9]{64}", container) or not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+        raise ValueError("a full recovery container ID and an exact engine image ID are required")
+    result = subprocess.check_output(["docker", "inspect", "--type", "container", container], timeout=4)
+    observed, = json.loads(result)
+    if observed["Id"] != container or observed["Image"] != image_id or not observed["HostConfig"]["ReadonlyRootfs"]:
+        raise ValueError("serving container identity or read-only root differs")
+    environment = observed["Config"]["Env"]
+    for key, value in (("TMPDIR", "/tmp"), ("MEILI_SNAPSHOT_DIR", "/recovery-snapshots")):
+        if [item for item in environment if item.startswith(key + "=")] != [key + "=" + value]:
+            raise ValueError("serving container uses a different search recovery path")
+    mounts = {mount["Destination"]: mount for mount in observed["Mounts"]}
+    for destination, source, writable in (
+        ("/tmp", capture, True), ("/recovery-snapshots", archive, True),
+        ("/run/nostrmash-meili-capture-bound", capture / ".recovery-bound", False),
+        ("/run/nostrmash-meili-archive-bound", archive / ".recovery-bound", False),
+    ):
+        mount = mounts.get(destination, {})
+        if (mount.get("Source"), mount.get("Type"), mount.get("RW")) != (str(source), "bind", writable):
+            raise ValueError("exact recovery container is missing a required bounded bind")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("capture", "archive"):
@@ -48,8 +70,12 @@ def main():
         parser.add_argument("--" + name + "-backing", type=Path, required=True)
         parser.add_argument("--" + name + "-bytes", type=int, required=True)
     parser.add_argument("--maximum-allocated-bytes", type=int, required=True, help="combined backing and extent-metadata ceiling")
+    parser.add_argument("--container", help="full container ID to additionally verify the runtime binds")
+    parser.add_argument("--image-id", help="expected exact local serving engine image ID")
     args = parser.parse_args()
     try:
+        if (args.container is None) != (args.image_id is None):
+            raise ValueError("container and image ID must be provided together")
         capture = check_volume(args.capture_mount, args.capture_backing, args.capture_bytes)
         archive = check_volume(args.archive_mount, args.archive_backing, args.archive_bytes)
         allocated = capture["charged_bytes"] + archive["charged_bytes"]
@@ -57,9 +83,11 @@ def main():
             raise ValueError("capture and archive must use independent backing")
         if allocated > args.maximum_allocated_bytes:
             raise ValueError("actual extent allocation exceeds the combined reservation")
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if args.container:
+            check_container(args.container, args.image_id, args.capture_mount, args.archive_mount)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"recovery limits could not be verified ({type(error).__name__})\n")
-    print(json.dumps({"capture": capture, "archive": archive, "allocated_bytes": allocated}, sort_keys=True))
+    print(json.dumps({"capture": capture, "archive": archive, "allocated_bytes": allocated, "container_verified": bool(args.container)}, sort_keys=True))
 
 
 if __name__ == "__main__":

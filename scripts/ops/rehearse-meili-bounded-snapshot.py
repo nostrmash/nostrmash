@@ -13,7 +13,7 @@ import tempfile
 
 
 FIXTURE = runpy.run_path(str(Path(__file__).with_name("rehearse-meili-task-history.py")))
-CHECK_VOLUME = runpy.run_path(str(Path(__file__).with_name("verify-meili-recovery-bounds.py")))["check_volume"]
+BOUNDARY = runpy.run_path(str(Path(__file__).with_name("verify-meili-recovery-bounds.py")))
 MIB = 1024 * 1024
 VOLUME_BYTES = 48 * MIB
 
@@ -101,6 +101,11 @@ def verify_compose_policy(work, targets):
     marker = targets["scratch"] / ".recovery-bound"
     try:
         subprocess.run(probe, env=config, check=True, timeout=30, capture_output=True)
+        subprocess.run(args + ["create", "meilisearch"], env=config, check=True, timeout=30, capture_output=True)
+        container = subprocess.check_output(args + ["ps", "--all", "-q", "meilisearch"], env=config, text=True, timeout=10).strip()
+        full_id = command("docker", "inspect", "--format", "{{.Id}}", container)
+        image_id = command("docker", "image", "inspect", "--format", "{{.Id}}", FIXTURE["IMAGE"])
+        BOUNDARY["check_container"](full_id, image_id, targets["scratch"], targets["snapshots"])
         # Recreating with the mount folder present and its marker missing
         # must fail. A plain bind could silently write into the host root.
         marker.unlink()
@@ -118,10 +123,10 @@ def run(work, exits):
     backing = {name: work / (name + ".ext4") for name in targets}
     for name, path in targets.items():
         exits.enter_context(bounded_volume(path, backing[name]))
-        limit = CHECK_VOLUME(path, backing[name], VOLUME_BYTES)
+        limit = BOUNDARY["check_volume"](path, backing[name], VOLUME_BYTES)
         assert limit["device_bytes"] == VOLUME_BYTES and limit["charged_bytes"] >= VOLUME_BYTES
         try:
-            CHECK_VOLUME(path, backing[name], VOLUME_BYTES - 4096)
+            BOUNDARY["check_volume"](path, backing[name], VOLUME_BYTES - 4096)
         except ValueError:
             pass
         else:
@@ -179,7 +184,7 @@ def run(work, exits):
     assert request(restored, f"/tasks/{accepted_uid}") == receipt
     assert request(restored, f"/tasks/{created}") == failed_receipt
     assert fingerprint(current) == digest and fingerprint(previous) == previous_digest
-    volumes = {name: CHECK_VOLUME(targets[name], path, VOLUME_BYTES)["charged_bytes"] for name, path in backing.items()}
+    volumes = {name: BOUNDARY["check_volume"](targets[name], path, VOLUME_BYTES)["charged_bytes"] for name, path in backing.items()}
     charge = sum(volumes.values())
     assert len(backing) * VOLUME_BYTES <= charge <= len(backing) * (VOLUME_BYTES + MIB), volumes
     print(json.dumps({"capture_scratch_refused_when_full": failed["status"],
