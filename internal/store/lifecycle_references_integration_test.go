@@ -9,9 +9,63 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
+
+func TestLifecycleReportProjectionReservesExactEnforcementSource(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	policy := lifecycleFixturePolicy(t, 1, "balanced", "")
+	proposed, err := store.ProposeLifecyclePolicy(ctx, pool, policy, store.LifecycleProposalRef{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial, err := store.NewPostgresStore(pool).InstallProposedLifecycleRehearsal(ctx, nil, proposed.Proposed.LifecycleProposalRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := derivation.NewHandlers(pool).WithReportEvidenceRehearsal(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	target, note := lifecycleSigned(t, 1, now, "a report target is not a request for durable proof")
+	lifecycleIngest(t, trial, note, now, "canonical", true)
+	report, proof := lifecycleSigned(t, 1984, now, "scoped report proof", []string{"e", target, "spam"})
+	lifecycleIngest(t, trial, proof, now, "canonical", true)
+	if err := worker.ProjectReportTargets(ctx, report); err == nil {
+		t.Fatal("an absent enforcement custodian did not stop projection")
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM report_targets WHERE report_event_id=$1", report)
+	seed := sha256.Sum256([]byte("fixture reporting custodian"))
+	key := ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+	if _, err := pool.Exec(ctx, `INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit)
+		VALUES ('enforcement',$1,1)`, []byte(key)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := worker.ProjectReportTargets(ctx, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM report_targets WHERE report_event_id=$1 AND target_value=$2", report, target)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1 AND owner='enforcement'", report)
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1", target)
+	assertLifecycleCount(t, pool, 1, "SELECT reference_count FROM lifecycle_policy_state WHERE singleton")
+	_, err = pool.Exec(ctx, "DELETE FROM events WHERE id=$1", report)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23001" || pgErr.ConstraintName != "lifecycle_reference_reservations_event_id_fkey" {
+		t.Fatalf("report source lacked restrictive protection: %v", err)
+	}
+	second, secondProof := lifecycleSigned(t, 1984, now, "another report must not exceed the proof quota", []string{"e", target, "spam"})
+	lifecycleIngest(t, trial, secondProof, now, "canonical", true)
+	if err := worker.ProjectReportTargets(ctx, second); err == nil {
+		t.Fatal("report projection ignored the enforcement quota")
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM report_targets WHERE report_event_id=$1", second)
+}
 
 func TestLifecycleReservationsFenceConcurrentCanonicalRetirement(t *testing.T) {
 	ctx := t.Context()

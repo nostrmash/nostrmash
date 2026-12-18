@@ -129,6 +129,11 @@ func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID 
 		return fmt.Errorf("begin report targets tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if h.reportCustody != nil && len(targets) != 0 {
+		if err := h.reportCustody.ProtectReportSource(ctx, tx, eventID); err != nil {
+			return fmt.Errorf("reserve enforcement evidence: %w", err)
+		}
+	}
 	writeVersion, err := resolveDerivationWriteVersion(
 		ctx, tx, DerivationReportTargets, ReportTargetsVersion,
 		"Project NIP-56 report targets from kind=1984 e and p tags",
