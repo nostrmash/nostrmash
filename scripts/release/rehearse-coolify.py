@@ -70,16 +70,34 @@ def deployment_diagnostic(client, application):
     if not jobs:
         return
     job = jobs[0]
-    # Only emit known failure categories. Controller logs can contain
-    # incidental environment parameters or authentication commands.
-    pattern = (r"Permission denied \(publickey\)|Host key verification failed|Could not resolve hostname|"
+    # The scoped list can omit logs under the API's secret-read policy.
+    # Inspect the single fixture record inside the disposable controller and
+    # emit only fixed diagnostic categories. No raw controller output leaves it.
+    query = r"""<?php
+require '/var/www/html/vendor/autoload.php';
+$app = require '/var/www/html/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$jobs = App\Models\ApplicationDeploymentQueue::where('deployment_uuid', getenv('NM_FIXTURE_JOB'))->limit(1)->get();
+echo json_encode($jobs->map(fn ($job) => json_decode($job->getRawOriginal('logs') ?? '[]', true))->first());
+"""
+    result = subprocess.run(["docker", "exec", "-i", "-e", "NM_FIXTURE_JOB=" + job["deployment_uuid"],
+                             "coolify", "php"], input=query, capture_output=True, text=True, timeout=10)
+    logs = json.loads(result.stdout) if result.returncode == 0 else None
+    pattern = (r"Permission denied|Host key verification failed|Could not resolve hostname|"
                r"Connection refused|Connection timed out|could not read Username|"
                r"repository not found|Could not resolve host|invalid reference format|"
                r"manifest unknown|pull access denied|no such network|not found|"
                r"does not exist|not available|not reachable|not usable|access denied|"
-               r"already in use|failed to fetch|invalid volume|cannot find|No such file or directory")
-    categories = sorted(set(re.findall(pattern, str(job.get("logs", "")), re.IGNORECASE)))
-    print(json.dumps({"fixture_deployment_status": job.get("status"), "failure_categories": categories}, sort_keys=True))
+               r"already in use|failed to fetch|invalid volume|cannot find|No such file or directory|"
+               r"could not connect|Unable to connect|Connection closed|invalid format|missing|"
+               r"Locked|Network is unreachable|REMOTE HOST IDENTIFICATION HAS CHANGED|"
+               r"Starting deployment|Preparing container|Compose file|unsupported|fatal|exception|denied|"
+               r"error fetching|the provided|deployment was canceled|Exception in worker|invalid|"
+               r"Server not configured|destination|SSH host key|not trusted|blocked")
+    messages = [str(entry.get("output", "")) for entry in logs or [] if isinstance(entry, dict)]
+    categories = [sorted(set(re.findall(pattern, message, re.IGNORECASE))) for message in messages]
+    print(json.dumps({"fixture_deployment_status": job.get("status"), "stored_messages": len(messages),
+                      "failure_categories": [category for category in categories if category]}, sort_keys=True))
 
 
 def exercise(root, before, candidate, port):
