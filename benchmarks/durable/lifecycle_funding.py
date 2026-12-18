@@ -96,7 +96,7 @@ def evaluate(rows, engine_drain, recovery_increment=0):
                 max_reported_temp_bytes=max(r['temporary_bytes'] for _, r in points if r['epoch'] == latest['epoch']))
 
 
-def review_window(rows, start, end, evaluation):
+def review_window(rows, start, end, evaluation, engine_drain, recovery_increment=0):
     """Check receipt continuity and the conditionally approved family scope."""
     if start.utcoffset() is None or end.utcoffset() is None or start >= end:
         raise ValueError('ordered review bounds require explicit offsets')
@@ -107,17 +107,34 @@ def review_window(rows, start, end, evaluation):
     times = [start, *(at for at, _ in window), end]
     gaps = [(right-left).total_seconds() for left, right in zip(times, times[1:])]
     family_policy = allocation_policy(window[0][1])
-    fully_sampled = max(gaps) <= MATCH_SECONDS and all(allocation_policy(row) == family_policy for _, row in window)
-    projected_caps = {name: max(row['cap_bytes'], 50_000_000*math.ceil(row['stress_bytes']/50_000_000))
-                      for name, row in evaluation['families'].items() if row['gap_bytes'] > 0}
+    fixed_policy = all(allocation_policy(row) == family_policy for _, row in window)
+    comparisons = []
+    for ending, _ in window:
+        prefix = [row for at, row in points if at <= ending]
+        try:
+            comparisons.append(evaluate(prefix, engine_drain, recovery_increment))
+        except ValueError:
+            continue
+    fully_sampled = (max(gaps) <= MATCH_SECONDS and fixed_policy and len(comparisons) == len(window))
+    cuts = [evaluation, *comparisons]
+    peaks = {}
+    for name in sorted(FAMILIES):
+        peak = max(cut['families'][name]['stress_bytes'] for cut in cuts)
+        cap = evaluation['families'][name]['cap_bytes']
+        peaks[name] = dict(cap_bytes=cap, peak_stress_bytes=peak,
+                           above_cap_cuts=sum(cut['families'][name]['stress_bytes'] > cap for cut in comparisons))
+    projected_caps = {name: 50_000_000 * math.ceil(row['peak_stress_bytes'] / 50_000_000)
+                      for name, row in peaks.items() if row['peak_stress_bytes'] > row['cap_bytes']}
     necessary = set(projected_caps) == set(APPROVED_CAPS)
     sufficient = necessary and all(cap <= APPROVED_CAPS[name] for name, cap in projected_caps.items())
     return dict(window_start=start.isoformat(), window_end=end.isoformat(), samples=len(window),
                 expected_samples=math.floor((end-start).total_seconds()/RESOURCE_CADENCE_SECONDS),
                 largest_gap_seconds=round(max(gaps), 3), fully_sampled=fully_sampled,
+                comparable_forecasts=len(comparisons), window_families=peaks,
                 conditional_caps_necessary=necessary, conditional_caps_sufficient=sufficient,
                 proposed_family_caps_bytes=projected_caps,
                 aggregate_headroom_after_recovery_bytes=evaluation['transition_headroom_bytes'],
+                minimum_transition_headroom_after_recovery_bytes=min(cut['transition_headroom_bytes'] for cut in cuts),
                 minimum_free_bytes=min(row['free_bytes'] for _, row in window),
                 maximum_wal_bytes=max(row['retained_wal_bytes'] for _, row in window),
                 maximum_temp_bytes=max(row['temporary_bytes'] for _, row in window))
@@ -160,7 +177,8 @@ def main():
     if args.window_start or args.window_end:
         if not (args.window_start and args.window_end):
             parser.error('specify both scheduled review bounds')
-        report['review'] = review_window(rows, args.window_start, args.window_end, report)
+        report['review'] = review_window(rows, args.window_start, args.window_end, report,
+                                         args.engine_drain, args.recovery_increment)
         report['observed_stress'] = compare_observed_stress(rows)
     print(json.dumps(report, indent=2, sort_keys=True))
 
