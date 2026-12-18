@@ -1,0 +1,86 @@
+name: Lifecycle shadow sampling
+
+on:
+  push:
+    branches:
+      - resource-efficiency-v2/product-lifecycle
+    paths:
+      - '.github/workflows/lifecycle-shadow-sample.yml'
+      - 'benchmarks/durable/lifecycle_shadow_strata.sql'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  query:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      SHADOW_POSTGRES: ${{ job.services.postgres.id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - run: go run ./cmd/migrate
+      - name: Verify sampling caps and protected-content exclusion in PostgreSQL
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+
+          psql = ['docker', 'exec', '-i', os.environ['SHADOW_POSTGRES'],
+                  'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'nostrmash', '-d', 'nostrmash']
+          insert = """
+          WITH fixture AS (
+            SELECT lpad(to_hex(n),64,'0') id, lpad(to_hex(n+1000),64,'0') pubkey,
+              CASE WHEN n<=3 THEN 1 ELSE 0 END kind,
+              CASE WHEN n=3 THEN '[["-"]]'::jsonb ELSE '[]'::jsonb END tags,
+              '2026-12-18 00:01:00+00'::timestamptz instant,
+              repeat('same repeated example ',3) content
+            FROM generate_series(1,69) n
+          )
+          INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json,first_seen_at)
+            SELECT id,pubkey,extract(epoch from instant)::bigint,kind,repeat('a',128),content,
+              jsonb_build_object('tags',tags,'content',content),instant FROM fixture;
+          INSERT INTO event_relays(event_id,relay_url,seen_at)
+              VALUES (lpad('1',64,'0'),'wss://known.example','2026-12-18 00:01:00+00');
+          INSERT INTO applied_stat_deltas(event_id,projection)
+              VALUES (lpad('1',64,'0'),'fixture.effect');
+          """
+          subprocess.run(psql, input=insert, text=True, check=True, timeout=10)
+          sample = Path('benchmarks/durable/lifecycle_shadow_strata.sql').read_text()
+          settings = ['-v', 'first=2026-12-18T00:00:00Z', '-v', 'second=2026-12-18T03:00:00Z',
+                      '-v', 'third=2026-12-18T06:00:00Z', '-v', 'fourth=2026-12-18T09:00:00Z',
+                      '-v', 'seed=100', '-v', 'configured_relays={wss://known.example}']
+          def run(plan):
+              return subprocess.check_output(psql + settings + ['-v', 'plan_only='+plan],
+                                             input=sample, text=True, timeout=10)
+          assert 'idx_events_kind_first_seen' in run('true')
+          first = run('false')
+          assert first == run('false'), 'same scope and seed yielded different aggregates'
+          assert 'same repeated example' not in first
+          groups = {int(row.split('|')[1]): row.split('|') for row in first.splitlines()}
+          note, profile = groups[1], groups[0]
+          assert len(groups) == 2 and int(note[5]) == int(note[6]) == 2, groups
+          assert int(note[8]) == int(note[9]) == int(note[12]) == 1, note
+          assert int(note[16]) == int(note[17]) == 2 and int(note[18]) == 0, note
+          assert int(profile[5]) == int(profile[18]) == 16, profile
+          PY
