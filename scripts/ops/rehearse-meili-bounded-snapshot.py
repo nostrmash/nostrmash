@@ -31,9 +31,12 @@ def bounded_volume(target, backing):
     target.mkdir(mode=0o700)
     # Charge the fully allocated backing file once. The bytes written inside
     # its ext4 filesystem are a use of the reservation, not another charge.
-    command("fallocate", "-l", str(VOLUME_BYTES), str(backing))
+    command("truncate", "-s", str(VOLUME_BYTES), str(backing))
     command("mkfs.ext4", "-q", "-F", "-m", "0", "-E", "nodiscard", str(backing))
-    assert backing.stat().st_blocks * 512 == VOLUME_BYTES, "formatting released preallocated blocks"
+    # Allocate holes after formatting, which can release earlier extents.
+    # st_blocks may include a small extent-tree charge on the host filesystem.
+    command("fallocate", "-l", str(VOLUME_BYTES), str(backing))
+    assert VOLUME_BYTES <= backing.stat().st_blocks * 512 <= VOLUME_BYTES + MIB
     command("sudo", "mount", "-o", "loop,nosuid,nodev,noexec", str(backing), str(target))
     try:
         command("sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(target))
@@ -130,7 +133,7 @@ def run(work, exits):
     assert request(restored, f"/tasks/{created}") == failed_receipt
     assert fingerprint(current) == digest and fingerprint(previous) == previous_digest
     charge = sum(path.stat().st_blocks * 512 for path in backing.values())
-    assert charge == len(backing) * VOLUME_BYTES
+    assert len(backing) * VOLUME_BYTES <= charge <= len(backing) * (VOLUME_BYTES + MIB)
     print(json.dumps({"capture_scratch_refused_when_full": failed["status"],
                       "restored_document_and_protected_receipts": True, "previous_unchanged": True,
                       "backing_files_allocated_bytes": charge,
