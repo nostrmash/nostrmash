@@ -1,0 +1,84 @@
+name: Integrated schema 175 upgrade
+
+on:
+  push:
+    branches:
+      - resource-efficiency-v2/integrated-schema-qualification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: 7dc07838714de0d8ce5a2e6718360a5117925e8a
+          path: production-source
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - name: Apply exact production migration chain
+        working-directory: production-source
+        run: go run ./cmd/migrate
+      - name: Record the baseline checksums
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$FIXTURE_POSTGRES" psql -XqAt -U nostrmash -d nostrmash \
+            -c 'SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id' > "$RUNNER_TEMP/schema175"
+          tail -1 "$RUNNER_TEMP/schema175" | cut -d '|' -f 1 | grep -Fx migrations/000175_drop_legacy_events_content_vector.sql
+      - name: Apply the staged combined upgrade
+        run: go run ./cmd/migrate
+      - name: Check legacy owner states and every recorded checksum
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          psql=(docker exec "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+          "${psql[@]}" -c 'SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id' > "$RUNNER_TEMP/upgraded"
+          "${psql[@]}" -c "SELECT NOT (SELECT mirror_enabled FROM binary_graph_control),
+              (SELECT active_generation=0 AND proposed_generation IS NULL FROM lifecycle_policy_state),
+              NOT historical_owns_totals(),
+              (SELECT phase='disabled' AND generation=0 FROM qualified_audience_publication)" | grep -Fx 't|t|t|t'
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from hashlib import sha256
+
+          temp = Path(os.environ['RUNNER_TEMP'])
+          base = dict(line.split('|') for line in (temp/'schema175').read_text().splitlines())
+          after = dict(line.split('|') for line in (temp/'upgraded').read_text().splitlines())
+          expected = [176,177,179,180,181]
+          added = sorted(set(after)-set(base))
+          assert [int(name.split('/')[1].split('_')[0]) for name in added] == expected, added
+          assert all(digest == after[name] for name, digest in base.items())
+          assert all(sha256(Path(name).read_bytes()).hexdigest() == digest for name,digest in after.items())
+          for name in added:
+              print(name, after[name])
+          PY
+      - name: Reopen the upgraded database with the production migrator
+        working-directory: production-source
+        run: go run ./cmd/migrate
+      - name: Qualify combined history, lifecycle, graph and reader contracts
+        run: go test -race ./internal/dbmigrate ./internal/derivation ./internal/store ./internal/store/retention ./internal/store/read ./internal/trust ./internal/app/api ./internal/api_primal -run 'Historical|Lifecycle|BinaryGraph|BinaryShadow|BinaryFollowers|Capabilities|Broadcast' -v -count=1 -timeout=8m
