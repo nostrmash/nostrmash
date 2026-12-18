@@ -17,6 +17,20 @@ import (
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
+// Match the three disjoint binary seek ranges on the established text
+// indexes. This query is limited to the benchmark comparison.
+func textFollowersPrefixSeek(target string, count int, cursor *readmodel.FollowerCursor) (string, []any) {
+	const selectText = "SELECT follower_pubkey, source_event_id, contact_list_created_at FROM follower_edges WHERE followed_pubkey=$1"
+	const order = " ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC"
+	query := `SELECT json_build_object('follower_pubkey', follower_pubkey,
+	  'source_event_id', source_event_id, 'contact_list_created_at', contact_list_created_at)::text,
+	  contact_list_created_at, source_event_id, follower_pubkey FROM ((` +
+		selectText + " AND contact_list_created_at=$2 AND source_event_id=$3 AND follower_pubkey>$4" + order + " LIMIT $5) UNION ALL (" +
+		selectText + " AND contact_list_created_at=$2 AND source_event_id<$3" + order + " LIMIT $5) UNION ALL (" +
+		selectText + " AND contact_list_created_at<$2" + order + " LIMIT $5)) candidates" + order + " LIMIT $5"
+	return query, []any{target, cursor.ContactListCreatedAt, cursor.SourceEventID, cursor.FollowerPubkey, count}
+}
+
 // This test restarts only a dedicated hosted service and evicts that runner's
 // filesystem cache. It never uses a local or production database.
 func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
@@ -75,6 +89,22 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 			t.Fatalf("hosted fixture %s failed: %v: %s", program, err, out)
 		}
 	}
+	const pageSize = 64
+	type preparedPage struct {
+		query string
+		args  []any
+	}
+	prepare := func(cursor *readmodel.FollowerCursor, lane int) preparedPage {
+		if lane == 1 {
+			query, args, ok := binaryFollowersPageQuery(target, pageSize+1, cursor)
+			if !ok {
+				panic("synthetic binary cursor is invalid")
+			}
+			return preparedPage{query, args}
+		}
+		query, args := textFollowersPrefixSeek(target, pageSize+1, cursor)
+		return preparedPage{query, args}
+	}
 	var cold, concurrent [2][]time.Duration
 	for cycle := 0; cycle < 8; cycle++ {
 		var pair [2]page
@@ -94,8 +124,10 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 			}
 			before := readBlocks()
 			command("sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches")
+			reader := New(pool)
+			sample := prepare(cursorAt(cycle), lane)
 			started := time.Now()
-			rows, next, err := New(pool).getFollowersByPubkeyPage(ctx, target, 64, cursorAt(cycle), lane == 1)
+			rows, next, err := reader.readFollowersPage(ctx, sample.query, sample.args, pageSize)
 			cold[lane] = append(cold[lane], time.Since(started))
 			if err != nil || len(rows) != 64 || next == nil {
 				pool.Close()
@@ -133,8 +165,9 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 			for i := 0; i < 16; i++ {
 				var pair [2]page
 				for _, lane := range []int{(worker + i) % 2, 1 - (worker+i)%2} {
+					sample := prepare(cursorAt(worker*16+i), lane)
 					started := time.Now()
-					rows, next, err := reader.getFollowersByPubkeyPage(ctx, target, 64, cursorAt(worker*16+i), lane == 1)
+					rows, next, err := reader.readFollowersPage(ctx, sample.query, sample.args, pageSize)
 					output.latency[lane] = append(output.latency[lane], time.Since(started))
 					if err != nil || len(rows) != 64 || next == nil {
 						output.err = fmt.Errorf("concurrent page lane=%d rows=%d: %v", lane, len(rows), err)
@@ -159,22 +192,24 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 			concurrent[lane] = append(concurrent[lane], output.latency[lane]...)
 		}
 	}
-	// Price the query shape separately from the key representation. The text
-	// split below is a diagnostic only, never the active text reader.
+	// Verify the equal-shape lanes agree with the historical reader as
+	// well as with each other at the selected deep cursor.
 	pivot := cursorAt(124)
-	current, textArgs := textFollowersPageQuery(target, 65, pivot)
-	binary, binaryArgs, _ := binaryFollowersPageQuery(target, 65, pivot)
-	const textSelect = "SELECT follower_pubkey, source_event_id, contact_list_created_at FROM follower_edges WHERE followed_pubkey=$1"
-	const textOrder = " ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC"
-	textSplit := `SELECT json_build_object('follower_pubkey', follower_pubkey,
-	  'source_event_id', source_event_id, 'contact_list_created_at', contact_list_created_at)::text,
-	  contact_list_created_at, source_event_id, follower_pubkey FROM ((` +
-		textSelect + " AND contact_list_created_at=$2 AND source_event_id=$3 AND follower_pubkey>$4" + textOrder + " LIMIT $5) UNION ALL (" +
-		textSelect + " AND (contact_list_created_at, source_event_id)<($2,$3)" + textOrder + " LIMIT $5)) candidates" + textOrder + " LIMIT $5"
+	current, currentArgs := textFollowersPageQuery(target, pageSize+1, pivot)
+	text := prepare(pivot, 0)
+	binary := prepare(pivot, 1)
+	rows, next, err := reader.readFollowersPage(ctx, current, currentArgs, pageSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textRows, textNext, err := reader.readFollowersPage(ctx, text.query, text.args, pageSize)
+	if err != nil || !reflect.DeepEqual(page{rows, next}, page{textRows, textNext}) {
+		t.Fatalf("matched seek diverged from the legacy cursor: %v", err)
+	}
 	for _, query := range []struct {
 		name, text string
 		args       []any
-	}{{"text-original", current, textArgs}, {"text-split", textSplit, textArgs}, {"binary-prefix-seeks", binary, binaryArgs}} {
+	}{{"text-original", current, currentArgs}, {"text-prefix-seeks", text.query, text.args}, {"binary-prefix-seeks", binary.query, binary.args}} {
 		rows, err := pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, COSTS OFF, TIMING OFF) "+query.text, query.args...)
 		if err != nil {
 			t.Fatal(err)

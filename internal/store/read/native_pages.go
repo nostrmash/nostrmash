@@ -114,6 +114,10 @@ func (s *Read) getFollowersByPubkeyPage(
 			query, args = candidate, binaryArgs
 		}
 	}
+	return s.readFollowersPage(ctx, query, args, limit)
+}
+
+func (s *Read) readFollowersPage(ctx context.Context, query string, args []any, limit int) ([]json.RawMessage, *readmodel.FollowerCursor, error) {
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get followers page: %w", err)
