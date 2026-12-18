@@ -24,7 +24,7 @@ def observed_pressure(path):
         for col in ('ids', 'sightings', 'claims', 'tags', 'queued', 'body', 'repeat_q', 'near',
                     'flagged', 'text', 'shared', 'clipped'):
             totals[col] += int(r[col])
-    return dict(observed=totals, displaced_by_kind=churn,
+    return dict(observed=totals, purge_queued_by_kind=churn,
                 sampled_windows=len({r['UTC'] for r in rows}),
                 signer_window_kind_memberships=sum(int(r['authors']) for r in rows),
                 reference_labels_available=False)
@@ -40,6 +40,8 @@ def evaluate(path):
         raise ValueError('shadow input exceeds the row budget')
     observations, events, actor_days, effects = set(), {}, set(), set()
     cohorts = {cohort: Counter() for cohort in COHORTS}
+    legitimate_clusters = {cohort: set() for cohort in COHORTS}
+    flagged_legitimate_clusters = {cohort: set() for cohort in COHORTS}
     for r in rows:
         label, cohort = r['label'], r['cohort']
         if label not in LABELS or cohort not in COHORTS or r['candidate'] not in ('0', '1'):
@@ -53,12 +55,18 @@ def evaluate(path):
         prior = events.setdefault(r['event'], facts)
         if prior != facts:
             raise ValueError('incompatible labels on repeated event alias')
-    for cohort, label, candidate, _, _ in events.values():
+    for cohort, label, candidate, _, cluster in events.values():
         cohorts[cohort][f'{label}_events'] += 1
         cohorts[cohort][f'{label}_matched'] += candidate == '1'
+        if label == 'legitimate':
+            legitimate_clusters[cohort].add(cluster)
+            if candidate == '1':
+                flagged_legitimate_clusters[cohort].add(cluster)
     # Unknown predicted positives are adverse in the observed precision
     # bound. An unknown is never reclassified as a legitimate negative.
-    for values in cohorts.values():
+    for cohort, values in cohorts.items():
+        values['reviewed_legitimate_clusters'] = len(legitimate_clusters[cohort])
+        values['clusters_with_legitimate_match'] = len(flagged_legitimate_clusters[cohort])
         hits = sum(values[f'{label}_matched'] for label in LABELS)
         if hits:
             values['observed_precision_bounds'] = [values['unwanted_matched']/hits,
