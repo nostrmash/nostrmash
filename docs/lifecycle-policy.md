@@ -1,0 +1,50 @@
+# Deployment lifecycle policy
+
+The API, ingestor, worker and trust worker load one versioned operator manifest, from the optional JSON environment variable `NOSTRMASH_LIFECYCLE_POLICY`. Leave it unset for existing deployments. An explicit manifest is a **preview**. The process evaluates its choices while the existing subscriptions, admission, projections, cleanup and guardrails continue to own writes. Balanced is the recommended fresh-install profile once its authority paths qualify for use.
+
+```json
+{
+  "version": 1,
+  "generation": 4,
+  "preset": "balanced",
+  "capacity": {
+    "postgres_bytes": 100000000000,
+    "search_bytes": 12000000000,
+    "free_reserve_bytes": 25000000000
+  },
+  "retention": {
+    "canonical_background": {"mode": "finite", "days": 180},
+    "superseded_versions": {"mode": "inherit"}
+  },
+  "features": {
+    "primal_compatibility": false,
+    "live_activities": false
+  },
+  "acquisition": {
+    "0": "current_state",
+    "1311": "disabled"
+  }
+}
+```
+
+These example budgets are operator input, and the preview reports them without changing controls. `lifecycle-policy manifest.json` prints the normalized policy, its SHA-256 digest and ordered proposed subscription kinds. The release includes the CLI as a standalone artifact and at `/app/lifecycle-policy` in the container. A source checkout can run `go run ./cmd/lifecycle-policy manifest.json`. `-previous old.json` compares manifests and reports age, feature and background acquisition changes. Keep the same manifest across roles. A changed policy requires a newer generation. Duplicate, unknown, null and noncanonical input fails validation. Roles continue to use their existing admission and pressure configuration.
+
+## Three independent choices
+
+| Dimension | Config and behavior |
+|---|---|
+| Acquisition | Per-kind `full`, `current_state`, `census`, `on_demand` or `disabled`. The catalog is the current 58 canonical and 76 census kinds. Current-only experiments cover 0, 3 and 10002. Census uses existing census kinds and ownership. On-demand resolution covers the audited profile and exact-ID lanes, where feature dependencies permit it. The on-demand target can return a signed validated response without creating a durable receipt under the future policy. |
+| Materialisation | Features declare their signed and current-state prerequisites. Selecting a feature alone does not change subscription filters. Three audited surfaces, communities, live chat, polls and goals, count projected work for enabled or disabled preview intent. Canonical and historical work remain independent. |
+| Retention | Compact proposes 30 days of ordinary canonical detail and Balanced proposes 90. Archive proposes unlimited eligible canonical detail. All three keep independent search (14 days), discovery (30), interaction detail (30), secondary provenance (30), historical analytics (120) and creator evidence (120) targets. Existing shorter clocks and owner-specific retention continue governing until each new policy is qualified. |
+
+The four retention modes have distinct meanings. `finite` requires `days` from 1 to 36525. `unlimited` applies only to eligible canonical history and optionally superseded signed versions. `inherit` delegates to the existing owner. `inapplicable` applies to authoritative current state and protected evidence, which have separate ownership and expiration rules. Override a horizon without changing acquisition or enabling backfill. Creator evidence retains at least the existing 120-day correction contract. Resource limits apply independently of any retention horizon.
+
+The available bundles are identity, graph and trust, conversations, engagement, creator analytics, search and discovery, relay intelligence, long-form and media, communities, live activities, polls and goals, messaging, network statistics and Primal compatibility. Identity and retained-content enforcement are mandatory. Canonical acquisition of 5, 1984, 1985 and 10000 remains required. Graph and trust need signed current kind 3. Creator analytics needs graph, threads, engagement and signed article editions. Only the catalog's listed dependencies pass validation. Optional enrichment and old independently owned effects need reader review before more runtime paths switch.
+
+## Runtime coverage
+
+`GET /api/v1/capabilities` describes the running deployment. It reports the existing policy and does not expose a preview as active. Its open vocabulary reserves unsupported, unavailable, outside retained coverage, partial, unknown and empty for versioned readers with measured coverage. Today it reports supported baseline surfaces and unknown history. The Primal v1 socket field records the existing socket setting separately. Use the existing query APIs for request-scoped results and failures.
+
+The ingestor preview counter records verified canonical candidates, current-state candidates, census, on-demand and separately governed paths. This includes configured/dynamic input and the validated profile and exact-ID payload handoffs. Cached observations retain their existing counters. Existing alternate publication, account hydration, thread resolution, backfill, repair and projection behavior is unchanged by the preview. Statistics are local observations. Unlimited accepted history does not prove complete network history.
+
+Extending retention grants no historical recovery. Shortening retention requires a bounded dry run, complete protected dependencies, priced recovery and separate authority. Feature shutdown has distinct stages for acquisition, materialisation, serving and retirement. Re-enabling a feature starts a new coverage period with explicit gaps. A production writer switch requires a durable generation frontier and admission/replay parity across roles. Those paths remain staged.
