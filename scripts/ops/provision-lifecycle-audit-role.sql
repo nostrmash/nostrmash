@@ -5,7 +5,7 @@
 \if :{?audit_role}
 \else
 \echo Supply the dedicated audit login with -v audit_role=NAME
-\quit 2
+SELECT 1/0;
 \endif
 
 BEGIN;
@@ -29,7 +29,7 @@ SELECT EXISTS (
 \else
 \echo The audit login is missing or already has ownership, membership, writer or parameter rights
 ROLLBACK;
-\quit 2
+SELECT 1/0;
 \endif
 
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'audit_role') \gexec

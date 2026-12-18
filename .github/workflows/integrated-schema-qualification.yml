@@ -49,6 +49,26 @@ jobs:
           docker exec "$FIXTURE_POSTGRES" psql -XqAt -U nostrmash -d nostrmash \
             -c 'SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id' > "$RUNNER_TEMP/schema175"
           tail -1 "$RUNNER_TEMP/schema175" | cut -d '|' -f 1 | grep -Fx migrations/000175_drop_legacy_events_content_vector.sql
+      - name: Qualify the exact schema-175 auditor grants with a dedicated login
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          admin=(docker exec -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+          "${admin[@]}" -c "CREATE ROLE lifecycle_audit_ci LOGIN NOINHERIT PASSWORD 'fixture-only-audit-login'"
+          cleanup() { "${admin[@]}" -c 'DROP OWNED BY lifecycle_audit_ci; DROP ROLE lifecycle_audit_ci'; }
+          trap cleanup EXIT
+          "${admin[@]}" -v audit_role=lifecycle_audit_ci < scripts/ops/provision-lifecycle-audit-role.sql
+          user=(docker exec -e PGPASSWORD=fixture-only-audit-login "$FIXTURE_POSTGRES" psql -h 127.0.0.1 -XqAt -v ON_ERROR_STOP=1 -U lifecycle_audit_ci -d nostrmash)
+          "${user[@]}" -c 'SHOW temp_file_limit' | grep -Fx 0
+          if "${user[@]}" -c 'SET temp_file_limit=-1'; then exit 1; fi
+          if "${user[@]}" -c 'SELECT sig FROM events LIMIT 0'; then exit 1; fi
+          if "${user[@]}" -c 'BEGIN READ WRITE; DELETE FROM events WHERE false; ROLLBACK'; then exit 1; fi
+          if "${admin[@]}" -v audit_role=nostrmash < scripts/ops/provision-lifecycle-audit-role.sql; then exit 1; fi
+          cd production-source
+          DATABASE_URL=postgres://lifecycle_audit_ci:fixture-only-audit-login@127.0.0.1:5432/nostrmash?sslmode=disable \
+            NOSTRMASH_LIFECYCLE_POLICY='{"version":1,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":330000000000,"search_bytes":10000000000,"free_reserve_bytes":100000000000}}' \
+            go run ./cmd/lifecycle-audit -at "$(date -u +%FT%TZ)" -pages 1 -size 1 | jq -e '.pages[0].coverage=="partial"'
       - name: Apply the staged combined upgrade
         run: go run ./cmd/migrate
       - name: Check legacy owner states and every recorded checksum
