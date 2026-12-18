@@ -23,7 +23,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd 'pg_isready -U nostrmash -d nostrmash'
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
           --health-interval 5s
           --health-timeout 4s
           --health-retries 10
