@@ -32,10 +32,14 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 AllowTcpForwarding no
 PermitTunnel no
-UsePAM no
+UsePAM yes
 StrictModes no
 EOF
-sudo /usr/sbin/sshd -f "$root/sshd_config"
+sudo /usr/sbin/sshd -E "$root/sshd.log" -f "$root/sshd_config"
+printf '[%s]:2297 %s\n' "$gateway" "$(cut -d ' ' -f 1,2 "$root/fixture-host-key.pub")" > "$root/known_hosts"
+ssh -F /dev/null -p 2297 -i /data/coolify/ssh/keys/id.root@host.docker.internal \
+    -o BatchMode=yes -o ConnectTimeout=3 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$root/known_hosts" "root@$gateway" 'docker version --format "{{.Server.Version}}"'
 
 tag=v4.7.12
 for file in docker-compose.yml docker-compose.prod.yml; do
@@ -80,10 +84,9 @@ try {
     $settings->forceFill(["is_api_enabled"=>true,"is_registration_enabled"=>false])->save();
     $key=App\Models\PrivateKey::find(0);
     if (!$key) {
-        $key=(new App\Models\PrivateKey)->forceFill(["team_id"=>0,"name"=>"Hosted fixture transport",
-            "private_key"=>base64_decode(getenv('NM_FIXTURE_TRANSPORT'), true)]);
-        $key->save();
+        $key=(new App\Models\PrivateKey)->forceFill(["team_id"=>0,"name"=>"Hosted fixture transport"]);
     }
+    $key->forceFill(["private_key"=>base64_decode(getenv('NM_FIXTURE_TRANSPORT'), true)])->save();
     $server=(new App\Models\Server)->forceFill(["team_id"=>0,"name"=>"Hosted qualification server",
         "ip"=>"host.docker.internal","port"=>2297,"user"=>"root","private_key_id"=>$key->id,
         "proxy"=>App\Data\ServerMetadata::from(["type"=>App\Enums\ProxyTypes::TRAEFIK->value,
