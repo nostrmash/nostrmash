@@ -13,6 +13,7 @@ import tempfile
 
 
 FIXTURE = runpy.run_path(str(Path(__file__).with_name("rehearse-meili-task-history.py")))
+CHECK_VOLUME = runpy.run_path(str(Path(__file__).with_name("verify-meili-recovery-bounds.py")))["check_volume"]
 MIB = 1024 * 1024
 VOLUME_BYTES = 48 * MIB
 
@@ -42,6 +43,7 @@ def bounded_volume(target, backing):
         command("sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(target))
         assert target.is_mount() and target.stat().st_dev != target.parent.stat().st_dev
         assert free(target) < VOLUME_BYTES
+        (target / ".recovery-bound").touch(mode=0o600, exist_ok=False)
         yield
     finally:
         command("sudo", "umount", str(target))
@@ -102,6 +104,14 @@ def run(work, exits):
     backing = {name: work / (name + ".ext4") for name in targets}
     for name, path in targets.items():
         exits.enter_context(bounded_volume(path, backing[name]))
+        limit = CHECK_VOLUME(path, backing[name], VOLUME_BYTES)
+        assert limit["device_bytes"] == VOLUME_BYTES and limit["charged_bytes"] >= VOLUME_BYTES
+        try:
+            CHECK_VOLUME(path, backing[name], VOLUME_BYTES - 4096)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"oversized loop device accepted for {name}")
         force_full_volume(path)
     assert len({path.stat().st_dev for path in targets.values()}) == len(targets)
     verify_compose_policy(work, targets)

@@ -6,6 +6,7 @@ on:
       - '.github/workflows/search-recovery-rehearsal.yml'
       - 'scripts/ops/rehearse-meili-task-history.py'
       - 'scripts/ops/rehearse-meili-bounded-snapshot.py'
+      - 'scripts/ops/verify-meili-recovery-bounds.py'
       - 'docker-compose.meili-recovery.yml'
 
 permissions:
