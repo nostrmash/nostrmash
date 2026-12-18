@@ -94,8 +94,16 @@ try {
         "proxy"=>App\Data\ServerMetadata::from(["type"=>App\Enums\ProxyTypes::TRAEFIK->value,
             "status"=>App\Enums\ProxyStatus::EXITED->value])]);
     $server->save();
-    $server->settings->forceFill(["is_reachable"=>true,"is_usable"=>true,"ssh_host_key"=>getenv('NM_FIXTURE_HOST_KEY'),
+    $server->settings->forceFill(["is_reachable"=>true,"is_usable"=>true,"force_disabled"=>false,"ssh_host_key"=>getenv('NM_FIXTURE_HOST_KEY'),
         "ssh_host_key_source"=>"manual","ssh_host_key_trusted_at"=>now(),"is_ssh_host_key_check_enforced"=>true])->save();
+    if (!$server->fresh()->isFunctional() || !$server->destinations()->exists()) {
+        throw new RuntimeException("disposable server or destination is not ready");
+    }
+    $version=instant_remote_process(['docker version --format "{{.Server.Version}}"'], $server->fresh(),
+        throwError: false, timeout: 8, maxAttempts: 1);
+    if (!preg_match('/^\d+\.\d+[\d.]*$/', trim($version ?? ''))) {
+        throw new RuntimeException("the disposable Coolify controller cannot reach its Docker server");
+    }
     $project=App\Models\Project::create(["name"=>"Disposable exact release fixture","team_id"=>0,"uuid"=>new_public_id()]);
     // The upstream first-login seeder can depend on an external password
     // reputation service. This local controller uses an API token only.
@@ -111,7 +119,9 @@ try {
         "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;
 } catch (Throwable $e) {
     $model=$e instanceof Illuminate\Database\Eloquent\ModelNotFoundException ? $e->getModel() : '';
-    fwrite(STDERR, get_class($e).' '.$model.' at '.basename($e->getFile()).':'.$e->getLine().PHP_EOL);
+    $fixtureMessages = ["disposable server or destination is not ready", "the disposable Coolify controller cannot reach its Docker server"];
+    $reason = in_array($e->getMessage(), $fixtureMessages, true) ? $e->getMessage() : '';
+    fwrite(STDERR, get_class($e).' '.$model.' at '.basename($e->getFile()).':'.$e->getLine().' '.$reason.PHP_EOL);
     exit(1);
 }
 PHP
