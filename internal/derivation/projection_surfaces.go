@@ -27,7 +27,9 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 	var pubkey, content string
 	var createdAt int64
 	if err := h.pool.QueryRow(ctx, `
-		SELECT kind, pubkey, created_at, content FROM events WHERE id = $1
+		SELECT kind, pubkey, created_at,
+		       CASE WHEN kind IN (1068, 9041, 30315) THEN content ELSE '' END
+		FROM events WHERE id = $1
 	`, eventID).Scan(&kind, &pubkey, &createdAt, &content); err != nil {
 		return fmt.Errorf("load event for surfaces: %w", err)
 	}
@@ -39,9 +41,14 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 		return err
 	}
 	var relayURL string
-	_ = h.pool.QueryRow(ctx, `
-		SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
-	`, eventID).Scan(&relayURL)
+	switch kind {
+	case 9, 11, 39000, 39001, 39002, 39003:
+		// The relay is part of the identity of a group. Other surfaces
+		// use signed data or resolve their own relay authority.
+		_ = h.pool.QueryRow(ctx, `
+			SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
+		`, eventID).Scan(&relayURL)
+	}
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin surfaces tx: %w", err)
