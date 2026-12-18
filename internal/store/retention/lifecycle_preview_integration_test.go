@@ -71,7 +71,8 @@ func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
 		if report.Scanned != tc.scanned || report.OldBothClocks != tc.old || report.LocalMarkerFree != tc.clear ||
 			report.Coverage != "partial" || report.Protected["conversation"] != 2 ||
 			report.Protected["creator"] != 1 || report.Protected["explicit"] != 1 ||
-			report.Protected["historical"] != 1 || report.Protected["clock"] != 1 {
+			report.Protected["historical"] != 1 || report.Protected["clock"] != 1 ||
+			report.ProtectedBytes["explicit"] <= 0 || report.ProtectedBytes["conversation"] <= 0 {
 			t.Fatalf("horizon %d: unexpected report %+v", tc.days, report)
 		}
 		if tc.days <= 90 && report.Protected["enforcement"] != 1 {

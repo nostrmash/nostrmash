@@ -31,17 +31,18 @@ type LifecyclePreviewRequest struct {
 }
 
 type LifecyclePreviewReport struct {
-	Generation       uint64          `json:"generation"`
-	Cutoff           time.Time       `json:"cutoff"`
-	Scanned          int             `json:"scanned"`
-	ScannedJSONBytes int64           `json:"scanned_json_bytes"`
-	OldBothClocks    int             `json:"old_both_clocks"`
-	LocalMarkerFree  int             `json:"local_marker_free"`
-	LocalFreeBytes   int64           `json:"local_marker_free_json_bytes"`
-	Protected        map[string]int  `json:"protected_by_reason"`
-	Coverage         string          `json:"coverage"`
-	PageFull         bool            `json:"page_full"`
-	Next             LifecycleCursor `json:"-"`
+	Generation       uint64           `json:"generation"`
+	Cutoff           time.Time        `json:"cutoff"`
+	Scanned          int              `json:"scanned"`
+	ScannedJSONBytes int64            `json:"scanned_json_bytes"`
+	OldBothClocks    int              `json:"old_both_clocks"`
+	LocalMarkerFree  int              `json:"local_marker_free"`
+	LocalFreeBytes   int64            `json:"local_marker_free_json_bytes"`
+	Protected        map[string]int   `json:"protected_by_reason"`
+	ProtectedBytes   map[string]int64 `json:"protected_json_bytes_by_reason"`
+	Coverage         string           `json:"coverage"`
+	PageFull         bool             `json:"page_full"`
+	Next             LifecycleCursor  `json:"-"`
 }
 
 const lifecyclePreviewSQL = `
@@ -128,7 +129,7 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 	defer rows.Close()
 	result := LifecyclePreviewReport{
 		Generation: req.Generation, Cutoff: cutoff, Coverage: "partial",
-		Protected: make(map[string]int),
+		Protected: make(map[string]int), ProtectedBytes: make(map[string]int64),
 	}
 	for rows.Next() {
 		var cursor LifecycleCursor
@@ -143,6 +144,7 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 		result.ScannedJSONBytes += bytes
 		if !time.Unix(created, 0).Before(cutoff) || !cursor.FirstSeenAt.Before(cutoff) {
 			result.Protected["clock"]++
+			result.ProtectedBytes["clock"] += bytes
 			continue
 		}
 		result.OldBothClocks++
@@ -157,6 +159,7 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 		for _, reason := range reasons {
 			if reason.found {
 				result.Protected[reason.name]++
+				result.ProtectedBytes[reason.name] += bytes
 				clear = false
 			}
 		}
