@@ -3,7 +3,9 @@ package read
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -19,7 +21,6 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 	const size = 8192
 	target := fmt.Sprintf("%064x", size+1)
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO binary_graph_control(mirror_enabled) VALUES(true);
 		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
 		SELECT lpad(to_hex(i),64,'0'),lpad(to_hex(i),64,'0'),10,3,'','','{}'::jsonb
 		FROM generate_series(1,8192) ids(i);
@@ -29,6 +30,19 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
 		SELECT $1,pubkey,id,created_at,1 FROM events
+	`, target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO graph_source_proofs(source,event_id)
+		SELECT graph_canonical_key(id),id FROM events ORDER BY id
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO follower_edges_binary(followed,follower,source,contact_list_created_at,derivation_version,updated_at)
+		SELECT graph_canonical_key($1),graph_canonical_key(pubkey),graph_canonical_key(id),created_at,1,now()
+		FROM events ORDER BY pubkey
 	`, target); err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +65,25 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 			t.Fatalf("deep tied page %d: legacy %v candidate %v", i, legacyNext, candidateNext)
 		}
 		cursor = legacyNext
+	}
+	// Pair warm samples in alternating order at fixed deep cursors. This
+	// measures reader latency separately from the edge or proof seeding.
+	var timings [2][]time.Duration
+	for i := 0; i < 100; i++ {
+		pivot := fmt.Sprintf("%064x", size/2+i*25)
+		cursor := &readmodel.FollowerCursor{ContactListCreatedAt: 10, SourceEventID: pivot, FollowerPubkey: pivot}
+		for _, lane := range []int{i % 2, 1 - i%2} {
+			started := time.Now()
+			page, _, err := s.getFollowersByPubkeyPage(ctx, target, 64, cursor, lane == 1)
+			timings[lane] = append(timings[lane], time.Since(started))
+			if err != nil || len(page) != 64 {
+				t.Fatalf("timed lane %d: size=%d err=%v", lane, len(page), err)
+			}
+		}
+	}
+	for lane, sample := range timings {
+		slices.Sort(sample)
+		t.Logf("directly seeded layout=%d warm deep cursor n=%d p50=%s p95=%s", lane, len(sample), sample[49], sample[94])
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
