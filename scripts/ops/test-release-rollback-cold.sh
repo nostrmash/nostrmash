@@ -38,6 +38,7 @@ services:
       HTTP_ADDR: ':8080'
       MEILI_ENABLED: 'false'
       MIGRATE_ON_BOOT: 'false'
+      ROLLBACK_LITERAL: '$${fixture_missing}:$$second'
     depends_on:
       postgres:
         condition: service_healthy
@@ -81,6 +82,9 @@ python3 scripts/ops/release-rollback.py capture "$scratch/archives" \
 docker image rm nostrmash:rollback-fixture nostrmash-edge:rollback-fixture
 for image in "$app" "$edge"; do
   if docker image inspect "$image" >/dev/null 2>&1; then
+    docker image rm "$image"
+  fi
+  if docker image inspect "$image" >/dev/null 2>&1; then
     printf 'Cold fixture still has an image-store copy\n' >&2
     exit 1
   fi
@@ -94,5 +98,6 @@ test "$(docker image inspect --format '{{.Id}}' "$edge")" = "$edge"
 docker compose -f "$scratch/restore.json" up -d --wait --wait-timeout 160 edge
 docker compose -f "$scratch/restore.json" exec -T api wget -qO- http://127.0.0.1:8080/ready
 docker compose -f "$scratch/restore.json" exec -T edge wget -qO- http://127.0.0.1:8080/health
+test "$(docker compose -f "$scratch/restore.json" exec -T api printenv ROLLBACK_LITERAL)" = '${fixture_missing}:$second'
 test "$(docker compose -f "$scratch/restore.json" exec -T postgres psql -XAt -U fixture -d fixture \
   -c 'SELECT migration_id FROM schema_migrations_audit ORDER BY migration_id DESC LIMIT 1')" = "$schema"

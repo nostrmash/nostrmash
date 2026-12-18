@@ -26,6 +26,18 @@ jobs:
         run: |
           python3 -B scripts/ops/test_release_rollback.py
           python3 -B scripts/release/test_runtime_changes.py
+      - name: Match the production containerd image store
+        run: |
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          path = Path('/etc/docker/daemon.json')
+          config = json.loads(path.read_text()) if path.exists() else {}
+          config.setdefault('features', {})['containerd-snapshotter'] = True
+          path.write_text(json.dumps(config))
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
         with:
@@ -39,14 +51,29 @@ jobs:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64
-          load: true
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/nm-app-rollback.oci.tar
           tags: nostrmash:rollback-fixture
       - name: Build exact edge image
         uses: docker/build-push-action@v7
         with:
           context: ./deploy/edge-cache
           platforms: linux/amd64
-          load: true
+          provenance: mode=min
+          outputs: type=oci,dest=${{ runner.temp }}/nm-edge-rollback.oci.tar
           tags: nostrmash-edge:rollback-fixture
+      - name: Import the exact OCI indexes
+        run: |
+          import_fixture() {
+            local archive=$1 tag=$2 digest
+            digest=$(tar -xOf "$archive" index.json | python3 -c \
+              'import json,sys; print(json.load(sys.stdin)["manifests"][0]["digest"])')
+            docker load --input "$archive"
+            docker tag "$digest" "$tag"
+            test "$(docker image inspect --format '{{.Id}} {{.Descriptor.mediaType}}' "$tag")" = \
+              "$digest application/vnd.oci.image.index.v1+json"
+          }
+          import_fixture "$RUNNER_TEMP/nm-app-rollback.oci.tar" nostrmash:rollback-fixture
+          import_fixture "$RUNNER_TEMP/nm-edge-rollback.oci.tar" nostrmash-edge:rollback-fixture
       - name: Rehearse retrieval and startup after Docker image removal
         run: bash scripts/ops/test-release-rollback-cold.sh

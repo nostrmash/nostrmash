@@ -20,7 +20,7 @@ def image_digest(raw):
     return "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def image_archive(destination, app_tag=None, omit_layer=False):
+def image_archive(destination, app_tag=None, omit_layer=False, omit_index_child=False):
     configs = [b'{"architecture":"amd64"}', b'{"architecture":"amd64","os":"linux"}']
     descriptions = []
     identities = []
@@ -40,7 +40,16 @@ def image_archive(destination, app_tag=None, omit_layer=False):
             desc = json.dumps({"config": {"digest": config_id}}).encode()
             descriptor_digest = image_digest(desc)
             append("blobs/sha256/" + descriptor_digest[7:], desc)
-            identities.append(config_id if i == 0 else descriptor_digest)
+            if i == 0:
+                identities.append(config_id)
+            else:
+                children = [{"digest": descriptor_digest}]
+                if omit_index_child:
+                    children.append({"digest": "sha256:" + "a" * 64})
+                index = json.dumps({"manifests": children}).encode()
+                index_digest = image_digest(index)
+                append("blobs/sha256/" + index_digest[7:], index)
+                identities.append(index_digest)
             descriptions.append({"Config": config_name, "Layers": [layer],
                                  "RepoTags": [app_tag] if i == 0 and app_tag else None})
         append("manifest.json", json.dumps(descriptions).encode())
@@ -99,6 +108,13 @@ class ReleaseRollbackTest(unittest.TestCase):
             ids = image_archive(expected, omit_layer=True)
             with self.assertRaisesRegex(ValueError, "layers"):
                 rollback.archive_images(expected, set(ids))
+            ids = image_archive(expected, omit_index_child=True)
+            with self.assertRaisesRegex(ValueError, "missing an OCI index descriptor"):
+                rollback.archive_images(expected, set(ids))
+
+    def test_compose_restore_preserves_literal_values_and_keys(self):
+        self.assertEqual({"$ENV": ["$$literal", {"x": "$$primary:$$secondary"}]},
+                         rollback.compose_literals({"$ENV": ["$literal", {"x": "$primary:$secondary"}]}))
 
     def test_capture_budget_includes_the_cold_copy(self):
         with tempfile.TemporaryDirectory() as work, patch.object(rollback, "inspect_image", return_value=800):

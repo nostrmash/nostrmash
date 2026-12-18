@@ -107,11 +107,42 @@ def restore_config(raw, images):
     return compose
 
 
+def compose_literals(value):
+    # Compose interpolates JSON values as well as YAML. The captured source
+    # is already resolved, so preserve dollar signs on the second parse.
+    if isinstance(value, str):
+        return value.replace("$", "$$")
+    if isinstance(value, list):
+        return [compose_literals(item) for item in value]
+    if isinstance(value, dict):
+        return {key: compose_literals(item) for key, item in value.items()}
+    return value
+
+
+def oci_configurations(digest, descriptors, members, depth=0):
+    if depth > 3 or digest not in descriptors:
+        raise ValueError("archive is missing an OCI index descriptor")
+    descriptor = descriptors[digest]
+    if "manifests" in descriptor:
+        children = descriptor["manifests"]
+        if not isinstance(children, list) or not 1 <= len(children) <= 32:
+            raise ValueError("archive contains an invalid OCI image index")
+        configs = set()
+        for child in children:
+            configs.update(oci_configurations(child["digest"], descriptors, members, depth + 1))
+        return configs
+    configuration = descriptor["config"]["digest"]
+    blobs = [configuration, *(layer["digest"] for layer in descriptor.get("layers", []))]
+    if any(not IMAGE_ID.fullmatch(blob) or "blobs/sha256/" + blob[7:] not in members for blob in blobs):
+        raise ValueError("archive is missing an OCI image blob")
+    return {configuration}
+
+
 def archive_images(filename, expected):
     members = set()
     config_ids = {}
     manifest = None
-    descriptor_config = {}
+    descriptors = {}
     with tarfile.open(filename, mode="r|gz") as archive:
         for member in archive:
             if member.isdir():
@@ -134,10 +165,12 @@ def archive_images(filename, expected):
                         descriptor = json.loads(raw)
                     except (UnicodeError, ValueError):
                         continue
-                    if isinstance(descriptor, dict) and isinstance(descriptor.get("config"), dict):
-                        descriptor_config[digest] = descriptor["config"].get("digest")
+                    if isinstance(descriptor, dict) and ("config" in descriptor or "manifests" in descriptor):
+                        descriptors[digest] = descriptor
     if not isinstance(manifest, list) or not manifest:
         raise ValueError("missing Docker archive manifest")
+    oci_roots = {digest: oci_configurations(digest, descriptors, members)
+                 for digest in expected & descriptors.keys()}
     found = set()
     for entry in manifest:
         if entry.get("RepoTags"):
@@ -147,9 +180,9 @@ def archive_images(filename, expected):
         if entry["Config"] not in config_ids:
             raise ValueError("archive is missing image configuration")
         configuration = config_ids[entry["Config"]]
-        # A legacy image ID identifies its config. The containerd-backed
-        # store may identify the equivalent image by its OCI descriptor.
-        aliases = {configuration} | {digest for digest, config in descriptor_config.items() if config == configuration}
+        # A legacy image ID identifies its config. Docker's containerd store
+        # can expose a content-addressed OCI manifest or a full image index.
+        aliases = {configuration} | {digest for digest, configs in oci_roots.items() if configuration in configs}
         matches = aliases & expected
         if len(matches) != 1:
             raise ValueError("archive image has an unexpected or ambiguous identity")
@@ -288,7 +321,7 @@ def main():
         else:
             result, compose = verified(args.directory, args.source, args.schema)
             if args.restore_compose:
-                write_private(args.restore_compose, json.dumps(compose).encode())
+                write_private(args.restore_compose, json.dumps(compose_literals(compose)).encode())
     except (OSError, EOFError, KeyError, TypeError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Rollback archive failed: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))
