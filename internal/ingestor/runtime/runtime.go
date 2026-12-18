@@ -78,6 +78,9 @@ type runner struct {
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
+	if cfg.Replay.ProposalDigest != "" {
+		return runProposedLifecycleReplay(ctx, log, cfg)
+	}
 	if cfg.Shared.EventAdmissionEnabled && (cfg.Shared.ProfileAdmissionSocket == "" || cfg.Runtime.ContinuousAdmission == "") {
 		return errors.New("guarded event admission requires the lookup socket and continuous admission")
 	}
@@ -137,6 +140,27 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 		}
 	}
 	return runLifecycle(ctx, log, cfg, pool, runner, window)
+}
+
+func runProposedLifecycleReplay(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig) error {
+	if cfg.Runtime.Mode != "replay" || cfg.Shared.MigrateOnBoot || cfg.Backfill.Enabled ||
+		cfg.Runtime.BootstrapPlan != "" || cfg.Runtime.ContinuousAdmission != "" || cfg.Runtime.DatasetEpoch != "" ||
+		cfg.Shared.ProfileAdmissionSocket != "" || cfg.Shared.EventAdmissionEnabled {
+		return errors.New("lifecycle proposal replay requires an already migrated disposable database and offline replay mode")
+	}
+	// Resolve the durable proposal before normal startup could register
+	// derivations, migrate the schema, or start a serving background loop.
+	pool, err := store.OpenPool(ctx, cfg.Shared.Database.URL, cfg.Shared.Database.MaxConns, "nostrmash-lifecycle-replay")
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	trial, err := replay.NewProposedLifecycleRunner(ctx, log, pool, cfg.Replay.ProposalDigest)
+	if err != nil {
+		return fmt.Errorf("open proposal for fixture replay: %w", err)
+	}
+	_, err = trial.ReplayFixturePath(ctx, cfg.Replay.FixturePath)
+	return err
 }
 
 func BootstrapRuntime(
