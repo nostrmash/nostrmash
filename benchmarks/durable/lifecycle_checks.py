@@ -94,7 +94,7 @@ def catalogs():
 def expiry_advisory():
     start = datetime(2026, 12, 18, 10, tzinfo=timezone.utc)
     rows = []
-    for i in range(97):
+    for i in range(148):
         families = {name: dict(allocated_bytes=100_000_000, committed_bytes=150_000_000,
                                ceiling_bytes=2_000_000_000) for name in lifecycle_funding.FAMILIES}
         families['expanded_tags']['ceiling_bytes'] = 1_150_000_000
@@ -106,13 +106,20 @@ def expiry_advisory():
                          postgres_bytes=3_000_000_000+i*400_000, meili_bytes=7_000_000_000,
                          meili_baseline_bytes=7_000_000_000, free_bytes=500_000_000_000,
                          retained_wal_bytes=300_000_000, temporary_bytes=0))
-    report = lifecycle_funding.review_expiring_caps(rows, 30_000_000)
+    report = lifecycle_funding.review_expiring_caps(rows[:97], 30_000_000)
     assert report['matched_horizons_hours'] == (2, 6)
     assert report['evidence_status'] == 'provisional'
     assert len(report['families']) == 15
     feed = report['families']['feed_and_discovery']
     assert feed['gap_after_reversion_bytes'] > 0 and feed['gap_now_bytes'] == 0
     assert report['retained_adverse_week_bytes'] == 40_740_000_000
+    assert report['proposed_family_caps_bytes'] == {}
+    full = lifecycle_funding.review_expiring_caps(rows, 30_000_000)
+    assert full['matched_horizons_hours'] == (2, 6, 12)
+    assert full['evidence_status'] == 'full_horizons'
+    assert full['proposed_family_caps_bytes'] == {'feed_and_discovery': 1_850_000_000}
+    assert full['comparable_forecasts'] >= 24
+    assert set(full['families']['feed_and_discovery']['peak_stress_by_horizon_bytes']) == {2, 6, 12}
 
 
 def model():

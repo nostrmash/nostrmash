@@ -193,25 +193,46 @@ def review_expiring_caps(rows, engine_drain, recovery_increment=0):
     for i, (at, _) in enumerate(matched[:-1]):
         if (latest_time-at).total_seconds() > 2*3600:
             continue
+        comparable_horizons = tuple(h for h in horizons if any(
+            abs((at-earlier).total_seconds()-h*3600) <= MATCH_SECONDS for earlier, _ in matched[:i]))
+        # A newly available 12-hour match must not erase larger comparable
+        # 2/6-hour exposures in the continuity window.
+        if not set(horizons[:2]).issubset(comparable_horizons):
+            continue
         try:
-            comparisons.append(evaluate([row for _, row in matched[:i+1]], engine_drain, recovery_increment, horizons))
+            comparisons.append(evaluate([row for _, row in matched[:i+1]], engine_drain, recovery_increment, comparable_horizons))
         except ValueError:
             continue
 
     families = {}
+    proposal = {}
     for name in sorted(FAMILIES):
-        current_cap = latest_forecast['families'][name]['cap_bytes']
+        latest_family = latest_forecast['families'][name]
+        current_cap = latest_family['cap_bytes']
         restored_cap = RESTORED_CAPS.get(name, current_cap)
         peak = max(cut['families'][name]['stress_bytes'] for cut in comparisons)
+        recent_peak_by_horizon = {}
+        for cut in comparisons:
+            family = cut['families'][name]
+            for h, rate in family['daily_rates_B'].items():
+                stress = family['committed_bytes'] + 14 * max(0, rate)
+                recent_peak_by_horizon[h] = max(recent_peak_by_horizon.get(h, 0), stress)
         families[name] = dict(current_cap_bytes=current_cap, restored_cap_bytes=restored_cap,
+                              allocated_bytes=latest_family['allocated_bytes'], committed_bytes=latest_family['committed_bytes'],
                               peak_stress_bytes=peak,
+                              peak_stress_by_horizon_bytes=recent_peak_by_horizon,
                               gap_after_reversion_bytes=max(0, peak-restored_cap),
                               gap_now_bytes=max(0, peak-current_cap))
+        if peak > restored_cap and horizons == WINDOWS_HOURS:
+            proposal[name] = 50_000_000 * math.ceil(peak / 50_000_000)
     return dict(observed_at=latest_time.isoformat(), matched_horizons_hours=horizons,
+                latest_matched_at=latest_forecast['matched_at'],
                 same_policy_span_hours=round(span_hours, 2), comparable_forecasts=len(comparisons),
                 evidence_status='full_horizons' if horizons == WINDOWS_HOURS else 'provisional',
                 durable_rates_B=latest_forecast['observed_durable_daily_rates_B'],
                 retained_adverse_week_bytes=latest_forecast['adverse_week_bytes'],
+                proposed_family_caps_bytes=proposal,
+                minimum_transition_margin_bytes=min(cut['transition_headroom_bytes'] for cut in comparisons),
                 transition_margin_bytes=latest_forecast['transition_headroom_bytes'],
                 meili_margin_bytes=latest_forecast['engine_headroom_after_drain_bytes'], families=families)
 

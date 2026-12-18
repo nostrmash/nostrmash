@@ -17,7 +17,7 @@ OTHER_OPEN_POOLS = ('daily_and_receipts', 'hourly', 'residual', 'live_search', '
 def rolling_stock(day, mix, rate, window, creator_share=DEFAULT_CREATOR_SHARE,
                   exception_tail=DEFAULT_EXCEPTION_TAIL,
                   structural=True, stabilization_day=None, state_day=None,
-                  summary_snapshot_day=None):
+                  summary_snapshot_day=None, *, separate_detail_custody=False):
     """Apply funded rolling detail and explicit hypothetical high-water caps.
 
     Creator share and permanent tail are disjoint vintages. Pool caps assume
@@ -33,9 +33,16 @@ def rolling_stock(day, mix, rate, window, creator_share=DEFAULT_CREATOR_SHARE,
     stock = cohort(day)
     general = cohort(window)
     creator = cohort(max(window, CREATOR_DAYS))
+    creator_detail, protected_detail = 0., 0.
     for k in DETAIL:
-        stock[k] = (general[k] + creator_share * (creator[k] - general[k])
-                    + exception_tail * (stock[k] - creator[k]))
+        scoped = creator_share * (creator[k] - general[k])
+        protected = exception_tail * (stock[k] - creator[k])
+        creator_detail += scoped
+        protected_detail += protected
+        stock[k] = general[k] if separate_detail_custody else general[k] + scoped + protected
+    if separate_detail_custody:
+        stock['creator_detail'] = creator_detail
+        stock['protected_detail'] = protected_detail
     for stop, pools in ((stabilization_day, AGING_POOLS), (state_day, STATE),
                         (summary_snapshot_day, OTHER_OPEN_POOLS)):
         if stop is not None:

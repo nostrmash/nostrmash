@@ -37,11 +37,12 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     versions are incremental signed losers beyond the replaced baseline.
     """
     window = custom_days if custom_days is not None and profile == 'custom' else PROFILES[profile]
-    stock = rolling_stock(day, mix, rate, window, structural=structural)
+    stock = rolling_stock(day, mix, rate, window, structural=structural, separate_detail_custody=True)
     baseline = sum(stock.values())
-    # Avoidance is an experimental cost fraction of retained aged detail.
-    # Apply it before projection analysis and exclude archived evidence.
-    hot = rolling_stock(min(day, 35), mix, rate, window, structural=structural)
+    # Avoidance is an experimental cost fraction of aged ordinary detail.
+    # Apply it before projection analysis. Creator and protected detail keep
+    # their full prices independently of speculative admission improvements.
+    hot = rolling_stock(min(day, 35), mix, rate, window, structural=structural, separate_detail_custody=True)
     for family in DETAIL:
         stock[family] -= avoidance * (stock[family] - hot[family])
     avoided_acquisition = baseline - sum(stock.values())
@@ -78,7 +79,9 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
         'identity_state': stock['identity'],
         'current_edges': stock['edges'],
         'current_lists': stock['lists'],
-        'canonical_detail': sum(stock[k] for k in DETAIL),
+        'ordinary_canonical_detail': sum(stock[k] for k in DETAIL),
+        'creator_window_detail': stock['creator_detail'],
+        'protected_detail_tail': stock['protected_detail'],
         'interaction_and_provenance': stock['engagement'] + stock['secondary'],
         'recent_projections': stock['recent'],
         'census_observations': stock['census'],
@@ -161,7 +164,8 @@ def plateau_report(custom_days=None, custom_unlimited=False, **budget):
 # These buckets partition modeled allocation. The initial steady stock is
 # not reassigned to families without evidence from the original anchor.
 GROWTH_FAMILIES = ('authoritative_winners', 'identity_state', 'current_edges', 'current_lists',
-                   'canonical_detail', 'archive_addon', 'interaction_and_provenance', 'recent_projections',
+                   'ordinary_canonical_detail', 'creator_window_detail', 'protected_detail_tail',
+                   'archive_addon', 'interaction_and_provenance', 'recent_projections',
                    'historical_effects', 'census_observations', 'operational_and_transition',
                    'search_index_growth', 'search_task_growth', 'recovery', 'residual', 'baseline')
 
@@ -220,6 +224,9 @@ def checks():
             assert optional['state'] == balanced['state'] and optional['engine'] == balanced['engine']
             defenses = estimate(day, mix, 1, 'balanced', avoidance=.1)
             assert isclose(defenses['total']+defenses['acquisition_avoidance'], balanced['total'])
+            assert defenses['creator_window_detail'] == balanced['creator_window_detail']
+            assert defenses['protected_detail_tail'] == balanced['protected_detail_tail']
+            assert isclose(sum(rolling_stock(day, mix, 1, 90, structural=False).values()), balanced['total'])
             extended = estimate(day, mix, 1, 'custom', custom_days=365, durable_ceiling=500.)
             assert extended['total'] >= custom['total']
             assert isclose(extended['ceiling_margin']+extended['total'], 500.)
