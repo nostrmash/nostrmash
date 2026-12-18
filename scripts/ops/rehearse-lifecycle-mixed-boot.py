@@ -73,7 +73,12 @@ def boot(name, dirs, commits, versions, fixture, expected, *, root):
         capabilities = json.loads(fetch("api", "/api/v1/capabilities"))
         assert capabilities["applied_policy"] == "legacy"
         event = json.loads(fetch("api", f"/api/v1/events/{expected['id']}"))["event"]
-        assert event == expected, "mixed-version read lost or modified signed canonical evidence"
+        # Native responses can add display fields outside the signed Nostr
+        # object. Every field covered by the signed preimage and the proof
+        # itself must survive the version transition unchanged.
+        fields = ("id", "pubkey", "created_at", "kind", "tags", "content", "sig")
+        different = [field for field in fields if event.get(field) != expected[field]]
+        assert not different, f"mixed-version read changed signed fields: {different}"
         print(json.dumps({"phase": name, "applied": capabilities["applied_policy"],
                           "roles": {role: commits[version] for role, version in versions.items()}}, sort_keys=True))
     except Exception:
