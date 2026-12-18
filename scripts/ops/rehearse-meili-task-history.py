@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from urllib.error import HTTPError
 
 
 IMAGE = ("mirror.gcr.io/getmeili/meilisearch:v1.56.0@"
@@ -28,6 +29,17 @@ def request(url, path, method="GET", body=None, query=None):
                                 headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=10) as response:
         return json.load(response)
+
+
+def require_missing(url, path, code):
+    try:
+        request(url, path)
+    except HTTPError as error:
+        with error:
+            if error.code == 404 and json.load(error)["code"] == code:
+                return
+        raise AssertionError(f"unexpected lookup failure at {path}") from error
+    raise AssertionError(f"unexpected retained record at {path}")
 
 
 def wait_until(read, done):
@@ -80,15 +92,15 @@ def measure(url, root, database):
                 fixture_fs_bytes=allocated(root), notes=stats["indexes"]["notes"]["numberOfDocuments"])
 
 
-def start(root, database, containers, *, restore=False):
+def start(root, database, containers, *, snapshot=None):
     args = ["run", "-d", "--pull=never", "-p", "127.0.0.1::7700",
             "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", "/fixture",
             "-e", "HOME=/fixture", "-e", "MEILI_MASTER_KEY=" + KEY, "-e", "MEILI_NO_ANALYTICS=true",
             "-e", "MEILI_MAX_INDEXING_MEMORY=128MiB",
             "-v", str(root) + ":/fixture", "-v", str(root / "scratch") + ":/tmp", IMAGE,
             "meilisearch", "--db-path", "/fixture/" + database, "--snapshot-dir", "/fixture/snapshots", "--dump-dir", "/fixture/dumps"]
-    if restore:
-        args += ["--import-snapshot", "/fixture/snapshots/original.snapshot"]
+    if snapshot is not None:
+        args += ["--import-snapshot", f"/fixture/snapshots/{snapshot}"]
     container = docker(*args)
     containers.append(container)
     return container, "http://" + docker("port", container, "7700/tcp")
@@ -137,12 +149,44 @@ def run(root, containers):
     search = {"q": "needle", "filter": 'class = "fixed"', "limit": 5}
     hits = request(url, "/indexes/notes/search", "POST", search)["hits"]
     assert len(hits) == 5
+    documents = "/indexes/notes/documents"
+    retired = {"id": "retired", "text": "prior generation only", "class": "fixture"}
+    accepted = {"id": "accepted", "text": "current generation only", "class": "fixture"}
+    wait_task(url, submit(url, documents, [retired]))
     wait_task(url, submit(url, "/snapshots", {}))
-    _, recovered = start(root, "restored", containers, restore=True)
+    snapshots = root / "snapshots"
+    (snapshots / "original.snapshot").rename(snapshots / "prior.snapshot")
+
+    deletion = request(url, documents + "/retired", "DELETE")["taskUid"]
+    receipt = wait_task(url, deletion)
+    assert receipt["type"] == "documentDeletion"
+    assert receipt["details"]["deletedDocuments"] == 1
+    wait_task(url, submit(url, documents, [accepted]))
+    require_missing(url, documents + "/retired", "document_not_found")
+    assert request(url, documents + "/accepted") == accepted
+    current_settings = request(url, "/indexes/notes/settings")
+    current_count = request(url, "/stats")["indexes"]["notes"]["numberOfDocuments"]
+    wait_task(url, submit(url, "/snapshots", {}))
+
+    _, prior = start(root, "prior-restored", containers, snapshot="prior.snapshot")
+    wait_ready(prior)
+    assert request(prior, documents + "/retired") == retired
+    require_missing(prior, documents + "/accepted", "document_not_found")
+    require_missing(prior, f"/tasks/{deletion}", "task_not_found")
+
+    _, recovered = start(root, "restored", containers, snapshot="original.snapshot")
     wait_ready(recovered)
     assert request(recovered, "/indexes/notes/search", "POST", search)["hits"] == hits
+    assert request(recovered, "/indexes/notes/settings") == current_settings
     assert request(recovered, f"/tasks/{failed_uid}")["status"] == "failed"
+    assert request(recovered, f"/tasks/{deletion}") == receipt
+    assert request(recovered, documents + "/accepted") == accepted
+    require_missing(recovered, documents + "/retired", "document_not_found")
     result["restored"] = measure(recovered, root, "restored")
+    assert result["restored"]["notes"] == current_count
+    result["current_generation_proof"] = dict(prior_document_stale=True,
+                                                deletion_receipt_preserved=True,
+                                                post_snapshot_addition_preserved=True)
     refill()
     result["after_refill"] = measure(url, root, "original")
     assert request(url, "/indexes/notes/search", "POST", search)["hits"] == hits
