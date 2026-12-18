@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -244,7 +247,15 @@ func TestProjectGroupMessageAndPoll(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
-	handlers := derivation.NewHandlers(pool)
+	reads := &surfaceRelayReads{}
+	config := pool.Config()
+	config.ConnConfig.Tracer = reads
+	tracedPool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(tracedPool.Close)
+	handlers := derivation.NewHandlers(tracedPool)
 	pgStore := store.NewPostgresStore(pool)
 	base := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	author := strings.Repeat("cd", 32)
@@ -262,6 +273,9 @@ func TestProjectGroupMessageAndPoll(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if reads.count != 1 {
+		t.Fatalf("group message, poll, vote required one relay read, got %d", reads.count)
+	}
 	var messages int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM group_messages WHERE event_id = $1`, message.ID).Scan(&messages); err != nil || messages != 1 {
 		t.Fatalf("messages=%d err=%v", messages, err)
@@ -270,7 +284,22 @@ func TestProjectGroupMessageAndPoll(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT votes FROM poll_option_counts WHERE poll_event_id = $1 AND option_id = 'yes'`, poll.ID).Scan(&votes); err != nil || votes != 1 {
 		t.Fatalf("votes=%d err=%v", votes, err)
 	}
+	var question string
+	if err := pool.QueryRow(ctx, `SELECT question FROM polls WHERE event_id=$1`, poll.ID).Scan(&question); err != nil || question != "tea?" {
+		t.Fatalf("question=%q err=%v", question, err)
+	}
 }
+
+type surfaceRelayReads struct{ count int }
+
+func (c *surfaceRelayReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, info pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(info.SQL, "FROM event_relays") {
+		c.count++
+	}
+	return ctx
+}
+
+func (c *surfaceRelayReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func TestRefreshEcosystemDailyRollup(t *testing.T) {
 	ctx := context.Background()
