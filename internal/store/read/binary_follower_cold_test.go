@@ -1,0 +1,166 @@
+package read
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"regexp"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
+)
+
+// This test restarts only a dedicated hosted service and evicts that runner's
+// filesystem cache. It never uses a local or production database.
+func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
+	container := os.Getenv("NOSTRMASH_HOSTED_GRAPH_POSTGRES")
+	if container == "" {
+		t.Skip("requires the dedicated hosted graph qualification job")
+	}
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" ||
+		!regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(container) {
+		t.Fatal("cold graph qualification requires an isolated GitHub-hosted Docker service")
+	}
+	const size = 32768
+	fixture, target := seedBinaryCursorFixture(t, size)
+	cfg := fixture.Config()
+	fixture.Close()
+	ctx := t.Context()
+	type page struct {
+		rows []json.RawMessage
+		next *readmodel.FollowerCursor
+	}
+	cursorAt := func(i int) *readmodel.FollowerCursor {
+		pivot := fmt.Sprintf("%064x", size/3+i*112)
+		return &readmodel.FollowerCursor{ContactListCreatedAt: 10, SourceEventID: pivot, FollowerPubkey: pivot}
+	}
+	open := func(limit int32) *pgxpool.Pool {
+		t.Helper()
+		config := cfg.Copy()
+		config.MaxConns = limit
+		pool, err := pgxpool.NewWithConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			if err := pool.Ping(ctx); err == nil {
+				return pool
+			} else if time.Now().After(deadline) {
+				pool.Close()
+				t.Fatal(err)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	command := func(program string, args ...string) {
+		t.Helper()
+		child, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		if out, err := exec.CommandContext(child, program, args...).CombinedOutput(); err != nil {
+			t.Fatalf("hosted fixture %s failed: %v: %s", program, err, out)
+		}
+	}
+	var cold, concurrent [2][]time.Duration
+	for cycle := 0; cycle < 8; cycle++ {
+		var pair [2]page
+		for _, lane := range []int{cycle % 2, 1 - cycle%2} {
+			command("docker", "restart", "--time", "3", container)
+			pool := open(1)
+			table := []string{"follower_edges", "follower_edges_binary"}[lane]
+			readBlocks := func() int64 {
+				t.Helper()
+				var blocks int64
+				if err := pool.QueryRow(ctx, `SELECT coalesce(heap_blks_read,0)+coalesce(idx_blks_read,0)
+					FROM pg_statio_user_tables WHERE schemaname=current_schema() AND relname=$1`, table).Scan(&blocks); err != nil {
+					pool.Close()
+					t.Fatal(err)
+				}
+				return blocks
+			}
+			before := readBlocks()
+			command("sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches")
+			started := time.Now()
+			rows, next, err := New(pool).getFollowersByPubkeyPage(ctx, target, 64, cursorAt(cycle), lane == 1)
+			cold[lane] = append(cold[lane], time.Since(started))
+			if err != nil || len(rows) != 64 || next == nil {
+				pool.Close()
+				t.Fatalf("cold graph page lane=%d rows=%d: %v", lane, len(rows), err)
+			}
+			if _, err := pool.Exec(ctx, "SELECT pg_stat_force_next_flush()"); err != nil {
+				pool.Close()
+				t.Fatal(err)
+			}
+			if after := readBlocks(); after <= before {
+				pool.Close()
+				t.Fatalf("cold graph lane %d reported no physical relation reads", lane)
+			}
+			pool.Close()
+			pair[lane] = page{rows, next}
+		}
+		if !reflect.DeepEqual(pair[0], pair[1]) {
+			t.Fatalf("cold page and cursor disagree at cycle %d", cycle)
+		}
+	}
+
+	pool := open(8)
+	defer pool.Close()
+	reader := New(pool)
+	type result struct {
+		latency [2][]time.Duration
+		err     error
+	}
+	results := make(chan result, 8)
+	var workers sync.WaitGroup
+	for worker := 0; worker < 8; worker++ {
+		workers.Go(func() {
+			var output result
+			defer func() { results <- output }()
+			for i := 0; i < 16; i++ {
+				var pair [2]page
+				for _, lane := range []int{(worker + i) % 2, 1 - (worker+i)%2} {
+					started := time.Now()
+					rows, next, err := reader.getFollowersByPubkeyPage(ctx, target, 64, cursorAt(worker*16+i), lane == 1)
+					output.latency[lane] = append(output.latency[lane], time.Since(started))
+					if err != nil || len(rows) != 64 || next == nil {
+						output.err = fmt.Errorf("concurrent page lane=%d rows=%d: %v", lane, len(rows), err)
+						return
+					}
+					pair[lane] = page{rows, next}
+				}
+				if !reflect.DeepEqual(pair[0], pair[1]) {
+					output.err = fmt.Errorf("concurrent cursor mismatch at worker %d page %d", worker, i)
+					return
+				}
+			}
+		})
+	}
+	workers.Wait()
+	close(results)
+	for output := range results {
+		if output.err != nil {
+			t.Fatal(output.err)
+		}
+		for lane := range concurrent {
+			concurrent[lane] = append(concurrent[lane], output.latency[lane]...)
+		}
+	}
+	for lane := range cold {
+		for _, sample := range []struct {
+			label   string
+			latency []time.Duration
+		}{{"cold", cold[lane]}, {"eight concurrent readers", concurrent[lane]}} {
+			slices.Sort(sample.latency)
+			n := len(sample.latency)
+			t.Logf("%s lane=%d n=%d p50=%s p95=%s max=%s", sample.label, lane, n,
+				sample.latency[n/2], sample.latency[(n*95-1)/100], sample.latency[n-1])
+		}
+	}
+}

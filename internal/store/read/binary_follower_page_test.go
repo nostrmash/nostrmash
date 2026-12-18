@@ -19,17 +19,22 @@ const binaryCursorFixtureSize = 8192
 
 func newBinaryCursorFixture(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
+	return seedBinaryCursorFixture(t, binaryCursorFixtureSize)
+}
+
+func seedBinaryCursorFixture(t *testing.T, size int) (*pgxpool.Pool, string) {
+	t.Helper()
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "binary graph"), "binary_graph_cursor")
 	derivationbootstrap.MustMigrate(t, ctx, pool, "graph-shadow")
 	// Every source has a distinct signer and the same authored timestamp.
 	// Use a hub large enough to put the initial cursor inside the tie group.
-	target := fmt.Sprintf("%064x", binaryCursorFixtureSize+1)
+	target := fmt.Sprintf("%064x", size+1)
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
 		SELECT lpad(to_hex(i),64,'0'),lpad(to_hex(i),64,'0'),10,3,'','','{}'::jsonb
 		FROM generate_series(1,$1) ids(i);
-	`, binaryCursorFixtureSize); err != nil {
+	`, size); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
