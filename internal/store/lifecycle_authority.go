@@ -169,3 +169,17 @@ func ProposeLifecyclePolicy(ctx context.Context, pool *pgxpool.Pool, policy life
 	}
 	return result, nil
 }
+
+// BindActiveLifecycleWriter ties a storage transaction to a reviewed active
+// policy. Its row lock serializes the transaction against a policy cutover.
+// The production release still allows only legacy authority; activation needs
+// independently qualified entry points and explicitly enabled SQL barriers.
+func BindActiveLifecycleWriter(ctx context.Context, tx pgx.Tx, expected LifecycleProposalRef) error {
+	if expected.Generation == 0 || expected.Generation > math.MaxInt64 || len(expected.Digest) != 64 {
+		return errors.New("lifecycle writer needs an exact nonlegacy generation")
+	}
+	if _, err := tx.Exec(ctx, "SELECT lifecycle_bind_active_writer($1,$2)", expected.Generation, expected.Digest); err != nil {
+		return fmt.Errorf("bind lifecycle writer: %w", err)
+	}
+	return nil
+}

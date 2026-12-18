@@ -971,6 +971,7 @@ type LifecyclePolicyState struct {
 	ActiveGeneration   int64
 	ProposedGeneration pgtype.Int8
 	ReferenceCount     int32
+	ActiveDigest       pgtype.Text
 }
 
 type LifecycleReferenceReservation struct {
