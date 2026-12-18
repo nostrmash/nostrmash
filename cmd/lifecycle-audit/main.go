@@ -58,6 +58,7 @@ func run() error {
 	pages := flag.Int("pages", 1, "read-only pages to compare, maximum 4")
 	size := flag.Int("size", 64, "rows per page, maximum 128")
 	pinFile := flag.String("pins", "", "optional local manifest of additive protected references")
+	custody := flag.Bool("registered-custody", false, "require four current signed inventories for this proposed generation")
 	flag.Parse()
 	boundary, err := time.Parse(time.RFC3339, *at)
 	if err != nil || boundary.After(time.Now()) || flag.NArg() != 0 ||
@@ -102,6 +103,9 @@ func run() error {
 	request := retention.LifecyclePreviewRequest{
 		Generation: effective.Generation, AsOf: boundary, Days: *horizon.Days, Limit: *size,
 		ProtectedIDs: pins.EventIDs,
+	}
+	if *custody {
+		request.EvidenceDigest = effective.Digest
 	}
 	results := make([]retention.LifecyclePreviewReport, 0, *pages)
 	for i := 0; i < *pages; i++ {

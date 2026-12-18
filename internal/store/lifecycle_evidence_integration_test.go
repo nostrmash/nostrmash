@@ -1,0 +1,108 @@
+package store_test
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/store/retention"
+)
+
+func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	policy := lifecycleFixturePolicy(t, 1, "balanced", "")
+	if _, err := store.ProposeLifecyclePolicy(ctx, pool, policy, store.LifecycleProposalRef{}); err != nil {
+		t.Fatal(err)
+	}
+	operators := []string{"creator", "enforcement", "financial", "user_references"}
+	keys := make(map[string]ed25519.PrivateKey)
+	for _, owner := range operators {
+		seed := sha256.Sum256([]byte("disposable custody " + owner))
+		key := ed25519.NewKeyFromSeed(seed[:])
+		keys[owner] = key
+		if _, err := pool.Exec(ctx, `INSERT INTO lifecycle_evidence_owners (owner,public_key,pin_limit) VALUES ($1,$2,4096)`,
+			owner, []byte(key.Public().(ed25519.PublicKey))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	created := now.AddDate(0, 0, -100)
+	note, raw := lifecycleSigned(t, 1, created, "custodied old note")
+	if _, err := pool.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,first_seen_at,kind,sig,content,raw_json)
+		SELECT $1,v->>'pubkey',$2,$3,1,v->>'sig',v->>'content',v FROM (SELECT $4::jsonb v) s`, note, created.Unix(), created, raw); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{note}
+	for i := 1; i <= 1536; i++ {
+		ids = append(ids, fmt.Sprintf("%064x", i))
+	}
+	slices.Sort(ids)
+	inventory := func(owner string, docs []string, revision int64, cutoff time.Time) store.LifecycleEvidenceImport {
+		t.Helper()
+		digest := sha256.New()
+		for _, id := range docs {
+			key, err := hex.DecodeString(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = digest.Write(key)
+		}
+		attestation := store.LifecycleEvidenceAttestation{Owner: owner, Generation: policy.Generation,
+			PolicyDigest: policy.Digest, Revision: revision, Cutoff: cutoff.Unix(), ValidUntil: now.Add(time.Hour).Unix(),
+			PinCount: len(docs), PinDigest: hex.EncodeToString(digest.Sum(nil))}
+		payload, err := attestation.SigningPayload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store.LifecycleEvidenceImport{Attestation: attestation, EventIDs: docs, Signature: ed25519.Sign(keys[owner], payload)}
+	}
+	reader := retention.New(pool)
+	req := retention.LifecyclePreviewRequest{Generation: policy.Generation, AsOf: now, Days: 90, Limit: 16,
+		EvidenceDigest: policy.Digest}
+	if _, err := reader.PreviewLifecycle(ctx, req); err == nil {
+		t.Fatal("an absent custodian did not block the protected view")
+	}
+	first := inventory("creator", ids, 1, now)
+	incomplete := first
+	incomplete.EventIDs = ids[:1024]
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, incomplete); err == nil {
+		t.Fatal("partial manifest acquired a receipt")
+	}
+	forged := first
+	forged.Signature = make([]byte, ed25519.SignatureSize)
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, forged); err == nil {
+		t.Fatal("unsigned inventory acquired a receipt")
+	}
+	receipt, err := store.ImportLifecycleEvidence(ctx, pool, first)
+	if err != nil || receipt == 0 {
+		t.Fatalf("larger indexed inventory receipt: %d %v", receipt, err)
+	}
+	if retry, err := store.ImportLifecycleEvidence(ctx, pool, first); err != nil || retry != receipt {
+		t.Fatalf("exact retry was not idempotent: %d %v", retry, err)
+	}
+	for _, owner := range operators[1:] {
+		if _, err := store.ImportLifecycleEvidence(ctx, pool, inventory(owner, nil, 1, now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := reader.PreviewLifecycle(ctx, req)
+	if err != nil || report.Scanned != 1 || report.Protected["explicit"] != 1 || report.LocalMarkerFree != 0 || report.Coverage != "partial" {
+		t.Fatalf("signed evidence indexed audit: %+v %v", report, err)
+	}
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, inventory("creator", nil, 2, created)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.PreviewLifecycle(ctx, req); err == nil {
+		t.Fatal("audit fell back to an older generation after a narrower attestation")
+	}
+	var retained int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE id=$1", note).Scan(&retained); err != nil || retained != 1 {
+		t.Fatalf("auditing altered canonical custody: %d %v", retained, err)
+	}
+}

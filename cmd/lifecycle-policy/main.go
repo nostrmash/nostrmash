@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -36,9 +37,16 @@ func run() error {
 	previous := flag.String("previous", "", "optional previous manifest to compare")
 	inspect := flag.Bool("inspect-store", false, "read the durable deployment authority using DATABASE_URL")
 	propose := flag.Bool("propose-store", false, "record a proposal using the operator DATABASE_URL")
+	evidence := flag.String("import-evidence", "", "record a bounded signed evidence inventory using the operator DATABASE_URL")
 	generation := flag.Uint64("expected-generation", 0, "last reviewed proposal generation, zero for an empty authority")
 	digest := flag.String("expected-digest", "", "exact digest of the last reviewed proposal")
 	flag.Parse()
+	if *evidence != "" {
+		if *inspect || *propose || *previous != "" || *generation != 0 || *digest != "" || flag.NArg() != 0 {
+			return fmt.Errorf("use -import-evidence with one signed inventory document")
+		}
+		return importEvidence(*evidence)
+	}
 	if *inspect || *propose {
 		if *inspect == *propose || *previous != "" || *inspect && (flag.NArg() != 0 || *generation != 0 || *digest != "") ||
 			*propose && (flag.NArg() != 1 || (*generation == 0) != (*digest == "")) {
@@ -107,6 +115,49 @@ func runAuthority(inspect bool, args []string, previous store.LifecycleProposalR
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(state)
+}
+
+func importEvidence(path string) error {
+	const maxEvidenceBytes = 10 * 1024 * 1024
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		return fmt.Errorf("DATABASE_URL is required for importing lifecycle evidence")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxEvidenceBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxEvidenceBytes {
+		return fmt.Errorf("signed evidence exceeds its input byte limit")
+	}
+	var input store.LifecycleEvidenceImport
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("import requires exactly one signed inventory")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	pool, err := store.OpenPool(ctx, dsn, 1, "nostrmash-lifecycle-custody")
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	id, err := store.ImportLifecycleEvidence(ctx, pool, input)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Receipt int64 `json:"receipt_id"`
+	}{id})
 }
 
 func main() {
