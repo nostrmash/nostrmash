@@ -14,11 +14,13 @@ cleanup() {
     if test -f "$compose_dir/.env"; then "${compose[@]}" down -v || true; fi
 }
 trap cleanup EXIT
-sudo install -d -o "$USER" "$compose_dir" /data/coolify/ssh/keys
+sudo install -d -o "$USER" "$compose_dir"
+# The release worker uses Coolify's UID 9999 on the mounted key store.
+sudo install -d -m 700 -o 9999 -g 9999 /data/coolify/ssh /data/coolify/ssh/keys /data/coolify/ssh/mux
 sudo install -d /run/sshd
-ssh-keygen -q -t ed25519 -N '' -f /data/coolify/ssh/keys/id.root@host.docker.internal
+ssh-keygen -q -t ed25519 -N '' -f "$root/fixture-transport"
 ssh-keygen -q -t ed25519 -N '' -f "$root/fixture-host-key"
-cp /data/coolify/ssh/keys/id.root@host.docker.internal.pub "$root/authorized_keys"
+cp "$root/fixture-transport.pub" "$root/authorized_keys"
 gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
 cat > "$root/sshd_config" <<EOF
 Port 2297
@@ -37,7 +39,7 @@ StrictModes no
 EOF
 sudo /usr/sbin/sshd -E "$root/sshd.log" -f "$root/sshd_config"
 printf '[%s]:2297 %s\n' "$gateway" "$(cut -d ' ' -f 1,2 "$root/fixture-host-key.pub")" > "$root/known_hosts"
-ssh -F /dev/null -p 2297 -i /data/coolify/ssh/keys/id.root@host.docker.internal \
+ssh -F /dev/null -p 2297 -i "$root/fixture-transport" \
     -o BatchMode=yes -o ConnectTimeout=3 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
     -o UserKnownHostsFile="$root/known_hosts" "root@$gateway" 'docker version --format "{{.Server.Version}}"'
 
@@ -73,7 +75,7 @@ done
 curl -fsS --max-time 3 http://127.0.0.1:8000/api/health >/dev/null
 
 host_key=$(cut -d ' ' -f 1,2 "$root/fixture-host-key.pub")
-fixture_transport=$(base64 -w0 /data/coolify/ssh/keys/id.root@host.docker.internal)
+fixture_transport=$(base64 -w0 "$root/fixture-transport")
 docker exec -i -e NM_FIXTURE_HOST_KEY="$host_key" -e NM_FIXTURE_TRANSPORT="$fixture_transport" coolify php > "$root/bootstrap.json" <<'PHP'
 <?php
 require '/var/www/html/vendor/autoload.php';
