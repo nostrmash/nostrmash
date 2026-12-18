@@ -301,7 +301,11 @@ func (h *Handlers) projectReplaceableListLatest(
 		FROM events
 		WHERE id = $1
 	`, eventID, requiredKind).Scan(&pubkey, &kind, &winnerCreatedAt, &raw)
-	metrics.ObserveDBOperation("replaceable_list_source", dbResultLabel(err), time.Since(started))
+	op := "replaceable_list_source"
+	if err == nil && kind == requiredKind {
+		op = "replaceable_list_source_matching"
+	}
+	metrics.ObserveDBOperation(op, dbResultLabel(err), time.Since(started))
 	if err != nil {
 		return fmt.Errorf("load event for %s: %w", derivationName, err)
 	}
