@@ -52,6 +52,38 @@ func NewRunner(log *slog.Logger, pool *pgxpool.Pool, validateOpts nostr.Options)
 	}, nil
 }
 
+// NewProposedLifecycleRunner uses the same fixture and job orchestration as
+// ordinary replay. The proposal and installed disposable generation must agree
+// before any fixture or job is processed.
+func NewProposedLifecycleRunner(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, digest string) (*Runner, error) {
+	runner, err := NewRunner(log, pool, nostr.Options{})
+	if err != nil {
+		return nil, err
+	}
+	authority, err := store.ReadLifecycleAuthority(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if digest == "" || authority.Proposed == nil || authority.Proposed.Digest != digest {
+		return nil, store.ErrLifecycleProposalChanged
+	}
+	trial, err := store.NewPostgresStore(pool).OpenProposedLifecycleRehearsal(ctx, authority.Proposed.LifecycleProposalRef)
+	if err != nil {
+		return nil, err
+	}
+	handlers, err := runner.handlers.WithSurfaceLifecycleRehearsal(trial)
+	if err != nil {
+		return nil, err
+	}
+	handlers, err = handlers.WithReportEvidenceRehearsal(trial)
+	if err != nil {
+		return nil, err
+	}
+	runner.handlers = handlers
+	runner.processor.SetLifecycleRehearsal(trial, nil)
+	return runner, nil
+}
+
 func (r *Runner) ReplayFixturePath(ctx context.Context, fixturePath string) (Result, error) {
 	fixture, err := LoadFixture(fixturePath)
 	if err != nil {

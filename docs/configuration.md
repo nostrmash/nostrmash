@@ -112,6 +112,7 @@ Do not hand-edit this file.
 | `INGESTOR_RELAY_REQUIRE_TLS` | `ingestor` | optional | `true (non-local env), false (local env)` | Require wss:// relay URLs when enabled. |
 | `INGESTOR_RELAY_URLS` | `api, ingestor` | optional | `-` | CSV list of relay URLs (required for INGESTOR_MODE=live). |
 | `INGESTOR_REPLAY_FIXTURE_PATH` | `ingestor` | optional | `-` | Replay fixture path (required for INGESTOR_MODE=replay). |
+| `INGESTOR_REPLAY_LIFECYCLE_PROPOSAL` | `ingestor` | optional | `-` | Select the exact installed lifecycle proposal digest for fixture replay in a disposable lifecycle schema. |
 | `INGESTOR_TRUST_FETCH_COOLDOWN` | `ingestor` | optional | `30m` | Cooldown between successful trust-targeted fetches for the same pubkey. |
 | `INGESTOR_TRUST_FETCH_ENABLED` | `ingestor` | optional | `true` | Fetch recent notes (kinds 1, 30023), media and live activities (kinds 20, 21, 22, 34235, 34236, 30311), lists (kinds 10000, 10001, 10003, 30000), and replaceables (kinds 0, 3, 10002) for frontier pubkeys, including high-follower accounts. On by default so a note the live firehose missed is requested again. |
 | `INGESTOR_TRUST_FETCH_MAX_PROMOTIONS_PER_CYCLE` | `ingestor` | optional | `50` | Maximum frontier/suggestion promotions allowed per scheduler cycle. |

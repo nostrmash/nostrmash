@@ -262,6 +262,13 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Description:  "Replay fixture path (required for INGESTOR_MODE=replay).",
 		},
 		{
+			Name:         "INGESTOR_REPLAY_LIFECYCLE_PROPOSAL",
+			Runtimes:     []string{"ingestor"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Select the exact installed lifecycle proposal digest for fixture replay in a disposable lifecycle schema.",
+		},
+		{
 			Name:         "INGESTOR_TRUST_FETCH_COOLDOWN",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,

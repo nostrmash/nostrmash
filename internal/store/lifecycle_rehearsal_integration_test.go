@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,8 +25,10 @@ import (
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
+	ingestorruntime "github.com/nostrmash/nostrmash/internal/ingestor/runtime"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
+	"github.com/nostrmash/nostrmash/internal/replay"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
@@ -627,6 +632,91 @@ func TestLifecycleRehearsalFencesDurableProposalAfterTransition(t *testing.T) {
 	state, err = store.ReadLifecycleAuthority(ctx, pool)
 	if err != nil || state.ActiveGeneration != 0 || state.AppliedPolicy != "legacy" {
 		t.Fatalf("rehearsal modified actual serving policy: %+v %v", state, err)
+	}
+}
+
+func TestLifecycleProposalReplayStartup(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	policy := lifecycleFixturePolicy(t, 1, "balanced", `,"features":{"primal_compatibility":false,"live_activities":false,"polls_and_goals":false},"acquisition":{"0":"current_state","1311":"disabled"}`)
+	authority, err := store.ProposeLifecyclePolicy(ctx, pool, policy, store.LifecycleProposalRef{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial, err := store.NewPostgresStore(pool).InstallProposedLifecycleRehearsal(ctx, nil, authority.Proposed.LifecycleProposalRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	profileID, profile := lifecycleSigned(t, 0, now, `{"name":"new"}`)
+	supersededID, superseded := lifecycleSigned(t, 0, now.Add(-time.Hour), `{"name":"old"}`)
+	noteID, note := lifecycleSigned(t, 1, now, "ordinary note")
+	censusID, census := lifecycleSigned(t, 1244, now, "count once")
+	disabledID, disabled := lifecycleSigned(t, 1311, now, "disabled live message")
+	pollID, poll := lifecycleSigned(t, 1068, now, "poll retained without optional projection", []string{"option", "one", "One choice"})
+	path := filepath.Join(t.TempDir(), "replay.ndjson")
+	fixture, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := json.NewEncoder(fixture)
+	for _, payload := range [][]byte{profile, superseded, note, census, disabled, poll} {
+		if err := encoder.Encode(replay.FixtureEntry{RelayURL: "wss://relay.example.com", Payload: payload}); err != nil {
+			_ = fixture.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := fixture.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := url.Parse(pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := dsn.Query()
+	params.Set("search_path", pool.Config().ConnConfig.RuntimeParams["search_path"])
+	dsn.RawQuery = params.Encode()
+	cfg := config.IngestorConfig{
+		Shared:  config.SharedConfig{Database: config.DatabaseConfig{URL: dsn.String()}},
+		Runtime: config.IngestorRuntimeConfig{Mode: "replay"},
+		Replay:  config.ReplayConfig{FixturePath: path, ProposalDigest: policy.Digest},
+	}
+	if err := ingestorruntime.Run(ctx, nil, cfg, ingestorruntime.BuildInfo{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ingestorruntime.Run(ctx, nil, cfg, ingestorruntime.BuildInfo{}); err != nil {
+		t.Fatalf("restart and replay: %v", err)
+	}
+	assertLifecycleCount(t, pool, 3, "SELECT count(*) FROM events WHERE id=ANY($1)", []string{profileID, noteID, pollID})
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=ANY($1)", []string{supersededID, censusID, disabledID})
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM replaceable_state WHERE event_id=$1", profileID)
+	assertLifecycleCount(t, pool, 1, "SELECT event_count FROM kind_activity_daily WHERE kind=1244")
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
+	archive := lifecycleFixturePolicy(t, 2, "archive", "")
+	next, err := store.ProposeLifecyclePolicy(ctx, pool, archive, authority.Proposed.LifecycleProposalRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ingestorruntime.Run(ctx, nil, cfg, ingestorruntime.BuildInfo{}); !errors.Is(err, store.ErrLifecycleProposalChanged) {
+		t.Fatalf("starting replay with a superseded proposal: %v", err)
+	}
+	cfg.Replay.ProposalDigest = archive.Digest
+	if err := ingestorruntime.Run(ctx, nil, cfg, ingestorruntime.BuildInfo{}); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("starting without the exact installed proposal generation: %v", err)
+	}
+	if _, err := store.NewPostgresStore(pool).InstallProposedLifecycleRehearsal(ctx, trial, next.Proposed.LifecycleProposalRef); err != nil {
+		t.Fatal(err)
+	}
+	if err := ingestorruntime.Run(ctx, nil, cfg, ingestorruntime.BuildInfo{}); err != nil {
+		t.Fatalf("starting with the newly installed proposal: %v", err)
+	}
+	// An exact retry is not a request to reconstruct history for a feature
+	// enabled by a later generation.
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
+
+	cfg.Shared.MigrateOnBoot = true
+	if err := ingestorruntime.Run(ctx, nil, cfg, ingestorruntime.BuildInfo{}); err == nil {
+		t.Fatal("proposal replay allowed automatic migrations")
 	}
 }
 
