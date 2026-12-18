@@ -209,13 +209,39 @@ func resolve(m Manifest, catalog Catalog, legacy bool) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
+	sum, err := p.digest()
+	if err != nil {
+		return Effective{}, err
+	}
+	p.Digest = sum
+	return p, nil
+}
+
+func (p Effective) digest() (string, error) {
+	p.Digest = ""
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(payload)
+	return hex.EncodeToString(hash[:]), nil
+}
+
+// VerifiedCopy checks the resolved digest and takes ownership of an independent
+// configuration snapshot. Subsequent caller edits cannot change the contents
+// governed by a persistent generation.
+func (p Effective) VerifiedCopy() (Effective, error) {
+	sum, err := p.digest()
+	if err != nil || sum != p.Digest {
+		return Effective{}, errors.New("effective lifecycle policy digest differs from its contents")
+	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return Effective{}, err
 	}
-	hash := sha256.Sum256(payload)
-	p.Digest = hex.EncodeToString(hash[:])
-	return p, nil
+	var copy Effective
+	err = json.Unmarshal(payload, &copy)
+	return copy, err
 }
 
 func (p Effective) PrimaryKinds() []int {

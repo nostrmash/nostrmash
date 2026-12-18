@@ -1,0 +1,258 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
+)
+
+var ErrLifecycleGeneration = errors.New("lifecycle rehearsal generation changed")
+
+// LifecycleRehearsal exercises real store paths in a disposable schema.
+// No serving role constructs it or creates its ownership table.
+type LifecycleRehearsal struct {
+	store  *PostgresStore
+	policy lifecycle.Effective
+}
+
+// OpenLifecycleRehearsal binds a resolved manifest. The test harness owns
+// installation and advancement of the persistent generation.
+func (s *PostgresStore) OpenLifecycleRehearsal(ctx context.Context, policy lifecycle.Effective) (*LifecycleRehearsal, error) {
+	if s == nil || s.pool == nil || policy.Application != "preview" ||
+		policy.Generation == 0 || policy.Generation > math.MaxInt64 || len(policy.Digest) != 64 {
+		return nil, errors.New("lifecycle rehearsal requires a resolved preview policy")
+	}
+	snapshot, err := policy.VerifiedCopy()
+	if err != nil {
+		return nil, err
+	}
+	var schema string
+	if err := s.pool.QueryRow(ctx, "SELECT current_schema").Scan(&schema); err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(schema, "test_lifecycle_trial_") {
+		return nil, errors.New("lifecycle rehearsal requires a disposable lifecycle test schema")
+	}
+	rehearsal := &LifecycleRehearsal{store: s, policy: snapshot}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := rehearsal.readGeneration(ctx, tx, false)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return rehearsal, nil
+}
+
+type lifecycleOwnership struct {
+	closedBefore int64
+	custody      bool
+	pins         []string
+}
+
+func (r *LifecycleRehearsal) readGeneration(ctx context.Context, tx pgx.Tx, exclusive bool) (lifecycleOwnership, error) {
+	query := `SELECT generation, digest, closed_before, custody_complete, protected_ids
+	             FROM lifecycle_rehearsal_policy WHERE singleton FOR SHARE`
+	if exclusive {
+		query = `SELECT generation, digest, closed_before, custody_complete, protected_ids
+		           FROM lifecycle_rehearsal_policy WHERE singleton FOR UPDATE`
+	}
+	var o lifecycleOwnership
+	var generation int64
+	var digest string
+	if err := tx.QueryRow(ctx, query).Scan(&generation, &digest, &o.closedBefore, &o.custody, &o.pins); err != nil {
+		return o, fmt.Errorf("read lifecycle authority: %w", err)
+	}
+	if uint64(generation) != r.policy.Generation || digest != r.policy.Digest {
+		return o, ErrLifecycleGeneration
+	}
+	return o, nil
+}
+
+type LifecycleIntake struct {
+	Path        lifecycle.AcquisitionPath
+	RelayURL    string
+	Payload     []byte
+	RequestedID string
+	SeenAt      time.Time
+}
+
+type LifecycleIntakeResult struct {
+	Disposition      string
+	Inserted         bool
+	Signed           []byte
+	MissingAncestors bool
+}
+
+// Ingest handles bounded signed background receipts and exact note lookups.
+// Publication and backfill keep their distinct owners.
+func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (result LifecycleIntakeResult, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if req.Path != lifecycle.Background && req.Path != lifecycle.EventLookup {
+		return result, errors.New("lifecycle path has a separate authority")
+	}
+	now := time.Now().UTC()
+	if req.SeenAt.IsZero() || req.SeenAt.After(now) ||
+		(req.Path == lifecycle.EventLookup && (req.RequestedID == "" || now.Sub(req.SeenAt) > 10*time.Second)) {
+		return result, errors.New("lifecycle receipt is outside its observation window")
+	}
+	relay, err := relayurl.NormalizePublic(req.RelayURL)
+	if err != nil {
+		return result, err
+	}
+	signed := nostr.ParseAndValidate(req.Payload, nostr.Options{})
+	if !signed.Valid() {
+		return result, errors.New("invalid signed lifecycle event")
+	}
+	e := signed.Event
+	if nostr.ParseEventAttributes(e.ID, e.Tags).Expired(now.Unix()) {
+		return result, readmodel.ErrEventWithheld
+	}
+	if req.Path == lifecycle.EventLookup && (e.ID != req.RequestedID || e.Kind != 1) {
+		return result, readmodel.ErrEventWithheld
+	}
+	intent := r.policy.AcquisitionIntent(req.Path, e.Kind)
+	err = pgx.BeginTxFunc(ctx, r.store.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		owner, err := r.readGeneration(ctx, tx, false)
+		if err != nil {
+			return err
+		}
+		if intent == lifecycle.OutsideScope {
+			result.Disposition = "outside_scope"
+			return nil
+		}
+		if req.Path == lifecycle.EventLookup {
+			for _, tag := range e.Tags {
+				if len(tag) != 0 && tag[0] == "-" {
+					return readmodel.ErrEventWithheld
+				}
+			}
+		}
+		if e.Kind == 1 {
+			visible, err := guardedNoteVisible(ctx, tx, e.ID, e.Pubkey, e.CreatedAt)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return readmodel.ErrEventWithheld
+			}
+		}
+		if intent == lifecycle.LookupOnly || req.Path == lifecycle.EventLookup && e.CreatedAt < owner.closedBefore {
+			result = LifecycleIntakeResult{Disposition: "lookup_only", Signed: signed.RawJSON}
+			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
+		}
+		if e.Kind == 1 && e.CreatedAt < owner.closedBefore {
+			// A covered old receipt may be observed again while its exact
+			// source is still retained. A missing row cannot reenter history.
+			var exists bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM events WHERE id=$1)", e.ID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				result.Disposition = "closed_history"
+				return nil
+			}
+		}
+		if intent == lifecycle.CensusOnly {
+			result.Disposition = "census"
+			result.Inserted, err = recordKindCensusTx(ctx, tx, e.ID, e.Pubkey, e.Kind, e.CreatedAt)
+			return err
+		}
+		if intent == lifecycle.CurrentCandidate {
+			current, err := lifecycleCurrentCandidate(ctx, tx, e)
+			if err != nil {
+				return err
+			}
+			if !current {
+				result.Disposition = "superseded"
+				return nil
+			}
+		}
+		event := model.Event{ID: e.ID, Pubkey: e.Pubkey, Kind: e.Kind, CreatedAt: e.CreatedAt,
+			Sig: e.Sig, Content: e.Content, FirstSeenAt: req.SeenAt, RawJSON: signed.RawJSON}
+		saved, err := insertCanonicalEventTx(ctx, tx, event, e.Tags, relay, req.SeenAt, r.store.jobPublisher)
+		if err != nil {
+			return err
+		}
+		if saved.ReplyBlocked {
+			result.Disposition = "withheld"
+			return nil
+		}
+		result.Disposition, result.Inserted = "canonical", saved.EventInserted
+		if e.Kind == 1 {
+			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
+		}
+		return nil
+	})
+	if err != nil {
+		return LifecycleIntakeResult{}, err
+	}
+	if result.Disposition == "withheld" {
+		return LifecycleIntakeResult{}, readmodel.ErrEventWithheld
+	}
+	return result, nil
+}
+
+func markMissingLifecycleAncestors(ctx context.Context, tx pgx.Tx, tags [][]string, result *LifecycleIntakeResult) error {
+	refs := nostr.DeriveETagReferences(tags)
+	parent := nostr.FirstETagByRelation(refs, "reply")
+	root := nostr.FirstETagByRelation(refs, "root")
+	if parent == "" && root == "" {
+		return nil
+	}
+	return tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT FROM unnest(ARRAY[$1::text,$2::text]) a(id)
+		WHERE a.id<>'' AND NOT EXISTS (SELECT FROM events WHERE id=a.id AND kind=1)
+	)`, parent, root).Scan(&result.MissingAncestors)
+}
+
+func lifecycleCurrentCandidate(ctx context.Context, tx pgx.Tx, event *nostr.Event) (bool, error) {
+	if _, err := tx.Exec(ctx, "SELECT relay_intel_lock_coordinate($1,$2,'')", event.Pubkey, event.Kind); err != nil {
+		return false, err
+	}
+	var candidate bool
+	err := tx.QueryRow(ctx, `
+		SELECT NOT relay_intel_deleted($1,$2,'',$3,$4)
+		       AND NOT EXISTS (
+		           SELECT FROM events other WHERE other.pubkey=$1 AND other.kind=$2
+		             AND (other.created_at>$4 OR (other.created_at=$4 AND other.id<$3))
+		             AND NOT relay_intel_deleted($1,$2,'',other.id,other.created_at)
+		       )`, event.Pubkey, event.Kind, event.ID, event.CreatedAt).Scan(&candidate)
+	return candidate, err
+}
+
+// ProjectSurface gates the existing optional projector for live jobs, replay
+// and repair. Mandatory or independently-owned projections travel separately.
+func (r *LifecycleRehearsal) ProjectSurface(ctx context.Context, id string, project func(context.Context, string) error) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	executed := false
+	err := pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
+		if _, err := r.readGeneration(ctx, tx, false); err != nil {
+			return err
+		}
+		var kind int
+		if err := tx.QueryRow(ctx, "SELECT kind FROM events WHERE id=$1", id).Scan(&kind); err != nil {
+			return err
+		}
+		feature, optional := lifecycle.OptionalSurface(kind)
+		if optional && !r.policy.Features[feature] {
+			return nil
+		}
+		executed = true
+		return project(ctx, id)
+	})
+	return executed && err == nil, err
+}
