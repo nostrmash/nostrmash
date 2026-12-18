@@ -670,7 +670,8 @@ func TestLifecycleArchiveGroomsOnlyAgedSQLSearchBodies(t *testing.T) {
 	id, raw := lifecycleSigned(t, 1, old, body)
 	lifecycleIngest(t, archive, raw, old, "canonical", true)
 	if _, err := pool.Exec(ctx, `INSERT INTO search_documents(entity_type,entity_id,body,freshness)
-		VALUES ('note',$1,$2,$3), ('note','second',$2,$4), ('note','at-cutoff',$2,$5), ('profile','profile',$2,$3)`,
+		VALUES ('note',$1,$2,$3), ('note','second',$2,$4), ('note','at-cutoff',$2,$5), ('profile','profile',$2,$3)
+		ON CONFLICT (entity_type,entity_id) DO UPDATE SET body=EXCLUDED.body, freshness=EXCLUDED.freshness`,
 		id, body, old, now.AddDate(0, 0, -20), now.AddDate(0, 0, -14)); err != nil {
 		t.Fatal(err)
 	}
