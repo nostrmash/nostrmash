@@ -25,26 +25,40 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 	if h == nil || h.pool == nil {
 		return fmt.Errorf("handlers are not initialized")
 	}
-	if h.surfaceRehearsal != nil {
-		_, err := h.surfaceRehearsal.ProjectSurface(ctx, eventID, func(ctx context.Context, id string) error {
-			return h.writeSurfaceProjection(ctx, id, versionOverride)
+	var kind int
+	var err error
+	if h.surfaceRehearsal == nil {
+		kind, err = h.writeSurfaceProjection(ctx, h.pool, eventID, versionOverride)
+	} else {
+		err = h.surfaceRehearsal.ProjectSurface(ctx, eventID, func(ctx context.Context, tx pgx.Tx, id string) error {
+			projectedKind, err := h.writeSurfaceProjection(ctx, tx, id, versionOverride)
+			kind = projectedKind
+			return err
 		})
+	}
+	if err != nil {
 		return err
 	}
-	return h.writeSurfaceProjection(ctx, eventID, versionOverride)
+	switch kind {
+	case 10006, 10007, 10012, 10013, 10051, 10063, 10102, 30002:
+		return h.projectRelayIntelEvent(ctx, eventID)
+	}
+	return nil
 }
 
-func (h *Handlers) writeSurfaceProjection(ctx context.Context, eventID string, versionOverride *int) error {
+// A rehearsal writes through a savepoint on the connection holding its
+// policy generation lock. The ordinary path opens its usual transaction.
+func (h *Handlers) writeSurfaceProjection(ctx context.Context, db derivationDB, eventID string, versionOverride *int) (int, error) {
 	var kind int
 	var pubkey, content string
 	var createdAt int64
-	if err := h.pool.QueryRow(ctx, `
+	if err := db.QueryRow(ctx, `
 		SELECT kind, pubkey, created_at, content FROM events WHERE id = $1
 	`, eventID).Scan(&kind, &pubkey, &createdAt, &content); err != nil {
-		return fmt.Errorf("load event for surfaces: %w", err)
+		return 0, fmt.Errorf("load event for surfaces: %w", err)
 	}
 	if !isSurfaceKind(kind) {
-		return nil
+		return 0, nil
 	}
 	if h.lifecyclePreview.Application == "preview" {
 		if feature, optional := lifecycle.OptionalSurface(kind); optional {
@@ -55,22 +69,22 @@ func (h *Handlers) writeSurfaceProjection(ctx context.Context, eventID string, v
 			metrics.IncLifecyclePreview(string(feature), intent)
 		}
 	}
-	tags, err := h.loadEventTags(ctx, eventID)
+	tags, err := loadEventTags(ctx, db, eventID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var relayURL string
-	_ = h.pool.QueryRow(ctx, `
+	_ = db.QueryRow(ctx, `
 		SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
 	`, eventID).Scan(&relayURL)
-	tx, err := h.pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin surfaces tx: %w", err)
+		return 0, fmt.Errorf("begin surfaces tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := resolveDerivationWriteVersion(ctx, tx, DerivationSurfaces, SurfacesVersion,
 		"Project groups, live chat, polls, badges, goals, lists, labels, and file metadata", versionOverride); err != nil {
-		return err
+		return 0, err
 	}
 	switch kind {
 	case 9, 11:
@@ -116,16 +130,12 @@ func (h *Handlers) writeSurfaceProjection(ctx context.Context, eventID string, v
 		err = projectMuteListTx(ctx, tx, pubkey, tags)
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit surfaces: %w", err)
+		return 0, fmt.Errorf("commit surfaces: %w", err)
 	}
-	switch kind {
-	case 10006, 10007, 10012, 10013, 10051, 10063, 10102, 30002:
-		return h.projectRelayIntelEvent(ctx, eventID)
-	}
-	return nil
+	return kind, nil
 }
 
 func isSurfaceKind(kind int) bool {

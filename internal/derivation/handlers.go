@@ -21,7 +21,7 @@ type derivationDB interface {
 
 type surfaceLifecycleRehearsal interface {
 	OwnsPool(*pgxpool.Pool) bool
-	ProjectSurface(context.Context, string, func(context.Context, string) error) (bool, error)
+	ProjectSurface(context.Context, string, func(context.Context, pgx.Tx, string) error) error
 }
 
 type Handlers struct {

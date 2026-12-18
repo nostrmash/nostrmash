@@ -265,11 +265,10 @@ func lifecycleCurrentCandidate(ctx context.Context, tx pgx.Tx, event *nostr.Even
 
 // ProjectSurface gates the existing optional projector for live jobs, replay
 // and repair. Mandatory or independently-owned projections travel separately.
-func (r *LifecycleRehearsal) ProjectSurface(ctx context.Context, id string, project func(context.Context, string) error) (bool, error) {
+func (r *LifecycleRehearsal) ProjectSurface(ctx context.Context, id string, project func(context.Context, pgx.Tx, string) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	executed := false
-	err := pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
+	return pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
 		if _, err := r.readGeneration(ctx, tx, false); err != nil {
 			return err
 		}
@@ -281,8 +280,6 @@ func (r *LifecycleRehearsal) ProjectSurface(ctx context.Context, id string, proj
 		if optional && !r.policy.Features[feature] {
 			return nil
 		}
-		executed = true
-		return project(ctx, id)
+		return project(ctx, tx, id)
 	})
-	return executed && err == nil, err
 }

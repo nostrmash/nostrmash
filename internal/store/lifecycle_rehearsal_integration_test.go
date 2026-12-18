@@ -181,6 +181,31 @@ func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
 }
 
+func TestLifecycleRehearsalSurfaceWithOneConnection(t *testing.T) {
+	ctx := t.Context()
+	cfg := lifecycleFixture(t).Config()
+	cfg.MaxConns = 1
+	cfg.MinConns = 0
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	trial := openLifecycleFixture(t, pool, 1, "balanced", "", true)
+	now := time.Now().UTC()
+	id, poll := lifecycleSigned(t, 1068, now, "single connection poll", []string{"option", "one", "One choice"})
+	lifecycleIngest(t, trial, poll, now, "canonical", true)
+	worker, err := derivation.NewHandlers(pool).WithSurfaceLifecycleRehearsal(trial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.ProjectSurfaces(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	repairLifecycleSurface(t, worker, id)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM polls WHERE event_id=$1", id)
+}
+
 func repairLifecycleSurface(t *testing.T, h *derivation.Handlers, eventID string) {
 	t.Helper()
 	ctx := t.Context()
