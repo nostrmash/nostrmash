@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: 5c50166532b7fadcec1976087da16a4edd49da76
+          ref: 279dd85ca9fead16cf0ace3dca069bcd30ccb6c5
           path: production-source
       - uses: actions/setup-go@v7
         with:
