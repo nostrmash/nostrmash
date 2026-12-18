@@ -25,7 +25,10 @@ func TestHistoricalAuthorityRetainsPendingSourceAcrossLifecycleExpiry(t *testing
 	      VALUES ('integrated-fixture',$1::date,'fixture',1,$1::date-1,$1::date,true)`, d); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `SELECT historical_open_day($1::date)`, d); err != nil {
+	// The production admission clock is deliberately real. Seed the day
+	// from the mature state an operator would actually have at this age.
+	if _, err := pool.Exec(ctx, `INSERT INTO historical_effect_days(day,epoch,authoritative)
+		VALUES ($1::date,'integrated-fixture',true)`, d); err != nil {
 		t.Fatal(err)
 	}
 	policy, err := config.ResolveLifecyclePolicy([]byte(`{"version":1,"generation":1,"preset":"balanced",
@@ -57,8 +60,17 @@ func TestHistoricalAuthorityRetainsPendingSourceAcrossLifecycleExpiry(t *testing
 	if got := ingest(lifecycle.Background, "", note.RawJSON, note.FirstSeenAt); got.Disposition != "canonical" || !got.Inserted {
 		t.Fatalf("old note admission: %+v", got)
 	}
-	if got := ingest(lifecycle.Background, "", census.RawJSON, census.FirstSeenAt); got.Disposition != "census" || !got.Inserted {
-		t.Fatalf("census did not share historical admission: %+v", got)
+	if got := ingest(lifecycle.Background, "", census.RawJSON, census.FirstSeenAt); got.Disposition != "census" || got.Inserted {
+		t.Fatalf("mature census bypassed the historical clock: %+v", got)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO historical_effects(event_key,day,kind,author,stored_at,census_at)
+		VALUES (historical_exact_key($1),$3::date,1,$4,$5,NULL),
+		       (historical_exact_key($2),$3::date,1244,$4,NULL,$6)`,
+		note.ID, census.ID, d, note.PubKey, note.FirstSeenAt, census.FirstSeenAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT historical_apply_kind($1,$2::date,'census')`, census.ID, d); err != nil {
+		t.Fatal(err)
 	}
 	// Model a completed application job whose independent historical receipt
 	// remains pending. Clear the already acknowledged fixture search mark.
@@ -79,8 +91,10 @@ func TestHistoricalAuthorityRetainsPendingSourceAcrossLifecycleExpiry(t *testing
 	if err := pool.QueryRow(ctx, `SELECT historical_seal_next()`).Scan(&state); err != nil || state != "sealed" {
 		t.Fatalf("historical day did not close: %v %v", state, err)
 	}
-	if _, err := pool.Exec(ctx, `SELECT historical_prune_sealed($1::date,16)`, d); err != nil {
-		t.Fatal(err)
+	for pass := 0; pass < 3; pass++ {
+		if _, err := pool.Exec(ctx, `SELECT historical_prune_sealed($1::date,16)`, d); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got, err := trial.ExpireKind1(ctx, now.Add(-time.Minute), 16); err != nil || got.Expired != 1 {
 		t.Fatalf("eligible signed source did not expire after historical closure: %+v %v", got, err)
