@@ -182,3 +182,52 @@ func (r *LifecycleRehearsal) ExpireSecondaryProvenance(ctx context.Context, asOf
 	}
 	return removed, nil
 }
+
+// TrimAgedSearchNoteBodies qualifies the independent search family's old-body
+// grooming. This only changes the SQL note-text projection. Search documents,
+// the external index and the signed canonical source remain separately owned.
+func (r *LifecycleRehearsal) TrimAgedSearchNoteBodies(ctx context.Context, asOf time.Time, existingWindow time.Duration, limit int) (int64, bool, error) {
+	asOf = asOf.UTC().Truncate(time.Second)
+	if !asOf.After(time.Unix(0, 0)) || asOf.After(time.Now()) || existingWindow <= 0 || limit < 1 || limit > 32 {
+		return 0, false, errors.New("search body trim requires an existing clock, a past observation and a page of at most 32 rows")
+	}
+	cutoff := asOf.Add(-existingWindow)
+	if horizon := r.policy.Retention[lifecycle.Search]; horizon.Mode == lifecycle.Finite {
+		if profileCutoff := asOf.AddDate(0, 0, -*horizon.Days); profileCutoff.After(cutoff) {
+			cutoff = profileCutoff
+		}
+	}
+	cutoff = cutoff.Truncate(time.Microsecond)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var trimmed int64
+	var more bool
+	err := pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='150ms';
+			SET LOCAL temp_file_limit=0; SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+			return err
+		}
+		if _, err := r.readGeneration(ctx, tx, true); err != nil {
+			return err
+		}
+		var pending pgtype.Timestamptz
+		if err := tx.QueryRow(ctx, `SELECT search_trim_before FROM lifecycle_rehearsal_policy WHERE singleton`).Scan(&pending); err != nil {
+			return err
+		}
+		if pending.Valid && !cutoff.Equal(pending.Time) {
+			return errors.New("search body trim requires the current scan boundary")
+		}
+		var err error
+		trimmed, more, err = retention.RehearseSearchDocumentBodyTrim(ctx, tx, cutoff, limit)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE lifecycle_rehearsal_policy SET search_trim_before=$1 WHERE singleton`,
+			pgtype.Timestamptz{Time: cutoff, Valid: more})
+		return err
+	})
+	if err != nil {
+		return 0, false, err
+	}
+	return trimmed, more, nil
+}

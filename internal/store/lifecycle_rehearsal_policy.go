@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
 
 const lifecycleRehearsalSchema = `CREATE TABLE IF NOT EXISTS lifecycle_rehearsal_policy (
@@ -27,7 +28,8 @@ const lifecycleRehearsalSchema = `CREATE TABLE IF NOT EXISTS lifecycle_rehearsal
     scan_id text NOT NULL DEFAULT '',
     scan_complete boolean NOT NULL DEFAULT false,
     scan_examined bigint NOT NULL DEFAULT 0,
-    scan_expired bigint NOT NULL DEFAULT 0
+    scan_expired bigint NOT NULL DEFAULT 0,
+    search_trim_before timestamptz
 )`
 
 // LifecycleCustodyEvidence binds a bounded owner inventory to an exclusive
@@ -235,8 +237,11 @@ func (s *PostgresStore) installLifecycleRehearsal(ctx context.Context, prior *Li
 		}
 		_, err := tx.Exec(ctx, `UPDATE lifecycle_rehearsal_policy
 			SET generation=$1, digest=$2, custody=$3, scan_at='epoch', scan_seen_at='epoch', scan_id='',
-			    scan_complete=false, scan_examined=0, scan_expired=0 WHERE singleton`, r.policy.Generation, r.policy.Digest, custody)
-		return err
+			    scan_complete=false, scan_examined=0, scan_expired=0, search_trim_before=NULL WHERE singleton`, r.policy.Generation, r.policy.Digest, custody)
+		if err != nil {
+			return err
+		}
+		return retention.ResetRehearsalSearchTrim(ctx, tx)
 	})
 	if err != nil {
 		return nil, err

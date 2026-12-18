@@ -1,5 +1,7 @@
 -- Stage the mixed-version write barrier without changing the active policy
 -- or adding statement work to any legacy hot path.
+LOCK TABLE lifecycle_policy_state IN ACCESS EXCLUSIVE MODE NOWAIT;
+LOCK TABLE lifecycle_policy_generations IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 ALTER TABLE lifecycle_policy_state
     ADD COLUMN active_digest text,
     ADD FOREIGN KEY (active_generation,active_digest) REFERENCES lifecycle_policy_generations(generation,digest),
@@ -39,11 +41,17 @@ END $$;
 DO $$
 DECLARE
     relation_name text;
-BEGIN
-    FOREACH relation_name IN ARRAY ARRAY[
+    fenced_tables constant text[] := ARRAY[
         'events','event_relays','event_references','ingest_checkpoints','kind_census_events',
         'replaceable_state','contact_lists_latest','follower_edges','search_documents','pending_meilisearch_syncs'
-    ] LOOP
+    ];
+BEGIN
+    -- Refuse busy writers without queueing behind one while holding the
+    -- trigger DDL locks on other hot relations.
+    FOREACH relation_name IN ARRAY fenced_tables LOOP
+        EXECUTE format('LOCK TABLE %I IN SHARE ROW EXCLUSIVE MODE NOWAIT',relation_name);
+    END LOOP;
+    FOREACH relation_name IN ARRAY fenced_tables LOOP
         EXECUTE format('CREATE TRIGGER lifecycle_write_barrier BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %I'
             ' FOR EACH STATEMENT EXECUTE FUNCTION require_active_lifecycle_writer()',relation_name);
         EXECUTE format('ALTER TABLE %I DISABLE TRIGGER lifecycle_write_barrier',relation_name);
