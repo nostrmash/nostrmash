@@ -46,7 +46,8 @@ func (s eventService) GetEventByID(ctx context.Context, id string) (json.RawMess
 	if trimmedID == "" {
 		return nil, fmt.Errorf("event id is required")
 	}
-	return s.getEventWithFallback(ctx, trimmedID)
+	raw, _, err := s.getEventWithFallback(ctx, trimmedID)
+	return raw, err
 }
 
 func (s eventService) GetEventBatch(ctx context.Context, ids []string) (map[string]json.RawMessage, error) {
