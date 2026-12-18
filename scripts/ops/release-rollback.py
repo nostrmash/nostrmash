@@ -2,6 +2,7 @@
 """Capture and verify exact local release images and private Compose config."""
 
 import argparse
+from datetime import datetime, timezone
 import fcntl
 import gzip
 import hashlib
@@ -291,42 +292,138 @@ def inventory(args):
         raise ValueError("inventory requires distinct exact releases, a schema and positive limits")
     with (args.directory / ".capture.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        entries, staging = [], []
-        for folder in sorted(archive_directories(args.directory), key=lambda path: (path.stat().st_mtime_ns, path.name)):
-            size = allocated_artifacts(folder)
-            if not COMMIT.fullmatch(folder.name):
-                staging.append({"directory": folder.name, "bytes": size, "disposition": "inspect-staging"})
-                continue
-            manifest, compose = archive_metadata(folder, folder.name)
-            entries.append({"source": folder.name, "schema": manifest["schema"],
-                            "archive_sha256": manifest["archive_sha256"], "compose_sha256": manifest["compose_sha256"],
-                            "images": manifest["images"], "bytes": size, "runtime_contract": runtime_contract(compose),
-                            "keep": []})
-        required = {args.deployed: "deployed", args.previous: "previous-compatible"}
-        known = {entry["source"] for entry in entries}
-        if not set(required).union(args.protect) <= known:
-            raise ValueError("a required rollback archive is absent")
-        for entry in entries:
-            if entry["source"] in required:
-                if entry["schema"] != args.schema:
-                    raise ValueError("required rollback archive needs exact schema qualification")
-                entry["keep"].append(required[entry["source"]])
-            if entry["source"] in args.protect:
-                entry["keep"].append("explicitly-protected")
-        for before, after in zip(entries, entries[1:]):
-            if (before["schema"], before["runtime_contract"]) != (after["schema"], after["runtime_contract"]):
-                for entry in (before, after):
-                    if "configuration-or-schema-boundary" not in entry["keep"]:
-                        entry["keep"].append("configuration-or-schema-boundary")
-        stock = sum(row["bytes"] for row in entries + staging)
-        review = sum(row["bytes"] for row in entries if not row["keep"])
-        reservation = args.next_archive_limit + METADATA_RESERVATION
-        return {"archive_bytes": stock, "pool_limit": args.pool_limit, "staging": staging,
-                "next_capture_reservation": reservation, "remaining_after_reservation": args.pool_limit - stock - reservation,
-                "bytes_eligible_for_operator_review": review, "archives": entries}
+        return inventory_locked(args)
+
+
+def inventory_locked(args):
+    entries, staging = [], []
+    for folder in sorted(archive_directories(args.directory), key=lambda path: (path.stat().st_mtime_ns, path.name)):
+        size = allocated_artifacts(folder)
+        if not COMMIT.fullmatch(folder.name):
+            staging.append({"directory": folder.name, "bytes": size, "disposition": "inspect-staging"})
+            continue
+        manifest, compose = archive_metadata(folder, folder.name)
+        entries.append({"source": folder.name, "schema": manifest["schema"],
+                        "archive_sha256": manifest["archive_sha256"], "compose_sha256": manifest["compose_sha256"],
+                        "images": manifest["images"], "bytes": size, "runtime_contract": runtime_contract(compose),
+                        "keep": []})
+    required = {args.deployed: "deployed", args.previous: "previous-compatible"}
+    known = {entry["source"] for entry in entries}
+    if not set(required).union(args.protect) <= known:
+        raise ValueError("a required rollback archive is absent")
+    for entry in entries:
+        if entry["source"] in required:
+            if entry["schema"] != args.schema:
+                raise ValueError("required rollback archive needs exact schema qualification")
+            entry["keep"].append(required[entry["source"]])
+        if entry["source"] in args.protect:
+            entry["keep"].append("explicitly-protected")
+    for before, after in zip(entries, entries[1:]):
+        if (before["schema"], before["runtime_contract"]) != (after["schema"], after["runtime_contract"]):
+            for entry in (before, after):
+                if "configuration-or-schema-boundary" not in entry["keep"]:
+                    entry["keep"].append("configuration-or-schema-boundary")
+    stock = sum(row["bytes"] for row in entries + staging)
+    review = sum(row["bytes"] for row in entries if not row["keep"])
+    reservation = args.next_archive_limit + METADATA_RESERVATION
+    return {"archive_bytes": stock, "pool_limit": args.pool_limit, "staging": staging,
+            "next_capture_reservation": reservation, "remaining_after_reservation": args.pool_limit - stock - reservation,
+            "bytes_eligible_for_operator_review": review, "archives": entries}
+
+
+def require_retirement_lease(args):
+    report = json.loads(read_bounded(args.lease, 16 * 1024))
+    issued = datetime.fromisoformat(report["observed_at"])
+    if issued.utcoffset() is None:
+        raise ValueError("retirement lease lacks a time offset")
+    age = (datetime.now(timezone.utc) - issued).total_seconds()
+    if report.get("allow") is not True or not 0 <= age < 15 or shutil.disk_usage(args.directory).free < args.reserve:
+        raise ValueError("fresh permitting lease and the physical reserve are required")
+    return report["observed_at"]
+
+
+def retire(args):
+    private_directory(args.directory)
+    approved = set(args.approved)
+    if (not approved or len(approved) != len(args.approved) or len(approved) > 16
+            or not all(COMMIT.fullmatch(sha) for sha in [*approved, args.deployed, args.previous, *args.protect])
+            or args.deployed == args.previous or not MIGRATION.fullmatch(args.schema)
+            or min(args.reserve, args.pool_limit, args.next_archive_limit) <= 0
+            or not args.verify_live.is_absolute() or not args.verify_live.is_file()):
+        raise ValueError("retirement requires explicit exact sources, current recovery identities, limits and a live verification hook")
+    with (args.directory / ".capture.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require_retirement_lease(args)
+        return retire_locked(args, approved)
+
+
+def retire_locked(args, approved):
+    root = args.directory
+    journal = root / ".retirement.json"
+    report = inventory_locked(args)
+    live = {entry["source"]: entry for entry in report["archives"]}
+    staging = {row["directory"] for row in report["staging"]}
+    allowed_staging = {".stage-retire-" + sha for sha in approved}
+    retained = {sha: [entry["archive_sha256"], entry["compose_sha256"]]
+                for sha, entry in live.items() if sha not in approved}
+    context = {"version": 1, "deployed": args.deployed, "previous": args.previous, "schema": args.schema,
+               "protect": sorted(args.protect), "approved": sorted(approved), "retained": retained}
+    if journal.exists():
+        receipt = json.loads(read_bounded(journal, 16 * 1024))
+        if receipt["context"] != context or not staging <= allowed_staging:
+            raise ValueError("interrupted retirement needs exact operator reconciliation")
+    else:
+        if staging or not approved <= live.keys():
+            raise ValueError("archive set differs from approved retirement")
+        receipt = {"context": context, "bytes": {sha: live[sha]["bytes"] for sha in sorted(approved)}}
+    if any(live[sha]["keep"] for sha in approved.intersection(live)):
+        raise ValueError("approved retirement overlaps a protected archive")
+    for sha, hashes in retained.items():
+        require_retirement_lease(args)
+        if file_hash(root / sha / ARTIFACTS[0]) != hashes[0]:
+            raise ValueError("retained image archive hash differs")
+    # The operator's adapter checks runtime roles, previous compatible recovery
+    # and schema against the locked inventory before any destructive operation.
+    subprocess.run([args.verify_live, args.deployed, args.previous, args.schema], check=True, timeout=15)
+    receipt["permitting_lease"] = require_retirement_lease(args)
+    if not journal.exists():
+        write_private(journal, json.dumps(receipt, sort_keys=True).encode())
+        fsync_directory(root)
+    for sha in sorted(approved):
+        original = root / sha
+        retired = root / (".stage-retire-" + sha)
+        if original.exists():
+            if retired.exists():
+                raise ValueError("duplicate retirement stage requires reconciliation")
+            os.rename(original, retired)
+    fsync_directory(root)
+    require_retirement_lease(args)
+    for sha in sorted(approved):
+        retired = root / (".stage-retire-" + sha)
+        if retired.exists():
+            allocated_artifacts(retired)
+            for path in retired.iterdir():
+                path.unlink()
+            retired.rmdir()
+    if {p.name for p in archive_directories(root)} != set(retained):
+        raise ValueError("post-retirement inventory differs")
+    receipt["remaining_bytes"] = archive_stock(root)
+    receipt["retired_bytes"] = sum(receipt["bytes"].values())
+    completed = root / ".retirement-complete.json"
+    with os.fdopen(os.open(completed, os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as output:
+        json.dump(receipt, output, sort_keys=True)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(completed, root / ".retirement-last.json")
+    fsync_directory(root)
+    journal.unlink()
+    fsync_directory(root)
+    return receipt
 
 
 def capture_locked(args):
+    if (args.directory / ".retirement.json").exists():
+        raise ValueError("interrupted archive retirement needs reconciliation")
     if not COMMIT.fullmatch(args.source) or not MIGRATION.fullmatch(args.schema):
         raise ValueError("expected exact source SHA and migration audit ID")
     images = {"app": args.app, "edge": args.edge}
@@ -376,6 +473,7 @@ def main():
     take = commands.add_parser("capture")
     check = commands.add_parser("verify")
     review = commands.add_parser("inventory")
+    prune = commands.add_parser("retire")
     for command in (take, check):
         command.add_argument("directory", type=Path)
         command.add_argument("--source", required=True)
@@ -386,19 +484,26 @@ def main():
     for option in ("reserve", "archive-limit", "pool-limit", "funding"):
         take.add_argument("--" + option, type=int, required=True)
     check.add_argument("--restore-compose", type=Path, help="write a private, image-ID-only Compose configuration")
-    review.add_argument("directory", type=Path)
-    review.add_argument("--deployed", required=True)
-    review.add_argument("--previous", required=True)
-    review.add_argument("--schema", required=True)
-    review.add_argument("--protect", action="append", default=[])
-    review.add_argument("--pool-limit", type=int, required=True)
-    review.add_argument("--next-archive-limit", type=int, required=True)
+    for command in (review, prune):
+        command.add_argument("directory", type=Path)
+        command.add_argument("--deployed", required=True)
+        command.add_argument("--previous", required=True)
+        command.add_argument("--schema", required=True)
+        command.add_argument("--protect", action="append", default=[])
+        command.add_argument("--pool-limit", type=int, required=True)
+        command.add_argument("--next-archive-limit", type=int, required=True)
+    prune.add_argument("--approved", action="append", required=True, help="exact source approved for retirement")
+    prune.add_argument("--lease", type=Path, required=True)
+    prune.add_argument("--verify-live", type=Path, required=True)
+    prune.add_argument("--reserve", type=int, required=True)
     args = parser.parse_args()
     try:
         if args.command == "capture":
             result = capture(args)
         elif args.command == "inventory":
             result = inventory(args)
+        elif args.command == "retire":
+            result = retire(args)
         else:
             result, compose = verified(args.directory, args.source, args.schema)
             if args.restore_compose:

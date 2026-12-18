@@ -164,6 +164,63 @@ class ReleaseRollbackTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "required rollback archive is absent"):
                 rollback.inventory(args)
 
+    def test_retirement_reverifies_retained_hashes_and_resumes_exact_stage(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            baseline, approved, previous, current = [letter * 40 for letter in "abcd"]
+            schema = "migrations/000175_fixture.sql"
+            for sha in (baseline, approved, previous, current):
+                folder = root / sha
+                folder.mkdir(mode=0o700)
+                archive = folder / "images.tar.gz"
+                app, edge = image_archive(archive)
+                services = {role: {"image": "fixture:mutable"} for role in (*rollback.APP_ROLES, "edge")}
+                compose = json.dumps({"services": services}).encode()
+                (folder / "compose.json").write_bytes(compose)
+                (folder / "release.json").write_text(json.dumps({
+                    "version": 1, "source": sha, "schema": schema, "images": {"app": app, "edge": edge},
+                    "archive_bytes": archive.stat().st_size, "archive_sha256": rollback.file_hash(archive),
+                    "compose_sha256": hashlib.sha256(compose).hexdigest(),
+                }))
+            hook = root / "verify"
+            hook.touch()
+            args = argparse.Namespace(directory=root, deployed=current, previous=previous, schema=schema,
+                                      protect=[baseline], pool_limit=15000, next_archive_limit=750,
+                                      approved=[approved], reserve=1, verify_live=hook, lease=root / "lease")
+            with patch.object(rollback, "require_retirement_lease", return_value="fixture"), \
+                    patch.object(rollback.subprocess, "run") as verify:
+                args.approved = [current]
+                with self.assertRaisesRegex(ValueError, "protected archive"):
+                    rollback.retire(args)
+                args.approved = [approved]
+                retained_file = root / baseline / "images.tar.gz"
+                valid = retained_file.read_bytes()
+                retained_file.write_bytes(bytes(len(valid)))
+                with self.assertRaisesRegex(ValueError, "retained image archive hash"):
+                    rollback.retire(args)
+                self.assertTrue((root / approved).exists())
+                verify.assert_not_called()
+                retained_file.write_bytes(valid)
+                real_rename = rollback.os.rename
+
+                def interrupt_after_stage(before, after):
+                    real_rename(before, after)
+                    raise OSError("fixture interrupted after staging")
+
+                with patch.object(rollback.os, "rename", side_effect=interrupt_after_stage):
+                    with self.assertRaisesRegex(OSError, "fixture interrupted"):
+                        rollback.retire(args)
+                self.assertTrue((root / (".stage-retire-" + approved)).exists())
+                args.approved = [baseline]
+                with self.assertRaisesRegex(ValueError, "operator reconciliation"):
+                    rollback.retire(args)
+                args.approved = [approved]
+                result = rollback.retire(args)
+                self.assertGreater(result["retired_bytes"], 0)
+                self.assertEqual({baseline, previous, current}, {p.name for p in rollback.archive_directories(root)})
+                self.assertFalse((root / ".retirement.json").exists())
+                self.assertTrue((root / ".retirement-last.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

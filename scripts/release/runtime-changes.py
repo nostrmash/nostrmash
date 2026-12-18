@@ -162,12 +162,15 @@ def main():
     parser.add_argument("--dispatch-state", type=Path, help="private release-lock and in-flight receipt directory")
     parser.add_argument("--prepare-hook", type=Path, help="operator hook that verifies funding and exact rollback custody")
     parser.add_argument("--deploy-hook", type=Path, help="operator hook that deploys the exact source and waits for completion")
+    parser.add_argument("--alert-hook", type=Path, help="operator hook that delivers a bounded dispatch failure receipt")
     args = parser.parse_args()
     if (args.deployed is None) == (args.compose_project is None):
         parser.error("provide a deployed commit or --compose-project")
-    hooks = (args.dispatch_state, args.prepare_hook, args.deploy_hook)
+    hooks = (args.dispatch_state, args.prepare_hook, args.deploy_hook, args.alert_hook)
     if any(hooks) and (not all(hooks) or args.compose_project is None):
-        parser.error("dispatch needs all three deployment options and --compose-project")
+        parser.error("dispatch needs state, prepare, deploy and alert options and --compose-project")
+    if args.alert_hook is not None and (not args.alert_hook.is_absolute() or not args.alert_hook.is_file()):
+        parser.error("the alert hook must be an absolute operator-owned file")
     try:
         if args.dispatch_state is not None:
             result = dispatch(args.dispatch_state, args.compose_project, args.proposed, args.force,
@@ -178,7 +181,13 @@ def main():
         result = plan(deployed, args.proposed, args.force)
         if args.compose_project is not None:
             result["deployed"] = deployed
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        if args.alert_hook is not None:
+            try:
+                subprocess.run([args.alert_hook, args.compose_project, args.proposed, type(error).__name__],
+                               check=True, timeout=15)
+            except (OSError, subprocess.SubprocessError):
+                parser.exit(1, f"Release dispatch failed and the alert did not confirm delivery ({type(error).__name__})\n")
         parser.exit(1, f"Cannot classify release: {error}\n")
     print(json.dumps(result, sort_keys=True))
 
