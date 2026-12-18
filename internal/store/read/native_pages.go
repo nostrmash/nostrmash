@@ -85,6 +85,16 @@ func (s *Read) GetFollowersByPubkeyPage(
 	limit int,
 	cursor *readmodel.FollowerCursor,
 ) ([]json.RawMessage, *readmodel.FollowerCursor, error) {
+	return s.getFollowersByPubkeyPage(ctx, targetPubkey, limit, cursor, false)
+}
+
+func (s *Read) getFollowersByPubkeyPage(
+	ctx context.Context,
+	targetPubkey string,
+	limit int,
+	cursor *readmodel.FollowerCursor,
+	binaryShadow bool,
+) ([]json.RawMessage, *readmodel.FollowerCursor, error) {
 	if s == nil || s.pool == nil {
 		return nil, nil, fmt.Errorf("store is not initialized")
 	}
@@ -124,6 +134,11 @@ func (s *Read) GetFollowersByPubkeyPage(
 	query += fmt.Sprintf(`
 		ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC
 		LIMIT $%d`, len(args))
+	if binaryShadow {
+		if candidate, binaryArgs, ok := binaryFollowersPageQuery(targetPubkey, limit+1, cursor); ok {
+			query, args = candidate, binaryArgs
+		}
+	}
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get followers page: %w", err)

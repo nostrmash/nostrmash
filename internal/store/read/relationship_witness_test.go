@@ -61,15 +61,29 @@ func makeRelationshipWitness(i, target int, present bool) readmodel.FollowWitnes
 }
 
 func TestRelationshipWitnessReplay(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testRelationshipWitnessReplay(t, false) })
+	t.Run("binary shadow", func(t *testing.T) { testRelationshipWitnessReplay(t, true) })
+}
+
+func testRelationshipWitnessReplay(t *testing.T, binaryShadow bool) {
+	t.Helper()
 	pool := relationshipWitnessFixture(t, 3)
 	ctx := t.Context()
+	if binaryShadow {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO binary_graph_control(mirror_enabled) VALUES(true);
+			SELECT graph_seed_signer(pubkey) FROM contact_lists_latest ORDER BY pubkey
+		`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	aPresent, aAbsent := makeRelationshipWitness(1, 1, true), makeRelationshipWitness(1, 3001, false)
 	bPresent := makeRelationshipWitness(2, 1, true)
 	cPresent := makeRelationshipWitness(3, 1, true)
 	witnesses := []readmodel.FollowWitness{aPresent, aAbsent, bPresent, cPresent}
 	check := func(db contactEvidenceReader, expected ...readmodel.FollowWitnessMismatch) {
 		t.Helper()
-		result, err := verifyRelationshipWitnesses(ctx, db, witnesses)
+		result, err := verifyRelationshipWitnessesForGraph(ctx, db, witnesses, binaryShadow)
 		actual := result.Mismatches
 		if err != nil || len(actual) != len(expected) {
 			t.Fatalf("mismatches = %+v, want %+v (%v)", actual, expected, err)
@@ -116,15 +130,24 @@ func TestRelationshipWitnessReplay(t *testing.T) {
 
 	// Retained edge under a wrong source, including when target
 	// membership in the projected list itself is unchanged.
-	if _, err := pool.Exec(ctx, "UPDATE follower_edges SET source_event_id=$3 WHERE follower_pubkey=$1 AND followed_pubkey=$2",
-		bPresent.FollowPair.FollowerPubkey, bPresent.FollowPair.FollowedPubkey, newID); err != nil {
-		t.Fatal(err)
+	setWitnessSource := func(id string) {
+		t.Helper()
+		if binaryShadow {
+			if _, err := pool.Exec(ctx, "INSERT INTO graph_source_proofs(source,event_id) VALUES(decode($1,'hex'),$1) ON CONFLICT DO NOTHING", id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, "UPDATE follower_edges_binary SET source=decode($3,'hex') WHERE follower=decode($1,'hex') AND followed=decode($2,'hex')",
+				bPresent.FollowPair.FollowerPubkey, bPresent.FollowPair.FollowedPubkey, id); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := pool.Exec(ctx, "UPDATE follower_edges SET source_event_id=$3 WHERE follower_pubkey=$1 AND followed_pubkey=$2",
+			bPresent.FollowPair.FollowerPubkey, bPresent.FollowPair.FollowedPubkey, id); err != nil {
+			t.Fatal(err)
+		}
 	}
+	setWitnessSource(newID)
 	check(pool, append(changed, readmodel.FollowWitnessMismatch{Index: 2, Reason: "projection_inconsistent"})...)
-	if _, err := pool.Exec(ctx, "UPDATE follower_edges SET source_event_id=$3 WHERE follower_pubkey=$1 AND followed_pubkey=$2",
-		bPresent.FollowPair.FollowerPubkey, bPresent.FollowPair.FollowedPubkey, bPresent.SourceEventID); err != nil {
-		t.Fatal(err)
-	}
+	setWitnessSource(bPresent.SourceEventID)
 	check(pool, changed...)
 	// A replacement projection with the same event ID may still be
 	// inconsistent. This catches corruption even with a correct edge.
