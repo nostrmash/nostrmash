@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import ssl
 import subprocess
@@ -64,6 +65,23 @@ def running_marker():
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def deployment_diagnostic(client, application):
+    jobs = client.request("GET", "/deployments/applications/" + application + "?take=1")["deployments"]
+    if not jobs:
+        return
+    job = jobs[0]
+    # Only emit known failure categories. Controller logs can contain
+    # incidental environment parameters or authentication commands.
+    pattern = (r"Permission denied \(publickey\)|Host key verification failed|Could not resolve hostname|"
+               r"Connection refused|Connection timed out|could not read Username|"
+               r"repository not found|Could not resolve host|invalid reference format|"
+               r"manifest unknown|pull access denied|no such network|not found|"
+               r"does not exist|not available|not reachable|not usable|access denied|"
+               r"already in use|failed to fetch|invalid volume|cannot find|No such file or directory")
+    categories = sorted(set(re.findall(pattern, str(job.get("logs", "")), re.IGNORECASE)))
+    print(json.dumps({"fixture_deployment_status": job.get("status"), "failure_categories": categories}, sort_keys=True))
+
+
 def exercise(root, before, candidate, port):
     scripts = Path(__file__).parent.resolve()
     coolify = runpy.run_path(str(scripts / "coolify-deploy.py"))
@@ -90,7 +108,11 @@ def exercise(root, before, candidate, port):
     os.environ.update(NOSTRMASH_COOLIFY_STAGING_ORIGIN=origin, NOSTRMASH_COOLIFY_STAGING_TOKEN_FILE=str(token_file),
                       NOSTRMASH_COOLIFY_STAGING_UUID=application, NOSTRMASH_COOLIFY_STAGING_REPOSITORY=repository,
                       NOSTRMASH_COOLIFY_STAGING_BRANCH=branch)
-    first = coolify["deploy"](client, application, repository, branch, before, before, "runtime")
+    try:
+        first = coolify["deploy"](client, application, repository, branch, before, before, "runtime")
+    except Exception:
+        deployment_diagnostic(client, application)
+        raise
     assert first["source"] == before
     wait_for(lambda: running_marker() == "baseline")
 
