@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
@@ -26,6 +27,7 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 	var kind int
 	var pubkey, content string
 	var createdAt int64
+	started := time.Now()
 	if err := h.pool.QueryRow(ctx, `
 		SELECT kind, pubkey, created_at,
 		       CASE WHEN kind IN (1068, 9041, 30315) THEN content ELSE '' END
@@ -36,6 +38,7 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 	if !isSurfaceKind(kind) {
 		return nil
 	}
+	sourceLatency := time.Since(started)
 	tags, err := h.loadEventTags(ctx, eventID)
 	if err != nil {
 		return err
@@ -48,6 +51,10 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 		_ = h.pool.QueryRow(ctx, `
 			SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
 		`, eventID).Scan(&relayURL)
+	default:
+		// One count here corresponds to one former relay lookup. A failed
+		// tag read exits above and would also have skipped that lookup.
+		metrics.ObserveDBOperation("surface_source_without_relay", "ok", sourceLatency)
 	}
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
