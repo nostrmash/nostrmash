@@ -25,6 +25,16 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 	if h == nil || h.pool == nil {
 		return fmt.Errorf("handlers are not initialized")
 	}
+	if h.surfaceRehearsal != nil {
+		_, err := h.surfaceRehearsal.ProjectSurface(ctx, eventID, func(ctx context.Context, id string) error {
+			return h.writeSurfaceProjection(ctx, id, versionOverride)
+		})
+		return err
+	}
+	return h.writeSurfaceProjection(ctx, eventID, versionOverride)
+}
+
+func (h *Handlers) writeSurfaceProjection(ctx context.Context, eventID string, versionOverride *int) error {
 	var kind int
 	var pubkey, content string
 	var createdAt int64

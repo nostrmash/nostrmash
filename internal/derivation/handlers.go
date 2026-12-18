@@ -19,11 +19,17 @@ type derivationDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+type surfaceLifecycleRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProjectSurface(context.Context, string, func(context.Context, string) error) (bool, error)
+}
+
 type Handlers struct {
 	pool             derivationDB
 	primaryPool      *pgxpool.Pool
 	meili            MeilisearchSyncer
 	lifecyclePreview lifecycle.Effective
+	surfaceRehearsal surfaceLifecycleRehearsal
 
 	// firstImport is scoped to an existing admission transaction. Work
 	// that leaves that transaction is forbidden in this execution mode.
@@ -56,6 +62,17 @@ type Handlers struct {
 	// from rescoring a pubkey that was rebuilt inside the gap. Zero claims
 	// every dirty pubkey immediately, which tests rely on.
 	sweeperRefreshGap time.Duration
+}
+
+// WithSurfaceLifecycleRehearsal isolates the optional surface policy to the
+// same disposable pool as canonical intake. Serving roles use NewHandlers.
+func (h *Handlers) WithSurfaceLifecycleRehearsal(trial surfaceLifecycleRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("surface rehearsal requires the same disposable pool as the writer")
+	}
+	isolated := *h
+	isolated.surfaceRehearsal = trial
+	return &isolated, nil
 }
 
 type EventJobPayload = jobs.EventJobPayload

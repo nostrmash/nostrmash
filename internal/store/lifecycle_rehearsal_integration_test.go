@@ -139,16 +139,18 @@ func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	pollID, poll := lifecycleSigned(t, 1068, asOf, "poll question", []string{"option", "one", "One choice"})
 	lifecycleIngest(t, p, group, asOf, "canonical", true)
 	lifecycleIngest(t, p, poll, asOf, "canonical", true)
-	for range 2 {
-		got, err := p.ProjectSurface(ctx, pollID, project.ProjectSurfaces)
-		if got || err != nil {
-			t.Fatalf("disabled poll projector ran during job or repair: %t %v", got, err)
+	worker, err := project.WithSurfaceLifecycleRehearsal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{pollID, groupID} {
+		job := derivation.Job{JobType: derivation.JobTypeDeriveEventBundle,
+			Payload: json.RawMessage(fmt.Sprintf(`{"event_id":%q}`, id))}
+		if err := derivation.ProcessJob(ctx, worker, job); err != nil {
+			t.Fatal(err)
 		}
 	}
-	got, err := p.ProjectSurface(ctx, groupID, project.ProjectSurfaces)
-	if !got || err != nil {
-		t.Fatalf("enabled group projector skipped: %t %v", got, err)
-	}
+	repairLifecycleSurface(t, worker, pollID)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM group_messages WHERE event_id=$1", groupID)
 	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", pollID)
@@ -166,16 +168,34 @@ func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	if _, err := cache.Ingest(ctx, lookup); !errors.Is(err, readmodel.ErrEventWithheld) {
 		t.Fatalf("different signed ID accepted: %v", err)
 	}
-	if _, err := p.ProjectSurface(ctx, pollID, project.ProjectSurfaces); !errors.Is(err, store.ErrLifecycleGeneration) {
+	if err := worker.ProjectSurfaces(ctx, pollID); !errors.Is(err, store.ErrLifecycleGeneration) {
 		t.Fatalf("stale worker could write: %v", err)
 	}
 	// Re-enable the feature under the new authority and replay the retained
 	// signed poll, without fabricating coverage for the disabled interval.
-	got, err = cache.ProjectSurface(ctx, pollID, project.ProjectSurfaces)
-	if !got || err != nil {
-		t.Fatalf("reattached projector skipped: %t %v", got, err)
+	nextWorker, err := project.WithSurfaceLifecycleRehearsal(cache)
+	if err != nil {
+		t.Fatal(err)
 	}
+	repairLifecycleSurface(t, nextWorker, pollID)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
+}
+
+func repairLifecycleSurface(t *testing.T, h *derivation.Handlers, eventID string) {
+	t.Helper()
+	ctx := t.Context()
+	run, err := h.TriggerProjectionRebuild(ctx, derivation.TriggerProjectionRebuildParams{
+		DerivationName: derivation.DerivationSurfaces,
+		Scope:          derivation.ProjectionRebuildScope{Type: derivation.RebuildScopeEvent, EventID: eventID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := derivation.Job{JobType: derivation.JobTypeRebuildProjectionScope,
+		Payload: json.RawMessage(fmt.Sprintf(`{"run_id":%d}`, run.ID))}
+	if err := derivation.ProcessJob(ctx, h, job); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func finishLifecycleNotes(t *testing.T, pool *pgxpool.Pool, ids ...string) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/model"
@@ -24,6 +25,10 @@ var ErrLifecycleGeneration = errors.New("lifecycle rehearsal generation changed"
 type LifecycleRehearsal struct {
 	store  *PostgresStore
 	policy lifecycle.Effective
+}
+
+func (r *LifecycleRehearsal) OwnsPool(pool *pgxpool.Pool) bool {
+	return r != nil && r.store.pool == pool
 }
 
 // OpenLifecycleRehearsal binds a resolved manifest. The test harness owns
