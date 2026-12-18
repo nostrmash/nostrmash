@@ -72,6 +72,8 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     return {
         'total': total, 'postgres': postgres, 'engine': engine, 'recovery': recovery,
         'state': sum(stock[k] for k in STATE),
+        'historical_effects': stock['daily_and_receipts'] + stock['hourly'],
+        'residual': stock['residual'],
         'acquisition_avoidance': avoided_acquisition,
         'projection_avoidance': avoided_projection, 'archive_addon': archive,
         'ceiling_margin': durable_ceiling-total,
@@ -111,7 +113,43 @@ def report(custom_days=None, custom_unlimited=False, **budget):
                                                      round(late, 3), 'unproved'])
 
 
+def first_ceiling_day(at, through=3650):
+    """Return the first modeled breach, including a nonmonotone scenario."""
+    return next((day for day in range(through + 1) if at(day)['ceiling_margin'] <= 0), None)
+
+
+def plateau_report(custom_days=None, custom_unlimited=False, **budget):
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow(['mix', 'rate', 'profile', 'day_180_GB', 'year_1_GB', 'year_3_GB',
+                     'year_3_recovery_stress_margin_GB', 'first_ceiling_day', 'annual_y9_to_y10_GB',
+                     'annual_state_GB', 'annual_historical_effects_GB', 'annual_residual_GB', 'physical_plateau'])
+    profiles = ['compact', 'balanced', 'custom_180', 'archive']
+    if custom_days is not None:
+        profiles.append('custom')
+    if custom_unlimited:
+        profiles.append('custom_unlimited')
+    for label, mix in base.MIXES.items():
+        for rate in (110_679/base.c.RATE, 1, 1.5, 2):
+            for profile in profiles:
+                def at(day):
+                    return estimate(day, mix, rate, profile, custom_days=custom_days, **budget)
+
+                mature, earlier = at(3650), at(3285)
+                growth = [round(mature[k]-earlier[k], 3)
+                          for k in ('total', 'state', 'historical_effects', 'residual')]
+                y3 = at(1095)
+                ceiling = first_ceiling_day(at)
+                writer.writerow([label, round(rate, 6),
+                                 f'custom_{custom_days}d' if profile == 'custom' else profile,
+                                 round(at(180)['total'], 3), round(at(365)['total'], 3), round(y3['total'], 3),
+                                 round(y3['pg_restore_stress'], 3), 'beyond_10y' if ceiling is None else ceiling,
+                                 *growth, 'unproved'])
+
+
 def checks():
+    assert first_ceiling_day(lambda d: {'ceiling_margin': 10-d}, 20) == 10
+    assert first_ceiling_day(lambda d: {'ceiling_margin': 10-d}, 9) is None
+    assert first_ceiling_day(lambda d: {'ceiling_margin': -1 if d == 2 else 1}, 5) == 2
     for mix in base.MIXES.values():
         for day in (0, 30, 90, 120, 180, 1095, 3650):
             compact, balanced, archive, custom = (
@@ -148,6 +186,7 @@ def positive_gb(raw):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--plateau', action='store_true', help='report first ceiling crossing and mature growth')
     custom = parser.add_mutually_exclusive_group()
     custom.add_argument('--custom-days', type=int, help='add a finite comparison from 1 to 36525 days')
     custom.add_argument('--custom-unlimited', action='store_true',
@@ -160,4 +199,6 @@ if __name__ == '__main__':
     if args.custom_days is not None and not 1 <= args.custom_days <= 36525:
         parser.error('custom day horizon must be from 1 to 36525')
     checks()
-    report(**vars(args))
+    selected = plateau_report if args.plateau else report
+    del args.plateau
+    selected(**vars(args))

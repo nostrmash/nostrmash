@@ -13,7 +13,8 @@ WINDOWS_HOURS = (2, 6, 12)
 MATCH_SECONDS = 360
 ADVERSE_WEEK = 40_740_000_000
 RESOURCE_CADENCE_SECONDS = 300
-APPROVED_CAPS = {'expanded_tags': 1_150_000_000, 'feed_and_discovery': 2_100_000_000}
+APPROVED_CAPS = {'expanded_tags': 1_150_000_000, 'feed_and_discovery': 2_200_000_000}
+RESTORED_CAPS = {'expanded_tags': 1_000_000_000, 'feed_and_discovery': 1_250_000_000}
 
 
 def resource_points(rows):
@@ -38,7 +39,7 @@ def durable(report):
     return report['postgres_bytes']+report['meili_bytes']
 
 
-def evaluate(rows, engine_drain, recovery_increment=0):
+def evaluate(rows, engine_drain, recovery_increment=0, horizons=WINDOWS_HOURS):
     if min(engine_drain, recovery_increment) < 0:
         raise ValueError('negative outstanding space')
     points = resource_points(rows)
@@ -48,7 +49,7 @@ def evaluate(rows, engine_drain, recovery_increment=0):
     if set(latest['families']) != FAMILIES:
         raise ValueError('family inventory changed')
     matches = {}
-    for hours in WINDOWS_HOURS:
+    for hours in horizons:
         target = hours*3600
         earlier, sample = min(points[:-1], key=lambda pair: abs((now-pair[0]).total_seconds()-target))
         elapsed = (now-earlier).total_seconds()
@@ -165,6 +166,56 @@ def compare_observed_stress(rows):
                 retained_adverse_floor_bytes=ADVERSE_WEEK, intervals=result)
 
 
+def review_expiring_caps(rows, engine_drain, recovery_increment=0):
+    """Quantify expiry risk using periods with the currently effective policy.
+
+    This is a forecast. The short early comparison provides an advisory while
+    the 24 December owner review still needs mature evidence.
+    """
+    points = resource_points(rows)
+    if not points:
+        raise ValueError('no resource reports')
+    latest_time, latest = points[-1]
+    current = allocation_policy(latest)
+    if set(current[1]) != FAMILIES:
+        raise ValueError('family inventory changed')
+    if any(current[1][family][0] != cap for family, cap in APPROVED_CAPS.items()):
+        raise ValueError('the temporary policy is not in force')
+    matched = [(at, row) for at, row in points if allocation_policy(row) == current]
+    span_hours = (latest_time-matched[0][0]).total_seconds()/3600
+    available = tuple(h for h in WINDOWS_HOURS if any(
+        abs((latest_time-at).total_seconds()-h*3600) <= MATCH_SECONDS for at, _ in matched[:-1]))
+    if not available:
+        raise ValueError('no comparable window under the effective policy')
+    horizons = available
+    latest_forecast = evaluate([row for _, row in matched], engine_drain, recovery_increment, horizons)
+    comparisons = [latest_forecast]
+    for i, (at, _) in enumerate(matched[:-1]):
+        if (latest_time-at).total_seconds() > 2*3600:
+            continue
+        try:
+            comparisons.append(evaluate([row for _, row in matched[:i+1]], engine_drain, recovery_increment, horizons))
+        except ValueError:
+            continue
+
+    families = {}
+    for name in sorted(FAMILIES):
+        current_cap = latest_forecast['families'][name]['cap_bytes']
+        restored_cap = RESTORED_CAPS.get(name, current_cap)
+        peak = max(cut['families'][name]['stress_bytes'] for cut in comparisons)
+        families[name] = dict(current_cap_bytes=current_cap, restored_cap_bytes=restored_cap,
+                              peak_stress_bytes=peak,
+                              gap_after_reversion_bytes=max(0, peak-restored_cap),
+                              gap_now_bytes=max(0, peak-current_cap))
+    return dict(observed_at=latest_time.isoformat(), matched_horizons_hours=horizons,
+                same_policy_span_hours=round(span_hours, 2), comparable_forecasts=len(comparisons),
+                evidence_status='full_horizons' if horizons == WINDOWS_HOURS else 'provisional',
+                durable_rates_B=latest_forecast['observed_durable_daily_rates_B'],
+                retained_adverse_week_bytes=latest_forecast['adverse_week_bytes'],
+                transition_margin_bytes=latest_forecast['transition_headroom_bytes'],
+                meili_margin_bytes=latest_forecast['engine_headroom_after_drain_bytes'], families=families)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('observer_jsonl', type=Path)
@@ -172,9 +223,16 @@ def main():
     parser.add_argument('--recovery-increment', type=int, default=0)
     parser.add_argument('--window-start', type=datetime.fromisoformat)
     parser.add_argument('--window-end', type=datetime.fromisoformat)
+    parser.add_argument('--review-expiring-caps', action='store_true')
     args = parser.parse_args()
     with args.observer_jsonl.open() as source:
         rows = [json.loads(line) for line in source if line.strip()]
+    if args.review_expiring_caps:
+        if args.window_start or args.window_end:
+            parser.error('expiry review uses only the current same-policy window')
+        report = review_expiring_caps(rows, args.engine_drain, args.recovery_increment)
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
     report = evaluate(rows, args.engine_drain, args.recovery_increment)
     if args.window_start or args.window_end:
         if not (args.window_start and args.window_end):

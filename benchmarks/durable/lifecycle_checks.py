@@ -4,9 +4,12 @@ import io
 import re
 from collections import Counter, defaultdict
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import lifecycle
+import lifecycle_funding
+import lifecycle_profiles
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -86,8 +89,33 @@ def catalogs():
         assert abs(int(r['ceiling_B'])/1e9 - stress - float(r['margin_GB'])) < .00006
 
 
+def expiry_advisory():
+    start = datetime(2026, 12, 18, 10, tzinfo=timezone.utc)
+    rows = []
+    for i in range(97):
+        families = {name: dict(allocated_bytes=100_000_000, committed_bytes=150_000_000,
+                               ceiling_bytes=2_000_000_000) for name in lifecycle_funding.FAMILIES}
+        families['expanded_tags']['ceiling_bytes'] = 1_150_000_000
+        feed = families['feed_and_discovery']
+        feed.update(allocated_bytes=100_000_000+i*400_000, committed_bytes=150_000_000+i*400_000,
+                    ceiling_bytes=2_200_000_000)
+        rows.append(dict(event='continuous_admission_resources', epoch='fixture',
+                         observed_at=(start+timedelta(minutes=5*i)).isoformat(), families=families,
+                         postgres_bytes=3_000_000_000+i*400_000, meili_bytes=7_000_000_000,
+                         meili_baseline_bytes=7_000_000_000, free_bytes=500_000_000_000,
+                         retained_wal_bytes=300_000_000, temporary_bytes=0))
+    report = lifecycle_funding.review_expiring_caps(rows, 30_000_000)
+    assert report['matched_horizons_hours'] == (2, 6)
+    assert report['evidence_status'] == 'provisional'
+    assert len(report['families']) == 15
+    feed = report['families']['feed_and_discovery']
+    assert feed['gap_after_reversion_bytes'] > 0 and feed['gap_now_bytes'] == 0
+    assert report['retained_adverse_week_bytes'] == 40_740_000_000
+
+
 def model():
     lifecycle.checks()
+    lifecycle_profiles.checks()
     with redirect_stdout(io.StringIO()) as buf:
         lifecycle.report()
     assert buf.getvalue() == (DOCS / 'scenarios.csv').read_text()
@@ -97,5 +125,6 @@ def model():
 if __name__ == '__main__':
     samples()
     catalogs()
+    expiry_advisory()
     model()
     print('Reconciled kinds, window/origin aggregates, catalogs, budgets and policy scenarios.')
