@@ -61,13 +61,19 @@ class ReleaseRollbackTest(unittest.TestCase):
             app, edge = image_archive(scratch)
             args = argparse.Namespace(directory=root, source="a" * 40,
                                       schema="migrations/000175_fixture.sql", compose=compose_path,
-                                      app=app, edge=edge, reserve=1, archive_limit=4096, funding=8192)
+                                      app=app, edge=edge, reserve=1, archive_limit=4096,
+                                      pool_limit=50000, funding=8192)
             with patch.object(rollback, "inspect_image", return_value=1024), patch.object(
                 rollback, "save_images", side_effect=lambda target, *_: target.write_bytes(scratch.read_bytes())
             ):
                 archived = rollback.capture(args)
                 with self.assertRaisesRegex(ValueError, "already owns"):
                     rollback.capture(args)
+                next_release = argparse.Namespace(**vars(args))
+                next_release.source = "b" * 40
+                next_release.pool_limit = 40000
+                with self.assertRaisesRegex(ValueError, "pool lacks room"):
+                    rollback.capture(next_release)
             folder = root / args.source
             self.assertEqual(0, (folder / "compose.json").stat().st_mode & 0o077)
             manifest, compose = rollback.verified(folder, args.source, args.schema)

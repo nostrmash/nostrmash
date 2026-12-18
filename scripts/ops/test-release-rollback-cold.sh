@@ -77,7 +77,7 @@ YAML
 docker compose -f "$scratch/fixture.yml" --profile writers config --format json > "$scratch/resolved.json"
 python3 scripts/ops/release-rollback.py capture "$scratch/archives" \
   --source "$source" --schema "$schema" --app "$app" --edge "$edge" --compose "$scratch/resolved.json" \
-  --reserve 2000000000 --archive-limit "$archive_limit" --funding "$((logical + archive_limit))"
+  --reserve 2000000000 --archive-limit "$archive_limit" --pool-limit 2000000000 --funding "$((logical + archive_limit))"
 docker image rm nostrmash:rollback-fixture nostrmash-edge:rollback-fixture
 for image in "$app" "$edge"; do
   if docker image inspect "$image" >/dev/null 2>&1; then

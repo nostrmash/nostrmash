@@ -41,6 +41,8 @@ def read_bounded(filename, limit=CONFIG_LIMIT):
 
 
 def file_hash(filename):
+    if not stat.S_ISREG(filename.lstat().st_mode):
+        raise ValueError("expected a regular archive file")
     digest = hashlib.sha256()
     with filename.open("rb") as source:
         for chunk in iter(lambda: source.read(BLOCK), b""):
@@ -80,7 +82,8 @@ class CappedOutput:
 def save_images(destination, images, limit, reserve):
     with subprocess.Popen(["docker", "image", "save", *images], stdout=subprocess.PIPE) as saved:
         try:
-            with destination.open("xb") as target:
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+            with os.fdopen(os.open(destination, flags, 0o600), "wb") as target:
                 bounded = CappedOutput(target, limit, reserve)
                 with gzip.GzipFile(filename="", mode="wb", fileobj=bounded, compresslevel=1, mtime=0) as zipped:
                     shutil.copyfileobj(saved.stdout, zipped, BLOCK)
@@ -200,6 +203,27 @@ def fsync_directory(directory):
         os.close(fd)
 
 
+def archive_stock(directory):
+    total = 0
+    entries = 0
+    for folder in directory.iterdir():
+        if not (COMMIT.fullmatch(folder.name) or folder.name.startswith(".capture-")):
+            continue
+        entries += 1
+        if entries > 32:
+            raise ValueError("archive custody requires reconciliation")
+        private_directory(folder)
+        for filename in ("images.tar.gz", "compose.json", "release.json"):
+            path = folder / filename
+            if not path.exists():
+                continue
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("unexpected rollback artifact type")
+            total += max(info.st_size, info.st_blocks * 512)
+    return total
+
+
 def capture_locked(args):
     if not COMMIT.fullmatch(args.source) or not MIGRATION.fullmatch(args.schema):
         raise ValueError("expected exact source SHA and migration audit ID")
@@ -216,6 +240,11 @@ def capture_locked(args):
     published = args.directory / args.source
     if published.exists():
         raise ValueError("a recovery archive already owns this source commit")
+    # Existing verified archives and interrupted captures both occupy space.
+    # A full pool stops capture and leaves custody decisions to the operator.
+    existing = archive_stock(args.directory)
+    if existing + args.archive_limit + len(config) + 32 * 1024 > args.pool_limit:
+        raise ValueError("verified rollback pool lacks room for this archive")
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=args.directory) as stage:
         staging = Path(stage)
         archive = staging / "images.tar.gz"
@@ -226,6 +255,7 @@ def capture_locked(args):
             "archive_bytes": archive.stat().st_size, "archive_sha256": file_hash(archive),
             "compose_sha256": hashlib.sha256(config).hexdigest(),
             "cold_image_logical_bytes": logical, "funded_bytes": args.funding,
+            "existing_archive_bytes": existing, "archive_pool_limit_bytes": args.pool_limit,
         }
         write_private(staging / "release.json", json.dumps(manifest, sort_keys=True).encode())
         verified(staging, args.source, args.schema)
@@ -248,7 +278,7 @@ def main():
     take.add_argument("--compose", type=Path, required=True)
     take.add_argument("--app", required=True)
     take.add_argument("--edge", required=True)
-    for option in ("reserve", "archive-limit", "funding"):
+    for option in ("reserve", "archive-limit", "pool-limit", "funding"):
         take.add_argument("--" + option, type=int, required=True)
     check.add_argument("--restore-compose", type=Path, help="write a private, image-ID-only Compose configuration")
     args = parser.parse_args()
