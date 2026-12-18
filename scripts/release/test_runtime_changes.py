@@ -1,6 +1,8 @@
+import fcntl
 import importlib.util
 from pathlib import Path
 import os
+import json
 import subprocess
 import tempfile
 import unittest
@@ -100,6 +102,54 @@ class RuntimeChangesTest(unittest.TestCase):
             docker.assert_not_called()
             with self.assertRaisesRegex(ValueError, "expected one running api"):
                 classifier.deployed_source("serving-project")
+
+    def test_dispatch_requires_preparation_and_preserves_ambiguous_receipt(self):
+        old, proposed = "a" * 40, "b" * 40
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            prepare, deploy = state / "prepare", state / "deploy"
+            prepare.touch()
+            deploy.touch()
+            marker = state / "in-flight.json"
+
+            def run_release():
+                return classifier.dispatch(state, "fixture", proposed, None, prepare, deploy)
+
+            with mock.patch.object(classifier, "deployed_source", return_value=old), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "skip"}), \
+                    mock.patch.object(classifier.subprocess, "run") as called:
+                self.assertEqual("skip", run_release()["action"])
+                called.assert_not_called()
+            with mock.patch.object(classifier, "deployed_source", return_value=old), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy"}), \
+                    mock.patch.object(classifier.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "prepare")) as called:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    run_release()
+                self.assertEqual(1, called.call_count)
+                self.assertFalse(marker.exists())
+            with mock.patch.object(classifier, "deployed_source", return_value=old), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy"}), \
+                    mock.patch.object(classifier.subprocess, "run", side_effect=[None, subprocess.TimeoutExpired("deploy", 1)]) as called:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    run_release()
+                self.assertEqual([prepare, deploy], [call.args[0][0] for call in called.call_args_list])
+                self.assertEqual({"project": "fixture", "from": old, "to": proposed}, json.loads(marker.read_text()))
+                with self.assertRaisesRegex(ValueError, "result is unresolved"):
+                    run_release()
+                self.assertEqual(2, called.call_count)
+            with mock.patch.object(classifier, "deployed_source", return_value=proposed):
+                self.assertEqual("confirmed_after_restart", run_release()["action"])
+                self.assertFalse(marker.exists())
+            with mock.patch.object(classifier, "deployed_source", side_effect=[old, old, proposed]), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy"}), \
+                    mock.patch.object(classifier.subprocess, "run") as called:
+                self.assertEqual(proposed, run_release()["deployed"])
+                self.assertEqual(2, called.call_count)
+                self.assertFalse(marker.exists())
+            with (state / ".deployment.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    run_release()
 
 
 if __name__ == "__main__":

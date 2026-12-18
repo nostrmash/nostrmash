@@ -2,7 +2,11 @@
 """Classify a proposed source change against the verified deployed commit."""
 
 import argparse
+import fcntl
 import json
+import os
+from pathlib import Path
+import tempfile
 import re
 import subprocess
 
@@ -84,16 +88,90 @@ def deployed_source(project):
     return commits.pop()
 
 
+def sync_directory(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def record_dispatch(marker, receipt):
+    with tempfile.NamedTemporaryFile(mode="w", dir=marker.parent, prefix=".dispatch-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(receipt, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, marker)
+            sync_directory(marker.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_hook):
+    """Hold release ownership through healthy exact-source confirmation."""
+    if (directory.is_symlink() or not directory.is_dir()
+            or directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.geteuid()):
+        raise ValueError("a private release state directory is required")
+    if not SHA.fullmatch(proposed):
+        raise ValueError("give the exact proposed SHA")
+    if not all(hook.is_absolute() and hook.is_file() for hook in (prepare_hook, deploy_hook)):
+        raise ValueError("operator prepare and deploy hooks must be absolute files")
+    marker = directory / "in-flight.json"
+    with (directory / ".deployment.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deployed = deployed_source(project)
+        if marker.exists():
+            if marker.stat().st_size > 1024:
+                raise ValueError("dispatch receipt requires operator reconciliation")
+            prior = json.loads(marker.read_text())
+            if (not isinstance(prior, dict) or set(prior) != {"project", "from", "to"}
+                    or not SHA.fullmatch(str(prior["from"])) or prior["project"] != project or prior["to"] != deployed):
+                raise ValueError("deployment result is unresolved; reconcile Coolify before retrying")
+            marker.unlink()
+            sync_directory(directory)
+            if proposed == deployed:
+                return {"action": "confirmed_after_restart", "deployed": deployed}
+        decision = plan(deployed, proposed, forced_reason)
+        if decision["action"] == "skip":
+            return {**decision, "deployed": deployed}
+        if decision.get("reason") == "different_release_line":
+            raise ValueError("deployment lineage diverged; use an explicit recovery override")
+        reason = decision.get("reason", "runtime")
+        subprocess.run([prepare_hook, deployed, proposed, reason], check=True, timeout=600)
+        if deployed_source(project) != deployed:
+            raise ValueError("deployed source changed after release preparation")
+        record_dispatch(marker, {"project": project, "from": deployed, "to": proposed})
+        subprocess.run([deploy_hook, deployed, proposed, reason], check=True, timeout=1200)
+        if deployed_source(project) != proposed:
+            raise ValueError("healthy application roles have yet to confirm the proposed source")
+        marker.unlink()
+        sync_directory(directory)
+        return {**decision, "deployed": proposed}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("deployed", nargs="?", help="previously verified deployed source commit")
     parser.add_argument("proposed")
     parser.add_argument("--compose-project", help="verify the deployed source directly from the running Compose project")
     parser.add_argument("--force", choices=FORCED_REASONS, help="record an explicit operator deployment reason")
+    parser.add_argument("--dispatch-state", type=Path, help="private release-lock and in-flight receipt directory")
+    parser.add_argument("--prepare-hook", type=Path, help="operator hook that verifies funding and exact rollback custody")
+    parser.add_argument("--deploy-hook", type=Path, help="operator hook that deploys the exact source and waits for completion")
     args = parser.parse_args()
     if (args.deployed is None) == (args.compose_project is None):
         parser.error("provide a deployed commit or --compose-project")
+    hooks = (args.dispatch_state, args.prepare_hook, args.deploy_hook)
+    if any(hooks) and (not all(hooks) or args.compose_project is None):
+        parser.error("dispatch needs all three deployment options and --compose-project")
     try:
+        if args.dispatch_state is not None:
+            result = dispatch(args.dispatch_state, args.compose_project, args.proposed, args.force,
+                              args.prepare_hook, args.deploy_hook)
+            print(json.dumps(result, sort_keys=True))
+            return
         deployed = args.deployed if args.compose_project is None else deployed_source(args.compose_project)
         result = plan(deployed, args.proposed, args.force)
         if args.compose_project is not None:
