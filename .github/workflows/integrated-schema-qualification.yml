@@ -57,7 +57,7 @@ jobs:
         run: |
           psql=(docker exec "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
           "${psql[@]}" -c 'SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id' > "$RUNNER_TEMP/upgraded"
-          "${psql[@]}" -c "SELECT NOT (SELECT mirror_enabled FROM binary_graph_control),
+          "${psql[@]}" -c "SELECT NOT EXISTS (SELECT FROM binary_graph_control WHERE mirror_enabled),
               (SELECT active_generation=0 AND proposed_generation IS NULL FROM lifecycle_policy_state),
               NOT historical_owns_totals(),
               (SELECT phase='disabled' AND generation=0 FROM qualified_audience_publication)" | grep -Fx 't|t|t|t'
