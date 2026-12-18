@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
+	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
 
 type LifecycleExpiryTrial struct {
@@ -134,4 +136,42 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 		return LifecycleExpiryTrial{}, err
 	}
 	return result, nil
+}
+
+// ExpireSecondaryProvenance uses the existing first-sighting ownership and
+// indexed secondary purge under the same disposable policy fence. A shorter
+// existing maintenance clock takes precedence over the profile recommendation.
+// A fixed asOf lets the caller retry batches against the same cutoff.
+func (r *LifecycleRehearsal) ExpireSecondaryProvenance(ctx context.Context, asOf time.Time, existingWindow time.Duration, limit int) (int64, error) {
+	asOf = asOf.UTC()
+	if !asOf.After(time.Unix(0, 0)) || asOf.After(time.Now()) || existingWindow <= 0 || limit < 1 || limit > 32 {
+		return 0, errors.New("secondary provenance expiry requires an existing clock, a past observation and a page of at most 32 rows")
+	}
+	cutoff := asOf.Add(-existingWindow)
+	if horizon := r.policy.Retention[lifecycle.Provenance]; horizon.Mode == lifecycle.Finite {
+		if profileCutoff := asOf.AddDate(0, 0, -*horizon.Days); profileCutoff.After(cutoff) {
+			cutoff = profileCutoff
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var removed int64
+	err := pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='150ms';
+			SET LOCAL temp_file_limit=0; SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+			return err
+		}
+		if _, err := r.readGeneration(ctx, tx, false); err != nil {
+			return err
+		}
+		var err error
+		removed, err = retentiondb.New(tx).PurgeStaleEventRelays(ctx, retentiondb.PurgeStaleEventRelaysParams{
+			SeenBefore: pgtype.Timestamptz{Time: cutoff, Valid: true}, RowLimit: int32(limit),
+		})
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }

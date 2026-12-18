@@ -628,3 +628,31 @@ func TestLifecycleRehearsalFencesDurableProposalAfterTransition(t *testing.T) {
 		t.Fatalf("rehearsal modified actual serving policy: %+v %v", state, err)
 	}
 }
+
+func TestLifecycleArchiveKeepsSignedHistoryAndShorterProvenanceClock(t *testing.T) {
+	pool := lifecycleFixture(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	archive := openLifecycleFixture(t, pool, nil, 1, "archive", "", false)
+	first := now.AddDate(0, 0, -180)
+	id, raw := lifecycleSigned(t, 1, first, "archive keeps signed content after secondary observations age")
+	lifecycleIngest(t, archive, raw, first, "canonical", true)
+	if _, err := pool.Exec(ctx, `INSERT INTO event_relays (event_id,relay_url,seen_at)
+		VALUES ($1,'wss://rollout.example',$2),($1,'wss://recent.example',$3),($1,'wss://boundary.example',$4)`,
+		id, now.Add(-30*time.Hour), now.Add(-6*time.Hour), now.Add(-24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := archive.ExpireSecondaryProvenance(ctx, now, 24*time.Hour, 1); err != nil || removed != 1 {
+		t.Fatalf("secondary sightings removed %d: %v", removed, err)
+	}
+	if removed, err := archive.ExpireSecondaryProvenance(ctx, now, 24*time.Hour, 1); err != nil || removed != 0 {
+		t.Fatalf("same-cutoff retry removed %d: %v", removed, err)
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", id)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM event_relays WHERE event_id=$1 AND is_first_seen AND seen_at=$2", id, first)
+	assertLifecycleCount(t, pool, 3, "SELECT count(*) FROM event_relays WHERE event_id=$1", id)
+	_ = openLifecycleFixture(t, pool, archive, 2, "compact", "", false)
+	if _, err := archive.ExpireSecondaryProvenance(ctx, now, 24*time.Hour, 1); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("secondary expiry accepted a stale generation: %v", err)
+	}
+}

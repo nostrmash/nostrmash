@@ -357,8 +357,8 @@ WHERE h.event_id = c.event_id
 -- name: PurgeStaleEventRelays :execrows
 -- Deletes duplicate provenance older than seen_before. The earliest-seen
 -- row per event (is_first_seen, maintained by triggers in migration 000070)
--- is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
--- cost tracks deletable backlog, not total table size.
+-- stays protected, including changes while waiting for the row lock.
+-- The candidate scan uses idx_event_relays_purge_nonfirst_seen_at.
 WITH candidates AS (
     SELECT er.event_id, er.relay_url
     FROM event_relays er
@@ -370,7 +370,9 @@ WITH candidates AS (
 DELETE FROM event_relays er
 USING candidates c
 WHERE er.event_id = c.event_id
-  AND er.relay_url = c.relay_url;
+  AND er.relay_url = c.relay_url
+  AND NOT er.is_first_seen
+  AND er.seen_at < @seen_before;
 
 -- name: PruneAuthorRecentEventsByAge :execrows
 WITH candidates AS (
