@@ -88,6 +88,8 @@ Temporary stress = 55 − demand − 1.680 − 40.74. The new recovery generatio
 
 Run `python3 -B benchmarks/durable/lifecycle_profiles.py` from the repository root. The executable reuses the capacity and rolling-window models. It emits 30/90/180-day, one-, two-, three-, five- and ten-year values by sampled, content-heavy and metadata-heavy mixes. Rate scenarios use the prior observed useful rate, model base rate, 1.5× and 2×. It reports separately the current-state stock, optional projection sensitivity, avoidable acquisition sensitivity, archive add-on, normal margin, extra recovery and transition stress. Tests check stock reconciliation and independence of policy dimensions. The published earlier 30/90/120-day series reproduces byte for byte.
 
+An operator can add an arbitrary finite horizon and change the storage budget without repricing a cohort as a different type of data. For example, `--custom-days 365 --durable-ceiling 550 --host-free 800 --physical-reserve 125 --transition-ceiling 75` adds a 365-day scenario for a different host. Budget flags apply to decimal GB scenario margins. The model still uses the measured NostrMash workload and recovery assumptions unless the operator substitutes evidence for those inputs.
+
 Zero credited structural work, zero avoidance, 1×. The base for these scenarios remains the original matched model anchor. The later funding preflight verifies a new stock and pressure cut on a young database.
 
 |Profile|Sample Y3 / late GB per year|Content Y3 / late GB per year|Metadata Y3 / late GB per year|

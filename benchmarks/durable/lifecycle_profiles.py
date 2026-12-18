@@ -1,7 +1,8 @@
 """Extend the durable stock model with deployment policy sensitivities."""
+import argparse
 import csv
 import sys
-from math import isclose
+from math import isclose, isfinite
 
 import lifecycle as base
 from lifecycle_windows import CREATOR_DAYS, DETAIL, STATE, rolling_stock
@@ -22,7 +23,9 @@ SIGNED_VERSION_GB_PER_COUNT = tuple(base.c.SCALE * cost / base.c.RATE
 
 
 def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
-             optional_projection=0., superseded_share=0.):
+             optional_projection=0., superseded_share=0., *, custom_days=None,
+             durable_ceiling=base.c.LIMIT, host_free=base.FREE, physical_reserve=100.,
+             transition_ceiling=55.):
     """Keep pricing separate for independent acquisition and materialisation.
 
     All scenarios retain the broad current graph. The archive add-on prices
@@ -30,7 +33,7 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     claims, tags, search, discovery or provenance attached. Superseded
     versions are incremental signed losers beyond the replaced baseline.
     """
-    window = PROFILES[profile]
+    window = custom_days if custom_days is not None and profile == 'custom' else PROFILES[profile]
     stock = rolling_stock(day, mix, rate, window, structural=structural)
     baseline = sum(stock.values())
     # Avoidance is an experimental cost fraction of retained aged detail.
@@ -58,28 +61,31 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     engine = base.ENGINE + stock['live_search'] + stock['task_growth']
     recovery = stock['recovery']
     postgres = total - engine - recovery
-    host_after_stress = base.FREE - (total-base.START) - base.HOST - base.WEEK
+    host_after_stress = host_free - (total-base.START) - (base.HOST-100+physical_reserve) - base.WEEK
     assert isclose(total, baseline - avoided_acquisition - avoided_projection + archive)
     return {
         'total': total, 'postgres': postgres, 'engine': engine, 'recovery': recovery,
         'state': sum(stock[k] for k in STATE),
         'acquisition_avoidance': avoided_acquisition,
         'projection_avoidance': avoided_projection, 'archive_addon': archive,
-        'ceiling_margin': base.c.LIMIT-total,
+        'ceiling_margin': durable_ceiling-total,
         'pg_restore_stress': host_after_stress-max(0, postgres-35),
-        'transition_stress': 55-total-1.68-base.WEEK,
+        'transition_stress': transition_ceiling-total-1.68-base.WEEK,
     }
 
 
-def report():
+def report(custom_days=None, **budget):
     writer = csv.writer(sys.stdout, lineterminator='\n')
     columns = estimate(0, base.c.M, 1, 'balanced').keys()
     writer.writerow(['mix', 'rate', 'profile', 'structural_hypothesis', 'avoidable_share',
                      'optional_projection_share', 'superseded_share', 'day',
                      *columns, 'annual_y9_to_y10', 'physical_plateau'])
+    profiles = list(PROFILES)
+    if custom_days is not None:
+        profiles.append('custom')
     for label, mix in base.MIXES.items():
         for rate in (110_679/base.c.RATE, 1, 1.5, 2):
-            for profile in PROFILES:
+            for profile in profiles:
                 options = (0., .1) if profile == 'custom_no_optional_discovery' else (0.,)
                 versions = (0., .5) if profile == 'archive' else (0.,)
                 for structural in (False, True):
@@ -88,11 +94,12 @@ def report():
                             for superseded in versions:
                                 def at(day):
                                     return estimate(day, mix, rate, profile, structural, avoidable,
-                                                    optional, superseded)
+                                                    optional, superseded, custom_days=custom_days, **budget)
 
                                 late = at(3650)['total'] - at(3285)['total']
                                 for day in (*base.DAYS, 3650):
-                                    writer.writerow([label, round(rate, 6), profile, int(structural),
+                                    profile_label = f'custom_{custom_days}d' if profile == 'custom' else profile
+                                    writer.writerow([label, round(rate, 6), profile_label, int(structural),
                                                      avoidable, optional, superseded, day,
                                                      *(round(v, 3) for v in at(day).values()),
                                                      round(late, 3), 'unproved'])
@@ -116,8 +123,27 @@ def checks():
             assert optional['state'] == balanced['state'] and optional['engine'] == balanced['engine']
             defenses = estimate(day, mix, 1, 'balanced', avoidance=.1)
             assert isclose(defenses['total']+defenses['acquisition_avoidance'], balanced['total'])
+            extended = estimate(day, mix, 1, 'custom', custom_days=365, durable_ceiling=500.)
+            assert extended['total'] >= custom['total']
+            assert isclose(extended['ceiling_margin']+extended['total'], 500.)
+
+
+def positive_gb(raw):
+    value = float(raw)
+    if not isfinite(value) or value <= 0:
+        raise argparse.ArgumentTypeError('budget must be finite and positive')
+    return value
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--custom-days', type=int, help='add a finite comparison from 1 to 36525 days')
+    parser.add_argument('--durable-ceiling', type=positive_gb, default=base.c.LIMIT, help='decimal GB')
+    parser.add_argument('--host-free', type=positive_gb, default=base.FREE, help='decimal GB at the model anchor')
+    parser.add_argument('--physical-reserve', type=positive_gb, default=100., help='decimal GB')
+    parser.add_argument('--transition-ceiling', type=positive_gb, default=55., help='decimal GB')
+    args = parser.parse_args()
+    if args.custom_days is not None and not 1 <= args.custom_days <= 36525:
+        parser.error('custom day horizon must be from 1 to 36525')
     checks()
-    report()
+    report(**vars(args))
