@@ -10,6 +10,10 @@ import subprocess
 SHA = re.compile(r"[0-9a-f]{40}")
 QUERY_TEST = re.compile(r"internal/query/[^/]+_test\.go")
 FORCED_REASONS = ("infrastructure", "migration", "rollback")
+PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
+CONTAINER = re.compile(r"[0-9a-f]{64}")
+ROLE_PORTS = {"api": 8080, "ingestor": 9090, "worker": 9090, "trust_worker": 9090}
+BUILD_COMMIT = re.compile(r'(?<=\bcommit=")[0-9a-f]{40}(?=")')
 
 
 def runtime_paths(paths):
@@ -42,15 +46,59 @@ def plan(deployed, proposed, forced_reason=None):
             "runtime_paths": relevant, "changed_paths": len(paths)}
 
 
+def docker_output(*args):
+    return subprocess.check_output(["docker", *args], text=True, timeout=5).strip()
+
+
+def running_containers(project):
+    containers = {}
+    for role in (*ROLE_PORTS, "edge"):
+        container = docker_output(
+            "ps", "--no-trunc", "--filter", f"label=com.docker.compose.project={project}",
+            "--filter", f"label=com.docker.compose.service={role}", "--format", "{{.ID}}",
+        )
+        if not CONTAINER.fullmatch(container):
+            raise ValueError(f"expected one running {role} container in {project}")
+        containers[role] = container
+    return containers
+
+
+def deployed_source(project):
+    if not PROJECT.fullmatch(project):
+        raise ValueError("invalid Compose project name")
+    containers = running_containers(project)
+    commits = set()
+    for role, container in containers.items():
+        if docker_output("inspect", "--format", "{{.State.Health.Status}}", container) != "healthy":
+            raise ValueError(f"running {role} container is unhealthy")
+        if role in ROLE_PORTS:
+            script = 'busybox wget -T 3 -qO- "$1" | busybox grep -F "nostrmash_build_info{"'
+            metric = docker_output("exec", container, "sh", "-c", script, "runtime-changes",
+                                   f"http://127.0.0.1:{ROLE_PORTS[role]}/metrics")
+            observed = BUILD_COMMIT.findall(metric)
+            if len(observed) != 1:
+                raise ValueError(f"running {role} did not report one exact source commit")
+            commits.update(observed)
+    if len(commits) != 1 or running_containers(project) != containers:
+        raise ValueError("serving roles disagree or changed during preflight")
+    return commits.pop()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("deployed")
+    parser.add_argument("deployed", nargs="?", help="previously verified deployed source commit")
     parser.add_argument("proposed")
+    parser.add_argument("--compose-project", help="verify the deployed source directly from the running Compose project")
     parser.add_argument("--force", choices=FORCED_REASONS, help="record an explicit operator deployment reason")
     args = parser.parse_args()
+    if (args.deployed is None) == (args.compose_project is None):
+        parser.error("provide a deployed commit or --compose-project")
     try:
-        result = plan(args.deployed, args.proposed, args.force)
-    except (ValueError, subprocess.SubprocessError) as error:
+        deployed = args.deployed if args.compose_project is None else deployed_source(args.compose_project)
+        result = plan(deployed, args.proposed, args.force)
+        if args.compose_project is not None:
+            result["deployed"] = deployed
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Cannot classify release: {error}\n")
     print(json.dumps(result, sort_keys=True))
 

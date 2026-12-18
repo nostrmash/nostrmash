@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location("runtime_changes", Path(__file__).with_name("runtime-changes.py"))
@@ -57,6 +58,48 @@ class RuntimeChangesTest(unittest.TestCase):
                                          classifier.plan(proposed, proposed, reason))
             finally:
                 os.chdir(saved_path)
+
+
+    def test_running_roles_must_agree_and_stay_healthy(self):
+        roles = (*classifier.ROLE_PORTS, "edge")
+        ids = {role: f"{i:064x}" for i, role in enumerate(roles, 1)}
+        build = "a" * 40
+
+        def observe(*args):
+            operation = args[0]
+            if operation == "ps":
+                project = "label=com.docker.compose.project=serving-project"
+                self.assertIn(project, args)
+                service = next(a for a in args if a.startswith("label=com.docker.compose.service="))
+                return ids[service.rsplit("=", 1)[1]]
+            if operation == "inspect":
+                return "unhealthy" if fault == "health" and args[-1] == ids["edge"] else "healthy"
+            if operation == "exec":
+                role = next(role for role, ident in ids.items() if ident == args[1])
+                self.assertEqual(f"http://127.0.0.1:{classifier.ROLE_PORTS[role]}/metrics", args[-1])
+                digest = "b" * 40 if fault == "mixed" and role == "worker" else build
+                if role == "worker" and fault == "empty":
+                    return ""
+                if role == "worker" and fault == "replacement":
+                    ids[role] = "e" * 64
+                return f'nostrmash_build_info{{commit="{digest}",role="{role}"}} 1'
+            self.fail(f"unexpected Docker operation: {args}")
+
+        for fault in (None, "mixed", "empty", "health", "replacement"):
+            with self.subTest(fault=fault), mock.patch.object(classifier, "docker_output", side_effect=observe):
+                if fault is None:
+                    self.assertEqual(build, classifier.deployed_source("serving-project"))
+                else:
+                    with self.assertRaises(ValueError):
+                        classifier.deployed_source("serving-project")
+
+    def test_split_role_and_invalid_project_stop_the_classification(self):
+        with mock.patch.object(classifier, "docker_output", return_value=f'{"1" * 64}\n{"2" * 64}') as docker:
+            with self.assertRaisesRegex(ValueError, "invalid Compose project"):
+                classifier.deployed_source("; untrusted project")
+            docker.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "expected one running api"):
+                classifier.deployed_source("serving-project")
 
 
 if __name__ == "__main__":

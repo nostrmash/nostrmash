@@ -14,4 +14,12 @@ The hosted cold-restore workflow uses real application and edge builds and dispo
 
 `scripts/release/runtime-changes.py` compares the verified deployed SHA with a proposed SHA. The initial allowlist covers `docs/testing.md` and Go test files directly under `internal/query`; the build excludes the former and the serving binaries do not compile the latter. The classifier retains Compose, runtime code, edge configuration, images, migration inputs and every unreviewed path. It requests a deploy across divergent history.
 
+The release host can derive the deployed SHA from its running Compose project instead of forwarding a revision from the new push.
+
+```sh
+python3 scripts/release/runtime-changes.py --compose-project "$COMPOSE_PROJECT_NAME" "$PROPOSED_SOURCE_SHA"
+```
+
+This preflight requires one healthy container for each serving role and edge, one common exact application commit, and the same container set at the end of the read. An incomplete or changing deployment exits with an error so the prospective controller can retry and alert. Use a repository checkout that knows both source revisions. The existing explicit deployed-SHA form remains available for an approved recovery when the application is unavailable.
+
 Use the classifier in a deployment trigger only with a trusted source for the live SHA, serialized release handling and failure alerting. The operator path accepts an explicit `--force infrastructure`, `--force migration` or `--force rollback` for a known source commit, including a redeploy of the already deployed commit. Git diff across the deployed range catches outstanding runtime changes when the newest commit contains only test edits. A Coolify path filter on the newest push alone cannot establish that property. Retain the current automatic deploy until a replacement trigger passes those tests and has a manual recovery path.
