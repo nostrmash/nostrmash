@@ -84,19 +84,28 @@ func (s *PostgresStore) lifecycleRehearsal(policy lifecycle.Effective) (*Lifecyc
 	if err != nil {
 		return nil, err
 	}
-	live := make(map[int]lifecycle.AcquisitionMode)
+	primary := make(map[int]lifecycle.AcquisitionMode)
 	for kind, mode := range snapshot.Acquisition {
 		switch mode {
-		case lifecycle.Full, lifecycle.CurrentState, lifecycle.Census:
-			live[kind] = mode
+		case lifecycle.Full, lifecycle.CurrentState:
+			primary[kind] = mode
 		}
 	}
-	filters, err := json.Marshal(live)
+	filters, err := json.Marshal(primary)
 	if err != nil {
 		return nil, err
 	}
-	group := sha256.Sum256(filters)
-	return &LifecycleRehearsal{store: s, policy: snapshot, checkpointGroup: "lifecycle-live-v1-" + hex.EncodeToString(group[:])}, nil
+	primaryHash := sha256.Sum256(filters)
+	censusFilters, err := json.Marshal(snapshot.CensusKinds())
+	if err != nil {
+		return nil, err
+	}
+	censusHash := sha256.Sum256(censusFilters)
+	return &LifecycleRehearsal{
+		store: s, policy: snapshot,
+		checkpointGroup:       "lifecycle-primary-v1-" + hex.EncodeToString(primaryHash[:]),
+		censusCheckpointGroup: "lifecycle-census-v1-" + hex.EncodeToString(censusHash[:]),
+	}, nil
 }
 
 func (r *LifecycleRehearsal) bindSchema(ctx context.Context, tx pgx.Tx) error {

@@ -59,16 +59,17 @@ type Counters struct {
 
 // Processor validates relay payloads and writes canonical/quarantine rows.
 type Processor struct {
-	log                *slog.Logger
-	store              EventStore
-	validateOpts       nostr.Options
-	lifecyclePreview   *lifecycle.Effective
-	lifecycleRehearsal *store.LifecycleRehearsal
-	checkpointWriter   CheckpointWriter
-	validCount         atomic.Uint64
-	dupeCount          atomic.Uint64
-	invalidCount       atomic.Uint64
-	gatedCount         atomic.Uint64
+	log                       *slog.Logger
+	store                     EventStore
+	validateOpts              nostr.Options
+	lifecyclePreview          *lifecycle.Effective
+	lifecycleRehearsal        *store.LifecycleRehearsal
+	checkpointWriter          CheckpointWriter
+	lifecycleCensusCheckpoint CheckpointWriter
+	validCount                atomic.Uint64
+	dupeCount                 atomic.Uint64
+	invalidCount              atomic.Uint64
+	gatedCount                atomic.Uint64
 
 	// Trust gate (optional). When trustedAuthors is nil the gate is disabled
 	// and all valid events pass.
@@ -354,6 +355,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		p.observeLifecyclePreview(ctx, result.Event.Kind, lookup)
 		if p.lifecycleRehearsal != nil {
 			path := lifecycleReceiptPath(ctx, lookup)
+			if path == lifecycle.Background {
+				checkpoint = p.lifecycleCheckpoint(ctx, result.Event.Kind, checkpoint)
+			}
 			switch p.lifecycleRehearsal.AcquisitionIntent(path, result.Event.Kind) {
 			case lifecycle.SeparateAuthority:
 				return errors.New("rehearsal does not own this receipt path")

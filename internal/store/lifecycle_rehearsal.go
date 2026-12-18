@@ -21,10 +21,11 @@ var ErrLifecycleGeneration = errors.New("lifecycle rehearsal generation changed"
 // LifecycleRehearsal exercises real store paths in a disposable schema.
 // No serving role constructs it or creates its ownership table.
 type LifecycleRehearsal struct {
-	store           *PostgresStore
-	policy          lifecycle.Effective
-	schema          string
-	checkpointGroup string
+	store                 *PostgresStore
+	policy                lifecycle.Effective
+	schema                string
+	checkpointGroup       string
+	censusCheckpointGroup string
 }
 
 func (r *LifecycleRehearsal) OwnsPool(pool *pgxpool.Pool) bool {

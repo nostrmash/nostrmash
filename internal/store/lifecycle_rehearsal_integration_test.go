@@ -226,7 +226,7 @@ func TestLifecycleRehearsalCheckpointScopeAndGeneration(t *testing.T) {
 
 	second := openLifecycleFixture(t, pool, first, 2, "balanced", `,"retention":{"canonical_background":{"mode":"finite","days":180}}`, true)
 	_, _, secondGroup := second.LiveSubscription()
-	if secondGroup != group {
+	if secondGroup != group || second.CensusCheckpointGroup() != first.CensusCheckpointGroup() {
 		t.Fatal("retention-only change rotated live checkpoints")
 	}
 	resolve(second, secondGroup, "checkpoint", created.Unix()-5)
@@ -240,8 +240,8 @@ func TestLifecycleRehearsalCheckpointScopeAndGeneration(t *testing.T) {
 
 	third := openLifecycleFixture(t, pool, second, 3, "balanced", `,"acquisition":{"0":"current_state"}`, true)
 	newPrimary, _, thirdGroup := third.LiveSubscription()
-	if thirdGroup == group || !slices.Equal(primary, newPrimary) {
-		t.Fatal("a change to current-state semantics did not isolate the cursor")
+	if thirdGroup == group || !slices.Equal(primary, newPrimary) || third.CensusCheckpointGroup() != first.CensusCheckpointGroup() {
+		t.Fatal("a primary acquisition change did not rotate only the primary cursor")
 	}
 	resolve(third, thirdGroup, "bootstrap_lookback", 0)
 	_, observation.Payload = lifecycleSigned(t, 0, created.Add(-time.Minute), `{"name":"obsolete"}`)

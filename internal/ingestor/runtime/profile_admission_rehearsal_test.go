@@ -309,7 +309,7 @@ func TestLifecycleProfileLookupUsesGuardedSocketAndCurrentProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	processor.SetLifecycleRehearsal(trial)
+	processor.SetLifecycleRehearsal(trial, nil)
 	r := runner{eventStore: s, processor: processor, kinds: []int{0, 1}, admission: admission}
 	allow := true
 	writeContinuousLease(t, cfg.ContinuousAdmission, continuousLease{"trial", "8:1", "42", time.Now(), &allow})

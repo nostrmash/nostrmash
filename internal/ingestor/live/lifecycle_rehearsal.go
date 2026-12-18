@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -15,8 +16,19 @@ import (
 
 // SetLifecycleRehearsal is used by disposable integration fixtures. Serving
 // startup only sets the preview and retains the normal writer.
-func (p *Processor) SetLifecycleRehearsal(trial *store.LifecycleRehearsal) {
+func (p *Processor) SetLifecycleRehearsal(trial *store.LifecycleRehearsal, census CheckpointWriter) {
 	p.lifecycleRehearsal = trial
+	p.lifecycleCensusCheckpoint = census
+}
+
+func (p *Processor) lifecycleCheckpoint(ctx context.Context, kind int, primary CheckpointWriter) CheckpointWriter {
+	if relay.SubscriptionMismatch(ctx, kind) != "" {
+		return nil
+	}
+	if p.lifecycleRehearsal.AcquisitionIntent(lifecycle.Background, kind) == lifecycle.CensusOnly {
+		return p.lifecycleCensusCheckpoint
+	}
+	return primary
 }
 
 func lifecycleReceiptPath(ctx context.Context, lookup *requestedObservation) lifecycle.AcquisitionPath {
