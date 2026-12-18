@@ -38,7 +38,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	relayURL string,
 	relaySeenAt time.Time,
 ) (outcome CanonicalInsertResult, err error) {
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, false)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, nil)
 }
 
 // GuardedNoteVisible checks current local visibility for a signed kind-1 miss.
@@ -66,11 +66,20 @@ func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event
 	if event.Kind != 1 {
 		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
 	}
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, true)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, func(ctx context.Context, tx pgx.Tx) error {
+		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return readmodel.ErrEventWithheld
+		}
+		return nil
+	})
 }
 
 func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Event, tags [][]string,
-	relayURL string, relaySeenAt time.Time, guardedNote bool) (outcome CanonicalInsertResult, err error) {
+	relayURL string, relaySeenAt time.Time, guard func(context.Context, pgx.Tx) error) (outcome CanonicalInsertResult, err error) {
 	started := time.Now()
 	ctx, span := traceutil.StartSpan(ctx, "store.insert_canonical_event")
 	defer func() {
@@ -92,15 +101,12 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if guardedNote {
-		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
-		if err != nil {
+	if guard != nil {
+		if err := guard(ctx, tx); err != nil {
 			return outcome, err
 		}
-		if !visible {
-			return outcome, readmodel.ErrEventWithheld
-		}
 	}
+
 	outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
 	if err != nil {
 		return outcome, err

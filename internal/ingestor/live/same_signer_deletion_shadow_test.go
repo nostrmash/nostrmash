@@ -2,12 +2,12 @@ package live
 
 import (
 	"context"
-	"encoding/hex"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -15,35 +15,6 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
-
-// sameSignerReplyDeletionTarget screens the candidate without admitting it.
-// Keep the first trial to one exact ordinary kind-1 reply. Address, mixed
-// target and multi-target deletions keep the existing author gate.
-func sameSignerReplyDeletionTarget(event *nostr.Event) string {
-	if event == nil || event.Kind != 5 {
-		return ""
-	}
-	var target string
-	for _, tag := range event.Tags {
-		if len(tag) == 0 {
-			continue
-		}
-		switch tag[0] {
-		case "a":
-			return ""
-		case "e":
-			if target != "" || len(tag) < 2 || len(tag[1]) != 64 {
-				return ""
-			}
-			raw, err := hex.DecodeString(tag[1])
-			if err != nil || hex.EncodeToString(raw) != tag[1] {
-				return ""
-			}
-			target = tag[1]
-		}
-	}
-	return target
-}
 
 // All access paths are keyed by exact IDs. A match is evidence for an
 // experiment. A real writer must recheck inside its committing transaction.
@@ -95,7 +66,7 @@ func TestSameSignerLinkedReplyAndDeletionGate(t *testing.T) {
 	if db.canonicalWrites != 1 || processor.Snapshot().Gated != 1 {
 		t.Fatal("expected the current author gate to withhold the deletion")
 	}
-	if got := sameSignerReplyDeletionTarget(deletion.Event); got != reply.Event.ID {
+	if got := nostr.SingleDeletionTarget(deletion.Event.Kind, deletion.Event.Tags); got != reply.Event.ID {
 		t.Fatalf("single exact-ID candidate returned %q", got)
 	}
 }
@@ -111,7 +82,7 @@ func TestSameSignerShadowRefusesMixedTargets(t *testing.T) {
 		{{"a", "30023:wrong:edition"}},
 	} {
 		event := &nostr.Event{Kind: 5, Tags: tags}
-		if got := sameSignerReplyDeletionTarget(event); got != "" {
+		if got := nostr.SingleDeletionTarget(event.Kind, event.Tags); got != "" {
 			t.Fatalf("ambiguous request targets %q", got)
 		}
 	}
@@ -120,7 +91,7 @@ func TestSameSignerShadowRefusesMixedTargets(t *testing.T) {
 func previewSameSignerReplyDeletion(ctx context.Context, conn interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, verified *nostr.Event) (bool, error) {
-	target := sameSignerReplyDeletionTarget(verified)
+	target := nostr.SingleDeletionTarget(verified.Kind, verified.Tags)
 	if target == "" {
 		return false, nil
 	}
@@ -195,10 +166,59 @@ func TestSameSignerReplyDeletionProbe(t *testing.T) {
 	}
 	t.Logf("200 warm probes in %s", time.Since(started))
 
-	// Exercise the existing ledger in the fixture after an explicit insert.
-	// The production and test processors both leave the new admission path unwired.
-	deletion := add(expected.RawJSON)
-	if err := projectors.ProjectDeletionEvents(ctx, deletion.ID); err != nil {
+	// Exercise the exception through the real signed ingest path. Runtime
+	// construction still leaves this writer unwired.
+	processor, err := NewProcessor(silentLogger(), db, nostr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor.SetTrustGate(TrustGateModeTrustedOnly, &fakeTrustedAuthors{loaded: true}, db)
+	processor.SetLinkedReplyDeletionWriter(db)
+
+	wrongSigner := signedEventPayload(t, 5, now, [][]string{{"e", reply.ID}})
+	if err := processor.Handle(ctx, "wss://fixture.example", wrongSigner); err != nil {
+		t.Fatal(err)
+	}
+	stale := signedEventPayloadForKey(t, priv, 5, now-2, [][]string{{"e", reply.ID}})
+	if err := processor.Handle(ctx, "wss://fixture.example", stale); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	if _, err := hold.Exec(ctx, "SELECT id FROM events WHERE id=$1 FOR UPDATE", reply.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := processor.Handle(ctx, "wss://fixture.example", expected.RawJSON); err == nil {
+		t.Fatal("expected a conflicting lock to fail closed")
+	}
+	var persisted int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE kind=5").Scan(&persisted); err != nil || persisted != 0 {
+		t.Fatalf("withheld and interrupted writes persisted %d deletions: %v", persisted, err)
+	}
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := processor.Handle(ctx, "wss://fixture.example", expected.RawJSON); err != nil {
+		t.Fatal(err)
+	}
+	second := signedEventPayloadForKey(t, priv, 5, now+1, [][]string{{"e", reply.ID}})
+	if err := processor.Handle(ctx, "wss://fixture.example", second); err != nil {
+		t.Fatal(err)
+	}
+	if got := processor.Snapshot(); got.Valid != 1 || got.Gated != 3 {
+		t.Fatalf("first deletion and pending recheck: %+v", got)
+	}
+	// Both sides of the canonical commit succeeded. Repair consumes the
+	// ordinary deletion job and owns the same durable safety ledger.
+	var jobsCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE idempotency_key=$1`,
+		"derive_event_bundle:"+expected.Event.ID).Scan(&jobsCount); err != nil || jobsCount != 1 {
+		t.Fatalf("canonical deletion job: %d %v", jobsCount, err)
+	}
+	if err := projectors.ProjectDeletionEvents(ctx, expected.Event.ID); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := previewSameSignerReplyDeletion(ctx, pool, expected.Event); err != nil || ok {
