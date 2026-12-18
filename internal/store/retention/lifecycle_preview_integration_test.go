@@ -45,6 +45,17 @@ func TestLifecycleAuditUsesDatabaseEnforcedTempLimit(t *testing.T) {
 		lifecycle_reference_reservations TO `+role); err != nil {
 		t.Fatal(err)
 	}
+	// The independently staged historical migration can be installed before
+	// the lifecycle package. Its read-only protection probe needs one grant.
+	var historicalEffects bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('historical_effects') IS NOT NULL").Scan(&historicalEffects); err != nil {
+		t.Fatal(err)
+	}
+	if historicalEffects {
+		if _, err := pool.Exec(ctx, "GRANT SELECT ON historical_effects TO "+role); err != nil {
+			t.Fatal(err)
+		}
+	}
 	connect := func() *pgxpool.Pool {
 		t.Helper()
 		cfg := pool.Config()
