@@ -32,7 +32,6 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
-      SHADOW_POSTGRES: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -40,6 +39,8 @@ jobs:
           go-version: '1.26.12'
       - run: go run ./cmd/migrate
       - name: Verify sampling caps and protected-content exclusion in PostgreSQL
+        env:
+          SHADOW_POSTGRES: ${{ job.services.postgres.id }}
         run: |
           python3 - <<'PY'
           import os
