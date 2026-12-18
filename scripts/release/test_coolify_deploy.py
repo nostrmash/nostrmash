@@ -11,12 +11,12 @@ spec.loader.exec_module(coolify)
 
 class PinTest(unittest.TestCase):
     def fixture(self):
-        app = {'uuid': 'fixture-app', 'id': 42, 'git_repository': 'https://example.test/fixture',
+        app = {'uuid': 'fixture-app', 'git_repository': 'fixture/worker',
                'git_branch': 'staging', 'build_pack': 'dockercompose', 'git_commit_sha': 'HEAD',
                'settings': {'is_auto_deploy_enabled': False}}
         target = 'b' * 40
         deploy = {'deployments': [{'resource_uuid': app['uuid'], 'deployment_uuid': 'fixture-deployment'}]}
-        job = {'deployment_uuid': 'fixture-deployment', 'application_id': 42, 'commit': target, 'status': 'queued'}
+        job = {'deployment_uuid': 'fixture-deployment', 'commit': target, 'status': 'queued'}
         return app, target, deploy, job
 
     def run_fixture(self, client, app, target):
@@ -27,13 +27,14 @@ class PinTest(unittest.TestCase):
         app, target, accepted, job = self.fixture()
         pinned = dict(app, git_commit_sha=target)
         client = Mock()
-        client.request.side_effect = [app, {'uuid': app['uuid']}, pinned, accepted, job,
-                                      dict(job, status='finished'), pinned]
+        client.request.side_effect = [app, {'uuid': app['uuid']}, pinned, accepted, {'deployments': [job]},
+                                      {'deployments': [dict(job, status='finished')]}, pinned]
         result = self.run_fixture(client, app, target)
         self.assertEqual({'deployment_uuid': 'fixture-deployment', 'source': target, 'status': 'finished'}, result)
         self.assertEqual(['GET', 'PATCH', 'GET', 'POST', 'GET', 'GET', 'GET'],
                          [call.args[0] for call in client.request.call_args_list])
         self.assertEqual({'git_commit_sha': target}, client.request.call_args_list[1].args[2])
+        self.assertEqual('/deployments/applications/fixture-app?take=1', client.request.call_args_list[4].args[1])
 
     def test_unmatched_pin_and_auto_deploy_block_enqueue(self):
         app, target, _, _ = self.fixture()
@@ -50,7 +51,16 @@ class PinTest(unittest.TestCase):
         app, target, accepted, job = self.fixture()
         client = Mock()
         client.request.side_effect = [app, {'uuid': app['uuid']}, dict(app, git_commit_sha=target), accepted,
-                                      dict(job, commit='a' * 40, status='finished')]
+                                      {'deployments': [dict(job, commit='a' * 40, status='finished')]}]
+        with self.assertRaisesRegex(ValueError, 'different application or source'):
+            self.run_fixture(client, app, target)
+        self.assertEqual(1, sum(call.args[0] == 'POST' for call in client.request.call_args_list))
+
+    def test_newest_deployment_must_be_the_accepted_receipt(self):
+        app, target, accepted, job = self.fixture()
+        client = Mock()
+        client.request.side_effect = [app, {'uuid': app['uuid']}, dict(app, git_commit_sha=target), accepted,
+                                      {'deployments': [dict(job, deployment_uuid='foreign-deployment')]}]
         with self.assertRaisesRegex(ValueError, 'different application or source'):
             self.run_fixture(client, app, target)
         self.assertEqual(1, sum(call.args[0] == 'POST' for call in client.request.call_args_list))
