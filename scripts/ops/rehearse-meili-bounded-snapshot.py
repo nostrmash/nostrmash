@@ -184,7 +184,15 @@ def run(work, exits):
     assert request(restored, f"/tasks/{accepted_uid}") == receipt
     assert request(restored, f"/tasks/{created}") == failed_receipt
     assert fingerprint(current) == digest and fingerprint(previous) == previous_digest
-    volumes = {name: BOUNDARY["check_volume"](targets[name], path, VOLUME_BYTES)["charged_bytes"] for name, path in backing.items()}
+    # ext4 on the runner and the loopback filesystem have separate flush
+    # boundaries. Observe charged host extents after both have settled.
+    for name, path in backing.items():
+        command("sync", "-f", str(targets[name]))
+        command("sync", str(path))
+    volumes = {name: path.stat().st_blocks * 512 for name, path in backing.items()}
+    print(json.dumps({"backing_charge_after_restore": volumes}, sort_keys=True))
+    for name, path in backing.items():
+        BOUNDARY["check_volume"](targets[name], path, VOLUME_BYTES)
     charge = sum(volumes.values())
     assert len(backing) * VOLUME_BYTES <= charge <= len(backing) * (VOLUME_BYTES + MIB), volumes
     print(json.dumps({"capture_scratch_refused_when_full": failed["status"],

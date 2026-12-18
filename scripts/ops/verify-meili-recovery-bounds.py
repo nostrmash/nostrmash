@@ -31,8 +31,10 @@ def check_volume(mount: Path, backing: Path, maximum: int):
     block_bytes = 512 * int((block_path / "size").read_text())
     info = backing.stat()
     allocated = 512 * info.st_blocks
-    if not stat.S_ISREG(info.st_mode) or not 0 < block_bytes <= info.st_size <= maximum or allocated < info.st_size:
-        raise ValueError("recovery device exceeds its ceiling or its backing is sparse")
+    if not stat.S_ISREG(info.st_mode) or not 0 < block_bytes <= info.st_size <= maximum:
+        raise ValueError("recovery device or logical backing exceeds its ceiling")
+    if allocated < info.st_size:
+        raise ValueError(f"loop backing is sparse: {allocated} physical bytes for {info.st_size} logical bytes")
     marker = (mount / ".recovery-bound").lstat()
     mounted = mount.stat()
     if not stat.S_ISREG(marker.st_mode) or marker.st_dev != mounted.st_dev or mounted.st_dev == backing.stat().st_dev:
@@ -86,7 +88,8 @@ def main():
         if args.container:
             check_container(args.container, args.image_id, args.capture_mount, args.archive_mount)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"recovery limits could not be verified ({type(error).__name__})\n")
+        reason = str(error) if type(error) is ValueError else type(error).__name__
+        parser.exit(1, f"recovery limits could not be verified ({reason})\n")
     print(json.dumps({"capture": capture, "archive": archive, "allocated_bytes": allocated, "container_verified": bool(args.container)}, sort_keys=True))
 
 
