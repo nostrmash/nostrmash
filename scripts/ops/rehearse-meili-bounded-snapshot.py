@@ -73,6 +73,28 @@ def force_full_volume(path):
         filler.unlink(missing_ok=True)
 
 
+def verify_compose_policy(work, targets):
+    base = work / "base.yml"
+    base.write_text("services:\n  meilisearch:\n    image: " + FIXTURE["IMAGE"] + "\n"
+                    "    volumes:\n      - live:/meili_data\nvolumes:\n  live: {}\n")
+    overlay = Path(__file__).resolve().parents[2] / "docker-compose.meili-recovery.yml"
+    args = ["docker", "compose", "-f", str(base), "-f", str(overlay), "config", "--format", "json"]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env=dict(os.environ, NOSTRMASH_MEILI_CAPTURE_MOUNT=str(targets["scratch"]),
+                                   NOSTRMASH_MEILI_ARCHIVE_MOUNT=str(targets["snapshots"]))) as process:
+        data, _ = process.communicate(timeout=10)
+        assert process.returncode == 0, "recovery Compose overlay failed to resolve"
+    service = json.loads(data)["services"]["meilisearch"]
+    assert service["read_only"] and service["environment"]["TMPDIR"] == "/tmp"
+    assert service["environment"]["MEILI_SNAPSHOT_DIR"] == "/recovery-snapshots"
+    mounts = {mount["target"]: mount for mount in service["volumes"]}
+    assert mounts["/meili_data"]["source"] == "live"
+    for path, target in (("/tmp", targets["scratch"]), ("/recovery-snapshots", targets["snapshots"])):
+        assert mounts[path]["source"] == str(target) and mounts[path]["bind"]["create_host_path"] is False
+        marker = next(mount for mount in mounts.values() if mount["source"] == str(target / ".recovery-bound"))
+        assert marker["read_only"] and marker["bind"]["create_host_path"] is False
+
+
 def run(work, exits):
     root = work / "fixture"
     root.mkdir()
@@ -82,6 +104,7 @@ def run(work, exits):
         exits.enter_context(bounded_volume(path, backing[name]))
         force_full_volume(path)
     assert len({path.stat().st_dev for path in targets.values()}) == len(targets)
+    verify_compose_policy(work, targets)
     docker = FIXTURE["docker"]
     containers = []
 
