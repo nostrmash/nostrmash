@@ -98,6 +98,9 @@ test "$(docker image inspect --format '{{.Id}}' "$edge")" = "$edge"
 docker compose -f "$scratch/restore.json" up -d --wait --wait-timeout 160 edge
 docker compose -f "$scratch/restore.json" exec -T api wget -qO- http://127.0.0.1:8080/ready
 docker compose -f "$scratch/restore.json" exec -T edge wget -qO- http://127.0.0.1:8080/health
-test "$(docker compose -f "$scratch/restore.json" exec -T api printenv ROLLBACK_LITERAL)" = '${fixture_missing}:$second'
+if [[ $(docker compose -f "$scratch/restore.json" exec -T api printenv ROLLBACK_LITERAL) != '${fixture_missing}:$second' ]]; then
+  printf 'Restored environment changed the fixture literal\n' >&2
+  exit 1
+fi
 test "$(docker compose -f "$scratch/restore.json" exec -T postgres psql -XAt -U fixture -d fixture \
   -c 'SELECT migration_id FROM schema_migrations_audit ORDER BY migration_id DESC LIMIT 1')" = "$schema"

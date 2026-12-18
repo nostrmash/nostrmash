@@ -107,18 +107,6 @@ def restore_config(raw, images):
     return compose
 
 
-def compose_literals(value):
-    # Compose interpolates JSON values as well as YAML. The captured source
-    # is already resolved, so preserve dollar signs on the second parse.
-    if isinstance(value, str):
-        return value.replace("$", "$$")
-    if isinstance(value, list):
-        return [compose_literals(item) for item in value]
-    if isinstance(value, dict):
-        return {key: compose_literals(item) for key, item in value.items()}
-    return value
-
-
 def oci_configurations(digest, descriptors, members, depth=0):
     if depth > 3 or digest not in descriptors:
         raise ValueError("archive is missing an OCI index descriptor")
@@ -310,7 +298,7 @@ def main():
         command.add_argument("directory", type=Path)
         command.add_argument("--source", required=True)
         command.add_argument("--schema", required=True)
-    take.add_argument("--compose", type=Path, required=True)
+    take.add_argument("--compose", type=Path, required=True, help="canonical JSON from docker compose config --format json")
     take.add_argument("--app", required=True)
     take.add_argument("--edge", required=True)
     for option in ("reserve", "archive-limit", "pool-limit", "funding"):
@@ -323,7 +311,9 @@ def main():
         else:
             result, compose = verified(args.directory, args.source, args.schema)
             if args.restore_compose:
-                write_private(args.restore_compose, json.dumps(compose_literals(compose)).encode())
+                # The canonical Compose export already encodes dollar signs
+                # for replay. Only image selection changes in restore_config.
+                write_private(args.restore_compose, json.dumps(compose).encode())
     except (OSError, EOFError, KeyError, TypeError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Rollback archive failed: {error}\n")
     print(json.dumps(result, indent=2, sort_keys=True))

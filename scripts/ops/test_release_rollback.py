@@ -65,7 +65,7 @@ class ReleaseRollbackTest(unittest.TestCase):
             roles = rollback.APP_ROLES + ("edge",)
             compose_path.write_text(json.dumps({"services": {
                 role: {"image": "fixture:mutable", "build": {"context": "."},
-                       "environment": {"POLICY": "synthetic"}} for role in roles
+                       "environment": {"POLICY": "synthetic", "LITERAL": "$${fixture_missing}:$$second"}} for role in roles
             }}))
             scratch = root / "fixture.tar.gz"
             app, edge = image_archive(scratch)
@@ -93,6 +93,7 @@ class ReleaseRollbackTest(unittest.TestCase):
                 self.assertEqual(edge if role == "edge" else app, service["image"])
                 self.assertNotIn("build", service)
                 self.assertEqual("never", service["pull_policy"])
+                self.assertEqual("$${fixture_missing}:$$second", service["environment"]["LITERAL"])
             with self.assertRaisesRegex(ValueError, "migration head"):
                 rollback.verified(folder, args.source, "migrations/000176_fixture.sql")
             with (folder / "images.tar.gz").open("ab") as archive:
@@ -112,10 +113,6 @@ class ReleaseRollbackTest(unittest.TestCase):
             ids = image_archive(expected, omit_index_child=True)
             with self.assertRaisesRegex(ValueError, "missing an OCI index descriptor"):
                 rollback.archive_images(expected, set(ids))
-
-    def test_compose_restore_preserves_literal_values_and_keys(self):
-        self.assertEqual({"$ENV": ["$$literal", {"x": "$$primary:$$secondary"}]},
-                         rollback.compose_literals({"$ENV": ["$literal", {"x": "$primary:$secondary"}]}))
 
     def test_capture_budget_includes_the_cold_copy(self):
         with tempfile.TemporaryDirectory() as work, patch.object(rollback, "inspect_image", return_value=800):
