@@ -33,7 +33,9 @@ def bounded_volume(target, backing):
     # Charge the fully allocated backing file once. The bytes written inside
     # its ext4 filesystem are a use of the reservation, not another charge.
     command("truncate", "-s", str(VOLUME_BYTES), str(backing))
-    command("mkfs.ext4", "-q", "-F", "-m", "0", "-E", "nodiscard", str(backing))
+    command("mkfs.ext4", "-q", "-F", "-m", "0", "-E", "nodiscard,lazy_itable_init=0,lazy_journal_init=0", str(backing))
+    # Eager initialisation finishes inode and journal zeroing before allocation.
+    # Linux loop zero-out can release backing extents even on a nodiscard mount.
     # Allocate holes after formatting, which can release earlier extents.
     # st_blocks may include a small extent-tree charge on the host filesystem.
     command("fallocate", "-l", str(VOLUME_BYTES), str(backing))
