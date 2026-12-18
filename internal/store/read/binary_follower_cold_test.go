@@ -167,7 +167,7 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 	for _, query := range []struct {
 		name, text string
 		args       []any
-	}{{"text-original", current, textArgs}, {"text-split", textSplit, textArgs}, {"binary-split", binary, binaryArgs}} {
+	}{{"text-original", current, textArgs}, {"text-split", textSplit, textArgs}, {"binary-prefix-seeks", binary, binaryArgs}} {
 		rows, err := pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, COSTS OFF, TIMING OFF) "+query.text, query.args...)
 		if err != nil {
 			t.Fatal(err)

@@ -32,13 +32,15 @@ func binaryFollowersPageQuery(target string, count int, cursor *readmodel.Follow
 		return "", nil, false
 	}
 
-	// Separate the equality branch so PostgreSQL can seek on all four
-	// index keys. The strict pair branch skips the entire tied source.
-	// Each branch caps its candidates at one page.
+	// Separate timestamp and source ranges so the planner can cost each
+	// prefix seek independently. A composite range can choose a bitmap
+	// scan and sort most of a hot hub before returning a single page.
+	// Each disjoint branch caps its candidates at one page.
 	const innerFields = "SELECT follower,source,contact_list_created_at FROM follower_edges_binary WHERE followed=$1"
 	query := output + " FROM ((" +
 		innerFields + " AND contact_list_created_at=$2 AND source=$3 AND follower>$4" + order + " LIMIT $5) UNION ALL (" +
-		innerFields + " AND (contact_list_created_at, source)<($2,$3)" + order + " LIMIT $5)) candidates" +
+		innerFields + " AND contact_list_created_at=$2 AND source<$3" + order + " LIMIT $5) UNION ALL (" +
+		innerFields + " AND contact_list_created_at<$2" + order + " LIMIT $5)) candidates" +
 		order + " LIMIT $5"
 	return query, []any{targetKey, cursor.ContactListCreatedAt, source, follower, count}, true
 }
