@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nostrmash/nostrmash/internal/eventtags"
 	"github.com/nostrmash/nostrmash/internal/jobs"
@@ -305,6 +306,10 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 		pubkey,
 	)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "event_relays_event_id_fkey" {
+			return ErrCachedSourceMissing
+		}
 		return fmt.Errorf("upsert event relay provenance: %w", err)
 	}
 	if tag.RowsAffected() == 0 {

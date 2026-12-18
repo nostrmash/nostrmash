@@ -21,10 +21,14 @@ func loadEventTags(ctx context.Context, q queryRower, eventID string) ([][]strin
 	if err := q.QueryRow(ctx, `SELECT raw_json::text FROM events WHERE id = $1`, eventID).Scan(&rawEvent); err != nil {
 		return nil, fmt.Errorf("load raw event for derivation: %w", err)
 	}
+	return decodeEventTags([]byte(rawEvent))
+}
+
+func decodeEventTags(rawEvent []byte) ([][]string, error) {
 	var payload struct {
 		Tags [][]string `json:"tags"`
 	}
-	if err := json.Unmarshal([]byte(rawEvent), &payload); err != nil {
+	if err := json.Unmarshal(rawEvent, &payload); err != nil {
 		return nil, fmt.Errorf("decode event tags: %w", err)
 	}
 	return payload.Tags, nil

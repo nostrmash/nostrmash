@@ -34,8 +34,10 @@ func (g WSGateway) primalV1Broadcast(ctx context.Context, kwargs map[string]any)
 			return nil, errors.New("error")
 		}
 		event := validated.Event
+		var outcome CanonicalPublication
+		var persistErr error
 		if g.opts.Persister != nil {
-			_ = g.opts.Persister.PersistCanonical(ctx, model.Event{
+			outcome, persistErr = g.opts.Persister.PersistCanonical(ctx, model.Event{
 				ID:        event.ID,
 				Pubkey:    event.Pubkey,
 				CreatedAt: event.CreatedAt,
@@ -46,7 +48,7 @@ func (g WSGateway) primalV1Broadcast(ctx context.Context, kwargs map[string]any)
 			}, event.Tags, localBroadcastRelay)
 		}
 		responses := make([]any, 0, len(relays)+1)
-		responses = append(responses, []any{localBroadcastRelay, []any{"OK", event.ID, true, ""}})
+		responses = append(responses, localPublicationResponse(event.ID, outcome, persistErr))
 		if g.opts.Publisher != nil && len(relays) > 0 {
 			for _, result := range g.opts.Publisher.Publish(ctx, relays, validated.RawJSON) {
 				responses = append(responses, []any{result.Relay, result.Reply})
@@ -73,33 +75,60 @@ func (g WSGateway) primalV1BroadcastReply(ctx context.Context, kwargs map[string
 	if !validated.Valid() || validated.Event == nil {
 		return nil, errors.New("error")
 	}
-	targets := make([]json.RawMessage, 0)
+	type republishTarget struct {
+		raw   json.RawMessage
+		local bool
+	}
+	targets := make([]republishTarget, 0)
 	for _, tag := range validated.Event.Tags {
 		if len(tag) < 2 || tag[0] != "e" {
 			continue
 		}
-		if raw, err := g.query.GetEventByID(ctx, tag[1]); err == nil && len(raw) > 0 {
-			targets = append(targets, raw)
+		if raw, local, err := g.query.GetEventForRepublish(ctx, tag[1]); err == nil && len(raw) > 0 {
+			targets = append(targets, republishTarget{raw, local})
 		}
 	}
 	if len(targets) == 0 {
-		targets = []json.RawMessage{validated.RawJSON}
+		targets = append(targets, republishTarget{validated.RawJSON, g.query.HasLocalEventForRepublish(ctx, validated.Event.ID)})
 	}
 	relays := g.writeRelays(ctx, validated.Event.Pubkey)
 	results := make([]any, 0, len(targets))
-	for _, raw := range targets {
-		responses := []any{[]any{localBroadcastRelay, []any{"OK", eventIDFromRaw(raw), true, ""}}}
+	for _, target := range targets {
+		id := eventIDFromRaw(target.raw)
+		outcome := CanonicalPublicationUnconfirmed
+		if target.local {
+			outcome = CanonicalPublicationDuplicate
+		}
+		responses := []any{localPublicationResponse(id, outcome, nil)}
 		if g.opts.Publisher != nil && len(relays) > 0 {
-			for _, result := range g.opts.Publisher.Publish(ctx, relays, raw) {
+			for _, result := range g.opts.Publisher.Publish(ctx, relays, target.raw) {
 				responses = append(responses, []any{result.Relay, result.Reply})
 			}
 		}
 		results = append(results, map[string]any{
-			"event_id":  eventIDFromRaw(raw),
+			"event_id":  id,
 			"responses": responses,
 		})
 	}
 	return []any{kindObject(primalKindBroadcastResult, results)}, nil
+}
+
+func localPublicationResponse(id string, outcome CanonicalPublication, err error) []any {
+	accepted := false
+	message := "error: local storage unconfirmed"
+	if err == nil {
+		switch outcome {
+		case CanonicalPublicationStored:
+			accepted, message = true, ""
+		case CanonicalPublicationDuplicate:
+			accepted, message = true, "duplicate: already stored locally"
+		case CanonicalPublicationRestricted:
+			accepted, message = true, "stored with restricted visibility"
+		case CanonicalPublicationBlocked:
+			message = "blocked: local reply policy"
+		}
+	}
+	return []any{localBroadcastRelay, []any{"OK", id, accepted, message}}
 }
 
 func (g WSGateway) writeRelays(ctx context.Context, pubkey string) []string {

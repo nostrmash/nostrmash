@@ -33,8 +33,20 @@ const (
 // CanonicalPersister stores a validated event so the author can read it
 // back from this cache before relay fanout finishes.
 type CanonicalPersister interface {
-	PersistCanonical(ctx context.Context, event model.Event, tags [][]string, relayURL string) error
+	PersistCanonical(ctx context.Context, event model.Event, tags [][]string, relayURL string) (CanonicalPublication, error)
 }
+
+// CanonicalPublication describes the completed local write. The zero value
+// represents an unconfirmed outcome.
+type CanonicalPublication uint8
+
+const (
+	CanonicalPublicationUnconfirmed CanonicalPublication = iota
+	CanonicalPublicationStored
+	CanonicalPublicationDuplicate
+	CanonicalPublicationRestricted
+	CanonicalPublicationBlocked
+)
 
 type WSGatewayOptions struct {
 	MaxSubscriptions      int

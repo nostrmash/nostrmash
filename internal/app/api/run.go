@@ -662,11 +662,20 @@ type primalCanonicalPersister struct {
 	store *store.PostgresStore
 }
 
-func (p primalCanonicalPersister) PersistCanonical(ctx context.Context, event model.Event, tags [][]string, relayURL string) error {
-	if p.store == nil {
-		return nil
+func (p primalCanonicalPersister) PersistCanonical(ctx context.Context, event model.Event, tags [][]string, relayURL string) (api_primal.CanonicalPublication, error) {
+	outcome, err := p.store.InsertCanonicalEventWithResult(ctx, event, tags, relayURL, time.Now().UTC())
+	switch {
+	case err != nil:
+		return api_primal.CanonicalPublicationUnconfirmed, err
+	case outcome.ReplyBlocked:
+		return api_primal.CanonicalPublicationBlocked, nil
+	case outcome.EventInserted && outcome.SkipRelaySightings:
+		return api_primal.CanonicalPublicationRestricted, nil
+	case outcome.EventInserted:
+		return api_primal.CanonicalPublicationStored, nil
+	default:
+		return api_primal.CanonicalPublicationDuplicate, nil
 	}
-	return p.store.InsertCanonicalEvent(ctx, event, tags, relayURL, time.Now().UTC())
 }
 
 func readOptionalFile(path string) json.RawMessage {

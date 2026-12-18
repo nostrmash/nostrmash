@@ -52,14 +52,18 @@ func (h *Handlers) writeSurfaceProjection(ctx context.Context, db derivationDB, 
 	var kind int
 	var pubkey, content string
 	var createdAt int64
+	started := time.Now()
 	if err := db.QueryRow(ctx, `
-		SELECT kind, pubkey, created_at, content FROM events WHERE id = $1
+		SELECT kind, pubkey, created_at,
+		       CASE WHEN kind IN (1068, 9041, 30315) THEN content ELSE '' END
+		FROM events WHERE id = $1
 	`, eventID).Scan(&kind, &pubkey, &createdAt, &content); err != nil {
 		return 0, fmt.Errorf("load event for surfaces: %w", err)
 	}
 	if !isSurfaceKind(kind) {
 		return 0, nil
 	}
+	sourceLatency := time.Since(started)
 	if h.lifecyclePreview.Application == "preview" {
 		if feature, optional := lifecycle.OptionalSurface(kind); optional {
 			intent := "desired_on"
@@ -74,9 +78,18 @@ func (h *Handlers) writeSurfaceProjection(ctx context.Context, db derivationDB, 
 		return 0, err
 	}
 	var relayURL string
-	_ = db.QueryRow(ctx, `
-		SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
-	`, eventID).Scan(&relayURL)
+	switch kind {
+	case 9, 11, 39000, 39001, 39002, 39003:
+		// The relay is part of the identity of a group. Other surfaces
+		// use signed data or resolve their own relay authority.
+		_ = db.QueryRow(ctx, `
+			SELECT relay_url FROM event_relays WHERE event_id = $1 ORDER BY seen_at ASC LIMIT 1
+		`, eventID).Scan(&relayURL)
+	default:
+		// One count here corresponds to one former relay lookup. A failed
+		// tag read exits above and would also have skipped that lookup.
+		metrics.ObserveDBOperation("surface_source_without_relay", "ok", sourceLatency)
+	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin surfaces tx: %w", err)

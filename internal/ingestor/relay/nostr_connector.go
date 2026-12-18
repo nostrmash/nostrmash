@@ -101,7 +101,7 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 	wsConn := newWSRelayConnection(conn, c.MessageBuffer)
-	go wsConn.readLoop(subID, since)
+	go wsConn.readLoop(subID, since, c.Kinds, c.CensusKinds)
 
 	if c.Log != nil {
 		c.Log.Info(
@@ -163,9 +163,12 @@ func (c *wsRelayConnection) Close() error {
 	return nil
 }
 
-func (c *wsRelayConnection) readLoop(subscriptionID string, since int64) {
+func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primaryKinds, censusKinds []int) {
 	defer close(c.msgs)
 	acknowledged := false
+	primary := &subscriptionEvidence{name: "primary", kinds: primaryKinds}
+	census := &subscriptionEvidence{name: "census", kinds: censusKinds}
+	unknown := &subscriptionEvidence{name: "unknown"}
 
 	for {
 		_, frame, err := c.conn.ReadMessage()
@@ -173,7 +176,7 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64) {
 			c.closeWith(err)
 			return
 		}
-		message, ok := decodeMessage(frame, subscriptionID, since)
+		message, ok := decodeRelayMessage(frame, subscriptionID, since, primary, census, unknown)
 		if !ok {
 			continue
 		}
@@ -222,7 +225,7 @@ func sanitizeCloseErr(err error) error {
 	return err
 }
 
-func decodeMessage(frame []byte, subscriptionID string, since int64) (Message, bool) {
+func decodeRelayMessage(frame []byte, subscriptionID string, since int64, primary, census, unknown *subscriptionEvidence) (Message, bool) {
 	trimmed := bytes.TrimSpace(frame)
 	if len(trimmed) == 0 {
 		return Message{}, false
@@ -243,12 +246,18 @@ func decodeMessage(frame []byte, subscriptionID string, since int64) (Message, b
 	switch envelopeType {
 	case "EVENT":
 		if len(envelope) < 3 {
-			return Message{Payload: trimmed}, true
+			return Message{Payload: trimmed, subscription: unknown}, true
 		}
-		message := Message{Payload: bytes.TrimSpace(envelope[2])}
+		message := Message{Payload: bytes.TrimSpace(envelope[2]), subscription: unknown}
 		var id string
-		if json.Unmarshal(envelope[1], &id) == nil && id == subscriptionID && subscriptionID != "" {
-			message.PrimaryAt = time.Now().UTC()
+		if json.Unmarshal(envelope[1], &id) == nil && subscriptionID != "" {
+			switch {
+			case id == subscriptionID:
+				message.PrimaryAt = time.Now().UTC()
+				message.subscription = primary
+			case census != nil && len(census.kinds) != 0 && id == subscriptionID+"-census":
+				message.subscription = census
+			}
 		}
 		return message, true
 	case "CLOSED":

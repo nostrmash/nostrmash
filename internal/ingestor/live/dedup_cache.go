@@ -5,16 +5,7 @@ import (
 	"sync"
 )
 
-// dedupCache is a bounded LRU of recently persisted event IDs mapped to their
-// verified author pubkeys. Relay overlap delivers most events several times;
-// before this cache every copy paid full validation (JSON canonicalization,
-// SHA-256, Schnorr verify) plus the canonical insert transaction just for the
-// database to answer "already have it".
-//
-// Only events that passed validation and reached the store are added, so a
-// hit proves the ID belongs to an already-verified canonical event; the
-// cached pubkey (not anything claimed by the incoming payload) is what flows
-// into provenance writes.
+// dedupCache is an LRU of previously verified and committed event metadata.
 type dedupCache struct {
 	mu       sync.Mutex
 	capacity int
@@ -23,8 +14,11 @@ type dedupCache struct {
 }
 
 type dedupEntry struct {
-	id     string
-	pubkey string
+	id        string
+	pubkey    string
+	createdAt int64
+	kind      int
+	expiresAt *int64
 }
 
 func newDedupCache(capacity int) *dedupCache {
@@ -38,43 +32,54 @@ func newDedupCache(capacity int) *dedupCache {
 	}
 }
 
-// Get reports whether id is cached and returns its verified author pubkey.
+// Get returns verified metadata recorded after a confirmed canonical write.
 // A hit refreshes recency.
-func (c *dedupCache) Get(id string) (pubkey string, ok bool) {
+func (c *dedupCache) Get(id string) (dedupEntry, bool) {
 	if c == nil {
-		return "", false
+		return dedupEntry{}, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	elem, exists := c.entries[id]
 	if !exists {
-		return "", false
+		return dedupEntry{}, false
 	}
 	c.order.MoveToFront(elem)
-	return elem.Value.(*dedupEntry).pubkey, true
+	return elem.Value.(dedupEntry), true
 }
 
 // Add records a verified, persisted event ID, evicting the least recently
 // seen entry at capacity.
-func (c *dedupCache) Add(id, pubkey string) {
-	if c == nil || id == "" {
+func (c *dedupCache) Add(entry dedupEntry) {
+	if c == nil || entry.id == "" {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if elem, exists := c.entries[id]; exists {
+	if elem, exists := c.entries[entry.id]; exists {
 		c.order.MoveToFront(elem)
-		elem.Value.(*dedupEntry).pubkey = pubkey
+		elem.Value = entry
 		return
 	}
 	if c.order.Len() >= c.capacity {
 		oldest := c.order.Back()
 		if oldest != nil {
 			c.order.Remove(oldest)
-			delete(c.entries, oldest.Value.(*dedupEntry).id)
+			delete(c.entries, oldest.Value.(dedupEntry).id)
 		}
 	}
-	c.entries[id] = c.order.PushFront(&dedupEntry{id: id, pubkey: pubkey})
+	c.entries[entry.id] = c.order.PushFront(entry)
+}
+
+// Remove discards stale committed-source metadata after the store reports
+// that the event has expired from canonical storage.
+func (c *dedupCache) Remove(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, exists := c.entries[id]; exists {
+		c.order.Remove(elem)
+		delete(c.entries, id)
+	}
 }
 
 // Len returns the current entry count (test helper).
