@@ -165,8 +165,10 @@ def archive_images(filename, expected):
                         descriptor = json.loads(raw)
                     except (UnicodeError, ValueError):
                         continue
-                    if isinstance(descriptor, dict) and ("config" in descriptor or "manifests" in descriptor):
-                        descriptors[digest] = descriptor
+                    if isinstance(descriptor, dict):
+                        config_ref = descriptor.get("config")
+                        if "manifests" in descriptor or (isinstance(config_ref, dict) and "digest" in config_ref):
+                            descriptors[digest] = descriptor
     if not isinstance(manifest, list) or not manifest:
         raise ValueError("missing Docker archive manifest")
     oci_roots = {digest: oci_configurations(digest, descriptors, members)

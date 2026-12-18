@@ -21,7 +21,8 @@ def image_digest(raw):
 
 
 def image_archive(destination, app_tag=None, omit_layer=False, omit_index_child=False):
-    configs = [b'{"architecture":"amd64"}', b'{"architecture":"amd64","os":"linux"}']
+    configs = [b'{"architecture":"amd64","config":{"Env":["ROLE=api"]}}',
+               b'{"architecture":"amd64","os":"linux"}']
     descriptions = []
     identities = []
     with tarfile.open(destination, "w:gz") as archive:
