@@ -36,9 +36,7 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	err := pgx.BeginTxFunc(ctx, r.store.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms';
-			SET LOCAL lock_timeout='150ms'; SET LOCAL temp_file_limit=0;
-			SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+		if err := retention.GuardLifecycleTransaction(ctx, tx); err != nil {
 			return err
 		}
 		closedBefore, err := r.readGeneration(ctx, tx, true)
@@ -164,8 +162,7 @@ func (r *LifecycleRehearsal) ExpireSecondaryProvenance(ctx context.Context, asOf
 	defer cancel()
 	var removed int64
 	err := pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='150ms';
-			SET LOCAL temp_file_limit=0; SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+		if err := retention.GuardLifecycleTransaction(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := r.readGeneration(ctx, tx, false); err != nil {
@@ -203,8 +200,7 @@ func (r *LifecycleRehearsal) TrimAgedSearchNoteBodies(ctx context.Context, asOf 
 	var trimmed int64
 	var more bool
 	err := pgx.BeginFunc(ctx, r.store.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms'; SET LOCAL lock_timeout='150ms';
-			SET LOCAL temp_file_limit=0; SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+		if err := retention.GuardLifecycleTransaction(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := r.readGeneration(ctx, tx, true); err != nil {
