@@ -47,4 +47,12 @@ The available bundles are identity, graph and trust, conversations, engagement, 
 
 The ingestor preview counter records verified canonical candidates, current-state candidates, census, on-demand and separately governed paths. This includes configured/dynamic input and the validated profile and exact-ID payload handoffs. Cached observations retain their existing counters. Existing alternate publication, account hydration, thread resolution, backfill, repair and projection behavior is unchanged by the preview. Statistics are local observations. Unlimited accepted history does not prove complete network history.
 
+## Read-only kind-1 lifecycle audit
+
+With an explicit manifest and a read-only database connection, run `go run ./cmd/lifecycle-audit -at <RFC3339 time> -pages 1 -size 64`. The audit reads up to four pages, with at most 128 rows per page. It uses the existing kind and first-seen index, a two-clock cutoff and bounded point reads. Transactions prohibit writes and temporary files. Grant the audit role permission to set `temp_file_limit` to zero or it will fail before reading.
+
+The report includes byte counts for signed JSON, candidate counts, and overlapping counts by protection reason. Known conversation links hold their immediate parents and roots. Applying this check to each page preserves known ancestry without a recursive graph walk. Projects with unresolved or externally owned relationships can hold additional dependencies. Missing evidence, including unprojected references and external creator and payment custody, keeps coverage partial. A row clear of local markers is only an observation. There is no expiry consumer, and this result establishes neither filesystem savings nor recovery eligibility.
+
+Repeated observations keep their original first-seen clock while the canonical row exists. A newly admitted historical event must pass both clocks before it reaches the old cohort. Re-entry after actual expiry will require an authority contract for the original clock and replay, deletion and correction fences.
+
 Extending retention grants no historical recovery. Shortening retention requires a bounded dry run, complete protected dependencies, priced recovery and separate authority. Feature shutdown has distinct stages for acquisition, materialisation, serving and retirement. Re-enabling a feature starts a new coverage period with explicit gaps. A production writer switch requires a durable generation frontier and admission/replay parity across roles. Those paths remain staged.
