@@ -68,16 +68,23 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 		} else if result.Complete {
 			return nil
 		}
-		var evidence []LifecycleCustodyEvidence
-		if err := json.Unmarshal(custody, &evidence); err != nil {
-			return err
-		}
-		pins, err := lifecycleCustodyPins(evidence, time.Now(), asOf.AddDate(0, 0, -*horizon.Days))
-		if err != nil {
-			return err
-		}
 		req := retention.LifecyclePreviewRequest{Generation: r.policy.Generation,
-			AsOf: asOf, Days: *horizon.Days, Limit: limit, ProtectedIDs: pins}
+			AsOf: asOf, Days: *horizon.Days, Limit: limit}
+		if r.proposalBound {
+			// The shared authority lock held by readGeneration also fences
+			// inventory replacement, key rotation and new reference reservations.
+			req.EvidenceDigest = r.policy.Digest
+		} else {
+			var evidence []LifecycleCustodyEvidence
+			if err := json.Unmarshal(custody, &evidence); err != nil {
+				return err
+			}
+			pins, err := lifecycleCustodyPins(evidence, time.Now(), asOf.AddDate(0, 0, -*horizon.Days))
+			if err != nil {
+				return err
+			}
+			req.ProtectedIDs = pins
+		}
 		if cursor.ID != "" {
 			req.After = cursor
 		}

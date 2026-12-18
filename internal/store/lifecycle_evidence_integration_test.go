@@ -17,7 +17,12 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 	ctx := t.Context()
 	pool := lifecycleFixture(t)
 	policy := lifecycleFixturePolicy(t, 1, "balanced", "")
-	if _, err := store.ProposeLifecyclePolicy(ctx, pool, policy, store.LifecycleProposalRef{}); err != nil {
+	authority, err := store.ProposeLifecyclePolicy(ctx, pool, policy, store.LifecycleProposalRef{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial, err := store.NewPostgresStore(pool).InstallProposedLifecycleRehearsal(ctx, nil, authority.Proposed.LifecycleProposalRef)
+	if err != nil {
 		t.Fatal(err)
 	}
 	operators := []string{"creator", "enforcement", "financial", "user_references"}
@@ -70,6 +75,9 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 		EvidenceDigest: policy.Digest}
 	if _, err := reader.PreviewLifecycle(ctx, req); err == nil {
 		t.Fatal("an absent custodian did not block the protected view")
+	}
+	if _, err := trial.ExpireKind1(ctx, now, 16); err == nil {
+		t.Fatal("an absent custodian did not block expiry")
 	}
 	first := inventory("creator", ids, 1, now)
 	incomplete := first
@@ -147,6 +155,17 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 	if err != nil || report.Protected["explicit"] != 1 {
 		t.Fatalf("replacement custody did not cover the protected event: %+v %v", report, err)
 	}
+	unreferenced, unreferencedRaw := lifecycleSigned(t, 1, created, "eligible old note")
+	if _, err := pool.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,first_seen_at,kind,sig,content,raw_json)
+		SELECT $1,v->>'pubkey',$2,$3,1,v->>'sig',v->>'content',v FROM (SELECT $4::jsonb v) s`,
+		unreferenced, created.Unix(), created, unreferencedRaw); err != nil {
+		t.Fatal(err)
+	}
+	page, err := trial.ExpireKind1(ctx, now, 16)
+	if err != nil || page.Expired != 1 || page.ProtectedByReason["explicit"] != 1 {
+		t.Fatalf("expiry did not enforce signed custody: %+v %v", page, err)
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", unreferenced)
 
 	var retained int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE id=$1", note).Scan(&retained); err != nil || retained != 1 {

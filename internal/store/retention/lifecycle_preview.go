@@ -234,7 +234,8 @@ func readCustodyReceipts(ctx context.Context, tx pgx.Tx, generation uint64, dige
 		JOIN lifecycle_evidence_receipts r ON r.owner=o.owner AND r.id=o.current_receipt_id
 		WHERE s.singleton AND s.active_generation=0 AND g.generation=$1 AND g.digest=$2
 		  AND r.generation=g.generation AND r.revision=o.revision_floor AND r.key_epoch=o.key_epoch
-		  AND r.cutoff >= $3 AND r.valid_until > statement_timestamp() AND r.public_key=o.public_key`, generation, digest, cutoff)
+		  AND r.cutoff >= $3 AND r.valid_until > statement_timestamp()+interval '2 seconds'
+		  AND r.public_key=o.public_key`, generation, digest, cutoff)
 	if err != nil {
 		return nil, err
 	}
