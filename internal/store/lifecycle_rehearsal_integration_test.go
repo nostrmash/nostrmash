@@ -272,6 +272,10 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", missingReplyID)
 	proofID, proof := lifecycleSigned(t, 5, asOf, "delete expired signed note", []string{"e", delID})
 	lifecycleIngest(t, q, proof, asOf, "canonical", true)
+	lookup.SeenAt = time.Now()
+	if _, err := q.Ingest(ctx, lookup); !errors.Is(err, readmodel.ErrEventWithheld) {
+		t.Fatalf("pending signed deletion permitted an old relay lookup: %v", err)
+	}
 	if err := derivation.NewHandlers(pool).ProjectDeletionEvents(ctx, proofID); err != nil {
 		t.Fatal(err)
 	}
@@ -280,6 +284,19 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	if _, err := q.Ingest(ctx, lookup); !errors.Is(err, readmodel.ErrEventWithheld) {
 		t.Fatalf("expired source with a signed deletion returned by lookup: %v", err)
 	}
+	saturatedID, saturated := lifecycleSigned(t, 1, old, "heavily referenced old note")
+	for i := 0; i < 33; i++ {
+		_, mention := lifecycleSigned(t, 1, asOf, fmt.Sprintf("standalone mention %d", i),
+			[]string{"e", saturatedID, "", "mention"})
+		lifecycleIngest(t, q, mention, asOf, "canonical", true)
+	}
+	saturatedLookup, err := q.Ingest(ctx, store.LifecycleIntake{Path: lifecycle.EventLookup, RelayURL: "wss://relay.example.com",
+		RequestedID: saturatedID, Payload: saturated, SeenAt: time.Now()})
+	if err != nil || saturatedLookup.Disposition != "lookup_unresolved" || len(saturatedLookup.Signed) != 0 {
+		t.Fatalf("bounded lookup confused unresolved proof with coverage: %+v %v", saturatedLookup, err)
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", saturatedID)
+
 	archive := openLifecycleFixture(t, pool, 3, "archive", "", true, pinID)
 	if _, err := archive.Ingest(ctx, lookup); !errors.Is(err, readmodel.ErrEventWithheld) {
 		t.Fatalf("unlimited policy restored a deleted event: %v", err)

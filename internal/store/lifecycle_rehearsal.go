@@ -155,6 +155,17 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 			}
 		}
 		if intent == lifecycle.LookupOnly || req.Path == lifecycle.EventLookup && e.CreatedAt < owner.closedBefore {
+			pending, complete, err := lifecycleDeletionEvidence(ctx, tx, e)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return readmodel.ErrEventWithheld
+			}
+			if !complete {
+				result.Disposition = "lookup_unresolved"
+				return nil
+			}
 			result = LifecycleIntakeResult{Disposition: "lookup_only", Signed: signed.RawJSON}
 			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
 		}
@@ -208,6 +219,20 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 		return LifecycleIntakeResult{}, readmodel.ErrEventWithheld
 	}
 	return result, nil
+}
+
+func lifecycleDeletionEvidence(ctx context.Context, tx pgx.Tx, e *nostr.Event) (pending, complete bool, err error) {
+	// An accepted signed deletion can precede its materialised ledger row.
+	// The indexed exact-tag bound keeps relay-backed lookup work predictable.
+	// Saturation leaves a coverage gap instead of returning a signed payload.
+	err = tx.QueryRow(ctx, `WITH refs AS MATERIALIZED (
+		SELECT event_id,value_index FROM event_tags WHERE tag_name='e' AND value=$1 LIMIT 33
+	)
+	SELECT EXISTS(SELECT FROM refs JOIN events d ON d.id=refs.event_id
+	              WHERE refs.value_index=0 AND d.kind=5 AND d.pubkey=$2),
+	       (SELECT count(*)<33 FROM refs)
+	`, e.ID, e.Pubkey).Scan(&pending, &complete)
+	return pending, complete, err
 }
 
 func markMissingLifecycleAncestors(ctx context.Context, tx pgx.Tx, tags [][]string, result *LifecycleIntakeResult) error {
