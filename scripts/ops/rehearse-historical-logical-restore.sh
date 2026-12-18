@@ -10,11 +10,16 @@ fixture_image=$(docker inspect -f '{{.Image}}' "$source_container")
 
 scratch=$(mktemp -d)
 restore=
+capture="nm-h-physical-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 cleanup() {
     if [[ -n "$restore" ]]; then docker rm -f "$restore" >/dev/null; fi
+    if docker inspect "$capture" >/dev/null 2>&1; then docker rm -f "$capture" >/dev/null; fi
+    if mountpoint -q "$scratch/physical"; then sudo umount "$scratch/physical"; fi
+    rmdir -- "$scratch/physical"
     rm -f -- "$scratch/fixture.dump"
     rmdir -- "$scratch"
 }
+mkdir -- "$scratch/physical"
 trap cleanup EXIT
 
 source_sql=(docker exec -i "$source_container" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
@@ -65,8 +70,8 @@ docker exec "$restore" pg_isready -q -h 127.0.0.1 -U nostrmash -d nostrmash
 docker exec -i "$restore" pg_restore --exit-on-error --single-transaction -U nostrmash -d nostrmash < "$scratch/fixture.dump"
 restored_sql=(docker exec -i "$restore" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
 test "$("${restored_sql[@]}" -c 'SELECT system_identifier FROM pg_control_system()')" != "$source_system"
-test "$(observe "${restored_sql[@]}")" = "$expected"
-"${restored_sql[@]}" <<'SQL'
+verify_replay() {
+    "$@" <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout = '2s';
 DO $$
@@ -84,4 +89,44 @@ BEGIN
 END $$;
 ROLLBACK;
 SQL
+}
+test "$(observe "${restored_sql[@]}")" = "$expected"
+verify_replay "${restored_sql[@]}"
 printf 'Isolated storage restore preserved signed events, checksums and historical receipts (%s dump bytes).\n' "$(wc -c < "$scratch/fixture.dump")"
+docker rm -f "$restore" >/dev/null
+restore=
+
+# A plain physical backup can be verified and booted in place. The fixture
+# exercises the complete manifest/WAL chain without a second data copy.
+sudo mount -t tmpfs -o size=256m,mode=0700 tmpfs "$scratch/physical"
+"${source_sql[@]}" <<'SQL'
+CREATE ROLE historical_backup_ci LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD 'hosted-fixture-only';
+CREATE ROLE historical_reader_ci NOLOGIN;
+GRANT SELECT ON kind_activity_daily TO historical_reader_ci;
+SQL
+physical=(--mount "type=bind,src=$scratch/physical,dst=/backup" --tmpfs /var/lib/postgresql:rw,size=16m)
+docker run --rm --name "$capture" --network "container:$source_container" "${physical[@]}" \
+    -e PGPASSWORD=hosted-fixture-only --entrypoint sh "$fixture_image" -ec '
+    install -d -m 0700 -o postgres -g postgres /backup/data
+    chown postgres:postgres /backup
+    exec gosu postgres pg_basebackup -h 127.0.0.1 -U historical_backup_ci -D /backup/data \
+        --no-password --format=plain --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256'
+test "$("${source_sql[@]}" -c 'SELECT count(*) FROM pg_replication_slots')" = 0
+docker run --rm --network none "${physical[@]}" --entrypoint pg_verifybackup "$fixture_image" /backup/data
+before_boot=$(sudo du -sB1 "$scratch/physical" | cut -f 1)
+restore=$(docker run -d --network none "${physical[@]}" -e PGDATA=/backup/data "$fixture_image" \
+    postgres -c "listen_addresses=" -c archive_mode=off)
+for attempt in {1..30}; do
+    if docker exec "$restore" pg_isready -q -U nostrmash -d nostrmash; then break; fi
+    sleep 1
+done
+docker exec "$restore" pg_isready -q -U nostrmash -d nostrmash
+restored_sql=(docker exec -i "$restore" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+test "$("${restored_sql[@]}" -c 'SELECT system_identifier FROM pg_control_system()')" = "$source_system"
+test "$("${restored_sql[@]}" -c 'SELECT pg_is_in_recovery()')" = f
+test "$(observe "${restored_sql[@]}")" = "$expected"
+acl_sql="SELECT has_table_privilege('historical_reader_ci','kind_activity_daily','SELECT'), has_table_privilege('historical_reader_ci','kind_activity_daily','INSERT')"
+test "$("${restored_sql[@]}" -c "$acl_sql")" = 't|f'
+verify_replay "${restored_sql[@]}"
+printf 'Network-isolated physical restore verified manifest, WAL, legacy reader ACL and exact replay (%s bytes before boot, %s after).\n' \
+    "$before_boot" "$(sudo du -sB1 "$scratch/physical" | cut -f 1)"
