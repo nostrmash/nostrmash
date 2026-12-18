@@ -1,7 +1,8 @@
 """Reconcile sanitized, same-policy continuous observer resource reports."""
 import argparse
 import json
-from datetime import datetime
+import math
+from datetime import datetime, timedelta
 from pathlib import Path
 
 GB = 1_000_000_000
@@ -11,11 +12,11 @@ FAMILIES = set(('canonical', 'claims', 'relay', 'graph_edges', 'graph_lists', 'g
 WINDOWS_HOURS = (2, 6, 12)
 MATCH_SECONDS = 360
 ADVERSE_WEEK = 40_740_000_000
+RESOURCE_CADENCE_SECONDS = 300
+APPROVED_CAPS = {'expanded_tags': 1_150_000_000, 'feed_and_discovery': 2_100_000_000}
 
 
-def evaluate(rows, engine_drain, recovery_increment=0):
-    if min(engine_drain, recovery_increment) < 0:
-        raise ValueError('negative outstanding space')
+def resource_points(rows):
     points = [(datetime.fromisoformat(r['observed_at']), r) for r in rows
               if r.get('event') == 'continuous_admission_resources']
     if any(at.utcoffset() is None for at, _ in points):
@@ -23,6 +24,24 @@ def evaluate(rows, engine_drain, recovery_increment=0):
     points.sort(key=lambda pair: pair[0])
     if len({at for at, _ in points}) != len(points):
         raise ValueError('duplicate resource report timestamp')
+    return points
+
+
+def allocation_policy(report):
+    return report['epoch'], {
+        name: (row['ceiling_bytes'], row['committed_bytes']-row['allocated_bytes'])
+        for name, row in report['families'].items()
+    }
+
+
+def durable(report):
+    return report['postgres_bytes']+report['meili_bytes']
+
+
+def evaluate(rows, engine_drain, recovery_increment=0):
+    if min(engine_drain, recovery_increment) < 0:
+        raise ValueError('negative outstanding space')
+    points = resource_points(rows)
     if len(points) < 4:
         raise ValueError('insufficient resource reports')
     now, latest = points[-1]
@@ -57,17 +76,18 @@ def evaluate(rows, engine_drain, recovery_increment=0):
         commitments += reserved
         rates, week = peak_week(row['allocated_bytes'], lambda r: r['families'][name]['allocated_bytes'])
         stress = round(row['committed_bytes']+week)
-        report[name] = dict(cap_bytes=row['ceiling_bytes'], stress_bytes=stress,
+        report[name] = dict(allocated_bytes=row['allocated_bytes'], committed_bytes=row['committed_bytes'],
+                            reserved_bytes=reserved, cap_bytes=row['ceiling_bytes'], stress_bytes=stress,
                             gap_bytes=max(0, stress-row['ceiling_bytes']),
                             daily_rates_B={h: round(v) for h, v in rates.items()})
 
-    def durable(r):
-        return r['postgres_bytes']+r['meili_bytes']
-
-    _, week = peak_week(durable(latest), durable)
+    rates, week = peak_week(durable(latest), durable)
     stress_floor = max(ADVERSE_WEEK, round(week))
     stock = durable(latest)+commitments
     return dict(observed_at=now.isoformat(), families=report, durable_committed_bytes=stock,
+                matched_at={h: r['observed_at'] for h, (r, _) in matches.items()},
+                observed_durable_daily_rates_B={h: round(v) for h, v in rates.items()},
+                observed_doubled_week_bytes=round(week),
                 adverse_week_bytes=stress_floor, recovery_increment_bytes=recovery_increment,
                 transition_headroom_bytes=55*GB-stock-stress_floor-recovery_increment,
                 engine_headroom_after_drain_bytes=latest['meili_baseline_bytes']+3*GB-latest['meili_bytes']-engine_drain,
@@ -76,15 +96,73 @@ def evaluate(rows, engine_drain, recovery_increment=0):
                 max_reported_temp_bytes=max(r['temporary_bytes'] for _, r in points if r['epoch'] == latest['epoch']))
 
 
+def review_window(rows, start, end, evaluation):
+    """Check receipt continuity and the conditionally approved family scope."""
+    if start.utcoffset() is None or end.utcoffset() is None or start >= end:
+        raise ValueError('ordered review bounds require explicit offsets')
+    points = resource_points(rows)
+    window = [(at, row) for at, row in points if start <= at <= end]
+    if not window:
+        raise ValueError('no observations in the scheduled window')
+    times = [start, *(at for at, _ in window), end]
+    gaps = [(right-left).total_seconds() for left, right in zip(times, times[1:])]
+    family_policy = allocation_policy(window[0][1])
+    fully_sampled = max(gaps) <= MATCH_SECONDS and all(allocation_policy(row) == family_policy for _, row in window)
+    projected_caps = {name: max(row['cap_bytes'], 50_000_000*math.ceil(row['stress_bytes']/50_000_000))
+                      for name, row in evaluation['families'].items() if row['gap_bytes'] > 0}
+    necessary = set(projected_caps) == set(APPROVED_CAPS)
+    sufficient = necessary and all(cap <= APPROVED_CAPS[name] for name, cap in projected_caps.items())
+    return dict(window_start=start.isoformat(), window_end=end.isoformat(), samples=len(window),
+                expected_samples=math.floor((end-start).total_seconds()/RESOURCE_CADENCE_SECONDS),
+                largest_gap_seconds=round(max(gaps), 3), fully_sampled=fully_sampled,
+                conditional_caps_necessary=necessary, conditional_caps_sufficient=sufficient,
+                proposed_family_caps_bytes=projected_caps,
+                aggregate_headroom_after_recovery_bytes=evaluation['transition_headroom_bytes'],
+                minimum_free_bytes=min(row['free_bytes'] for _, row in window),
+                maximum_wal_bytes=max(row['retained_wal_bytes'] for _, row in window),
+                maximum_temp_bytes=max(row['temporary_bytes'] for _, row in window))
+
+
+def compare_observed_stress(rows):
+    """Compare independent same-policy intervals with the retained adverse floor."""
+    points = resource_points(rows)
+    latest_policy = allocation_policy(points[-1][1])
+    points = [(at, row) for at, row in points if allocation_policy(row) == latest_policy]
+    result = {}
+    for hours in (2, 6, 12, 24, 168):
+        start, previous = points[0]
+        rates = []
+        for at, current in points[1:]:
+            elapsed = (at-start).total_seconds()
+            if elapsed < hours*3600:
+                continue
+            if elapsed <= hours*3600+MATCH_SECONDS:
+                rates.append(round((durable(current)-durable(previous))*86400/elapsed))
+            start, previous = at, current
+        maximum = max(rates, default=0)
+        result[hours] = dict(independent_windows=len(rates), maximum_daily_bytes=maximum,
+                             extrapolated_doubled_week_bytes=14*max(0, maximum))
+    return dict(coverage_hours=round((points[-1][0]-points[0][0])/timedelta(hours=1), 2),
+                retained_adverse_floor_bytes=ADVERSE_WEEK, intervals=result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('observer_jsonl', type=Path)
     parser.add_argument('--engine-drain', type=int, required=True)
     parser.add_argument('--recovery-increment', type=int, default=0)
+    parser.add_argument('--window-start', type=datetime.fromisoformat)
+    parser.add_argument('--window-end', type=datetime.fromisoformat)
     args = parser.parse_args()
     with args.observer_jsonl.open() as source:
         rows = [json.loads(line) for line in source if line.strip()]
-    print(json.dumps(evaluate(rows, args.engine_drain, args.recovery_increment), indent=2, sort_keys=True))
+    report = evaluate(rows, args.engine_drain, args.recovery_increment)
+    if args.window_start or args.window_end:
+        if not (args.window_start and args.window_end):
+            parser.error('specify both scheduled review bounds')
+        report['review'] = review_window(rows, args.window_start, args.window_end, report)
+        report['observed_stress'] = compare_observed_stress(rows)
+    print(json.dumps(report, indent=2, sort_keys=True))
 
 
 if __name__ == '__main__':
