@@ -52,19 +52,21 @@ type LifecycleCandidate struct {
 	Cursor    LifecycleCursor
 	CreatedAt int64
 	JSONBytes int64
+	HasTags   bool
 	Reasons   []string
 }
 
 const lifecyclePreviewSQL = `
 WITH cohort AS MATERIALIZED (
  SELECT id, created_at, first_seen_at, compact_reply, pg_column_size(raw_json) AS bytes,
+        (raw_json->'tags') IS DISTINCT FROM '[]'::jsonb AS has_tags,
         coalesce((raw_json->'tags') @> '[["-"]]'::jsonb,false) AS protected_event
  FROM events
  WHERE kind=1 AND first_seen_at<$1 AND (first_seen_at,id)>($2,$3)
  ORDER BY first_seen_at,id
  LIMIT $4
 )
-SELECT s.id,s.first_seen_at,s.created_at,s.bytes,
+SELECT s.id,s.first_seen_at,s.created_at,s.bytes,s.has_tags,
        s.id=ANY($5) AS pinned,
        -- Every visible edge protects its direct ancestor. Applying this
        -- rule to each row also protects indirect ancestors without walking
@@ -172,7 +174,7 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 	for rows.Next() {
 		var row LifecycleCandidate
 		var explicit, conversation, creator, enforcement, financial, pending, historical bool
-		if err := rows.Scan(&row.Cursor.ID, &row.Cursor.FirstSeenAt, &row.CreatedAt, &row.JSONBytes,
+		if err := rows.Scan(&row.Cursor.ID, &row.Cursor.FirstSeenAt, &row.CreatedAt, &row.JSONBytes, &row.HasTags,
 			&explicit, &conversation, &creator, &enforcement, &financial, &pending, &historical); err != nil {
 			return nil, time.Time{}, err
 		}

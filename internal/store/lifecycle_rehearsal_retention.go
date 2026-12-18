@@ -12,10 +12,12 @@ import (
 )
 
 type LifecycleExpiryTrial struct {
-	Next         retention.LifecycleCursor
-	Examined     int
-	Expired      int64
-	ClosedBefore int64
+	Next               retention.LifecycleCursor
+	Examined           int
+	Expired            int64
+	ClosedBefore       int64
+	ProtectedByReason  map[string]int
+	ProtectedJSONBytes int64
 }
 
 // ExpireKind1 exercises the delete, cleanup triggers and admission fence on
@@ -55,11 +57,24 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, af
 		}
 		ids := make([]string, 0, len(rows))
 		result.Examined = len(rows)
+		result.ProtectedByReason = make(map[string]int)
 		for _, row := range rows {
 			result.Next = row.Cursor
-			if len(row.Reasons) == 0 && row.CreatedAt < cutoff.Unix() {
+			switch {
+			case row.CreatedAt >= cutoff.Unix():
+				result.ProtectedByReason["clock"]++
+			case len(row.Reasons) == 0 && !row.HasTags:
 				ids = append(ids, row.Cursor.ID)
+				continue
+			default:
+				if row.HasTags {
+					result.ProtectedByReason["signed_tags"]++
+				}
+				for _, reason := range row.Reasons {
+					result.ProtectedByReason[reason]++
+				}
 			}
+			result.ProtectedJSONBytes += row.JSONBytes
 		}
 		if len(ids) == 0 {
 			return nil

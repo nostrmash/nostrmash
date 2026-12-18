@@ -203,15 +203,16 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	pinID, pin := lifecycleSigned(t, 1, old, "protected proof")
 	claimedID, claimed := lifecycleSigned(t, 1, old, "historical effect")
 	pendingID, pending := lifecycleSigned(t, 1, old, "pending correction")
+	taggedID, tagged := lifecycleSigned(t, 1, old, "unclassified signed dependency", []string{"custom", "fixture"})
 	recentID, recent := lifecycleSigned(t, 1, old, "newly seen historical note")
 	_, reply := lifecycleSigned(t, 1, asOf, "retained descendant", []string{"e", parentID, "", "reply"})
 	p := openLifecycleFixture(t, pool, 1, "balanced", "", false, pinID)
-	for _, raw := range [][]byte{del, parent, creator, pin, claimed, pending} {
+	for _, raw := range [][]byte{del, parent, creator, pin, claimed, pending, tagged} {
 		lifecycleIngest(t, p, raw, old, "canonical", true)
 	}
 	lifecycleIngest(t, p, recent, asOf, "canonical", true)
 	lifecycleIngest(t, p, reply, asOf, "canonical", true)
-	finishLifecycleNotes(t, pool, delID, parentID, creatorID, pinID, claimedID, recentID)
+	finishLifecycleNotes(t, pool, delID, parentID, creatorID, pinID, claimedID, recentID, taggedID)
 	if _, err := pool.Exec(ctx, "INSERT INTO creator_age_replay_targets(event_id,replay_until) VALUES ($1,$2)", creatorID, asOf.Unix()); err != nil {
 		t.Fatal(err)
 	}
@@ -224,11 +225,13 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", delID)
 	q := openLifecycleFixture(t, pool, 2, "balanced", "", true, pinID)
 	result, err := q.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
-	if err != nil || result.Expired != 1 || result.ClosedBefore != asOf.AddDate(0, 0, -90).Unix() {
+	if err != nil || result.Expired != 1 || result.ClosedBefore != asOf.AddDate(0, 0, -90).Unix() ||
+		result.ProtectedByReason["signed_tags"] != 1 || result.ProtectedByReason["creator"] != 1 ||
+		result.ProtectedByReason["explicit"] != 1 || result.ProtectedJSONBytes == 0 {
 		t.Fatalf("expiry=%+v err=%v", result, err)
 	}
 	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", delID)
-	for _, id := range []string{parentID, creatorID, pinID, claimedID, pendingID, recentID} {
+	for _, id := range []string{parentID, creatorID, pinID, claimedID, pendingID, recentID, taggedID} {
 		assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", id)
 	}
 	lifecycleIngest(t, q, del, asOf, "closed_history", false)
