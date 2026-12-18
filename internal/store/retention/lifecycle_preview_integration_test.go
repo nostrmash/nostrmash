@@ -1,0 +1,107 @@
+package retention_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/store/retention"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
+	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
+)
+
+func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "lifecycle preview"), "lifecycle_preview")
+	derivationbootstrap.MustMigrate(t, ctx, pool, "lifecycle-preview-fixture")
+	cut := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	key := func(n int) string { return fmt.Sprintf("%064x", n) }
+	author := key(100)
+	for i, age := range []int{135, 135, 135, 135, 135, 110, 110, 45, 2, 130, 110} {
+		signed := cut.AddDate(0, 0, -age)
+		seen := signed
+		raw := "{}"
+		if i == 8 {
+			// A recently observed old relay event is not old by both clocks.
+			signed = cut.AddDate(0, 0, -150)
+		}
+		if i == 9 {
+			// A skewed authored time cannot lose the minimum signed clock.
+			signed = cut.AddDate(0, 0, -20)
+		}
+		if i == 10 {
+			raw = `{"tags":[["-"]]}`
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json,first_seen_at)
+		    VALUES ($1,$2,$3,1,'','fixture',$5::jsonb,$4)`, key(i+1), author, signed.Unix(), seen, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A recent enrolled reply depends on a middle event which in turn
+	// depends on an old root. Both ancestors are held by point checks.
+	for _, edge := range [][2]int{{9, 2}, {2, 1}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO thread_edges(child_event_id,child_created_at,parent_event_id,derivation_version)
+		    VALUES ($1,1,$2,1)`, key(edge[0]), key(edge[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO creator_age_replay_targets(event_id,replay_until) VALUES ($1,$2)`, key(3), cut.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO applied_stat_deltas(event_id,projection) VALUES($1,'fixture')`, key(5)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM pending_meilisearch_syncs`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO pending_meilisearch_syncs(event_id,kind) VALUES($1,1) ON CONFLICT DO NOTHING`, key(6)); err != nil {
+		t.Fatal(err)
+	}
+	st := retention.New(pool)
+	for _, tc := range []struct{ days, scanned, old, clear int }{
+		{30, 10, 9, 2}, {90, 9, 8, 1}, {120, 6, 5, 0},
+	} {
+		report, err := st.PreviewLifecycle(ctx, retention.LifecyclePreviewRequest{
+			Generation: 8, AsOf: cut, Days: tc.days, Limit: 32, ProtectedIDs: []string{key(4)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Scanned != tc.scanned || report.OldBothClocks != tc.old || report.LocalMarkerFree != tc.clear ||
+			report.Coverage != "partial" || report.Protected["conversation"] != 2 ||
+			report.Protected["creator"] != 1 || report.Protected["explicit"] != 1 ||
+			report.Protected["historical"] != 1 || report.Protected["clock"] != 1 ||
+			report.ProtectedBytes["explicit"] <= 0 || report.ProtectedBytes["conversation"] <= 0 {
+			t.Fatalf("horizon %d: unexpected report %+v", tc.days, report)
+		}
+		if tc.days <= 90 && report.Protected["enforcement"] != 1 {
+			t.Fatalf("horizon %d: signed protected-event marker was missed", tc.days)
+		}
+		encoded, err := json.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fields["Next"]; ok {
+			t.Fatal("private cursor leaked")
+		}
+	}
+	req := retention.LifecyclePreviewRequest{Generation: 8, AsOf: cut, Days: 90, Limit: 2}
+	first, err := st.PreviewLifecycle(ctx, req)
+	if err != nil || !first.PageFull || first.Next.ID != key(2) {
+		t.Fatalf("first page %+v %v", first, err)
+	}
+	req.After = first.Next
+	second, err := st.PreviewLifecycle(ctx, req)
+	if err != nil || second.Next.ID != key(4) {
+		t.Fatalf("next page %+v %v", second, err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events").Scan(&count); err != nil || count != 11 {
+		t.Fatalf("preview changed canonical count: %d %v", count, err)
+	}
+}
