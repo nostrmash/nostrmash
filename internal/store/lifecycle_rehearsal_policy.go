@@ -164,12 +164,12 @@ func (s *PostgresStore) InstallLifecycleRehearsal(ctx context.Context, prior *Li
 
 // InstallProposedLifecycleRehearsal exercises the exact reviewed policy from
 // the durable authority in a disposable schema. It leaves service policy legacy.
-func (s *PostgresStore) InstallProposedLifecycleRehearsal(ctx context.Context, prior *LifecycleRehearsal, ref LifecycleProposalRef, evidence []LifecycleCustodyEvidence) (*LifecycleRehearsal, error) {
+func (s *PostgresStore) InstallProposedLifecycleRehearsal(ctx context.Context, prior *LifecycleRehearsal, ref LifecycleProposalRef) (*LifecycleRehearsal, error) {
 	policy, err := s.rehearsalProposal(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	return s.installLifecycleRehearsal(ctx, prior, policy, evidence, true)
+	return s.installLifecycleRehearsal(ctx, prior, policy, nil, true)
 }
 
 func (s *PostgresStore) rehearsalProposal(ctx context.Context, ref LifecycleProposalRef) (lifecycle.Effective, error) {

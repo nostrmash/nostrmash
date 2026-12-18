@@ -591,7 +591,7 @@ func TestLifecycleRehearsalFencesDurableProposalAfterTransition(t *testing.T) {
 		t.Fatal(err)
 	}
 	from := state.Proposed.LifecycleProposalRef
-	prior, err := db.InstallProposedLifecycleRehearsal(ctx, nil, from, nil)
+	prior, err := db.InstallProposedLifecycleRehearsal(ctx, nil, from)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +615,7 @@ func TestLifecycleRehearsalFencesDurableProposalAfterTransition(t *testing.T) {
 	}
 	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", id)
 	to := state.Proposed.LifecycleProposalRef
-	if _, err := db.InstallProposedLifecycleRehearsal(ctx, prior, to, nil); err != nil {
+	if _, err := db.InstallProposedLifecycleRehearsal(ctx, prior, to); err != nil {
 		t.Fatal(err)
 	}
 	current, err := db.OpenProposedLifecycleRehearsal(ctx, to)
