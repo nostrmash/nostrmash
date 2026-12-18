@@ -31,6 +31,8 @@ These example budgets are operator input, and the preview reports them without c
 
 Set `NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST` to the same resolved SHA-256 across all preview roles and the audit command to qualify a common configuration. A missing or mismatched manifest then fails startup before opening writers. This pin compares configuration. It does not elect or transfer a durable writer generation during a rolling restart.
 
+The development and Coolify Compose files forward these two values to the four application roles. Set the manifest and optional digest together for a deliberate preview rollout. The migration and Meilisearch services have no lifecycle policy owner role.
+
 ## Three independent choices
 
 | Dimension | Config and behavior |
