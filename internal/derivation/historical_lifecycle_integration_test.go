@@ -66,7 +66,7 @@ func TestHistoricalAuthorityRetainsPendingSourceAcrossLifecycleExpiry(t *testing
 	if _, err := pool.Exec(ctx, `INSERT INTO historical_effects(event_key,day,kind,author,stored_at,census_at)
 		VALUES (historical_exact_key($1),$3::date,1,$4,$5,NULL),
 		       (historical_exact_key($2),$3::date,1244,$4,NULL,$6)`,
-		note.ID, census.ID, d, note.PubKey, note.FirstSeenAt, census.FirstSeenAt); err != nil {
+		note.ID, census.ID, d, note.Pubkey, note.FirstSeenAt, census.FirstSeenAt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `SELECT historical_apply_kind($1,$2::date,'census')`, census.ID, d); err != nil {
