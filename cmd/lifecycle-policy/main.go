@@ -38,12 +38,16 @@ func run() error {
 	inspect := flag.Bool("inspect-store", false, "read the durable deployment authority using DATABASE_URL")
 	propose := flag.Bool("propose-store", false, "record a proposal using the operator DATABASE_URL")
 	evidence := flag.String("import-evidence", "", "record a bounded signed evidence inventory using the operator DATABASE_URL")
+	rotate := flag.String("rotate-evidence-key", "", "compare and change an authenticated producer key using the operator DATABASE_URL")
 	generation := flag.Uint64("expected-generation", 0, "last reviewed proposal generation, zero for an empty authority")
 	digest := flag.String("expected-digest", "", "exact digest of the last reviewed proposal")
 	flag.Parse()
-	if *evidence != "" {
-		if *inspect || *propose || *previous != "" || *generation != 0 || *digest != "" || flag.NArg() != 0 {
-			return fmt.Errorf("use -import-evidence with one signed inventory document")
+	if *evidence != "" || *rotate != "" {
+		if (*evidence != "") == (*rotate != "") || *inspect || *propose || *previous != "" || *generation != 0 || *digest != "" || flag.NArg() != 0 {
+			return fmt.Errorf("use one custody action and one approved document")
+		}
+		if *rotate != "" {
+			return rotateEvidenceKey(*rotate)
 		}
 		return importEvidence(*evidence)
 	}
@@ -158,6 +162,50 @@ func importEvidence(path string) error {
 	return json.NewEncoder(os.Stdout).Encode(struct {
 		Receipt int64 `json:"receipt_id"`
 	}{id})
+}
+
+func rotateEvidenceKey(path string) error {
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		return fmt.Errorf("DATABASE_URL is required for rotating an evidence key")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	const limit = 1024
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return err
+	}
+	if len(raw) > limit {
+		return fmt.Errorf("key rotation document exceeds its input byte limit")
+	}
+	var input struct {
+		Owner    string `json:"owner"`
+		Previous []byte `json:"previous_public_key"`
+		Next     []byte `json:"next_public_key"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("rotation requires exactly one producer document")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	pool, err := store.OpenPool(ctx, dsn, 1, "nostrmash-lifecycle-custody-rotation")
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err := store.RotateLifecycleEvidenceKey(ctx, pool, input.Owner, input.Previous, input.Next); err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]string{"rotated_owner": input.Owner})
 }
 
 func main() {

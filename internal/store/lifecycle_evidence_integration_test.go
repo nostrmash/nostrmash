@@ -43,7 +43,7 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 		ids = append(ids, fmt.Sprintf("%064x", i))
 	}
 	slices.Sort(ids)
-	inventory := func(owner string, docs []string, revision int64, cutoff time.Time) store.LifecycleEvidenceImport {
+	inventory := func(owner string, docs []string, revision int64, cutoff time.Time, keyEpoch ...int64) store.LifecycleEvidenceImport {
 		t.Helper()
 		digest := sha256.New()
 		for _, id := range docs {
@@ -56,6 +56,9 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 		attestation := store.LifecycleEvidenceAttestation{Owner: owner, Generation: policy.Generation,
 			PolicyDigest: policy.Digest, Revision: revision, Cutoff: cutoff.Unix(), ValidUntil: now.Add(time.Hour).Unix(),
 			PinCount: len(docs), PinDigest: hex.EncodeToString(digest.Sum(nil))}
+		if len(keyEpoch) != 0 {
+			attestation.KeyEpoch = keyEpoch[0]
+		}
 		payload, err := attestation.SigningPayload()
 		if err != nil {
 			t.Fatal(err)
@@ -101,6 +104,50 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 	if _, err := reader.PreviewLifecycle(ctx, req); err == nil {
 		t.Fatal("audit fell back to an older generation after a narrower attestation")
 	}
+	// The former append-only pool would consume more than 120,000 pins.
+	for revision := int64(3); revision <= 82; revision++ {
+		if _, err := store.ImportLifecycleEvidence(ctx, pool, inventory("creator", ids, revision, now)); err != nil {
+			t.Fatalf("renewal %d: %v", revision, err)
+		}
+	}
+	assertLifecycleCount(t, pool, len(ids), "SELECT count(*) FROM lifecycle_evidence_current_pins")
+	assertLifecycleCount(t, pool, 16, "SELECT count(*) FROM lifecycle_evidence_receipts WHERE owner='creator'")
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, first); err == nil {
+		t.Fatal("compacted audit history allowed an old revision")
+	}
+	original := keys["creator"]
+	oldProof := inventory("creator", ids, 82, now)
+	seed := sha256.Sum256([]byte("replacement creator key"))
+	next := ed25519.NewKeyFromSeed(seed[:])
+	rotate := func(previous, replacement ed25519.PrivateKey) error {
+		return store.RotateLifecycleEvidenceKey(ctx, pool, "creator", previous.Public().(ed25519.PublicKey), replacement.Public().(ed25519.PublicKey))
+	}
+	if err := rotate(original, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := rotate(original, next); err == nil {
+		t.Fatal("a stale rotation changed the registration")
+	}
+	if _, err := reader.PreviewLifecycle(ctx, req); err == nil {
+		t.Fatal("audit accepted evidence from the rotated key")
+	}
+	if err := rotate(next, original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, oldProof); err == nil {
+		t.Fatal("restoring an old key reopened a previous key epoch")
+	}
+	if _, err := reader.PreviewLifecycle(ctx, req); err == nil {
+		t.Fatal("restoring an old key revived prior custody")
+	}
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, inventory("creator", ids, 83, now, 3)); err != nil {
+		t.Fatal(err)
+	}
+	report, err = reader.PreviewLifecycle(ctx, req)
+	if err != nil || report.Protected["explicit"] != 1 {
+		t.Fatalf("replacement custody did not cover the protected event: %+v %v", report, err)
+	}
+
 	var retained int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE id=$1", note).Scan(&retained); err != nil || retained != 1 {
 		t.Fatalf("auditing altered canonical custody: %d %v", retained, err)

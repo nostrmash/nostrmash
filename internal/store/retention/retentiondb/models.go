@@ -990,14 +990,24 @@ type LanguageLabelAgreementDaily struct {
 	Disagree int64
 }
 
+type LifecycleEvidenceCurrentPin struct {
+	Owner    string
+	EventKey []byte
+}
+
 type LifecycleEvidenceOwner struct {
-	Owner     string
-	PublicKey []byte
-	PinLimit  int32
+	Owner             string
+	PublicKey         []byte
+	PinLimit          int32
+	CurrentReceiptID  pgtype.Int8
+	RevisionFloor     int64
+	KeyEpoch          int64
+	KeyRotatedAt      pgtype.Timestamptz
+	PreviousPublicKey []byte
 }
 
 type LifecycleEvidencePin struct {
-	ReceiptID int64
+	ReceiptID pgtype.Int8
 	EventKey  []byte
 }
 
@@ -1014,6 +1024,7 @@ type LifecycleEvidenceReceipt struct {
 	PublicKey    []byte
 	Signature    []byte
 	RecordedAt   pgtype.Timestamptz
+	KeyEpoch     int64
 }
 
 type LifecyclePolicyGeneration struct {
