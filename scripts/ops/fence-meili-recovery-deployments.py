@@ -11,9 +11,6 @@ import tempfile
 import time
 
 
-ACTIVE = ("queued", "in_progress")
-
-
 def docker(*args):
     return subprocess.check_output(["docker", *args], text=True, timeout=30).strip()
 

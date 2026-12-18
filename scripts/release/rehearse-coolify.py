@@ -202,6 +202,27 @@ def exercise(root, before, candidate, port):
                             "--prepare-hook", str(prepare), "--deploy-hook", str(ordinary_hook),
                             "--alert-hook", str(alert_hook)], capture_output=True, check=False, timeout=15)
     assert error.returncode == 1 and alert.read_text().split() == ["absent-disposable-release", candidate, "ValueError"]
+    state = root / "search-window"
+    state.mkdir(mode=0o700)
+    hold = [sys.executable, str(scripts.parent / "ops/fence-meili-recovery-deployments.py")]
+    receipt = str(state / "receipt.json")
+    subprocess.run(hold + ["fence", receipt], check=True, timeout=60)
+    try:
+        subprocess.run(hold + ["verify", receipt], check=True, timeout=20)
+        assert running_marker() == "baseline", "controller exclusion stopped the serving application"
+        try:
+            client.request("POST", f"/deploy?uuid={application}&force=true")
+        except OSError:
+            pass
+        else:
+            raise AssertionError("deployment API remained accessible during controller exclusion")
+        assert running_marker() == "baseline", "a deployment crossed the maintenance fence"
+    finally:
+        subprocess.run(hold + ["resume", receipt, "--baseline-restored"], check=True, timeout=70)
+    assert client.request("GET", "/applications/" + application)["git_commit_sha"] == before
+    assert running_marker() == "baseline"
+    print(json.dumps({"maintenance_controller_excluded": True, "serving_app_unchanged": True,
+                      "restored_exact_controller_and_policy": True}, sort_keys=True))
     print(json.dumps({"baseline": before, "candidate": candidate, "real_controller": "4.7.12",
                       "serialized": True, "reconciled_after_restart": True, "rollback_verified": True,
                       "local_alert_delivered": True}, sort_keys=True))
