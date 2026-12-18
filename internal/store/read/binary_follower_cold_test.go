@@ -30,6 +30,13 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 	}
 	const size = 32768
 	fixture, target := seedBinaryCursorFixture(t, size)
+	// Prevent the isolated service's auto-analyze from warming one of the
+	// relations after restart, and measure both with current statistics.
+	if _, err := fixture.Exec(t.Context(), `ALTER TABLE follower_edges SET (autovacuum_enabled=false);
+		ALTER TABLE follower_edges_binary SET (autovacuum_enabled=false);
+		ANALYZE follower_edges; ANALYZE follower_edges_binary;`); err != nil {
+		t.Fatal(err)
+	}
 	cfg := fixture.Config()
 	fixture.Close()
 	ctx := t.Context()
@@ -94,7 +101,7 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 				pool.Close()
 				t.Fatalf("cold graph page lane=%d rows=%d: %v", lane, len(rows), err)
 			}
-			if _, err := pool.Exec(ctx, "SELECT pg_stat_force_next_flush()"); err != nil {
+			if _, err := pool.Exec(ctx, "SELECT pg_stat_force_next_flush(); SELECT pg_stat_clear_snapshot()"); err != nil {
 				pool.Close()
 				t.Fatal(err)
 			}
