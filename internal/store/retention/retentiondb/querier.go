@@ -82,8 +82,8 @@ type Querier interface {
 	PurgeProcessedDeletionEvents(ctx context.Context, arg PurgeProcessedDeletionEventsParams) (int64, error)
 	// Deletes duplicate provenance older than seen_before. The earliest-seen
 	// row per event (is_first_seen, maintained by triggers in migration 000070)
-	// is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
-	// cost tracks deletable backlog, not total table size.
+	// stays protected, including changes while waiting for the row lock.
+	// The candidate scan uses idx_event_relays_purge_nonfirst_seen_at.
 	PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEventRelaysParams) (int64, error)
 	PurgeStaleTrustedNoteDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedNoteDiscoveryCandidatesParams) (PurgeStaleTrustedNoteDiscoveryCandidatesRow, error)
 	PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Context, arg PurgeStaleTrustedProfileDiscoveryCandidatesParams) (PurgeStaleTrustedProfileDiscoveryCandidatesRow, error)
