@@ -1,0 +1,64 @@
+# Deployment lifecycle policy
+
+The API, ingestor, worker and trust worker load one versioned operator manifest, from the optional JSON environment variable `NOSTRMASH_LIFECYCLE_POLICY`. Leave it unset for existing deployments. An explicit manifest is a **preview**. The process evaluates its choices while the existing subscriptions, admission, projections, cleanup and guardrails continue to own writes. Balanced is the recommended fresh-install profile once its authority paths qualify for use.
+
+```json
+{
+  "version": 1,
+  "generation": 4,
+  "preset": "balanced",
+  "capacity": {
+    "postgres_bytes": 100000000000,
+    "search_bytes": 12000000000,
+    "free_reserve_bytes": 25000000000
+  },
+  "retention": {
+    "canonical_background": {"mode": "finite", "days": 180},
+    "superseded_versions": {"mode": "inherit"}
+  },
+  "features": {
+    "primal_compatibility": false,
+    "live_activities": false
+  },
+  "acquisition": {
+    "0": "current_state",
+    "1311": "disabled"
+  }
+}
+```
+
+These example budgets are operator input, and the preview reports them without changing controls. `lifecycle-policy manifest.json` prints the normalized policy, its SHA-256 digest and ordered proposed subscription kinds. The release includes the CLI as a standalone artifact and at `/app/lifecycle-policy` in the container. A source checkout can run `go run ./cmd/lifecycle-policy manifest.json`. `-previous old.json` compares manifests and reports age, feature and background acquisition changes. Keep the same manifest across roles. A changed policy requires a newer generation. Duplicate, unknown, null and noncanonical input fails validation. Roles continue to use their existing admission and pressure configuration.
+
+Set `NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST` to the same resolved SHA-256 across all preview roles and the audit command to qualify a common configuration. A missing or mismatched manifest then fails startup before opening writers. This pin compares configuration. It does not elect or transfer a durable writer generation during a rolling restart.
+
+The development and Coolify Compose files forward these two values to the four application roles. Set the manifest and optional digest together for a deliberate preview rollout. The migration and Meilisearch services have no lifecycle policy owner role.
+
+## Three independent choices
+
+| Dimension | Config and behavior |
+|---|---|
+| Acquisition | Per-kind `full`, `current_state`, `census`, `on_demand` or `disabled`. The catalog is the current 58 canonical and 76 census kinds. Current-only experiments cover 0, 3 and 10002. Census uses existing census kinds and ownership. On-demand resolution covers the audited profile and exact-ID lanes, where feature dependencies permit it. The on-demand target can return a signed validated response without creating a durable receipt under the future policy. |
+| Materialisation | Features declare their signed and current-state prerequisites. Selecting a feature alone does not change subscription filters. Three audited surfaces, communities, live chat, polls and goals, count projected work for enabled or disabled preview intent. Canonical and historical work remain independent. |
+| Retention | Compact proposes 30 days of ordinary canonical detail and Balanced proposes 90. Archive proposes unlimited eligible canonical detail. All three keep independent search (14 days), discovery (30), interaction detail (30), secondary provenance (30), historical analytics (120) and creator evidence (120) targets. Existing shorter clocks and owner-specific retention continue governing until each new policy is qualified. |
+
+The four retention modes have distinct meanings. `finite` requires `days` from 1 to 36525. `unlimited` applies only to eligible canonical history and optionally superseded signed versions. `inherit` delegates to the existing owner. `inapplicable` applies to authoritative current state and protected evidence, which have separate ownership and expiration rules. Override a horizon without changing acquisition or enabling backfill. Creator evidence retains at least the existing 120-day correction contract. Resource limits apply independently of any retention horizon.
+
+The available bundles are identity, graph and trust, conversations, engagement, creator analytics, search and discovery, relay intelligence, long-form and media, communities, live activities, polls and goals, messaging, network statistics and Primal compatibility. Identity and retained-content enforcement are mandatory. Canonical acquisition of 5, 1984, 1985 and 10000 remains required. Graph and trust need signed current kind 3. Creator analytics needs graph, threads, engagement and signed article editions. Only the catalog's listed dependencies pass validation. Optional enrichment and old independently owned effects need reader review before more runtime paths switch.
+
+## Runtime coverage
+
+`GET /api/v1/capabilities` describes the running deployment. It reports the existing policy and does not expose a preview as active. Its open vocabulary reserves unsupported, unavailable, outside retained coverage, partial, unknown and empty for versioned readers with measured coverage. Today it reports supported baseline surfaces and unknown history. The Primal v1 socket field records the existing socket setting separately. Use the existing query APIs for request-scoped results and failures.
+
+The ingestor preview counter records verified canonical candidates, current-state candidates, census, on-demand and separately governed paths. This includes configured/dynamic input and the validated profile and exact-ID payload handoffs. Cached observations retain their existing counters. Existing alternate publication, account hydration, thread resolution, backfill, repair and projection behavior is unchanged by the preview. Statistics are local observations. Unlimited accepted history does not prove complete network history.
+
+## Read-only kind-1 lifecycle audit
+
+With an explicit manifest and a read-only database connection, run `lifecycle-audit -at <RFC3339 time> -pages 1 -size 64`. The release includes the CLI as a standalone artifact and at `/app/lifecycle-audit` in the container. A source checkout can use `go run ./cmd/lifecycle-audit` with the same arguments. The audit reads up to four pages, with at most 128 rows per page. It uses the existing kind and first-seen index, a two-clock cutoff and bounded point reads. Use a dedicated SELECT-only login. A database administrator can set `ALTER ROLE <audit_login> IN DATABASE <database> SET temp_file_limit = 0` and reconnect the login. Its queries have a zero-byte spill budget without permission to raise the limit. An existing operator connection with the appropriate permission can still set the same limit inside the audit transaction. The audit stops before reading if neither setup supplies the zero-byte limit.
+
+The report includes byte counts for signed JSON and overlapping counts and bytes by protection reason. The reason totals can count the same signed JSON more than once. Known conversation links hold their immediate parents and roots. Applying this check to each page preserves known ancestry without a recursive graph walk. Projects with unresolved or externally owned relationships can hold additional dependencies. Missing evidence, including unprojected references and external creator and payment custody, keeps coverage partial. The audit also holds nonempty or unavailable signed tags and any live authoritative reference. A row clear of local markers is only an observation. There is no expiry consumer, and this result establishes neither filesystem savings nor recovery eligibility.
+
+An optional local file passed with `-pins` supplies known protected references for a comparison. It contains `policy_digest`, `owner` (`smartflowsocial` or `operator`) and `event_ids` (1–256 lowercase hex IDs). Pins are additive and the owner is a caller attribution. The audit never reports the IDs, assumes the file is a complete inventory or transfers source ownership.
+
+Repeated observations keep their original first-seen clock while the canonical row exists. A newly admitted historical event must pass both clocks before it reaches the old cohort. Re-entry after actual expiry will require an authority contract for the original clock and replay, deletion and correction fences.
+
+Extending retention grants no historical recovery. Shortening retention requires a bounded dry run, complete protected dependencies, priced recovery and separate authority. Feature shutdown has distinct stages for acquisition, materialisation, serving and retirement. Re-enabling a feature starts a new coverage period with explicit gaps. A production writer switch requires a durable generation frontier and admission/replay parity across roles. Those paths remain staged.

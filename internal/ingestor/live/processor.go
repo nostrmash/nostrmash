@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -61,6 +63,7 @@ type Processor struct {
 	log              *slog.Logger
 	store            EventStore
 	validateOpts     nostr.Options
+	lifecyclePreview *lifecycle.Effective
 	checkpointWriter CheckpointWriter
 	validCount       atomic.Uint64
 	dupeCount        atomic.Uint64
@@ -203,49 +206,59 @@ func (p *Processor) SetDedupCache(size int) {
 // before paying for full validation.
 type dedupProbe struct {
 	ID        string `json:"id"`
+	Pubkey    string `json:"pubkey"`
 	CreatedAt int64  `json:"created_at"`
+	Kind      int    `json:"kind"`
 }
 
-// handleCachedDuplicate short-circuits a payload whose event ID is already
-// known to be canonical. Returns true when the payload was fully handled.
-//
-// The probe fields are unverified, but a cache hit proves an event with this
-// ID already passed validation and was persisted — and the ID is the content
-// hash, so whatever body this payload carries is irrelevant. Provenance is
-// written with the pubkey cached from the verified first sighting, never with
-// anything the incoming payload claims. The checkpoint advance trusts the
-// probe's created_at the same way the gated-drop path trusts a relay's frames:
-// a relay lying about its own stream can only skew its own resume window.
+// A matching cache probe establishes a sighting of a known ID. The frame's
+// body has not been verified. A conflicting header goes through validation;
+// provenance and checkpoints on a hit use the previously verified metadata.
 func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter) (bool, error) {
 	if p.dedup == nil {
 		return false, nil
 	}
-	var probe dedupProbe
+	// Valid signed events always have nonnegative kind and timestamp.
+	// Unmarshal leaves these sentinels in place for missing or null fields.
+	probe := dedupProbe{CreatedAt: -1, Kind: -1}
 	if err := json.Unmarshal(payload, &probe); err != nil || probe.ID == "" {
 		return false, nil
 	}
-	pubkey, hit := p.dedup.Get(probe.ID)
+	entry, hit := p.dedup.Get(probe.ID)
 	if !hit {
 		return false, nil
 	}
-	if err := p.store.InsertEventRelayProvenance(ctx, probe.ID, relayURL, seenAt, pubkey); err != nil {
+	if probe.CreatedAt != entry.createdAt || probe.Kind != entry.kind || probe.Pubkey != entry.pubkey {
+		observeIngestEvidence(ctx, -1, "cached_header_mismatch")
+		return false, nil
+	}
+	if entry.expiresAt != nil && *entry.expiresAt <= seenAt.Unix() ||
+		p.blockedAuthors != nil && p.blockedAuthors.Blocked(entry.pubkey) {
+		return false, nil
+	}
+	if err := p.store.InsertEventRelayProvenance(ctx, entry.id, relayURL, seenAt, entry.pubkey); err != nil {
+		if errors.Is(err, store.ErrCachedSourceMissing) {
+			p.dedup.Remove(entry.id)
+			return false, nil
+		}
 		if errors.Is(err, store.ErrRecheckReplyPolicy) {
 			return false, nil
 		}
 		return true, fmt.Errorf("store duplicate provenance: %w", err)
 	}
-	if p.observationSink != nil {
-		p.observationSink.Observe(pubkey)
+	observeSubscriptionMatch(ctx, entry.kind, true)
+	if p.observationSink != nil && entry.kind != 1059 {
+		p.observationSink.Observe(entry.pubkey)
 	}
 	if checkpoint != nil {
-		if err := checkpoint.MarkEventProcessed(ctx, relayURL, probe.ID, probe.CreatedAt); err != nil {
-			observeIngestEvidence(ctx, -1, "checkpoint_error")
+		if err := checkpoint.MarkEventProcessed(ctx, relayURL, entry.id, entry.createdAt); err != nil {
+			observeIngestEvidence(ctx, entry.kind, "checkpoint_error")
 			return true, fmt.Errorf("persist live checkpoint (cached duplicate): %w", err)
 		}
 	}
 	p.dupeCount.Add(1)
 	metrics.IncIngestOutcome("duplicate_cached")
-	observeIngestEvidence(ctx, -1, "duplicate_cached")
+	observeIngestEvidence(ctx, entry.kind, "duplicate_cached")
 	p.log.Debug("ingest_event_duplicate_cached", "relay_url", relayURL, "event_id", probe.ID)
 	return true, nil
 }
@@ -279,6 +292,30 @@ func (p *Processor) HandleProfileObservation(ctx context.Context, relayURL strin
 // admission. Its caller must acquire the shared lease and write slot.
 func (p *Processor) HandleEventObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, eventID string, kinds ...int) error {
 	return p.handleObservation(ctx, relayURL, payload, seenAt, requestedObservation{eventID: eventID, kinds: kinds})
+}
+
+// SetLifecyclePreview is called at startup, before processing receipts.
+func (p *Processor) SetLifecyclePreview(policy lifecycle.Effective) {
+	if policy.Application == "preview" {
+		p.lifecyclePreview = &policy
+	}
+}
+
+func (p *Processor) observeLifecyclePreview(ctx context.Context, kind int, lookup *requestedObservation) {
+	if p.lifecyclePreview == nil {
+		return
+	}
+	path := lifecycle.Background
+	if pool, ok := jobs.WorkerPoolFromContext(ctx); ok && pool == jobs.WorkerPoolBackfill {
+		path = lifecycle.Backfill
+	}
+	if lookup != nil {
+		path = lifecycle.EventLookup
+		if lookup.profile != nil {
+			path = lifecycle.ProfileLookup
+		}
+	}
+	metrics.IncLifecyclePreview(string(path), string(p.lifecyclePreview.AcquisitionIntent(path, kind)))
 }
 
 func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
@@ -322,6 +359,8 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 	}
 	if result.Valid() {
+		observeSubscriptionMatch(ctx, result.Event.Kind, false)
+		p.observeLifecyclePreview(ctx, result.Event.Kind, lookup)
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
 		if p.dropBridged && attrs.Bridged() {
 			p.gatedCount.Add(1)
@@ -528,7 +567,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			return errors.New("relay observation was withheld by canonical admission")
 		}
 		if !outcome.SkipRelaySightings {
-			p.dedup.Add(event.ID, event.Pubkey)
+			p.dedup.Add(dedupEntry{id: event.ID, pubkey: event.Pubkey, createdAt: event.CreatedAt, kind: event.Kind, expiresAt: attrs.ExpiresAt})
 		}
 
 		if outcome.EventInserted {

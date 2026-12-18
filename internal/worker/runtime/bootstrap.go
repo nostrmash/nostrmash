@@ -118,7 +118,8 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 	incRollups := cfg.IncrementalStats.WindowedRollups
 	incDiscovery := cfg.IncrementalStats.ProfileDiscoveryStats
 	handlers := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
-		MeiliClient: meiliClient,
+		MeiliClient:      meiliClient,
+		LifecyclePreview: cfg.Shared.Lifecycle,
 		// The author-analytics sweeper (spawned below when enabled) reads its
 		// window list from the handlers instance; invalid/empty values fall back
 		// to the derivation package default.

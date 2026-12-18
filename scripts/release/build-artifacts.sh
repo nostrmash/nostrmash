@@ -18,7 +18,7 @@ fi
 rm -rf "${DIST_DIR}"
 mkdir -p "${DIST_DIR}"
 
-SERVICES=(api ingestor worker trust_worker)
+SERVICES=(api ingestor worker trust_worker lifecycle-policy lifecycle-audit)
 GOOS_TARGET="linux"
 GOARCH_TARGET="amd64"
 
