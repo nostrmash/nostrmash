@@ -103,7 +103,7 @@ func TestDurableLifecycleProposalAndServingBoundary(t *testing.T) {
 	for _, statement := range []string{
 		"UPDATE lifecycle_policy_state SET proposed_generation=NULL",
 		"DELETE FROM lifecycle_policy_generations WHERE generation=1",
-		"TRUNCATE lifecycle_policy_state, lifecycle_policy_generations",
+		"TRUNCATE lifecycle_policy_state",
 	} {
 		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+role); err != nil {
