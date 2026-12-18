@@ -96,11 +96,13 @@ def measure(url, root, database):
                 fixture_fs_bytes=allocated(root), notes=stats["indexes"]["notes"]["numberOfDocuments"])
 
 
-def start(root, database, containers, *, snapshot=None):
+def start(root, database, containers, *, snapshot=None, read_only=False):
     args = ["run", "-d", "--pull=never", "-p", "127.0.0.1::7700",
             "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", "/fixture",
             "-e", "HOME=/fixture", "-e", "MEILI_MASTER_KEY=" + KEY, "-e", "MEILI_NO_ANALYTICS=true",
             "-e", "MEILI_MAX_INDEXING_MEMORY=128MiB"]
+    if read_only:
+        args.append("--read-only")
     if snapshot is None:
         args += ["-v", f"{root}:/fixture", "-v", f"{root / 'scratch'}:/tmp", IMAGE,
                  "meilisearch", "--db-path", f"/fixture/{database}",

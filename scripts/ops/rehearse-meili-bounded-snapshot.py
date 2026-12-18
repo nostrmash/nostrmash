@@ -32,7 +32,8 @@ def bounded_volume(target, backing):
     # Charge the fully allocated backing file once. The bytes written inside
     # its ext4 filesystem are a use of the reservation, not another charge.
     command("fallocate", "-l", str(VOLUME_BYTES), str(backing))
-    command("mkfs.ext4", "-q", "-F", "-m", "0", str(backing))
+    command("mkfs.ext4", "-q", "-F", "-m", "0", "-E", "nodiscard", str(backing))
+    assert backing.stat().st_blocks * 512 == VOLUME_BYTES, "formatting released preallocated blocks"
     command("sudo", "mount", "-o", "loop,nosuid,nodev,noexec", str(backing), str(target))
     try:
         command("sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(target))
@@ -86,7 +87,7 @@ def run(work, exits):
             docker("rm", "-f", container)
 
     exits.callback(cleanup)
-    _, url = FIXTURE["start"](root, "original", containers)
+    serving, url = FIXTURE["start"](root, "original", containers, read_only=True)
     FIXTURE["wait_ready"](url)
     accepted = {"id": "march", "text": "independent restoration"}
     documents = "/indexes/notes/documents"
@@ -100,6 +101,13 @@ def run(work, exits):
     shutil.copyfile(current, previous)
     previous_digest = fingerprint(previous)
     current.unlink()
+
+    # Confirm the restarted process keeps both bounds as part of its Docker
+    # configuration. An ephemeral mount namespace alone would lose them.
+    docker("restart", "-t", "5", serving)
+    url = "http://" + docker("port", serving, "7700/tcp")
+    FIXTURE["wait_ready"](url)
+    assert request(url, documents + "/march") == accepted
 
     filler = targets["scratch"] / "unavailable-space"
     command("fallocate", "-l", str(free(targets["scratch"]) - 4096), str(filler))
@@ -115,14 +123,14 @@ def run(work, exits):
     assert current.stat().st_dev == targets["snapshots"].stat().st_dev
     assert not any(p.name.startswith(".tmp") for p in targets["scratch"].iterdir())
     digest = fingerprint(current)
-    _, restored = FIXTURE["start"](root, "restored", containers, snapshot="original.snapshot")
+    _, restored = FIXTURE["start"](root, "restored", containers, snapshot="original.snapshot", read_only=True)
     FIXTURE["wait_ready"](restored)
     assert request(restored, documents + "/march") == accepted
     assert request(restored, f"/tasks/{accepted_uid}") == receipt
     assert request(restored, f"/tasks/{created}") == failed_receipt
     assert fingerprint(current) == digest and fingerprint(previous) == previous_digest
     charge = sum(path.stat().st_blocks * 512 for path in backing.values())
-    assert charge <= len(backing) * VOLUME_BYTES
+    assert charge == len(backing) * VOLUME_BYTES
     print(json.dumps({"capture_scratch_refused_when_full": failed["status"],
                       "restored_document_and_protected_receipts": True, "previous_unchanged": True,
                       "backing_files_allocated_bytes": charge,
