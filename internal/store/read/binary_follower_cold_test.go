@@ -152,6 +152,39 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 			concurrent[lane] = append(concurrent[lane], output.latency[lane]...)
 		}
 	}
+	// Price the query shape separately from the key representation. The text
+	// split below is a diagnostic only, never the active text reader.
+	pivot := cursorAt(124)
+	current, textArgs := textFollowersPageQuery(target, 65, pivot)
+	binary, binaryArgs, _ := binaryFollowersPageQuery(target, 65, pivot)
+	const textSelect = "SELECT follower_pubkey, source_event_id, contact_list_created_at FROM follower_edges WHERE followed_pubkey=$1"
+	const textOrder = " ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC"
+	textSplit := `SELECT json_build_object('follower_pubkey', follower_pubkey,
+	  'source_event_id', source_event_id, 'contact_list_created_at', contact_list_created_at)::text,
+	  contact_list_created_at, source_event_id, follower_pubkey FROM ((` +
+		textSelect + " AND contact_list_created_at=$2 AND source_event_id=$3 AND follower_pubkey>$4" + textOrder + " LIMIT $5) UNION ALL (" +
+		textSelect + " AND (contact_list_created_at, source_event_id)<($2,$3)" + textOrder + " LIMIT $5)) candidates" + textOrder + " LIMIT $5"
+	for _, query := range []struct {
+		name, text string
+		args       []any
+	}{{"text-original", current, textArgs}, {"text-split", textSplit, textArgs}, {"binary-split", binary, binaryArgs}} {
+		rows, err := pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS, SETTINGS, COSTS OFF, TIMING OFF) "+query.text, query.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			t.Logf("plan %s %s", query.name, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	for lane := range cold {
 		for _, sample := range []struct {
 			label   string

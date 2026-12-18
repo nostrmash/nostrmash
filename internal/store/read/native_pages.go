@@ -108,32 +108,7 @@ func (s *Read) getFollowersByPubkeyPage(
 	if limit > readmodel.MaxFollowRosterSnapshot {
 		limit = readmodel.MaxFollowRosterSnapshot
 	}
-	query := `
-		SELECT json_build_object(
-			'follower_pubkey', follower_pubkey,
-			'source_event_id', source_event_id,
-			'contact_list_created_at', contact_list_created_at
-		)::text,
-		contact_list_created_at,
-		source_event_id,
-		follower_pubkey
-		FROM follower_edges
-		WHERE followed_pubkey = $1`
-	args := []any{targetPubkey}
-	if cursor != nil && strings.TrimSpace(cursor.FollowerPubkey) != "" && strings.TrimSpace(cursor.SourceEventID) != "" {
-		args = append(args, cursor.ContactListCreatedAt, strings.TrimSpace(cursor.SourceEventID), strings.TrimSpace(cursor.FollowerPubkey))
-		query += `
-		  AND (contact_list_created_at, source_event_id) <= ($2, $3)
-		  AND (
-		    contact_list_created_at < $2
-		    OR (contact_list_created_at = $2 AND source_event_id < $3)
-		    OR (contact_list_created_at = $2 AND source_event_id = $3 AND follower_pubkey > $4)
-		  )`
-	}
-	args = append(args, limit+1)
-	query += fmt.Sprintf(`
-		ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC
-		LIMIT $%d`, len(args))
+	query, args := textFollowersPageQuery(targetPubkey, limit+1, cursor)
 	if binaryShadow {
 		if candidate, binaryArgs, ok := binaryFollowersPageQuery(targetPubkey, limit+1, cursor); ok {
 			query, args = candidate, binaryArgs
@@ -180,6 +155,36 @@ func (s *Read) getFollowersByPubkeyPage(
 		SourceEventID:        last.source,
 		FollowerPubkey:       last.pubkey,
 	}, nil
+}
+
+func textFollowersPageQuery(targetPubkey string, count int, cursor *readmodel.FollowerCursor) (string, []any) {
+	query := `
+		SELECT json_build_object(
+			'follower_pubkey', follower_pubkey,
+			'source_event_id', source_event_id,
+			'contact_list_created_at', contact_list_created_at
+		)::text,
+		contact_list_created_at,
+		source_event_id,
+		follower_pubkey
+		FROM follower_edges
+		WHERE followed_pubkey = $1`
+	args := []any{targetPubkey}
+	if cursor != nil && strings.TrimSpace(cursor.FollowerPubkey) != "" && strings.TrimSpace(cursor.SourceEventID) != "" {
+		args = append(args, cursor.ContactListCreatedAt, strings.TrimSpace(cursor.SourceEventID), strings.TrimSpace(cursor.FollowerPubkey))
+		query += `
+		  AND (contact_list_created_at, source_event_id) <= ($2, $3)
+		  AND (
+		    contact_list_created_at < $2
+		    OR (contact_list_created_at = $2 AND source_event_id < $3)
+		    OR (contact_list_created_at = $2 AND source_event_id = $3 AND follower_pubkey > $4)
+		  )`
+	}
+	args = append(args, count)
+	query += fmt.Sprintf(`
+		ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC
+		LIMIT $%d`, len(args))
+	return query, args
 }
 
 // GetMutualFollowsPage returns one page of pubkeys ordered by pubkey ASC.
