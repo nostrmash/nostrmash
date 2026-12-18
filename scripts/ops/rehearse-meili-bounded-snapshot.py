@@ -80,10 +80,12 @@ def verify_compose_policy(work, targets):
     base.write_text("services:\n  meilisearch:\n    image: " + FIXTURE["IMAGE"] + "\n"
                     "    volumes:\n      - live:/meili_data\nvolumes:\n  live: {}\n")
     overlay = Path(__file__).resolve().parents[2] / "docker-compose.meili-recovery.yml"
-    args = ["docker", "compose", "-f", str(base), "-f", str(overlay), "config", "--format", "json"]
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env=dict(os.environ, NOSTRMASH_MEILI_CAPTURE_MOUNT=str(targets["scratch"]),
-                                   NOSTRMASH_MEILI_ARCHIVE_MOUNT=str(targets["snapshots"]))) as process:
+    args = ["docker", "compose", "--project-name", "nm-bounded-search-fixture",
+            "-f", str(base), "-f", str(overlay)]
+    config = dict(os.environ, NOSTRMASH_MEILI_CAPTURE_MOUNT=str(targets["scratch"]),
+                  NOSTRMASH_MEILI_ARCHIVE_MOUNT=str(targets["snapshots"]))
+    with subprocess.Popen(args + ["config", "--format", "json"], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=config) as process:
         data, _ = process.communicate(timeout=10)
         assert process.returncode == 0, "recovery Compose overlay failed to resolve"
     service = json.loads(data)["services"]["meilisearch"]
@@ -95,6 +97,18 @@ def verify_compose_policy(work, targets):
         assert mounts[path]["source"] == str(target) and mounts[path]["bind"]["create_host_path"] is False
         marker = next(mount for mount in mounts.values() if mount["source"] == str(target / ".recovery-bound"))
         assert marker["read_only"] and marker["bind"]["create_host_path"] is False
+    probe = args + ["run", "--rm", "--no-deps", "--entrypoint", "/bin/true", "meilisearch"]
+    marker = targets["scratch"] / ".recovery-bound"
+    try:
+        subprocess.run(probe, env=config, check=True, timeout=30, capture_output=True)
+        # Recreating with the mount folder present and its marker missing
+        # must fail. A plain bind could silently write into the host root.
+        marker.unlink()
+        failed = subprocess.run(probe, env=config, check=False, timeout=30, capture_output=True, text=True)
+        assert failed.returncode != 0 and ".recovery-bound" in failed.stderr, failed.returncode
+    finally:
+        marker.touch(mode=0o600, exist_ok=True)
+        subprocess.run(args + ["down", "--volumes"], env=config, check=True, timeout=30, capture_output=True)
 
 
 def run(work, exits):
