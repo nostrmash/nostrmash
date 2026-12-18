@@ -191,13 +191,13 @@ def review_expiring_caps(rows, engine_drain, recovery_increment=0):
     latest_forecast = evaluate([row for _, row in matched], engine_drain, recovery_increment, horizons)
     comparisons = [latest_forecast]
     for i, (at, _) in enumerate(matched[:-1]):
-        if (latest_time-at).total_seconds() > 2*3600:
+        if (latest_time-at).total_seconds() > 12*3600:
             continue
         comparable_horizons = tuple(h for h in horizons if any(
             abs((at-earlier).total_seconds()-h*3600) <= MATCH_SECONDS for earlier, _ in matched[:i]))
         # A newly available 12-hour match must not erase larger comparable
         # 2/6-hour exposures in the continuity window.
-        if not set(horizons[:2]).issubset(comparable_horizons):
+        if not comparable_horizons:
             continue
         try:
             comparisons.append(evaluate([row for _, row in matched[:i+1]], engine_drain, recovery_increment, comparable_horizons))
@@ -206,6 +206,7 @@ def review_expiring_caps(rows, engine_drain, recovery_increment=0):
 
     families = {}
     proposal = {}
+    compared_horizons = {h: sum(h in cut['matched_at'] for cut in comparisons) for h in horizons}
     for name in sorted(FAMILIES):
         latest_family = latest_forecast['families'][name]
         current_cap = latest_family['cap_bytes']
@@ -227,6 +228,7 @@ def review_expiring_caps(rows, engine_drain, recovery_increment=0):
             proposal[name] = 50_000_000 * math.ceil(peak / 50_000_000)
     return dict(observed_at=latest_time.isoformat(), matched_horizons_hours=horizons,
                 latest_matched_at=latest_forecast['matched_at'],
+                comparable_forecasts_by_horizon=compared_horizons,
                 same_policy_span_hours=round(span_hours, 2), comparable_forecasts=len(comparisons),
                 evidence_status='full_horizons' if horizons == WINDOWS_HOURS else 'provisional',
                 durable_rates_B=latest_forecast['observed_durable_daily_rates_B'],
