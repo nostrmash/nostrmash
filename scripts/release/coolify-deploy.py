@@ -75,10 +75,13 @@ def deploy(client, uuid, repository, branch, before, target, reason, *, sleep=ti
     receipt = result[0]["deployment_uuid"]
     deadline = clock() + 1050  # Below the dispatcher's hook deadline.
     while clock() < deadline:
-        job = client.request("GET", "/deployments/" + receipt)
-        if (job["deployment_uuid"] != receipt or str(job["application_id"]) != str(application["id"])
-                or job["commit"] != target):
+        # The application API deliberately omits its numeric database ID.
+        # Scope the receipt to the documented application UUID endpoint.
+        # Seeing a different newest deployment means another dispatcher ran.
+        jobs = client.request("GET", "/deployments/applications/" + uuid + "?take=1")["deployments"]
+        if len(jobs) != 1 or jobs[0]["deployment_uuid"] != receipt or jobs[0]["commit"] != target:
             raise ValueError("Coolify queued a different application or source revision")
+        job = jobs[0]
         status = job["status"]
         if status == "finished":
             if checked_application()["git_commit_sha"] != target:
