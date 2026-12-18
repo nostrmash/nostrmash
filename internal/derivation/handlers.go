@@ -30,6 +30,7 @@ type Handlers struct {
 	meili            MeilisearchSyncer
 	lifecyclePreview lifecycle.Effective
 	surfaceRehearsal surfaceLifecycleRehearsal
+	reportCustody    reportEvidenceRehearsal
 
 	// firstImport is scoped to an existing admission transaction. Work
 	// that leaves that transaction is forbidden in this execution mode.
@@ -62,6 +63,22 @@ type Handlers struct {
 	// from rescoring a pubkey that was rebuilt inside the gap. Zero claims
 	// every dirty pubkey immediately, which tests rely on.
 	sweeperRefreshGap time.Duration
+}
+
+type reportEvidenceRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProtectReportSource(context.Context, pgx.Tx, string) error
+}
+
+// WithReportEvidenceRehearsal binds the real report projector to custody in
+// the same disposable database. Legacy serving roles do not install it.
+func (h *Handlers) WithReportEvidenceRehearsal(trial reportEvidenceRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("report evidence rehearsal requires the same disposable pool as the writer")
+	}
+	isolate := *h
+	isolate.reportCustody = trial
+	return &isolate, nil
 }
 
 // WithSurfaceLifecycleRehearsal isolates the optional surface policy to the
