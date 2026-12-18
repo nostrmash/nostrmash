@@ -67,3 +67,25 @@ class TaskEvidenceTest(unittest.TestCase):
     def test_capture_rejects_external_plaintext(self):
         with self.assertRaisesRegex(ValueError, "HTTPS"):
             evidence.request_api("http://example.test", "synthetic")
+
+
+    def test_native_cleanup_includes_failed_and_canceled_receipts(self):
+        report = {"total_tasks": 999_995, "high_uid": 999_999, "protected": [
+            {"uid": 8, "status": "failed"}, {"uid": 99_999, "status": "canceled"},
+            {"uid": 100_003, "status": "succeeded"}, {"uid": 100_007, "status": "succeeded"},
+            {"uid": 10, "status": "enqueued"},
+        ]}
+
+        def get(endpoint, query=None):
+            self.assertEqual("/tasks", endpoint)
+            if query.get("statuses") == "enqueued,processing":
+                return {"total": 2}
+            return {"total": 999_995, "results": [{"uid": 999_999}]}
+
+        result = evidence.cleanup_exposure(get, report)
+        self.assertEqual(5, result["tasks_to_cleanup_threshold"])
+        self.assertEqual(2, result["protected_finished_candidates_lower"])
+        self.assertEqual(3, result["protected_finished_candidates_upper"])
+        report["high_uid"] = 1_000_000
+        with self.assertRaisesRegex(RuntimeError, "stock changed"):
+            evidence.cleanup_exposure(get, report)
