@@ -8,6 +8,16 @@ import (
 )
 
 func (s *Read) SearchDocuments(ctx context.Context, query string, limit int) ([]SearchDocumentProjection, error) {
+	return s.searchDocuments(ctx, query, limit, "search_documents")
+}
+
+// SearchDocumentsFromCheckpoints is the disposable reader-first candidate.
+// Installation and cutover of its view and triggers require separate review.
+func (s *Read) SearchDocumentsFromCheckpoints(ctx context.Context, query string, limit int) ([]SearchDocumentProjection, error) {
+	return s.searchDocuments(ctx, query, limit, "search_documents_live")
+}
+
+func (s *Read) searchDocuments(ctx context.Context, query string, limit int, searchRelation string) ([]SearchDocumentProjection, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("store is not initialized")
 	}
@@ -37,7 +47,7 @@ func (s *Read) SearchDocuments(ctx context.Context, query string, limit int) ([]
 				SELECT
 					doc.entity_type, doc.entity_id, doc.title, doc.body, doc.aliases,
 					doc.identity_tokens, doc.freshness, doc.popularity, doc.trust_score, doc.search_tsv
-				FROM search_documents doc
+				FROM `+searchRelation+` doc
 				CROSS JOIN params
 				WHERE params.q <> ''
 				  AND doc.search_tsv @@ websearch_to_tsquery('simple', params.q)
@@ -49,7 +59,7 @@ func (s *Read) SearchDocuments(ctx context.Context, query string, limit int) ([]
 				SELECT
 					doc.entity_type, doc.entity_id, doc.title, doc.body, doc.aliases,
 					doc.identity_tokens, doc.freshness, doc.popularity, doc.trust_score, doc.search_tsv
-				FROM search_documents doc
+				FROM `+searchRelation+` doc
 				CROSS JOIN params
 				WHERE params.q <> ''
 				  AND lower(doc.entity_id) LIKE params.q || '%'
@@ -61,7 +71,7 @@ func (s *Read) SearchDocuments(ctx context.Context, query string, limit int) ([]
 				SELECT
 					doc.entity_type, doc.entity_id, doc.title, doc.body, doc.aliases,
 					doc.identity_tokens, doc.freshness, doc.popularity, doc.trust_score, doc.search_tsv
-				FROM search_documents doc
+				FROM `+searchRelation+` doc
 				CROSS JOIN params
 				WHERE params.q <> ''
 				  AND left(lower(doc.title), 200) LIKE params.q || '%'

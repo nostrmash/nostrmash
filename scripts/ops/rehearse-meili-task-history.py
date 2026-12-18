@@ -3,6 +3,7 @@
 import datetime
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -146,6 +147,18 @@ def run(root, containers):
     refill()
     result["after_refill"] = measure(url, root, "original")
     assert request(url, "/indexes/notes/search", "POST", search)["hits"] == hits
+
+    operator = runpy.run_path(str(Path(__file__).with_name("meili-task-history.py")))
+    api = operator["api_client"](url, KEY)
+    future_clock = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=15)
+    selection = operator["plan"](api, future_clock)
+    state = root / "operator.json"
+    assert len(selection["uids"]) == 385  # 384 refill tasks and the earlier busy add
+    result["exact_pilot"] = operator["execute"](api, selection, state, future_clock, pilot=True)
+    assert request(url, "/indexes/notes/search", "POST", search)["hits"] == hits
+    assert wait_task(url, failed_uid, "failed")["uid"] == failed_uid
+    assert result["exact_pilot"]["deleted"] == len(selection["uids"])
+    result["after_exact_pilot"] = measure(url, root, "original")
     return result
 
 

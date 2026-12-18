@@ -192,6 +192,10 @@ func streamSearchDocuments(ctx context.Context, pool *pgxpool.Pool, batchSize in
 }
 
 func streamSearchDocumentsConn(ctx context.Context, conn *pgxpool.Conn, batchSize int, consume func([]SearchDocument) error) error {
+	return streamSearchDocumentsFrom(ctx, conn, batchSize, "search_documents", consume)
+}
+
+func streamSearchDocumentsFrom(ctx context.Context, conn *pgxpool.Conn, batchSize int, searchRelation string, consume func([]SearchDocument) error) error {
 	// Keyset on (entity_type ASC, entity_id ASC).
 	var (
 		haveCursor   bool
@@ -215,7 +219,7 @@ func streamSearchDocumentsConn(ctx context.Context, conn *pgxpool.Conn, batchSiz
 					freshness,
 					popularity,
 					trust_score
-				FROM search_documents
+				FROM `+searchRelation+`
 				WHERE entity_type IN ('hashtag', 'identity', 'relay')
 				  AND (`+indexedHashtagSQL()+`)
 				ORDER BY entity_type ASC, entity_id ASC
@@ -233,7 +237,7 @@ func streamSearchDocumentsConn(ctx context.Context, conn *pgxpool.Conn, batchSiz
 					freshness,
 					popularity,
 					trust_score
-				FROM search_documents
+				FROM `+searchRelation+`
 				WHERE entity_type IN ('hashtag', 'identity', 'relay')
 				  AND (`+indexedHashtagSQL()+`)
 				  AND (entity_type, entity_id) > ($2::text, $3::text)
