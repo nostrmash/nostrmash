@@ -38,6 +38,13 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Version 1 lifecycle preview JSON manifest. All roles validate the same operator intent. An unset value preserves the existing policy. A preview never changes acquisition, materialisation, retention or resource guardrails.",
 		},
 		{
+			Name:         "NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST",
+			Runtimes:     []string{"api", "ingestor", "trust_worker", "worker"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Optional common SHA-256 pin for a lifecycle preview. A missing or mismatched manifest aborts startup before opening writers.",
+		},
+		{
 			Name:         "NOSTRMASH_PROFILE_ADMISSION_SOCKET",
 			Runtimes:     []string{"api", "ingestor"},
 			Required:     false,

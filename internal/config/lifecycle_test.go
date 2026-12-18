@@ -108,6 +108,7 @@ func TestLifecyclePolicySharedStartupAndTransition(t *testing.T) {
 	archive, _ := ResolveLifecyclePolicy(manifest("archive", 2, ""))
 	balanced, _ := ResolveLifecyclePolicy(manifest("balanced", 3, ""))
 	t.Setenv("NOSTRMASH_LIFECYCLE_POLICY", string(manifest("balanced", 3, "")))
+	t.Setenv("NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST", balanced.Digest)
 	for _, role := range []string{"api", "ingestor", "worker", "trust_worker"} {
 		s, err := loadSharedConfig(role)
 		if err != nil || s.Lifecycle.Digest != balanced.Digest {
@@ -124,5 +125,15 @@ func TestLifecyclePolicySharedStartupAndTransition(t *testing.T) {
 	}
 	if _, err := lifecycle.Compare(balanced, compact); err == nil {
 		t.Fatal("accepted a rollback that would reuse an old writer generation")
+	}
+	t.Setenv("NOSTRMASH_LIFECYCLE_POLICY", string(manifest("archive", 2, "")))
+	for _, role := range []string{"api", "ingestor", "worker", "trust_worker"} {
+		if _, err := loadSharedConfig(role); err == nil {
+			t.Fatalf("role %s accepted a manifest that disagrees with the deployment pin", role)
+		}
+	}
+	t.Setenv("NOSTRMASH_LIFECYCLE_POLICY", "")
+	if _, err := LoadLifecyclePolicy(); err == nil {
+		t.Fatal("accepted a missing manifest with a deployment pin")
 	}
 }
