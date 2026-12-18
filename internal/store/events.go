@@ -41,6 +41,9 @@ type CanonicalInsertResult struct {
 // ErrRecheckReplyPolicy sends a cached sighting back through validated ingestion.
 var ErrRecheckReplyPolicy = errors.New("recheck reply policy")
 
+// ErrCachedSourceMissing indicates that a verified ID has left canonical storage.
+var ErrCachedSourceMissing = errors.New("cached canonical event is missing")
+
 var ErrNotFound = readmodel.ErrNotFound
 
 // ProfileProjection is the latest projected profile metadata for one pubkey.
