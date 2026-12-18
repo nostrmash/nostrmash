@@ -23,7 +23,10 @@ func (s *PostgresStore) InsertLinkedReplyDeletion(ctx context.Context, event mod
 	}
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, func(ctx context.Context, tx pgx.Tx) error {
+	// Take a fresh snapshot after locking the target so a previous writer's
+	// tombstone is visible even on databases with a stricter default.
+	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, options, func(ctx context.Context, tx pgx.Tx) error {
 		return lockLinkedReplyDeletion(ctx, tx, event, target)
 	})
 }
@@ -57,16 +60,20 @@ func lockLinkedReplyDeletion(ctx context.Context, tx pgx.Tx, event model.Event, 
 		  SELECT event_id,value_index FROM event_tags
 		  WHERE tag_name='e' AND value=$1 LIMIT 33
 		)
-		SELECT (SELECT count(*)<33 FROM refs)
-		       AND NOT EXISTS (
-		         SELECT FROM refs JOIN events d ON d.id=refs.event_id
-		         WHERE refs.value_index=0 AND d.pubkey=$2 AND d.kind=5
-		       )
-		       AND NOT relay_intel_deleted($2,1,'',reply.id,reply.created_at)
-		       AND NOT EXISTS (SELECT FROM account_states WHERE pubkey=$2 AND state='blocked')
+		SELECT NOT EXISTS (SELECT FROM account_states WHERE pubkey=$2 AND state='blocked')
 		       AND NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$2)
+		       AND CASE WHEN EXISTS (
+		         SELECT FROM events d WHERE d.id=$3 AND d.pubkey=$2 AND d.kind=5
+		       ) THEN true
+		       ELSE (SELECT count(*)<33 FROM refs)
+		         AND NOT EXISTS (
+		           SELECT FROM refs JOIN events d ON d.id=refs.event_id
+		           WHERE refs.value_index=0 AND d.pubkey=$2 AND d.kind=5
+		         )
+		         AND NOT relay_intel_deleted($2,1,'',reply.id,reply.created_at)
+		       END
 		FROM events reply WHERE reply.id=$1
-	`, target, event.Pubkey).Scan(&allowed)
+	`, target, event.Pubkey, event.ID).Scan(&allowed)
 	if err != nil {
 		return fmt.Errorf("recheck deletion authority: %w", err)
 	}

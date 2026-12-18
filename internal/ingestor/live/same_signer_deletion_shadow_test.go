@@ -204,11 +204,14 @@ func TestSameSignerReplyDeletionProbe(t *testing.T) {
 	if err := processor.Handle(ctx, "wss://fixture.example", expected.RawJSON); err != nil {
 		t.Fatal(err)
 	}
+	if err := processor.Handle(ctx, "wss://mirror.example", expected.RawJSON); err != nil {
+		t.Fatal(err)
+	}
 	second := signedEventPayloadForKey(t, priv, 5, now+1, [][]string{{"e", reply.ID}})
 	if err := processor.Handle(ctx, "wss://fixture.example", second); err != nil {
 		t.Fatal(err)
 	}
-	if got := processor.Snapshot(); got.Valid != 1 || got.Gated != 3 {
+	if got := processor.Snapshot(); got.Valid != 1 || got.Gated != 3 || got.Duplicate != 1 {
 		t.Fatalf("first deletion and pending recheck: %+v", got)
 	}
 	// Both sides of the canonical commit succeeded. Repair consumes the
@@ -220,6 +223,13 @@ func TestSameSignerReplyDeletionProbe(t *testing.T) {
 	}
 	if err := projectors.ProjectDeletionEvents(ctx, expected.Event.ID); err != nil {
 		t.Fatal(err)
+	}
+	if err := processor.Handle(ctx, "wss://mirror2.example", expected.RawJSON); err != nil {
+		t.Fatal(err)
+	}
+	var sightings int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_relays WHERE event_id=$1", expected.Event.ID).Scan(&sightings); err != nil || sightings != 3 {
+		t.Fatalf("verified deletion provenance: %d %v", sightings, err)
 	}
 	if ok, err := previewSameSignerReplyDeletion(ctx, pool, expected.Event); err != nil || ok {
 		t.Fatalf("already processed deletion remained eligible: %t %v", ok, err)

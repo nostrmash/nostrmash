@@ -38,7 +38,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	relayURL string,
 	relaySeenAt time.Time,
 ) (outcome CanonicalInsertResult, err error) {
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, nil)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, pgx.TxOptions{}, nil)
 }
 
 // GuardedNoteVisible checks current local visibility for a signed kind-1 miss.
@@ -66,7 +66,7 @@ func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event
 	if event.Kind != 1 {
 		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
 	}
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, func(ctx context.Context, tx pgx.Tx) error {
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
 		if err != nil {
 			return err
@@ -78,8 +78,15 @@ func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event
 	})
 }
 
-func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Event, tags [][]string,
-	relayURL string, relaySeenAt time.Time, guard func(context.Context, pgx.Tx) error) (outcome CanonicalInsertResult, err error) {
+func (s *PostgresStore) insertCanonicalEvent(
+	ctx context.Context,
+	event model.Event,
+	tags [][]string,
+	relayURL string,
+	relaySeenAt time.Time,
+	txOptions pgx.TxOptions,
+	guard func(context.Context, pgx.Tx) error,
+) (outcome CanonicalInsertResult, err error) {
 	started := time.Now()
 	ctx, span := traceutil.StartSpan(ctx, "store.insert_canonical_event")
 	defer func() {
@@ -96,7 +103,7 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, fmt.Errorf("relay url is required")
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginTx(ctx, txOptions)
 	if err != nil {
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
