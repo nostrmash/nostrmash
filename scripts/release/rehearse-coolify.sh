@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test "${GITHUB_ACTIONS:-}" = true
+test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+test "${GITHUB_REF_NAME:-}" = ops/coolify-isolated-qualification
+test ! -e /data/coolify
+
+root=$(mktemp -d)
+compose_dir=/data/coolify/source
+compose=(docker compose --env-file "$compose_dir/.env" -f "$compose_dir/docker-compose.yml" -f "$compose_dir/docker-compose.prod.yml")
+cleanup() {
+    if test -f "$root/https.pid"; then kill "$(cat "$root/https.pid")" || true; fi
+    if test -f "$root/ssh.pid"; then sudo kill "$(cat "$root/ssh.pid")" || true; fi
+    if test -f "$compose_dir/.env"; then "${compose[@]}" down -v || true; fi
+}
+trap cleanup EXIT
+sudo install -d -o "$USER" "$compose_dir" /data/coolify/ssh/keys
+sudo install -d /run/sshd
+ssh-keygen -q -t ed25519 -N '' -f /data/coolify/ssh/keys/id.root@host.docker.internal
+ssh-keygen -q -t ed25519 -N '' -f "$root/fixture-host-key"
+cp /data/coolify/ssh/keys/id.root@host.docker.internal.pub "$root/authorized_keys"
+gateway=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+cat > "$root/sshd_config" <<EOF
+Port 2297
+ListenAddress $gateway
+HostKey $root/fixture-host-key
+PidFile $root/ssh.pid
+AuthorizedKeysFile $root/authorized_keys
+AllowUsers root
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowTcpForwarding no
+PermitTunnel no
+UsePAM no
+StrictModes no
+EOF
+sudo /usr/sbin/sshd -f "$root/sshd_config"
+
+tag=v4.7.12
+for file in docker-compose.yml docker-compose.prod.yml; do
+    curl -fsS --max-time 20 "https://raw.githubusercontent.com/coollabsio/coolify/$tag/$file" -o "$compose_dir/$file"
+done
+# Keep all management and notification listeners on the runner only.
+sed -i 's|"${APP_PORT:-8000}:8080"|"127.0.0.1:8000:8080"|; s|"${REVERB_PORT:-${SOKETI_PORT:-6001}}:6001"|"127.0.0.1:6001:6001"|; s|"6002:6002"|"127.0.0.1:6002:6002"|' "$compose_dir/docker-compose.prod.yml"
+umask 077
+cat > "$compose_dir/.env" <<EOF
+APP_ID=$(openssl rand -hex 12)
+APP_NAME=Coolify
+APP_KEY=base64:$(openssl rand -base64 32)
+DB_USERNAME=coolify
+DB_PASSWORD=$(openssl rand -hex 24)
+REDIS_PASSWORD=$(openssl rand -hex 24)
+PUSHER_APP_ID=$(openssl rand -hex 12)
+PUSHER_APP_KEY=$(openssl rand -hex 24)
+PUSHER_APP_SECRET=$(openssl rand -hex 24)
+ROOT_USERNAME=DisposableQualification
+ROOT_USER_EMAIL=qualification@example.invalid
+ROOT_USER_PASSWORD=FixtureP@ss$(openssl rand -hex 24)
+REGISTRY_URL=docker.io
+LATEST_IMAGE=4.7.12@sha256:05694e662811a0dce6ffec5d8ddd2b3c48bcc53fe60af99ffa7d212edd83ed79
+EOF
+docker network create coolify >/dev/null
+"${compose[@]}" up -d
+for (( attempt=0; attempt<60; attempt++ )); do
+    if curl -fsS --max-time 2 http://127.0.0.1:8000/api/health >/dev/null; then break; fi
+    sleep 2
+done
+curl -fsS --max-time 3 http://127.0.0.1:8000/api/health >/dev/null
+
+docker exec coolify php artisan tinker --execute='
+$settings=App\Models\InstanceSettings::findOrFail(0); $settings->forceFill(["is_api_enabled"=>true])->save();
+$server=App\Models\Server::findOrFail(0); $server->forceFill(["ip"=>"host.docker.internal","port"=>2297])->save();
+$project=App\Models\Project::create(["name"=>"Disposable exact release fixture","team_id"=>0,"uuid"=>new_public_id()]);
+$token=App\Models\User::findOrFail(0)->createToken("disposable qualification",["root"],now()->addMinutes(15));
+$token->accessToken->forceFill(["team_id"=>0])->save();
+echo json_encode(["token"=>$token->plainTextToken,"project"=>$project->uuid,"server"=>$server->uuid,
+    "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;' > "$root/bootstrap.json"
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+    -addext 'subjectAltName=DNS:localhost' -keyout "$root/tls.key" -out "$root/tls.crt" 2>/dev/null
+SSL_CERT_FILE="$root/tls.crt" python3 -B scripts/release/rehearse-coolify.py "$root" "$1" "$GITHUB_SHA"

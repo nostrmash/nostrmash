@@ -1,0 +1,21 @@
+name: Coolify isolated deployment
+
+on:
+  push:
+    branches:
+      - ops/coolify-isolated-qualification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Pin, deploy, restart and restore in a disposable Coolify controller
+        run: bash scripts/release/rehearse-coolify.sh 50ba34452155241b4c2f00e5255c3d5ed3a3c5b6
