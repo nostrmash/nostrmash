@@ -31,13 +31,56 @@ def observed_pressure(path):
 
 
 def evaluate(path):
-    """Describe labelled samples. Population inference needs the sampling weights
-    and a cluster-aware analysis, so repeated observations cannot inflate power.
-    """
+    return summarize(read_csv(path))
+
+
+def read_csv(path, expected_fields=None):
+    if path.stat().st_size > MAX_INPUT_BYTES:
+        raise ValueError('shadow input exceeds the byte budget')
     with path.open(newline='') as source:
-        rows = list(csv.DictReader(source))
+        reader = csv.DictReader(source)
+        if expected_fields is not None and (reader.fieldnames is None or
+                len(reader.fieldnames) != len(expected_fields) or set(reader.fieldnames) != expected_fields):
+            raise ValueError('unexpected shadow column set')
+        rows = list(reader)
     if len(rows) > MAX_ROWS:
         raise ValueError('shadow input exceeds the row budget')
+    if any(None in row or None in row.values() for row in rows):
+        raise ValueError('shadow input row does not match the column set')
+    return rows
+
+
+def compare_reviews(manifest, reviewers):
+    """Join blinded reviews using temporary aliases. A dispute stays unknown."""
+    rows = read_csv(manifest, {'observation', 'event', 'actor', 'day', 'cluster', 'cohort', 'candidate', 'effects'})
+    events = {row['event'] for row in rows}
+    labels = []
+    for path in reviewers:
+        responses = {}
+        for row in read_csv(path, {'event', 'label'}):
+            event, label = row['event'], row['label']
+            if event not in events or event in responses or label not in LABELS:
+                raise ValueError('unexpected alias, duplicate review or invalid label')
+            responses[event] = label
+        labels.append(responses)
+    stats = Counter()
+    adjudicated = {}
+    for event in events:
+        left, right = (review.get(event) for review in labels)
+        if left is None or right is None:
+            stats['missing_review'] += 1
+        elif left != right:
+            stats['disputed'] += 1
+        else:
+            stats['agreed_' + left] += 1
+        adjudicated[event] = left if left is not None and left == right else 'unknown'
+    for row in rows:
+        row['label'] = adjudicated[row['event']]
+    return dict(summarize(rows), review_comparison=stats)
+
+
+def summarize(rows):
+    """Deduplicate measurements. Population inference requires sampling weights and cluster analysis."""
     observations, events, actor_days, effects = set(), {}, set(), set()
     cohorts = {cohort: Counter() for cohort in COHORTS}
     legitimate_clusters = {cohort: set() for cohort in COHORTS}
@@ -48,6 +91,8 @@ def evaluate(path):
             raise ValueError('unknown cohort, label, or candidate result')
         if r['observation'] in observations:
             raise ValueError('duplicate observation alias')
+        if not all(r[key] for key in ('observation', 'event', 'actor', 'day', 'cluster')):
+            raise ValueError('missing shadow alias')
         observations.add(r['observation'])
         actor_days.add((r['actor'], r['day']))
         effects.update(key for key in r['effects'].split('|') if key)
@@ -79,12 +124,19 @@ def evaluate(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input', type=Path)
-    parser.add_argument('--observed-pressure', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--observed-pressure', action='store_true')
+    mode.add_argument('--independent-reviews', type=Path, nargs=2, metavar=('REVIEW_A', 'REVIEW_B'))
     args = parser.parse_args()
     if args.input.stat().st_size > MAX_INPUT_BYTES:
         parser.error('shadow input exceeds the byte budget')
-    print(json.dumps((observed_pressure if args.observed_pressure else evaluate)(args.input),
-                     indent=2, sort_keys=True))
+    if args.independent_reviews:
+        if args.independent_reviews[0].samefile(args.independent_reviews[1]):
+            parser.error('review files must be separate inputs')
+        result = compare_reviews(args.input, args.independent_reviews)
+    else:
+        result = (observed_pressure if args.observed_pressure else evaluate)(args.input)
+    print(json.dumps(result, indent=2, sort_keys=True))
 
 
 if __name__ == '__main__':

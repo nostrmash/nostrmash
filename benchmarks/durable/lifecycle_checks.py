@@ -6,8 +6,10 @@ from collections import Counter, defaultdict
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import lifecycle
+import lifecycle_abuse
 import lifecycle_funding
 import lifecycle_profiles
 
@@ -122,9 +124,35 @@ def model():
     assert len(read('scenarios')) == 1008
 
 
+def independent_abuse_reviews():
+    with TemporaryDirectory() as workdir:
+        manifest, first, second = (Path(workdir) / name for name in ('manifest.csv', 'first.csv', 'second.csv'))
+        manifest.write_text('observation,event,actor,day,cluster,cohort,candidate,effects\n'
+                            'o1,e1,a1,d1,c1,new_signer,1,p1\n'
+                            'o2,e1,a1,d1,c1,new_signer,1,p1\n'
+                            'o3,e2,a2,d2,c2,creator,1,p2\n'
+                            'o4,e3,a3,d3,c3,known_automation,1,p3\n')
+        first.write_text('event,label\ne1,legitimate\ne2,unwanted\ne3,legitimate\n')
+        second.write_text('event,label\ne1,unwanted\ne2,unwanted\n')
+        result = lifecycle_abuse.compare_reviews(manifest, (first, second))
+        assert result['observations'] == 4 and result['distinct_events'] == 3
+        assert result['review_comparison'] == {'disputed': 1, 'agreed_unwanted': 1, 'missing_review': 1}
+        assert result['cohorts']['new_signer']['observed_precision_bounds'] == [0, 1]
+        assert result['cohorts']['creator']['observed_precision_bounds'] == [1, 1]
+        assert not result['enforcement_ready']
+        second.write_text('event,label\ne1,unwanted\ne1,legitimate\n')
+        try:
+            lifecycle_abuse.compare_reviews(manifest, (first, second))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('duplicate label from one reviewer counted as independent')
+
+
 if __name__ == '__main__':
     samples()
     catalogs()
     expiry_advisory()
     model()
+    independent_abuse_reviews()
     print('Reconciled kinds, window/origin aggregates, catalogs, budgets and policy scenarios.')
