@@ -6,8 +6,47 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
+
+func TestLifecycleWriterFenceUpgradeRefusesBusyRelationsAndRetries(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "lifecycle fence upgrade"), "lifecycle_fence")
+	const fence = "000183_lifecycle_writer_fence.sql"
+	if err := dbmigrate.MigrateMatching(ctx, pool, "182", func(name string) bool { return name < fence }); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, "LOCK TABLE search_documents IN ROW EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	throughFence := func(name string) bool { return name <= fence }
+	var busy *pgconn.PgError
+	if err := dbmigrate.MigrateMatching(ctx, pool, "183", throughFence); !errors.As(err, &busy) || busy.Code != "55P03" {
+		t.Fatalf("expected the busy writer to stop the schema cut: %v", err)
+	}
+	assertLifecycleCount(t, pool, 0, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema=current_schema() AND table_name='lifecycle_policy_state' AND column_name='active_digest'`)
+	pending, err := dbmigrate.Pending(ctx, pool)
+	if err != nil || len(pending) == 0 || pending[0] != fence {
+		t.Fatalf("busy migration unexpectedly advanced its ledger: %v %v", pending, err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := dbmigrate.MigrateMatching(ctx, pool, "183", throughFence); err != nil {
+		t.Fatal(err)
+	}
+	assertLifecycleCount(t, pool, 10, `SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+		JOIN pg_namespace n ON n.oid=c.relnamespace
+		WHERE n.nspname=current_schema() AND t.tgname='lifecycle_write_barrier' AND t.tgenabled='D'`)
+}
 
 func TestLifecycleWriterFenceRefusesLegacyAndPriorGeneration(t *testing.T) {
 	ctx := t.Context()

@@ -246,6 +246,7 @@ const searchDocsTrimIndexMigration = "000162_search_documents_note_trim_index.sq
 func TestSearchDocsTrimIndexMigrationWithAPrebuiltIndex(t *testing.T) {
 	ctx := context.Background()
 	before := func(name string) bool { return name < searchDocsTrimIndexMigration }
+	throughTrim := func(name string) bool { return name <= searchDocsTrimIndexMigration }
 	indexUsable := func(t *testing.T, pool *pgxpool.Pool) bool {
 		t.Helper()
 		var usable bool
@@ -285,7 +286,7 @@ func TestSearchDocsTrimIndexMigrationWithAPrebuiltIndex(t *testing.T) {
 		}
 		migrateCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		if err := dbmigrate.Migrate(migrateCtx, pool, "test"); err != nil {
+		if err := dbmigrate.MigrateMatching(migrateCtx, pool, "test", throughTrim); err != nil {
 			t.Fatalf("migration with a valid prebuilt index and an open writer: %v", err)
 		}
 		if !indexUsable(t, pool) {
@@ -310,7 +311,7 @@ func TestSearchDocsTrimIndexMigrationWithAPrebuiltIndex(t *testing.T) {
 		if indexUsable(t, pool) {
 			t.Fatal("expected the failed build to leave an invalid index")
 		}
-		err := dbmigrate.Migrate(ctx, pool, "test")
+		err := dbmigrate.MigrateMatching(ctx, pool, "test", throughTrim)
 		if err == nil || !strings.Contains(err.Error(), "exists but is not valid") {
 			t.Fatalf("migration must stop on an invalid index, got %v", err)
 		}
