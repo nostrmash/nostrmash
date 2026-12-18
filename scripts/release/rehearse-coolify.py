@@ -69,18 +69,21 @@ def exercise(root, before, candidate, port):
     coolify = runpy.run_path(str(scripts / "coolify-deploy.py"))
     runtime = runpy.run_path(str(scripts / "runtime-changes.py"))
     bootstrap = json.loads((root / "bootstrap.json").read_text().splitlines()[-1])
-    repository = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}"
+    repository = os.environ["GITHUB_REPOSITORY"]
     branch = os.environ["GITHUB_REF_NAME"]
     origin = f"https://localhost:{port}"
     client = coolify["Coolify"](origin, bootstrap["token"])
     application = client.request("POST", "/applications/public", {
         "project_uuid": bootstrap["project"], "server_uuid": bootstrap["server"],
-        "environment_uuid": bootstrap["environment"], "git_repository": repository, "git_branch": branch,
+        "environment_uuid": bootstrap["environment"], "git_repository": f"https://github.com/{repository}", "git_branch": branch,
         "git_commit_sha": before, "build_pack": "dockercompose",
         "docker_compose_location": "/.github/fixtures/coolify/docker-compose.yml",
         "is_auto_deploy_enabled": False, "instant_deploy": False, "autogenerate_domain": False,
         "name": "disposable exact pin fixture",
     })["uuid"]
+    # Coolify normalizes a public GitHub URL to owner/repository. The hook
+    # compares the stored source, not a second representation supplied here.
+    assert client.request("GET", "/applications/" + application)["git_repository"] == repository
     token_file = root / "token"
     token_file.write_text(bootstrap["token"])
     token_file.chmod(0o600)
