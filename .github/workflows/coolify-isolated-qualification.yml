@@ -17,5 +17,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Pin, deploy, restart and restore in a disposable Coolify controller
+      - name: Fence and resume a disposable Coolify controller around a serving application
+        env:
+          NOSTRMASH_COOLIFY_MAINTENANCE_ONLY: 'true'
         run: bash scripts/release/rehearse-coolify.sh 50ba34452155241b4c2f00e5255c3d5ed3a3c5b6
