@@ -1,16 +1,20 @@
 package store_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/config"
@@ -330,6 +334,59 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	if err != nil || kept.Examined != 0 || kept.ClosedBefore != result.ClosedBefore {
 		t.Fatalf("archive altered closed history: %+v %v", kept, err)
 	}
+}
+
+func TestLifecycleRehearsalExpiryDefersToActiveGenerationWriter(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	asOf := time.Now().UTC().Truncate(time.Second)
+	old := asOf.AddDate(0, 0, -135)
+	id, raw := lifecycleSigned(t, 1, old, "eligible without the live writer")
+	trial := openLifecycleFixture(t, pool, 1, "balanced", "", true)
+	lifecycleIngest(t, trial, raw, old, "canonical", true)
+	finishLifecycleNotes(t, pool, id)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	writer := make(chan error, 1)
+	go func() {
+		writer <- trial.ProjectSurface(ctx, id, func(ctx context.Context, _ pgx.Tx, _ string) error {
+			close(entered)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-writer:
+		t.Fatalf("writer could not acquire the generation: %v", err)
+	}
+	result, err := trial.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
+	var locked *pgconn.PgError
+	if !errors.As(err, &locked) || locked.Code != "55P03" || result.Expired != 0 {
+		t.Fatalf("expiry did not defer behind the writer: %+v %v", result, err)
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", id)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM lifecycle_rehearsal_policy WHERE closed_before=0")
+	unblock()
+	if err := <-writer; err != nil {
+		t.Fatal(err)
+	}
+	next := openLifecycleFixture(t, pool, 2, "archive", "", true)
+	if _, err := trial.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("stale expiry remained active: %v", err)
+	}
+	result, err = next.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
+	if err != nil || result.Examined != 0 || result.ClosedBefore != 0 {
+		t.Fatalf("archive performed finite lifecycle work after the cut: %+v %v", result, err)
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", id)
 }
 
 func TestLifecycleRehearsalSnapshotsEffectivePolicy(t *testing.T) {
