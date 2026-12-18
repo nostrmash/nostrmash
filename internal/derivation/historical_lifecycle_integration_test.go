@@ -91,7 +91,7 @@ func TestHistoricalAuthorityRetainsPendingSourceAcrossLifecycleExpiry(t *testing
 	if err := pool.QueryRow(ctx, `SELECT historical_seal_next()`).Scan(&state); err != nil || state != "sealed" {
 		t.Fatalf("historical day did not close: %v %v", state, err)
 	}
-	for pass := 0; pass < 3; pass++ {
+	for pass := 0; pass < 4; pass++ {
 		if _, err := pool.Exec(ctx, `SELECT historical_prune_sealed($1::date,16)`, d); err != nil {
 			t.Fatal(err)
 		}
@@ -115,12 +115,15 @@ func TestHistoricalAuthorityRetainsPendingSourceAcrossLifecycleExpiry(t *testing
 		t.Fatal(err)
 	}
 	var canonical, kindEvents, attributeEvents, openReceipts int
+	var evidenceRetired bool
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM events WHERE id=$1),
-	 (SELECT coalesce(sum(events),0) FROM historical_kind_totals),
-	 (SELECT coalesce(sum(events),0) FROM historical_attribute_totals),
-	 (SELECT count(*) FROM historical_effects WHERE day=$2::date)`, note.ID, d).
-		Scan(&canonical, &kindEvents, &attributeEvents, &openReceipts); err != nil || canonical != 1 || kindEvents != 2 || attributeEvents != 1 || openReceipts != 0 {
-		t.Fatalf("historical replay changed finalized truth: canonical %d, kind %d, attribute %d, receipts %d: %v",
-			canonical, kindEvents, attributeEvents, openReceipts, err)
+	 (SELECT coalesce(sum(event_count),0) FROM kind_activity_daily WHERE day=$2::date),
+	 (SELECT coalesce(sum(event_count),0) FROM client_daily WHERE day=$2::date),
+	 (SELECT count(*) FROM historical_effects WHERE day=$2::date),
+	 (SELECT evidence_retired_at IS NOT NULL FROM historical_effect_days WHERE day=$2::date)`, note.ID, d).
+		Scan(&canonical, &kindEvents, &attributeEvents, &openReceipts, &evidenceRetired); err != nil || canonical != 1 ||
+		kindEvents != 2 || attributeEvents != 1 || openReceipts != 0 || !evidenceRetired {
+		t.Fatalf("historical replay changed finalized truth: canonical %d, kind %d, attribute %d, receipts %d, retired %v: %v",
+			canonical, kindEvents, attributeEvents, openReceipts, evidenceRetired, err)
 	}
 }
