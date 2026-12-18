@@ -74,6 +74,18 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
         'state': sum(stock[k] for k in STATE),
         'historical_effects': stock['daily_and_receipts'] + stock['hourly'],
         'residual': stock['residual'],
+        'authoritative_winners': stock['winners'],
+        'identity_state': stock['identity'],
+        'current_edges': stock['edges'],
+        'current_lists': stock['lists'],
+        'canonical_detail': sum(stock[k] for k in DETAIL),
+        'interaction_and_provenance': stock['engagement'] + stock['secondary'],
+        'recent_projections': stock['recent'],
+        'census_observations': stock['census'],
+        'operational_and_transition': stock['operations'] + stock['transitions'],
+        'search_index_growth': stock['live_search'],
+        'search_task_growth': stock['task_growth'],
+        'baseline': stock['base'],
         'acquisition_avoidance': avoided_acquisition,
         'projection_avoidance': avoided_projection, 'archive_addon': archive,
         'ceiling_margin': durable_ceiling-total,
@@ -146,6 +158,40 @@ def plateau_report(custom_days=None, custom_unlimited=False, **budget):
                                  *growth, 'unproved'])
 
 
+# These buckets partition modeled allocation. The initial steady stock is
+# not reassigned to families without evidence from the original anchor.
+GROWTH_FAMILIES = ('authoritative_winners', 'identity_state', 'current_edges', 'current_lists',
+                   'canonical_detail', 'archive_addon', 'interaction_and_provenance', 'recent_projections',
+                   'historical_effects', 'census_observations', 'operational_and_transition',
+                   'search_index_growth', 'search_task_growth', 'recovery', 'residual', 'baseline')
+
+
+def growth_report(custom_days=None, custom_unlimited=False, **budget):
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow(['mix', 'rate', 'profile', 'family', 'day_180_GB', 'year_3_GB',
+                     'post_window_anchor_day', 'annual_after_anchor_GB', 'annual_y9_to_y10_GB'])
+    profiles = ['compact', 'balanced', 'custom_180', 'archive']
+    if custom_days is not None:
+        profiles.append('custom')
+    if custom_unlimited:
+        profiles.append('custom_unlimited')
+    start = max(180, custom_days or 0)
+    for label, mix in base.MIXES.items():
+        for rate in (110_679/base.c.RATE, 1, 1.5, 2):
+            for profile in profiles:
+                def at(day):
+                    return estimate(day, mix, rate, profile, custom_days=custom_days, **budget)
+
+                first = start if profile == 'custom' else 180
+                mature, first_year, year3, year9, year10 = map(at, (first, first+365, 1095, 3285, 3650))
+                day180 = mature if first == 180 else at(180)
+                for family in (*GROWTH_FAMILIES, 'total'):
+                    writer.writerow([label, round(rate, 6), f'custom_{custom_days}d' if profile == 'custom' else profile,
+                                     family, round(day180[family], 3), round(year3[family], 3), first,
+                                     round(first_year[family]-mature[family], 3),
+                                     round(year10[family]-year9[family], 3)])
+
+
 def checks():
     assert first_ceiling_day(lambda d: {'ceiling_margin': 10-d}, 20) == 10
     assert first_ceiling_day(lambda d: {'ceiling_margin': 10-d}, 9) is None
@@ -157,6 +203,8 @@ def checks():
                 ('compact', 'balanced', 'archive', 'custom_180')
             )
             assert compact['total'] <= balanced['total'] <= custom['total']
+            for item in (compact, balanced, archive, custom):
+                assert isclose(sum(item[k] for k in GROWTH_FAMILIES), item['total'])
             assert isclose(archive['total'], balanced['total']+archive['archive_addon'])
             assert archive['engine'] == balanced['engine']
             unlimited = estimate(day, mix, 1, 'custom_unlimited', optional_projection=.1)
@@ -186,7 +234,9 @@ def positive_gb(raw):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--plateau', action='store_true', help='report first ceiling crossing and mature growth')
+    format_options = parser.add_mutually_exclusive_group()
+    format_options.add_argument('--plateau', action='store_true', help='report first ceiling crossing and mature growth')
+    format_options.add_argument('--growth-families', action='store_true', help='partition physical allocation and annual growth by ownership family')
     custom = parser.add_mutually_exclusive_group()
     custom.add_argument('--custom-days', type=int, help='add a finite comparison from 1 to 36525 days')
     custom.add_argument('--custom-unlimited', action='store_true',
@@ -199,6 +249,6 @@ if __name__ == '__main__':
     if args.custom_days is not None and not 1 <= args.custom_days <= 36525:
         parser.error('custom day horizon must be from 1 to 36525')
     checks()
-    selected = plateau_report if args.plateau else report
-    del args.plateau
+    selected = growth_report if args.growth_families else plateau_report if args.plateau else report
+    del args.plateau, args.growth_families
     selected(**vars(args))
