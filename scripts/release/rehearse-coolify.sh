@@ -69,7 +69,8 @@ done
 curl -fsS --max-time 3 http://127.0.0.1:8000/api/health >/dev/null
 
 host_key=$(cut -d ' ' -f 1,2 "$root/fixture-host-key.pub")
-docker exec -i -e NM_FIXTURE_HOST_KEY="$host_key" coolify php > "$root/bootstrap.json" <<'PHP'
+fixture_transport=$(base64 -w0 /data/coolify/ssh/keys/id.root@host.docker.internal)
+docker exec -i -e NM_FIXTURE_HOST_KEY="$host_key" -e NM_FIXTURE_TRANSPORT="$fixture_transport" coolify php > "$root/bootstrap.json" <<'PHP'
 <?php
 require '/var/www/html/vendor/autoload.php';
 $app=require '/var/www/html/bootstrap/app.php';
@@ -80,7 +81,7 @@ try {
     $key=App\Models\PrivateKey::find(0);
     if (!$key) {
         $key=(new App\Models\PrivateKey)->forceFill(["team_id"=>0,"name"=>"Hosted fixture transport",
-            "private_key"=>file_get_contents('/var/www/html/storage/app/ssh/keys/id.root@host.docker.internal')]);
+            "private_key"=>base64_decode(getenv('NM_FIXTURE_TRANSPORT'), true)]);
         $key->save();
     }
     $server=(new App\Models\Server)->forceFill(["team_id"=>0,"name"=>"Hosted qualification server",
