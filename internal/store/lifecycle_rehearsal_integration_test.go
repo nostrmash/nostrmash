@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -656,5 +657,49 @@ func TestLifecycleArchiveKeepsSignedHistoryAndShorterProvenanceClock(t *testing.
 	_ = openLifecycleFixture(t, pool, archive, 2, "compact", "", false)
 	if _, err := archive.ExpireSecondaryProvenance(ctx, now, 24*time.Hour, 1); !errors.Is(err, store.ErrLifecycleGeneration) {
 		t.Fatalf("secondary expiry accepted a stale generation: %v", err)
+	}
+}
+
+func TestLifecycleArchiveGroomsOnlyAgedSQLSearchBodies(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	archive := openLifecycleFixture(t, pool, nil, 1, "archive", "", false)
+	body := strings.Repeat("a", 400)
+	old := now.AddDate(0, 0, -180)
+	id, raw := lifecycleSigned(t, 1, old, body)
+	lifecycleIngest(t, archive, raw, old, "canonical", true)
+	if _, err := pool.Exec(ctx, `INSERT INTO search_documents(entity_type,entity_id,body,freshness)
+		VALUES ('note',$1,$2,$3), ('note','second',$2,$4), ('note','at-cutoff',$2,$5), ('profile','profile',$2,$3)`,
+		id, body, old, now.AddDate(0, 0, -20), now.AddDate(0, 0, -14)); err != nil {
+		t.Fatal(err)
+	}
+	const existingWindow = 30 * 24 * time.Hour
+	cut := now.Add(-time.Hour)
+	if trimmed, more, err := archive.TrimAgedSearchNoteBodies(ctx, cut, existingWindow, 1); err != nil || trimmed != 1 || !more {
+		t.Fatalf("initial page trimmed=%d more=%v err=%v", trimmed, more, err)
+	}
+	if _, _, err := archive.TrimAgedSearchNoteBodies(ctx, now, existingWindow, 1); err == nil {
+		t.Fatal("an in-progress page accepted another cutoff")
+	}
+	archive, err := store.NewPostgresStore(pool).OpenLifecycleRehearsal(ctx, lifecycleFixturePolicy(t, 1, "archive", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trimmed, more, err := archive.TrimAgedSearchNoteBodies(ctx, cut, existingWindow, 2); err != nil || trimmed != 1 || more {
+		t.Fatalf("resumed page trimmed=%d more=%v err=%v", trimmed, more, err)
+	}
+	if trimmed, more, err := archive.TrimAgedSearchNoteBodies(ctx, now, existingWindow, 2); err != nil || trimmed != 0 || more {
+		t.Fatalf("at cutoff trimmed=%d more=%v err=%v", trimmed, more, err)
+	}
+	assertLifecycleCount(t, pool, 2, "SELECT count(*) FROM search_documents WHERE length(body)=280 AND entity_type='note'")
+	assertLifecycleCount(t, pool, 2, "SELECT count(*) FROM search_documents WHERE length(body)=400")
+	if trimmed, more, err := archive.TrimAgedSearchNoteBodies(ctx, now, 7*24*time.Hour, 2); err != nil || trimmed != 1 || more {
+		t.Fatalf("existing shorter clock trimmed=%d more=%v err=%v", trimmed, more, err)
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1 AND content=$2 AND raw_json->>'content'=$2", id, body)
+	_ = openLifecycleFixture(t, pool, archive, 2, "balanced", "", false)
+	if _, _, err := archive.TrimAgedSearchNoteBodies(ctx, now, existingWindow, 2); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("search body trim accepted a stale generation: %v", err)
 	}
 }
