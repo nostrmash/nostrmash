@@ -38,7 +38,7 @@ def bounded_volume(target, backing):
     # st_blocks may include a small extent-tree charge on the host filesystem.
     command("fallocate", "-l", str(VOLUME_BYTES), str(backing))
     assert VOLUME_BYTES <= backing.stat().st_blocks * 512 <= VOLUME_BYTES + MIB
-    command("sudo", "mount", "-o", "loop,nosuid,nodev,noexec", str(backing), str(target))
+    command("sudo", "mount", "-o", "loop,nosuid,nodev,noexec,nodiscard", str(backing), str(target))
     try:
         command("sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(target))
         assert target.is_mount() and target.stat().st_dev != target.parent.stat().st_dev
@@ -179,8 +179,9 @@ def run(work, exits):
     assert request(restored, f"/tasks/{accepted_uid}") == receipt
     assert request(restored, f"/tasks/{created}") == failed_receipt
     assert fingerprint(current) == digest and fingerprint(previous) == previous_digest
-    charge = sum(path.stat().st_blocks * 512 for path in backing.values())
-    assert len(backing) * VOLUME_BYTES <= charge <= len(backing) * (VOLUME_BYTES + MIB)
+    volumes = {name: CHECK_VOLUME(targets[name], path, VOLUME_BYTES)["charged_bytes"] for name, path in backing.items()}
+    charge = sum(volumes.values())
+    assert len(backing) * VOLUME_BYTES <= charge <= len(backing) * (VOLUME_BYTES + MIB), volumes
     print(json.dumps({"capture_scratch_refused_when_full": failed["status"],
                       "restored_document_and_protected_receipts": True, "previous_unchanged": True,
                       "backing_files_allocated_bytes": charge,
