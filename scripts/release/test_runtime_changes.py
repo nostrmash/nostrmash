@@ -151,6 +151,25 @@ class RuntimeChangesTest(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     run_release()
 
+    def test_interrupted_same_source_override_is_not_confirmed_by_running_sha(self):
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            prepare, deploy = state / "prepare", state / "deploy"
+            prepare.touch()
+            deploy.touch()
+            marker = state / "in-flight.json"
+            with mock.patch.object(classifier, "deployed_source", return_value=source), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy", "reason": "migration"}), \
+                    mock.patch.object(classifier.subprocess, "run", side_effect=[None, subprocess.TimeoutExpired("deploy", 1)]) as called:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    classifier.dispatch(state, "fixture", source, "migration", prepare, deploy)
+                self.assertEqual(source, json.loads(marker.read_text())["to"])
+                with self.assertRaisesRegex(ValueError, "configuration or migration evidence"):
+                    classifier.dispatch(state, "fixture", source, "migration", prepare, deploy)
+                self.assertEqual(2, called.call_count)
+                self.assertTrue(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

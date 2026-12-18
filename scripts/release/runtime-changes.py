@@ -129,6 +129,8 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
             if (not isinstance(prior, dict) or set(prior) != {"project", "from", "to"}
                     or not SHA.fullmatch(str(prior["from"])) or prior["project"] != project or prior["to"] != deployed):
                 raise ValueError("deployment result is unresolved; reconcile Coolify before retrying")
+            if prior["from"] == prior["to"]:
+                raise ValueError("same-source deployment needs configuration or migration evidence before retrying")
             marker.unlink()
             sync_directory(directory)
             if proposed == deployed:
