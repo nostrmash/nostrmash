@@ -12,17 +12,18 @@ import (
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
-func (s eventService) getEventWithFallback(ctx context.Context, eventID string) (json.RawMessage, error) {
+func (s eventService) getEventWithFallback(ctx context.Context, eventID string) (json.RawMessage, bool, error) {
 	raw, err := s.reader.GetEventRawByID(ctx, eventID)
 	if err == nil {
 		metrics.ObserveLookupLocal("event_by_id", true)
-		return raw, nil
+		return raw, true, nil
 	}
 	if !errors.Is(err, readmodel.ErrNotFound) {
-		return nil, err
+		return nil, false, err
 	}
 	metrics.ObserveLookupLocal("event_by_id", false)
-	return s.fetchMissingEvent(ctx, eventID, err)
+	raw, err = s.fetchMissingEvent(ctx, eventID, err)
+	return raw, false, err
 }
 
 func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, miss error) (json.RawMessage, error) {
