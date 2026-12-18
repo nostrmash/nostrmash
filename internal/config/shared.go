@@ -63,9 +63,9 @@ func loadSharedConfig(serviceName string) (SharedConfig, error) {
 	if err != nil {
 		return SharedConfig{}, err
 	}
-	lifecyclePolicy, err := ResolveLifecyclePolicy([]byte(os.Getenv("NOSTRMASH_LIFECYCLE_POLICY")))
+	lifecyclePolicy, err := LoadLifecyclePolicy()
 	if err != nil {
-		return SharedConfig{}, fmt.Errorf("NOSTRMASH_LIFECYCLE_POLICY: %w", err)
+		return SharedConfig{}, err
 	}
 	maxConns, err := getEnvNonNegativeIntStrict("DATABASE_MAX_CONNS", 0)
 	if err != nil {

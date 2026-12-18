@@ -27,7 +27,7 @@ func run() error {
 		*pages < 1 || *pages > 4 || *size < 1 || *size > 128 {
 		return fmt.Errorf("provide a past -at observation boundary and at most 4 pages of 128 rows")
 	}
-	effective, err := config.ResolveLifecyclePolicy([]byte(os.Getenv("NOSTRMASH_LIFECYCLE_POLICY")))
+	effective, err := config.LoadLifecyclePolicy()
 	if err != nil {
 		return err
 	}

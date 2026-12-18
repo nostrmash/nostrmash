@@ -29,6 +29,8 @@ The API, ingestor, worker and trust worker load one versioned operator manifest,
 
 These example budgets are operator input, and the preview reports them without changing controls. `go run ./cmd/lifecycle-policy manifest.json` prints the normalized policy, its SHA-256 digest and ordered proposed subscription kinds. `-previous old.json` compares manifests and reports age, feature and background acquisition changes. Keep the same manifest across roles. A changed policy requires a newer generation. Duplicate, unknown, null and noncanonical input fails validation. Roles continue to use their existing admission and pressure configuration.
 
+Set `NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST` to the same resolved SHA-256 across all preview roles and the audit command to qualify a common configuration. A missing or mismatched manifest then fails startup before opening writers. This pin compares configuration. It does not elect or transfer a durable writer generation during a rolling restart.
+
 ## Three independent choices
 
 | Dimension | Config and behavior |
