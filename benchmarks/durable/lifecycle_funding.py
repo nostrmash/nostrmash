@@ -106,6 +106,7 @@ def review_window(rows, start, end, evaluation, engine_drain, recovery_increment
         raise ValueError('no observations in the scheduled window')
     times = [start, *(at for at, _ in window), end]
     gaps = [(right-left).total_seconds() for left, right in zip(times, times[1:])]
+    expected = math.floor((end-start).total_seconds()/RESOURCE_CADENCE_SECONDS)
     family_policy = allocation_policy(window[0][1])
     fixed_policy = all(allocation_policy(row) == family_policy for _, row in window)
     comparisons = []
@@ -115,7 +116,8 @@ def review_window(rows, start, end, evaluation, engine_drain, recovery_increment
             comparisons.append(evaluate(prefix, engine_drain, recovery_increment))
         except ValueError:
             continue
-    fully_sampled = (max(gaps) <= MATCH_SECONDS and fixed_policy and len(comparisons) == len(window))
+    fully_sampled = (len(window) >= max(1, expected-1) and max(gaps) <= MATCH_SECONDS
+                     and fixed_policy and len(comparisons) == len(window))
     cuts = [evaluation, *comparisons]
     peaks = {}
     for name in sorted(FAMILIES):
@@ -128,7 +130,7 @@ def review_window(rows, start, end, evaluation, engine_drain, recovery_increment
     necessary = set(projected_caps) == set(APPROVED_CAPS)
     sufficient = necessary and all(cap <= APPROVED_CAPS[name] for name, cap in projected_caps.items())
     return dict(window_start=start.isoformat(), window_end=end.isoformat(), samples=len(window),
-                expected_samples=math.floor((end-start).total_seconds()/RESOURCE_CADENCE_SECONDS),
+                expected_samples=expected,
                 largest_gap_seconds=round(max(gaps), 3), fully_sampled=fully_sampled,
                 comparable_forecasts=len(comparisons), window_families=peaks,
                 conditional_caps_necessary=necessary, conditional_caps_sufficient=sufficient,
