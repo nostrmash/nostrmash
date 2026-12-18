@@ -74,15 +74,27 @@ require '/var/www/html/vendor/autoload.php';
 $app=require '/var/www/html/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 try {
-$settings=App\Models\InstanceSettings::findOrFail(0); $settings->forceFill(["is_api_enabled"=>true])->save();
-$server=App\Models\Server::findOrFail(0); $server->forceFill(["ip"=>"host.docker.internal","port"=>2297])->save();
-$project=App\Models\Project::create(["name"=>"Disposable exact release fixture","team_id"=>0,"uuid"=>new_public_id()]);
-$token=App\Models\User::findOrFail(0)->createToken("disposable qualification",["root"],now()->addMinutes(15));
-$token->accessToken->forceFill(["team_id"=>0])->save();
-echo json_encode(["token"=>$token->plainTextToken,"project"=>$project->uuid,"server"=>$server->uuid,
-    "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;
+    $settings=App\Models\InstanceSettings::findOrFail(0);
+    $settings->forceFill(["is_api_enabled"=>true,"is_registration_enabled"=>false])->save();
+    $server=App\Models\Server::findOrFail(0);
+    $server->forceFill(["ip"=>"host.docker.internal","port"=>2297])->save();
+    $project=App\Models\Project::create(["name"=>"Disposable exact release fixture","team_id"=>0,"uuid"=>new_public_id()]);
+    // The upstream first-login seeder can depend on an external password
+    // reputation service. This local controller uses an API token only.
+    $user=App\Models\User::find(0);
+    if (!$user) {
+        $user=(new App\Models\User)->forceFill(["id"=>0,"name"=>"Disposable qualification",
+            "email"=>"qualification@example.invalid","password"=>Illuminate\Support\Facades\Hash::make(bin2hex(random_bytes(24)))]);
+        $user->save();
+        $user->teams()->syncWithoutDetaching([0=>["role"=>"owner"]]);
+    }
+    $token=$user->createToken("disposable qualification",["root"],now()->addMinutes(15));
+    $token->accessToken->forceFill(["team_id"=>0])->save();
+    echo json_encode(["token"=>$token->plainTextToken,"project"=>$project->uuid,"server"=>$server->uuid,
+        "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;
 } catch (Throwable $e) {
-    fwrite(STDERR, get_class($e).' at '.basename($e->getFile()).':'.$e->getLine().PHP_EOL);
+    $model=$e instanceof Illuminate\Database\Eloquent\ModelNotFoundException ? $e->getModel() : '';
+    fwrite(STDERR, get_class($e).' '.$model.' at '.basename($e->getFile()).':'.$e->getLine().PHP_EOL);
     exit(1);
 }
 PHP
