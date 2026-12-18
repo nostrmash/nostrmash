@@ -18,10 +18,10 @@ func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
 	cut := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
 	key := func(n int) string { return fmt.Sprintf("%064x", n) }
 	author := key(100)
-	for i, age := range []int{135, 135, 135, 135, 135, 110, 110, 45, 2, 130, 110} {
+	for i, age := range []int{135, 135, 135, 135, 135, 110, 110, 45, 2, 130, 110, 45, 45, 45} {
 		signed := cut.AddDate(0, 0, -age)
 		seen := signed
-		raw := "{}"
+		raw := `{"tags":[]}`
 		if i == 8 {
 			// A recently observed old relay event is not old by both clocks.
 			signed = cut.AddDate(0, 0, -150)
@@ -30,8 +30,13 @@ func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
 			// A skewed authored time cannot lose the minimum signed clock.
 			signed = cut.AddDate(0, 0, -20)
 		}
-		if i == 10 {
+		switch i {
+		case 10:
 			raw = `{"tags":[["-"]]}`
+		case 11:
+			raw = `{"tags":[["custom","unclassified"]]}`
+		case 12:
+			raw = `{}` // Unavailable signed tags cannot prove an empty set.
 		}
 		if _, err := pool.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json,first_seen_at)
 		    VALUES ($1,$2,$3,1,'','fixture',$5::jsonb,$4)`, key(i+1), author, signed.Unix(), seen, raw); err != nil {
@@ -58,9 +63,15 @@ func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO pending_meilisearch_syncs(event_id,kind) VALUES($1,1) ON CONFLICT DO NOTHING`, key(6)); err != nil {
 		t.Fatal(err)
 	}
+	// A live authority reference remains a protection even when the source
+	// kind is unexpected. Never price its cascade as eligible expiry.
+	if _, err := pool.Exec(ctx, `INSERT INTO replaceable_state(pubkey,kind,event_id,created_at,derivation_version)
+		VALUES($1,1,$2,1,1)`, author, key(14)); err != nil {
+		t.Fatal(err)
+	}
 	st := retention.New(pool)
 	for _, tc := range []struct{ days, scanned, old, clear int }{
-		{30, 10, 9, 2}, {90, 9, 8, 1}, {120, 6, 5, 0},
+		{30, 13, 12, 2}, {90, 9, 8, 1}, {120, 6, 5, 0},
 	} {
 		report, err := st.PreviewLifecycle(ctx, retention.LifecyclePreviewRequest{
 			Generation: 8, AsOf: cut, Days: tc.days, Limit: 32, ProtectedIDs: []string{key(4)},
@@ -74,6 +85,10 @@ func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
 			report.Protected["historical"] != 1 || report.Protected["clock"] != 1 ||
 			report.ProtectedBytes["explicit"] <= 0 || report.ProtectedBytes["conversation"] <= 0 {
 			t.Fatalf("horizon %d: unexpected report %+v", tc.days, report)
+		}
+		if tc.days == 30 && (report.Protected["signed_tags"] != 3 || report.ProtectedBytes["signed_tags"] <= 0 ||
+			report.Protected["current_winner"] != 1) {
+			t.Fatalf("tag or authority hold missed: %+v", report)
 		}
 		if tc.days <= 90 && report.Protected["enforcement"] != 1 {
 			t.Fatalf("horizon %d: signed protected-event marker was missed", tc.days)
@@ -101,7 +116,7 @@ func TestPreviewLifecycleMatureCoverageAndPinnedAncestors(t *testing.T) {
 		t.Fatalf("next page %+v %v", second, err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events").Scan(&count); err != nil || count != 11 {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events").Scan(&count); err != nil || count != 14 {
 		t.Fatalf("preview changed canonical count: %d %v", count, err)
 	}
 }
