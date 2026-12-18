@@ -45,6 +45,21 @@ func TestLifecycleReportProjectionReservesExactEnforcementSource(t *testing.T) {
 		VALUES ('enforcement',$1,1)`, []byte(key)); err != nil {
 		t.Fatal(err)
 	}
+	// Force the target write to fail after custody has reserved the source.
+	// The same transaction must roll back both the pin and its quota charges.
+	if _, err := pool.Exec(ctx, `ALTER TABLE report_targets ADD CONSTRAINT fixture_report_projection_failure CHECK (false)`); err != nil {
+		t.Fatal(err)
+	}
+	var pgErr *pgconn.PgError
+	if err := worker.ProjectReportTargets(ctx, report); !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "fixture_report_projection_failure" {
+		t.Fatalf("expected the injected report projection error after reservation: %v", err)
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1", report)
+	assertLifecycleCount(t, pool, 0, "SELECT reference_count FROM lifecycle_policy_state WHERE singleton")
+	assertLifecycleCount(t, pool, 0, "SELECT reference_count FROM lifecycle_evidence_owners WHERE owner='enforcement'")
+	if _, err := pool.Exec(ctx, `ALTER TABLE report_targets DROP CONSTRAINT fixture_report_projection_failure`); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ {
 		if err := worker.ProjectReportTargets(ctx, report); err != nil {
 			t.Fatal(err)
@@ -55,7 +70,6 @@ func TestLifecycleReportProjectionReservesExactEnforcementSource(t *testing.T) {
 	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1", target)
 	assertLifecycleCount(t, pool, 1, "SELECT reference_count FROM lifecycle_policy_state WHERE singleton")
 	_, err = pool.Exec(ctx, "DELETE FROM events WHERE id=$1", report)
-	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "23001" || pgErr.ConstraintName != "lifecycle_reference_reservations_event_id_fkey" {
 		t.Fatalf("report source lacked restrictive protection: %v", err)
 	}
