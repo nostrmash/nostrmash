@@ -26,8 +26,22 @@ func (p *Processor) SetLinkedReplyDeletionWriter(writer LinkedReplyDeletionWrite
 func (p *Processor) tryLinkedReplyDeletion(ctx context.Context, relayURL string, seenAt time.Time,
 	result nostr.ValidationResult, attrs nostr.EventAttributes, checkpoint CheckpointWriter) (bool, error) {
 	e := result.Event
-	if p.linkedReplyDeletion == nil || e.Kind != 5 || attrs.Expired(seenAt.Unix()) ||
-		nostr.SingleDeletionTarget(e.Kind, e.Tags) == "" {
+	if e.Kind != 5 {
+		return false, nil
+	}
+	if attrs.Expired(seenAt.Unix()) {
+		observeLinkedDeletionShape(ctx, "expired")
+		return false, nil
+	}
+	if nostr.SingleDeletionTarget(e.Kind, e.Tags) == "" {
+		observeLinkedDeletionShape(ctx, "other")
+		return false, nil
+	}
+	// This aggregate includes wrong signers, missing or stale targets, and
+	// repeated observations. It gives a lookup-demand upper bound, not an
+	// eligibility count. The unwired production writer still performs no read.
+	observeLinkedDeletionShape(ctx, "single_target")
+	if p.linkedReplyDeletion == nil {
 		return false, nil
 	}
 	event := model.Event{ID: e.ID, Pubkey: e.Pubkey, Kind: e.Kind, CreatedAt: e.CreatedAt, Sig: e.Sig,
@@ -59,4 +73,10 @@ func (p *Processor) tryLinkedReplyDeletion(ctx context.Context, relayURL string,
 		observeIngestEvidence(ctx, e.Kind, "duplicate")
 	}
 	return true, nil
+}
+
+func observeLinkedDeletionShape(ctx context.Context, shape string) {
+	if lane, ok := ctx.Value(evidenceLaneKey{}).(string); ok {
+		metrics.IncIngestLinkedDeletionShape(lane, shape)
+	}
 }

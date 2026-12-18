@@ -2,6 +2,8 @@ package live
 
 import (
 	"context"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -60,7 +63,8 @@ func TestSameSignerLinkedReplyAndDeletionGate(t *testing.T) {
 	if !deletion.Valid() || deletion.Event.Pubkey != reply.Event.Pubkey {
 		t.Fatal("expected a signed same-author deletion")
 	}
-	if err := processor.Handle(t.Context(), "wss://fixture.example", deleteRaw); err != nil {
+	shadow := WithEvidenceLane(t.Context(), "configured")
+	if err := processor.Handle(shadow, "wss://fixture.example", deleteRaw); err != nil {
 		t.Fatal(err)
 	}
 	if db.canonicalWrites != 1 || processor.Snapshot().Gated != 1 {
@@ -68,6 +72,12 @@ func TestSameSignerLinkedReplyAndDeletionGate(t *testing.T) {
 	}
 	if got := nostr.SingleDeletionTarget(deletion.Event.Kind, deletion.Event.Tags); got != reply.Event.ID {
 		t.Fatalf("single exact-ID candidate returned %q", got)
+	}
+	report := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(report, httptest.NewRequest("GET", "/metrics", nil))
+	const candidate = `nostrmash_ingest_linked_deletion_shapes_total{lane="configured",shape="single_target"}`
+	if report.Code != 200 || !strings.Contains(report.Body.String(), candidate) {
+		t.Fatal("expected aggregate metric from the withheld signed request")
 	}
 }
 

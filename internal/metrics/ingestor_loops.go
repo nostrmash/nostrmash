@@ -11,6 +11,7 @@ var continuousIngestFrames *prometheus.CounterVec
 var continuousIngestHeld prometheus.Gauge
 var continuousIngestPhase *prometheus.HistogramVec
 var ingestClassOutcomes *prometheus.CounterVec
+var ingestLinkedDeletionShapes *prometheus.CounterVec
 var ingestRelaySlotAssignment *prometheus.GaugeVec
 var ingestRelaySlotAttempts *prometheus.CounterVec
 var ingestRelaySlotOutcomes *prometheus.CounterVec
@@ -40,6 +41,10 @@ func registerIngestorLoopMetrics() {
 		Name: "nostrmash_ingest_class_outcomes_total",
 		Help: "Observed guarded ingestion results by bounded lane and verified kind class. Checkpoint errors can overlap an outcome.",
 	}, []string{"lane", "kind", "outcome"})
+	ingestLinkedDeletionShapes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_ingest_linked_deletion_shapes_total",
+		Help: "Verified untrusted deletion observations by lane and shape, before any optional target read.",
+	}, []string{"lane", "shape"})
 	ingestRelaySlotAssignment = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "nostrmash_ingest_live_relay_slot_assignment",
 		Help: "Process-local assignment number for a guarded relay slot, or zero when it is inactive. Compare counter deltas only within an assignment.",
@@ -53,7 +58,8 @@ func registerIngestorLoopMetrics() {
 		Help: "Guarded outcomes by reusable relay slot and verified kind class. Checkpoint errors can overlap an outcome.",
 	}, []string{"slot", "kind", "outcome"})
 	registry.MustRegister(ingestorBackgroundLoopPanicsTotal, continuousIngestFrames, continuousIngestHeld,
-		continuousIngestPhase, ingestClassOutcomes, ingestRelaySlotAssignment, ingestRelaySlotAttempts, ingestRelaySlotOutcomes)
+		continuousIngestPhase, ingestClassOutcomes, ingestLinkedDeletionShapes,
+		ingestRelaySlotAssignment, ingestRelaySlotAttempts, ingestRelaySlotOutcomes)
 }
 
 func IncContinuousIngestFrame(lane, stage string) {
@@ -86,6 +92,11 @@ func IncIngestorBackgroundLoopPanic(loop string) {
 func IncIngestClassOutcome(lane, kind, outcome string) {
 	ensureRegistered()
 	ingestClassOutcomes.WithLabelValues(lane, kind, outcome).Inc()
+}
+
+func IncIngestLinkedDeletionShape(lane, shape string) {
+	ensureRegistered()
+	ingestLinkedDeletionShapes.WithLabelValues(lane, shape).Inc()
 }
 
 func SetIngestRelaySlotAssignment(slot string, assignment uint64) {
