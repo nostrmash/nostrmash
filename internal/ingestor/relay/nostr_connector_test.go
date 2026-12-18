@@ -11,6 +11,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func decodeMessage(frame []byte, subscriptionID string, since int64) (Message, bool) {
+	return decodeRelayMessage(frame, subscriptionID, since, nil, nil, nil)
+}
+
 func TestDecodeRelayMessage(t *testing.T) {
 	t.Parallel()
 
