@@ -637,8 +637,10 @@ func TestLifecycleArchiveKeepsSignedHistoryAndShorterProvenanceClock(t *testing.
 	first := now.AddDate(0, 0, -180)
 	id, raw := lifecycleSigned(t, 1, first, "archive keeps signed content after secondary observations age")
 	lifecycleIngest(t, archive, raw, first, "canonical", true)
-	if _, err := pool.Exec(ctx, `INSERT INTO event_relays (event_id,relay_url,seen_at)
-		VALUES ($1,'wss://rollout.example',$2),($1,'wss://recent.example',$3),($1,'wss://boundary.example',$4)`,
+	if _, err := pool.Exec(ctx, `INSERT INTO event_relays (event_id,relay_url,seen_at,pubkey)
+		SELECT id,s.relay,s.seen_at,pubkey FROM events
+		CROSS JOIN (VALUES ('wss://rollout.example',$2::timestamptz),('wss://recent.example',$3::timestamptz),
+		                   ('wss://boundary.example',$4::timestamptz)) s(relay,seen_at) WHERE id=$1`,
 		id, now.Add(-30*time.Hour), now.Add(-6*time.Hour), now.Add(-24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
