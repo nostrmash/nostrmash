@@ -96,7 +96,7 @@ try {
     $server->save();
     $server->settings->forceFill(["is_reachable"=>true,"is_usable"=>true,"force_disabled"=>false,"ssh_host_key"=>getenv('NM_FIXTURE_HOST_KEY'),
         "ssh_host_key_source"=>"manual","ssh_host_key_trusted_at"=>now(),"is_ssh_host_key_check_enforced"=>true])->save();
-    if (!$server->fresh()->isFunctional() || !$server->destinations()->exists()) {
+    if (!$server->fresh()->isFunctional() || $server->destinations()->isEmpty()) {
         throw new RuntimeException("disposable server or destination is not ready");
     }
     $version=instant_remote_process(['docker version --format "{{.Server.Version}}"'], $server->fresh(),
