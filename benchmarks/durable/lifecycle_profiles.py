@@ -72,6 +72,7 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     assert isclose(total, baseline - avoided_acquisition - avoided_projection + archive)
     return {
         'total': total, 'postgres': postgres, 'engine': engine, 'recovery': recovery,
+        'live_durable': postgres + engine,
         'state': sum(stock[k] for k in STATE),
         'historical_effects': stock['daily_and_receipts'] + stock['hourly'],
         'residual': stock['residual'],
@@ -92,6 +93,7 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
         'acquisition_avoidance': avoided_acquisition,
         'projection_avoidance': avoided_projection, 'archive_addon': archive,
         'ceiling_margin': durable_ceiling-total,
+        'normal_durable_margin': durable_ceiling-postgres-engine,
         'pg_restore_stress': host_after_stress-max(0, postgres-35),
         'transition_stress': transition_ceiling-total-1.68-base.WEEK,
     }
@@ -128,15 +130,16 @@ def report(custom_days=None, custom_unlimited=False, **budget):
                                                      round(late, 3), 'unproved'])
 
 
-def first_ceiling_day(at, through=3650):
+def first_ceiling_day(at, through=3650, *, margin='ceiling_margin'):
     """Return the first modeled breach, including a nonmonotone scenario."""
-    return next((day for day in range(through + 1) if at(day)['ceiling_margin'] <= 0), None)
+    return next((day for day in range(through + 1) if at(day)[margin] <= 0), None)
 
 
 def plateau_report(custom_days=None, custom_unlimited=False, **budget):
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(['mix', 'rate', 'profile', 'day_180_GB', 'year_1_GB', 'year_3_GB',
-                     'year_3_recovery_stress_margin_GB', 'first_ceiling_day', 'annual_y9_to_y10_GB',
+                     'year_3_live_durable_GB', 'year_3_recovery_stress_margin_GB',
+                     'first_ceiling_day_with_recovery', 'first_normal_durable_ceiling_day', 'annual_y9_to_y10_GB',
                      'annual_state_GB', 'annual_historical_effects_GB', 'annual_residual_GB', 'physical_plateau'])
     profiles = ['compact', 'balanced', 'custom_180', 'archive']
     if custom_days is not None:
@@ -154,10 +157,13 @@ def plateau_report(custom_days=None, custom_unlimited=False, **budget):
                           for k in ('total', 'state', 'historical_effects', 'residual')]
                 y3 = at(1095)
                 ceiling = first_ceiling_day(at)
+                durable_ceiling = first_ceiling_day(at, margin='normal_durable_margin')
                 writer.writerow([label, round(rate, 6),
                                  f'custom_{custom_days}d' if profile == 'custom' else profile,
                                  round(at(180)['total'], 3), round(at(365)['total'], 3), round(y3['total'], 3),
-                                 round(y3['pg_restore_stress'], 3), 'beyond_10y' if ceiling is None else ceiling,
+                                 round(y3['live_durable'], 3), round(y3['pg_restore_stress'], 3),
+                                 'beyond_10y' if ceiling is None else ceiling,
+                                 'beyond_10y' if durable_ceiling is None else durable_ceiling,
                                  *growth, 'unproved'])
 
 
@@ -209,6 +215,8 @@ def checks():
             assert compact['total'] <= balanced['total'] <= custom['total']
             for item in (compact, balanced, archive, custom):
                 assert isclose(sum(item[k] for k in GROWTH_FAMILIES), item['total'])
+                assert isclose(item['live_durable'] + item['recovery'], item['total'])
+                assert isclose(item['normal_durable_margin']-item['ceiling_margin'], item['recovery'])
             assert isclose(archive['total'], balanced['total']+archive['archive_addon'])
             assert archive['engine'] == balanced['engine']
             unlimited = estimate(day, mix, 1, 'custom_unlimited', optional_projection=.1)
