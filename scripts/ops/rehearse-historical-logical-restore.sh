@@ -109,8 +109,10 @@ docker run --rm --name "$capture" --network "container:$source_container" "${phy
     -e PGPASSWORD=hosted-fixture-only --entrypoint sh "$fixture_image" -ec '
     install -d -m 0700 -o postgres -g postgres /backup/data
     chown postgres:postgres /backup
-    exec gosu postgres pg_basebackup -h 127.0.0.1 -U historical_backup_ci -D /backup/data \
-        --no-password --format=plain --wal-method=stream --checkpoint=fast --manifest-checksums=SHA256'
+    runner=gosu
+    if command -v su-exec >/dev/null; then runner=su-exec; fi
+    exec "$runner" postgres pg_basebackup -h 127.0.0.1 -U historical_backup_ci -D /backup/data \
+        --no-password --format=plain --wal-method=stream --no-slot --checkpoint=fast --manifest-checksums=SHA256'
 test "$("${source_sql[@]}" -c 'SELECT count(*) FROM pg_replication_slots')" = 0
 docker run --rm --network none "${physical[@]}" --entrypoint pg_verifybackup "$fixture_image" /backup/data
 before_boot=$(sudo du -sB1 "$scratch/physical" | cut -f 1)

@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 16
     services:
       postgres:
-        image: mirror.gcr.io/library/postgres:18.7@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+        image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
         env:
           POSTGRES_USER: nostrmash
           POSTGRES_PASSWORD: nostrmash
