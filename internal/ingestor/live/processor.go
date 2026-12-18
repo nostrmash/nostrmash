@@ -58,14 +58,15 @@ type Counters struct {
 
 // Processor validates relay payloads and writes canonical/quarantine rows.
 type Processor struct {
-	log              *slog.Logger
-	store            EventStore
-	validateOpts     nostr.Options
-	checkpointWriter CheckpointWriter
-	validCount       atomic.Uint64
-	dupeCount        atomic.Uint64
-	invalidCount     atomic.Uint64
-	gatedCount       atomic.Uint64
+	log                 *slog.Logger
+	store               EventStore
+	validateOpts        nostr.Options
+	linkedReplyDeletion LinkedReplyDeletionWriter
+	checkpointWriter    CheckpointWriter
+	validCount          atomic.Uint64
+	dupeCount           atomic.Uint64
+	invalidCount        atomic.Uint64
+	gatedCount          atomic.Uint64
 
 	// Trust gate (optional). When trustedAuthors is nil the gate is disabled
 	// and all valid events pass.
@@ -409,6 +410,14 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 		if p.trustedAuthors != nil {
 			decision := p.evaluateGate(ctx, result.Event.Kind, result.Event.Pubkey, result.Event.Tags, relayURL)
+			if lookup == nil && !decision.accept && decision.decision == gateDecisionRejectUntrustedAuthor {
+				if handled, err := p.tryLinkedReplyDeletion(ctx, relayURL, seenAt, result, attrs, checkpoint); handled {
+					if err == nil {
+						metrics.IncIngestGateDecision(decision.kindLabel, "accept_linked_reply_deletion")
+					}
+					return err
+				}
+			}
 			metrics.IncIngestGateDecision(decision.kindLabel, decision.decision)
 			if !decision.accept {
 				p.gatedCount.Add(1)
