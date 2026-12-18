@@ -45,17 +45,29 @@ type LifecyclePreviewReport struct {
 	Next             LifecycleCursor  `json:"-"`
 }
 
+// LifecycleCandidate contains the bounded local checks for one observed row.
+// Each reason represents overlapping ownership. Completeness is supplied
+// separately by the owner of the enclosing lifecycle generation.
+type LifecycleCandidate struct {
+	Cursor    LifecycleCursor
+	CreatedAt int64
+	JSONBytes int64
+	Reasons   []string
+}
+
 const lifecyclePreviewSQL = `
 WITH cohort AS MATERIALIZED (
  SELECT id, created_at, first_seen_at, compact_reply, pg_column_size(raw_json) AS bytes,
+        (raw_json->'tags') IS DISTINCT FROM '[]'::jsonb AS has_tags,
         coalesce((raw_json->'tags') @> '[["-"]]'::jsonb,false) AS protected_event
  FROM events
  WHERE kind=1 AND first_seen_at<$1 AND (first_seen_at,id)>($2,$3)
  ORDER BY first_seen_at,id
  LIMIT $4
 )
-SELECT s.id,s.first_seen_at,s.created_at,s.bytes,
+SELECT s.id,s.first_seen_at,s.created_at,s.bytes,s.has_tags,
        s.id=ANY($5) AS pinned,
+       EXISTS(SELECT FROM replaceable_state w WHERE w.event_id=s.id OFFSET 0) AS current_winner,
        -- Every visible edge protects its direct ancestor. Applying this
        -- rule to each row also protects indirect ancestors without walking
        -- the whole graph. Leave unresolved or partially indexed roots held.
@@ -91,23 +103,6 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 	if s == nil || s.pool == nil {
 		return LifecyclePreviewReport{}, fmt.Errorf("retention store is not initialized")
 	}
-	if req.Generation == 0 || req.AsOf.IsZero() || req.Days < 1 || req.Days > 36525 ||
-		req.Limit < 1 || req.Limit > lifecyclePreviewMaxPage || len(req.ProtectedIDs) > lifecyclePreviewMaxPins {
-		return LifecyclePreviewReport{}, fmt.Errorf("lifecycle preview requires generation, cutoff, finite horizon and bounded inputs")
-	}
-	if req.After.FirstSeenAt.IsZero() {
-		if req.After.ID != "" {
-			return LifecyclePreviewReport{}, fmt.Errorf("lifecycle cursor requires both first-seen time and ID")
-		}
-		req.After.FirstSeenAt = time.Unix(0, 0).UTC()
-	} else if !previewEventID(req.After.ID) {
-		return LifecyclePreviewReport{}, fmt.Errorf("lifecycle cursor is not an event ID")
-	}
-	for _, id := range req.ProtectedIDs {
-		if !previewEventID(id) {
-			return LifecyclePreviewReport{}, fmt.Errorf("protected event IDs must be lowercase hex")
-		}
-	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -120,59 +115,85 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 	                           SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
 		return LifecyclePreviewReport{}, err
 	}
+	candidates, cutoff, err := ScanLifecycleCandidates(ctx, tx, req)
+	if err != nil {
+		return LifecyclePreviewReport{}, err
+	}
+	result := LifecyclePreviewReport{Generation: req.Generation, Cutoff: cutoff, Scanned: len(candidates),
+		Coverage: "partial", Protected: make(map[string]int), ProtectedBytes: make(map[string]int64),
+		PageFull: len(candidates) == req.Limit}
+	for _, row := range candidates {
+		result.Next = row.Cursor
+		result.ScannedJSONBytes += row.JSONBytes
+		if !time.Unix(row.CreatedAt, 0).Before(cutoff) || !row.Cursor.FirstSeenAt.Before(cutoff) {
+			result.Protected["clock"]++
+			result.ProtectedBytes["clock"] += row.JSONBytes
+			continue
+		}
+		result.OldBothClocks++
+		for _, reason := range row.Reasons {
+			result.Protected[reason]++
+			result.ProtectedBytes[reason] += row.JSONBytes
+		}
+		if len(row.Reasons) == 0 {
+			result.LocalMarkerFree++
+			result.LocalFreeBytes += row.JSONBytes
+		}
+	}
+	return result, tx.Commit(ctx)
+}
+
+// ScanLifecycleCandidates reuses the same indexed checks under a caller's
+// bounded transaction. It neither locks writers out nor authorizes expiry.
+func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePreviewRequest) ([]LifecycleCandidate, time.Time, error) {
+	if req.Generation == 0 || req.AsOf.IsZero() || req.Days < 1 || req.Days > 36525 ||
+		req.Limit < 1 || req.Limit > lifecyclePreviewMaxPage || len(req.ProtectedIDs) > lifecyclePreviewMaxPins {
+		return nil, time.Time{}, fmt.Errorf("lifecycle preview requires generation, cutoff, finite horizon and bounded inputs")
+	}
+	if req.After.FirstSeenAt.IsZero() {
+		if req.After.ID != "" {
+			return nil, time.Time{}, fmt.Errorf("lifecycle cursor requires both first-seen time and ID")
+		}
+		req.After.FirstSeenAt = time.Unix(0, 0).UTC()
+	} else if !previewEventID(req.After.ID) {
+		return nil, time.Time{}, fmt.Errorf("lifecycle cursor is not an event ID")
+	}
+	for _, id := range req.ProtectedIDs {
+		if !previewEventID(id) {
+			return nil, time.Time{}, fmt.Errorf("protected event IDs must be lowercase hex")
+		}
+	}
 	cutoff := req.AsOf.UTC().AddDate(0, 0, -req.Days)
 	rows, err := tx.Query(ctx, lifecyclePreviewSQL, cutoff, req.After.FirstSeenAt, req.After.ID,
 		req.Limit, append([]string{}, req.ProtectedIDs...))
 	if err != nil {
-		return LifecyclePreviewReport{}, err
+		return nil, time.Time{}, err
 	}
 	defer rows.Close()
-	result := LifecyclePreviewReport{
-		Generation: req.Generation, Cutoff: cutoff, Coverage: "partial",
-		Protected: make(map[string]int), ProtectedBytes: make(map[string]int64),
-	}
+	candidates := make([]LifecycleCandidate, 0, req.Limit)
 	for rows.Next() {
-		var cursor LifecycleCursor
-		var created, bytes int64
-		var explicit, conversation, creator, enforcement, financial, pending, historical bool
-		if err := rows.Scan(&cursor.ID, &cursor.FirstSeenAt, &created, &bytes,
-			&explicit, &conversation, &creator, &enforcement, &financial, &pending, &historical); err != nil {
-			return LifecyclePreviewReport{}, err
+		var row LifecycleCandidate
+		var signedTags, explicit, winner, conversation, creator, enforcement, financial, pending, historical bool
+		if err := rows.Scan(&row.Cursor.ID, &row.Cursor.FirstSeenAt, &row.CreatedAt, &row.JSONBytes, &signedTags,
+			&explicit, &winner, &conversation, &creator, &enforcement, &financial, &pending, &historical); err != nil {
+			return nil, time.Time{}, err
 		}
-		result.Next = cursor
-		result.Scanned++
-		result.ScannedJSONBytes += bytes
-		if !time.Unix(created, 0).Before(cutoff) || !cursor.FirstSeenAt.Before(cutoff) {
-			result.Protected["clock"]++
-			result.ProtectedBytes["clock"] += bytes
-			continue
-		}
-		result.OldBothClocks++
 		reasons := []struct {
 			name  string
 			found bool
 		}{
-			{"explicit", explicit}, {"conversation", conversation}, {"creator", creator}, {"enforcement", enforcement},
+			{"signed_tags", signedTags}, {"explicit", explicit}, {"current_winner", winner},
+			{"conversation", conversation}, {"creator", creator}, {"enforcement", enforcement},
 			{"finance", financial}, {"pending", pending}, {"historical", historical},
 		}
-		clear := true
 		for _, reason := range reasons {
 			if reason.found {
-				result.Protected[reason.name]++
-				result.ProtectedBytes[reason.name] += bytes
-				clear = false
+				row.Reasons = append(row.Reasons, reason.name)
 			}
 		}
-		if clear {
-			result.LocalMarkerFree++
-			result.LocalFreeBytes += bytes
-		}
+		candidates = append(candidates, row)
 	}
-	if err := rows.Err(); err != nil {
-		return LifecyclePreviewReport{}, err
-	}
-	result.PageFull = result.Scanned == req.Limit
-	return result, tx.Commit(ctx)
+	return candidates, cutoff, rows.Err()
 }
 
 func previewEventID(id string) bool {
