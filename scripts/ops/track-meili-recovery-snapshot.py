@@ -69,9 +69,9 @@ def submit_once(search, state, deadline, prepare):
         raise ValueError("another snapshot operation is already pending")
     recent = search.request("/tasks", limit=1)
     baseline = recent["results"][0]["uid"] if recent["results"] else -1
+    prepare()
     receipt = {"status": "dispatching", "baseline_uid": baseline, "deadline": deadline.isoformat()}
     FENCE["save"](state, receipt)
-    prepare()
     # Once this request may have been delivered there is no second POST.
     submitted = search.request("/snapshots", post=True)
     uid = submitted["taskUid"]

@@ -7,6 +7,9 @@ on:
       - 'scripts/ops/rehearse-meili-task-history.py'
       - 'scripts/ops/rehearse-meili-bounded-snapshot.py'
       - 'scripts/ops/verify-meili-recovery-bounds.py'
+      - 'scripts/ops/fence-meili-recovery-deployments.py'
+      - 'scripts/ops/track-meili-recovery-snapshot.py'
+      - 'scripts/ops/test_track_meili_recovery_snapshot.py'
       - 'docker-compose.meili-recovery.yml'
 
 permissions:
@@ -24,3 +27,5 @@ jobs:
         run: python3 -B scripts/ops/rehearse-meili-task-history.py
       - name: Enforce disk-backed capture, archive and restore limits
         run: python3 -B scripts/ops/rehearse-meili-bounded-snapshot.py
+      - name: Reconcile uncertain native snapshot dispatch without retrying capture
+        run: python3 -B scripts/ops/test_track_meili_recovery_snapshot.py
