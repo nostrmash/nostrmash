@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/search-recovery-rehearsal.yml'
       - 'scripts/ops/rehearse-meili-task-history.py'
+      - 'scripts/ops/rehearse-meili-bounded-snapshot.py'
 
 permissions:
   contents: read
@@ -19,3 +20,5 @@ jobs:
         run: docker pull mirror.gcr.io/getmeili/meilisearch:v1.56.0@sha256:1f578fa865f8251894b3bf38d6668d6209a3f451f8f65ab953e129d4c1db5ef4
       - name: Restore both disposable generations and verify task and document parity
         run: python3 -B scripts/ops/rehearse-meili-task-history.py
+      - name: Enforce disk-backed capture, archive and restore limits
+        run: python3 -B scripts/ops/rehearse-meili-bounded-snapshot.py

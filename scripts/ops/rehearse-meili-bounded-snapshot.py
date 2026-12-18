@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Prove kernel-enforced disk limits for native snapshot and restore on a hosted fixture."""
+
+from contextlib import ExitStack, contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+
+FIXTURE = runpy.run_path(str(Path(__file__).with_name("rehearse-meili-task-history.py")))
+MIB = 1024 * 1024
+VOLUME_BYTES = 48 * MIB
+
+
+def command(*args):
+    return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True, timeout=30).strip()
+
+
+def free(path):
+    fs = os.statvfs(path)
+    return fs.f_bavail * fs.f_frsize
+
+
+@contextmanager
+def bounded_volume(target, backing):
+    target.mkdir(mode=0o700)
+    # Charge the fully allocated backing file once. The bytes written inside
+    # its ext4 filesystem are a use of the reservation, not another charge.
+    command("fallocate", "-l", str(VOLUME_BYTES), str(backing))
+    command("mkfs.ext4", "-q", "-F", "-m", "0", str(backing))
+    command("sudo", "mount", "-o", "loop,nosuid,nodev,noexec", str(backing), str(target))
+    try:
+        command("sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(target))
+        assert target.is_mount() and target.stat().st_dev != target.parent.stat().st_dev
+        assert free(target) < VOLUME_BYTES
+        yield
+    finally:
+        command("sudo", "umount", str(target))
+
+
+def request(url, path, method="GET", body=None):
+    return FIXTURE["request"](url, path, method, body)
+
+
+def snapshot(url, expected="succeeded"):
+    uid = request(url, "/snapshots", "POST", {})["taskUid"]
+    return FIXTURE["wait_task"](url, uid, expected)
+
+
+def fingerprint(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def force_full_volume(path):
+    filler = path / "limit-probe"
+    try:
+        command("fallocate", "-l", str(free(path) + MIB), str(filler))
+    except subprocess.CalledProcessError as error:
+        assert "No space left on device" in error.output, error.output
+    else:
+        raise AssertionError(f"write beyond hard limit succeeded at {path.name}")
+    finally:
+        filler.unlink(missing_ok=True)
+
+
+def run(work, exits):
+    root = work / "fixture"
+    root.mkdir()
+    targets = {name: root / name for name in ("scratch", "snapshots", "restored")}
+    backing = {name: work / (name + ".ext4") for name in targets}
+    for name, path in targets.items():
+        exits.enter_context(bounded_volume(path, backing[name]))
+        force_full_volume(path)
+    assert len({path.stat().st_dev for path in targets.values()}) == len(targets)
+    docker = FIXTURE["docker"]
+    containers = []
+
+    def cleanup():
+        for container in reversed(containers):
+            docker("rm", "-f", container)
+
+    exits.callback(cleanup)
+    _, url = FIXTURE["start"](root, "original", containers)
+    FIXTURE["wait_ready"](url)
+    accepted = {"id": "march", "text": "independent restoration"}
+    documents = "/indexes/notes/documents"
+    accepted_uid = request(url, documents + "?primaryKey=id", "POST", [accepted])["taskUid"]
+    receipt = FIXTURE["wait_task"](url, accepted_uid)
+    created = request(url, "/indexes", "POST", {"uid": "notes", "primaryKey": "id"})["taskUid"]
+    failed_receipt = FIXTURE["wait_task"](url, created, "failed")
+    snapshot(url)
+    current = targets["snapshots"] / "original.snapshot"
+    previous = root / "required-previous.snapshot"
+    shutil.copyfile(current, previous)
+    previous_digest = fingerprint(previous)
+    current.unlink()
+
+    filler = targets["scratch"] / "unavailable-space"
+    command("fallocate", "-l", str(free(targets["scratch"]) - 4096), str(filler))
+    try:
+        failed = snapshot(url, "failed")
+        assert not current.exists(), "full capture scratch published an incomplete snapshot"
+        assert fingerprint(previous) == previous_digest
+        assert request(url, documents + "/march") == accepted
+    finally:
+        filler.unlink()
+
+    snapshot(url)
+    assert current.stat().st_dev == targets["snapshots"].stat().st_dev
+    assert not any(p.name.startswith(".tmp") for p in targets["scratch"].iterdir())
+    digest = fingerprint(current)
+    _, restored = FIXTURE["start"](root, "restored", containers, snapshot="original.snapshot")
+    FIXTURE["wait_ready"](restored)
+    assert request(restored, documents + "/march") == accepted
+    assert request(restored, f"/tasks/{accepted_uid}") == receipt
+    assert request(restored, f"/tasks/{created}") == failed_receipt
+    assert fingerprint(current) == digest and fingerprint(previous) == previous_digest
+    charge = sum(path.stat().st_blocks * 512 for path in backing.values())
+    assert charge <= len(backing) * VOLUME_BYTES
+    print(json.dumps({"capture_scratch_refused_when_full": failed["status"],
+                      "restored_document_and_protected_receipts": True, "previous_unchanged": True,
+                      "backing_files_allocated_bytes": charge,
+                      "snapshot_bytes": current.stat().st_size}, sort_keys=True))
+
+
+if __name__ == "__main__":
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise RuntimeError("Run only on the disposable hosted test runner")
+    with tempfile.TemporaryDirectory(prefix="nm-search-bounds-") as temp, ExitStack() as stack:
+        run(Path(temp), stack)
