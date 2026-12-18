@@ -72,7 +72,7 @@ class ReleaseRollbackTest(unittest.TestCase):
             args = argparse.Namespace(directory=root, source="a" * 40,
                                       schema="migrations/000175_fixture.sql", compose=compose_path,
                                       app=app, edge=edge, reserve=1, archive_limit=4096,
-                                      pool_limit=50000, funding=8192)
+                                      pool_limit=3000000, funding=8192)
             with patch.object(rollback, "inspect_image", return_value=1024), patch.object(
                 rollback, "save_images", side_effect=lambda target, *_: target.write_bytes(scratch.read_bytes())
             ):
@@ -121,6 +121,48 @@ class ReleaseRollbackTest(unittest.TestCase):
                                       reserve=1, archive_limit=100, funding=1699)
             with self.assertRaisesRegex(ValueError, "cold image-store"):
                 rollback.capture(args)
+
+
+    def test_inventory_preserves_current_previous_and_real_boundaries(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            sources = [letter * 40 for letter in "abcde"]
+            schema = "migrations/000175_fixture.sql"
+            for i, sha in enumerate(sources):
+                folder = root / sha
+                folder.mkdir(mode=0o700)
+                archive = folder / "images.tar.gz"
+                app, edge = image_archive(archive)
+                services = {role: {"image": "mutable", "container_name": f"{role}-{i}",
+                                   "environment": {"SOURCE_COMMIT": sha, "LIFECYCLE": str(i >= 3)},
+                                   "labels": {"coolify.name": f"{role}-{i}", "stable": "route"}}
+                            for role in (*rollback.APP_ROLES, "edge")}
+                compose = json.dumps({"services": services}).encode()
+                (folder / "compose.json").write_bytes(compose)
+                (folder / "release.json").write_text(json.dumps({
+                    "version": 1, "source": sha, "schema": schema, "images": {"app": app, "edge": edge},
+                    "archive_bytes": archive.stat().st_size, "archive_sha256": rollback.file_hash(archive),
+                    "compose_sha256": hashlib.sha256(compose).hexdigest(),
+                }))
+            staged = root / ".capture-interrupted"
+            staged.mkdir(mode=0o700)
+            (staged / "images.tar.gz").write_bytes(b"partial fixture")
+            args = argparse.Namespace(directory=root, deployed=sources[4], previous=sources[3], schema=schema,
+                                      protect=[sources[0]], pool_limit=15000, next_archive_limit=750)
+            report = rollback.inventory(args)
+            a, b, c, d, e = report["archives"]
+            self.assertEqual(["explicitly-protected"], a["keep"])
+            self.assertEqual([], b["keep"])
+            self.assertEqual(["configuration-or-schema-boundary"], c["keep"])
+            self.assertEqual(["previous-compatible", "configuration-or-schema-boundary"], d["keep"])
+            self.assertEqual(["deployed"], e["keep"])
+            self.assertEqual(b["bytes"], report["bytes_eligible_for_operator_review"])
+            self.assertGreater(report["staging"][0]["bytes"], 0)
+            self.assertLess(report["remaining_after_reservation"], 0)
+            self.assertEqual(5, len(list(root.glob("[a-e]*"))))
+            args.protect = ["f" * 40]
+            with self.assertRaisesRegex(ValueError, "required rollback archive is absent"):
+                rollback.inventory(args)
 
 
 if __name__ == "__main__":

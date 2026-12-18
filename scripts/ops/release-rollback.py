@@ -18,9 +18,16 @@ import tempfile
 
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 MIGRATION = re.compile(r"migrations/[0-9]{6}_[a-z0-9_]+\.sql")
 APP_ROLES = ("api", "ingestor", "worker", "trust_worker", "migrate")
 CONFIG_LIMIT = 2 * 1024 * 1024
+# These Coolify fields are generated container identity. Preserve other
+# labels because they may control routing, policy or monitoring.
+RELEASE_LABELS = {"coolify.applicationId", "coolify.pullRequestId", "coolify.version", "coolify.name"}
+RELEASE_ENV = {"COOLIFY_CONTAINER_NAME", "SOURCE_COMMIT", "BUILD_TIME"}
+ARTIFACTS = ("images.tar.gz", "compose.json", "release.json")
+METADATA_RESERVATION = CONFIG_LIMIT + 32 * 1024
 BLOCK = 1024 * 1024
 
 
@@ -188,7 +195,7 @@ def write_private(filename, value):
         os.fsync(target.fileno())
 
 
-def verified(directory, expected_source=None, expected_schema=None):
+def archive_metadata(directory, expected_source=None, expected_schema=None):
     private_directory(directory)
     manifest = json.loads(read_bounded(directory / "release.json"))
     if (manifest["version"] != 1 or not COMMIT.fullmatch(manifest["source"])
@@ -202,13 +209,23 @@ def verified(directory, expected_source=None, expected_schema=None):
     ):
         raise ValueError("invalid archive image identity")
     archive = directory / "images.tar.gz"
-    if archive.stat().st_size != manifest["archive_bytes"] or file_hash(archive) != manifest["archive_sha256"]:
-        raise ValueError("archive length or checksum differs")
-    archive_images(archive, set(manifest["images"].values()))
+    archive_info = archive.lstat()
+    if (not stat.S_ISREG(archive_info.st_mode) or archive_info.st_size != manifest["archive_bytes"]
+            or not SHA256.fullmatch(manifest["archive_sha256"])):
+        raise ValueError("archive length or checksum metadata differs")
     config = read_bounded(directory / "compose.json")
     if hashlib.sha256(config).hexdigest() != manifest["compose_sha256"]:
         raise ValueError("configuration checksum differs")
     return manifest, restore_config(config, manifest["images"])
+
+
+def verified(directory, expected_source=None, expected_schema=None):
+    manifest, config = archive_metadata(directory, expected_source, expected_schema)
+    archive = directory / ARTIFACTS[0]
+    if file_hash(archive) != manifest["archive_sha256"]:
+        raise ValueError("archive checksum differs")
+    archive_images(archive, set(manifest["images"].values()))
+    return manifest, config
 
 
 def capture(args):
@@ -226,25 +243,87 @@ def fsync_directory(directory):
         os.close(fd)
 
 
-def archive_stock(directory):
-    total = 0
-    entries = 0
-    for folder in directory.iterdir():
-        if not (COMMIT.fullmatch(folder.name) or folder.name.startswith(".capture-")):
-            continue
-        entries += 1
-        if entries > 32:
-            raise ValueError("archive custody requires reconciliation")
+def archive_directories(directory):
+    folders = [folder for folder in directory.iterdir()
+               if COMMIT.fullmatch(folder.name) or folder.name.startswith((".capture-", ".stage-"))]
+    if len(folders) > 32:
+        raise ValueError("archive custody requires reconciliation")
+    for folder in folders:
         private_directory(folder)
-        for filename in ("images.tar.gz", "compose.json", "release.json"):
-            path = folder / filename
-            if not path.exists():
-                continue
-            info = path.lstat()
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError("unexpected rollback artifact type")
-            total += max(info.st_size, info.st_blocks * 512)
+    return folders
+
+
+def allocated_artifacts(folder):
+    total = 0
+    for path in folder.iterdir():
+        if path.name not in (*ARTIFACTS, "compose.err", "rollback.py"):
+            raise ValueError("unclassified file in the rollback pool")
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("unexpected rollback artifact type")
+        total += max(info.st_size, info.st_blocks * 512)
     return total
+
+
+def archive_stock(directory):
+    return sum(allocated_artifacts(folder) for folder in archive_directories(directory))
+
+
+def runtime_contract(compose):
+    # The input has already had its original checksum verified. Use only a
+    # separate digest for comparison. Recovery always uses the exact export.
+    for name, service in compose["services"].items():
+        if name in (*APP_ROLES, "edge"):
+            service.pop("image", None)
+        service.pop("container_name", None)
+        for field in RELEASE_ENV:
+            service.get("environment", {}).pop(field, None)
+        for field in RELEASE_LABELS:
+            service.get("labels", {}).pop(field, None)
+    return hashlib.sha256(json.dumps(compose, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def inventory(args):
+    private_directory(args.directory)
+    if (args.deployed == args.previous or not MIGRATION.fullmatch(args.schema)
+            or not all(COMMIT.fullmatch(sha) for sha in [args.deployed, args.previous, *args.protect])
+            or args.pool_limit < 1 or args.next_archive_limit < 1):
+        raise ValueError("inventory requires distinct exact releases, a schema and positive limits")
+    with (args.directory / ".capture.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        entries, staging = [], []
+        for folder in sorted(archive_directories(args.directory), key=lambda path: (path.stat().st_mtime_ns, path.name)):
+            size = allocated_artifacts(folder)
+            if not COMMIT.fullmatch(folder.name):
+                staging.append({"directory": folder.name, "bytes": size, "disposition": "inspect-staging"})
+                continue
+            manifest, compose = archive_metadata(folder, folder.name)
+            entries.append({"source": folder.name, "schema": manifest["schema"],
+                            "archive_sha256": manifest["archive_sha256"], "compose_sha256": manifest["compose_sha256"],
+                            "images": manifest["images"], "bytes": size, "runtime_contract": runtime_contract(compose),
+                            "keep": []})
+        required = {args.deployed: "deployed", args.previous: "previous-compatible"}
+        known = {entry["source"] for entry in entries}
+        if not set(required).union(args.protect) <= known:
+            raise ValueError("a required rollback archive is absent")
+        for entry in entries:
+            if entry["source"] in required:
+                if entry["schema"] != args.schema:
+                    raise ValueError("required rollback archive needs exact schema qualification")
+                entry["keep"].append(required[entry["source"]])
+            if entry["source"] in args.protect:
+                entry["keep"].append("explicitly-protected")
+        for before, after in zip(entries, entries[1:]):
+            if (before["schema"], before["runtime_contract"]) != (after["schema"], after["runtime_contract"]):
+                for entry in (before, after):
+                    if "configuration-or-schema-boundary" not in entry["keep"]:
+                        entry["keep"].append("configuration-or-schema-boundary")
+        stock = sum(row["bytes"] for row in entries + staging)
+        review = sum(row["bytes"] for row in entries if not row["keep"])
+        reservation = args.next_archive_limit + METADATA_RESERVATION
+        return {"archive_bytes": stock, "pool_limit": args.pool_limit, "staging": staging,
+                "next_capture_reservation": reservation, "remaining_after_reservation": args.pool_limit - stock - reservation,
+                "bytes_eligible_for_operator_review": review, "archives": entries}
 
 
 def capture_locked(args):
@@ -266,7 +345,7 @@ def capture_locked(args):
     # Existing verified archives and interrupted captures both occupy space.
     # A full pool stops capture and leaves custody decisions to the operator.
     existing = archive_stock(args.directory)
-    if existing + args.archive_limit + len(config) + 32 * 1024 > args.pool_limit:
+    if existing + args.archive_limit + METADATA_RESERVATION > args.pool_limit:
         raise ValueError("verified rollback pool lacks room for this archive")
     with tempfile.TemporaryDirectory(prefix=".capture-", dir=args.directory) as stage:
         staging = Path(stage)
@@ -282,6 +361,8 @@ def capture_locked(args):
         }
         write_private(staging / "release.json", json.dumps(manifest, sort_keys=True).encode())
         verified(staging, args.source, args.schema)
+        if archive_stock(args.directory) > args.pool_limit:
+            raise ValueError("verified archive exceeds the physical pool limit")
         # Publish only a completed archive while holding the root lock.
         fsync_directory(staging)
         os.rename(staging, published)
@@ -294,6 +375,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     take = commands.add_parser("capture")
     check = commands.add_parser("verify")
+    review = commands.add_parser("inventory")
     for command in (take, check):
         command.add_argument("directory", type=Path)
         command.add_argument("--source", required=True)
@@ -304,10 +386,19 @@ def main():
     for option in ("reserve", "archive-limit", "pool-limit", "funding"):
         take.add_argument("--" + option, type=int, required=True)
     check.add_argument("--restore-compose", type=Path, help="write a private, image-ID-only Compose configuration")
+    review.add_argument("directory", type=Path)
+    review.add_argument("--deployed", required=True)
+    review.add_argument("--previous", required=True)
+    review.add_argument("--schema", required=True)
+    review.add_argument("--protect", action="append", default=[])
+    review.add_argument("--pool-limit", type=int, required=True)
+    review.add_argument("--next-archive-limit", type=int, required=True)
     args = parser.parse_args()
     try:
         if args.command == "capture":
             result = capture(args)
+        elif args.command == "inventory":
+            result = inventory(args)
         else:
             result, compose = verified(args.directory, args.source, args.schema)
             if args.restore_compose:

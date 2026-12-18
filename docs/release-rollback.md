@@ -23,3 +23,18 @@ python3 scripts/release/runtime-changes.py --compose-project "$COMPOSE_PROJECT_N
 This preflight requires one healthy container for each serving role and edge, one common exact application commit, and the same container set at the end of the read. An incomplete or changing deployment exits with an error so the prospective controller can retry and alert. Use a repository checkout that knows both source revisions. The existing explicit deployed-SHA form remains available for an approved recovery when the application is unavailable.
 
 Use the classifier in a deployment trigger only with a trusted source for the live SHA, serialized release handling and failure alerting. The operator path accepts an explicit `--force infrastructure`, `--force migration` or `--force rollback` for a known source commit, including a redeploy of the already deployed commit. Git diff across the deployed range catches outstanding runtime changes when the newest commit contains only test edits. A Coolify path filter on the newest push alone cannot establish that property. Retain the current automatic deploy until a replacement trigger passes those tests and has a manual recovery path.
+
+## Archive custody and release funding
+
+Inventory the private pool before scheduling another release. Provide the current and previous compatible source from verified deployment history. List every separate recovery hold with `--protect`. Repeat the flag for additional sources.
+
+```sh
+python3 scripts/ops/release-rollback.py inventory "$ARCHIVE_ROOT" \
+  --deployed "$DEPLOYED_SOURCE" --previous "$PREVIOUS_COMPATIBLE_SOURCE" \
+  --schema "$SCHEMA_AUDIT_ID" --protect "$PROTECTED_SOURCE" \
+  --pool-limit 6000000000 --next-archive-limit 900000000
+```
+
+The inventory checks archive length, exact image identities and the configuration checksum. It retains the required releases and both sides of observed schema or runtime configuration changes. It distinguishes per-release container identities from the operational configuration used for rollback, and accounts for interrupted captures and temporary config exports. Exact archival configuration remains private. The comparison digest never replaces the exact configuration hash in recovery.
+
+An empty `keep` list marks a review candidate. Check known incidents, first-known-good boundaries and ownership outside the archive directory before seeking authority to retire a candidate. Use full `verify` on the retained current and previous artifacts and other affected recovery dependencies. Only retire specifically approved exact sources. Investigate abandoned staging before clearing it. Automatic deletion is absent from both capture and inventory. Capture reserves metadata as well as payload and rechecks allocated bytes before publishing the archive.
