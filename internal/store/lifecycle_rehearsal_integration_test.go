@@ -720,6 +720,45 @@ func TestLifecycleProposalReplayStartup(t *testing.T) {
 	}
 }
 
+func TestLifecycleLookupReportsTransitiveAncestryCoverage(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	trial := openLifecycleFixture(t, pool, nil, 1, "balanced", "", false)
+	root, rootRaw := lifecycleSigned(t, 1, now, "existing thread root")
+	parent, parentRaw := lifecycleSigned(t, 1, now, "only the parent link is in the new reply", []string{"e", root, "", "reply"})
+	child, childRaw := lifecycleSigned(t, 1, now, "incoming reply", []string{"e", parent, "", "reply"})
+	lifecycleIngest(t, trial, parentRaw, now, "canonical", true)
+	request := store.LifecycleIntake{Path: lifecycle.EventLookup, RequestedID: child, Payload: childRaw,
+		SeenAt: time.Now().UTC(), RelayURL: "wss://relay.example.com"}
+	check := func(expectedGap bool) {
+		t.Helper()
+		got, err := trial.Ingest(ctx, request)
+		if err != nil || got.Disposition != "canonical" || got.MissingAncestors != expectedGap {
+			t.Fatalf("expected ancestry gap=%t, got %+v: %v", expectedGap, got, err)
+		}
+	}
+	check(true)
+	lifecycleIngest(t, trial, rootRaw, now, "canonical", true)
+	check(false)
+	_, deletion := lifecycleSigned(t, 5, now, "signed deletion before its projection", []string{"e", root})
+	lifecycleIngest(t, trial, deletion, now, "canonical", true)
+	check(true)
+
+	// An ancestor beyond the work budget must be reported as partial even if
+	// every signed source has already arrived.
+	previous, first := lifecycleSigned(t, 1, now, "deep chain root")
+	lifecycleIngest(t, trial, first, now, "canonical", true)
+	for depth := 0; depth < 16; depth++ {
+		id, raw := lifecycleSigned(t, 1, now, fmt.Sprintf("ancestor %d", depth), []string{"e", previous, "", "reply"})
+		lifecycleIngest(t, trial, raw, now, "canonical", true)
+		previous = id
+	}
+	request.RequestedID, request.Payload = lifecycleSigned(t, 1, now, "deep child", []string{"e", previous, "", "reply"})
+	request.SeenAt = time.Now().UTC()
+	check(true)
+}
+
 func TestLifecycleArchiveKeepsSignedHistoryAndShorterProvenanceClock(t *testing.T) {
 	pool := lifecycleFixture(t)
 	ctx := t.Context()

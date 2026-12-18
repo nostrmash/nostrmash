@@ -193,7 +193,7 @@ func (r *LifecycleRehearsal) IngestValidated(ctx context.Context, req LifecycleI
 				return nil
 			}
 			result = LifecycleIntakeResult{Disposition: "lookup_only", Signed: signed.RawJSON}
-			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
+			return markMissingLifecycleLookupAncestors(ctx, tx, e, now, &result)
 		}
 		if e.Kind == 1 && e.CreatedAt < closedBefore {
 			// A covered old receipt may be observed again while its exact
@@ -241,6 +241,9 @@ func (r *LifecycleRehearsal) IngestValidated(ctx context.Context, req LifecycleI
 		}
 		result.Disposition, result.Inserted = "canonical", saved.EventInserted
 		if e.Kind == 1 {
+			if req.Path == lifecycle.EventLookup {
+				return markMissingLifecycleLookupAncestors(ctx, tx, e, now, &result)
+			}
 			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
 		}
 		return nil
