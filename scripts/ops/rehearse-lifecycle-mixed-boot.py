@@ -29,7 +29,7 @@ def environment(role):
                 HTTP_ADDR=f"127.0.0.1:{PORTS['api']}", METRICS_ADDR=f"127.0.0.1:{PORTS[role]}",
                 MEILI_ENABLED="false", RELAY_REGISTRY_ENABLED="false", API_RELAY_FALLBACK_ENABLED="false",
                 INGESTOR_MODE="replay", INGESTOR_BACKFILL_ENABLED="false", TRUST_ENABLE_REDIS_SYNC="false",
-                TRUST_ENABLE_SCORE_COMPUTE="false", TRUST_ENABLE_QUALIFIED_AUDIENCE="false")
+                TRUST_ENABLE_SCORE_COMPUTE="true", TRUST_ENABLE_QUALIFIED_AUDIENCE="false")
 
 
 def fetch(role, path):
