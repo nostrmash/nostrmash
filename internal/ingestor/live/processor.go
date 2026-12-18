@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -61,6 +63,7 @@ type Processor struct {
 	log              *slog.Logger
 	store            EventStore
 	validateOpts     nostr.Options
+	lifecyclePreview *lifecycle.Effective
 	checkpointWriter CheckpointWriter
 	validCount       atomic.Uint64
 	dupeCount        atomic.Uint64
@@ -291,6 +294,30 @@ func (p *Processor) HandleEventObservation(ctx context.Context, relayURL string,
 	return p.handleObservation(ctx, relayURL, payload, seenAt, requestedObservation{eventID: eventID, kinds: kinds})
 }
 
+// SetLifecyclePreview is called at startup, before processing receipts.
+func (p *Processor) SetLifecyclePreview(policy lifecycle.Effective) {
+	if policy.Application == "preview" {
+		p.lifecyclePreview = &policy
+	}
+}
+
+func (p *Processor) observeLifecyclePreview(ctx context.Context, kind int, lookup *requestedObservation) {
+	if p.lifecyclePreview == nil {
+		return
+	}
+	path := lifecycle.Background
+	if pool, ok := jobs.WorkerPoolFromContext(ctx); ok && pool == jobs.WorkerPoolBackfill {
+		path = lifecycle.Backfill
+	}
+	if lookup != nil {
+		path = lifecycle.EventLookup
+		if lookup.profile != nil {
+			path = lifecycle.ProfileLookup
+		}
+	}
+	metrics.IncLifecyclePreview(string(path), string(p.lifecyclePreview.AcquisitionIntent(path, kind)))
+}
+
 func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
 	now := time.Now()
 	if seenAt.IsZero() || seenAt.After(now) || (lookup.profile == nil && now.Sub(seenAt) > 10*time.Second) {
@@ -333,6 +360,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 	}
 	if result.Valid() {
 		observeSubscriptionMatch(ctx, result.Event.Kind, false)
+		p.observeLifecyclePreview(ctx, result.Event.Kind, lookup)
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
 		if p.dropBridged && attrs.Bridged() {
 			p.gatedCount.Add(1)

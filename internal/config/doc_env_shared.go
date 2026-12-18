@@ -31,6 +31,13 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Deployment environment label.",
 		},
 		{
+			Name:         "NOSTRMASH_LIFECYCLE_POLICY",
+			Runtimes:     []string{"api", "ingestor", "trust_worker", "worker"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "Version 1 lifecycle preview JSON manifest. All roles validate the same operator intent. An unset value preserves the existing policy. A preview never changes acquisition, materialisation, retention or resource guardrails.",
+		},
+		{
 			Name:         "NOSTRMASH_PROFILE_ADMISSION_SOCKET",
 			Runtimes:     []string{"api", "ingestor"},
 			Required:     false,

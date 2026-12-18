@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 // SharedConfig holds runtime settings shared across binaries.
@@ -17,6 +19,7 @@ type SharedConfig struct {
 	Observability   ObservabilityConfig
 	TrustPolicy     TrustPolicyConfig
 	StoragePressure StoragePressureConfig
+	Lifecycle       lifecycle.Effective
 	// ProfileAdmissionSocket is shared only by the API and continuous ingestor.
 	ProfileAdmissionSocket string
 	EventAdmissionEnabled  bool
@@ -60,6 +63,10 @@ func loadSharedConfig(serviceName string) (SharedConfig, error) {
 	if err != nil {
 		return SharedConfig{}, err
 	}
+	lifecyclePolicy, err := ResolveLifecyclePolicy([]byte(os.Getenv("NOSTRMASH_LIFECYCLE_POLICY")))
+	if err != nil {
+		return SharedConfig{}, fmt.Errorf("NOSTRMASH_LIFECYCLE_POLICY: %w", err)
+	}
 	maxConns, err := getEnvNonNegativeIntStrict("DATABASE_MAX_CONNS", 0)
 	if err != nil {
 		return SharedConfig{}, err
@@ -78,6 +85,7 @@ func loadSharedConfig(serviceName string) (SharedConfig, error) {
 		},
 		TrustPolicy:            trustPolicy,
 		StoragePressure:        storagePressure,
+		Lifecycle:              lifecyclePolicy,
 		MigrateOnBoot:          getEnvBool("MIGRATE_ON_BOOT", true),
 		ProfileAdmissionSocket: strings.TrimSpace(os.Getenv("NOSTRMASH_PROFILE_ADMISSION_SOCKET")),
 		EventAdmissionEnabled:  getEnvBool("NOSTRMASH_EVENT_ADMISSION_ENABLED", false),

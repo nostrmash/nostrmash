@@ -220,6 +220,7 @@ func buildRunner(
 		return runner{}, err
 	}
 	processor.SetDedupCache(cfg.Runtime.DedupCacheSize)
+	processor.SetLifecyclePreview(cfg.Shared.Lifecycle)
 	processor.SetDropBridged(cfg.Runtime.DropBridged)
 
 	// Always wire the trust gate. In "open" mode it only records shadow
