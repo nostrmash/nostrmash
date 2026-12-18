@@ -68,7 +68,8 @@ for (( attempt=0; attempt<60; attempt++ )); do
 done
 curl -fsS --max-time 3 http://127.0.0.1:8000/api/health >/dev/null
 
-docker exec -i coolify php > "$root/bootstrap.json" <<'PHP'
+host_key=$(cut -d ' ' -f 1,2 "$root/fixture-host-key.pub")
+docker exec -i -e NM_FIXTURE_HOST_KEY="$host_key" coolify php > "$root/bootstrap.json" <<'PHP'
 <?php
 require '/var/www/html/vendor/autoload.php';
 $app=require '/var/www/html/bootstrap/app.php';
@@ -76,8 +77,19 @@ $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 try {
     $settings=App\Models\InstanceSettings::findOrFail(0);
     $settings->forceFill(["is_api_enabled"=>true,"is_registration_enabled"=>false])->save();
-    $server=App\Models\Server::findOrFail(0);
-    $server->forceFill(["ip"=>"host.docker.internal","port"=>2297])->save();
+    $key=App\Models\PrivateKey::find(0);
+    if (!$key) {
+        $key=(new App\Models\PrivateKey)->forceFill(["team_id"=>0,"name"=>"Hosted fixture transport",
+            "private_key"=>file_get_contents('/var/www/html/storage/app/ssh/keys/id.root@host.docker.internal')]);
+        $key->save();
+    }
+    $server=(new App\Models\Server)->forceFill(["team_id"=>0,"name"=>"Hosted qualification server",
+        "ip"=>"host.docker.internal","port"=>2297,"user"=>"root","private_key_id"=>$key->id,
+        "proxy"=>App\Data\ServerMetadata::from(["type"=>App\Enums\ProxyTypes::TRAEFIK->value,
+            "status"=>App\Enums\ProxyStatus::EXITED->value])]);
+    $server->save();
+    $server->settings->forceFill(["is_reachable"=>true,"is_usable"=>true,"ssh_host_key"=>getenv('NM_FIXTURE_HOST_KEY'),
+        "ssh_host_key_source"=>"manual","ssh_host_key_trusted_at"=>now(),"is_ssh_host_key_check_enforced"=>true])->save();
     $project=App\Models\Project::create(["name"=>"Disposable exact release fixture","team_id"=>0,"uuid"=>new_public_id()]);
     // The upstream first-login seeder can depend on an external password
     // reputation service. This local controller uses an API token only.
