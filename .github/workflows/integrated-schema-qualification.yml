@@ -69,7 +69,7 @@ jobs:
           temp = Path(os.environ['RUNNER_TEMP'])
           base = dict(line.split('|') for line in (temp/'schema175').read_text().splitlines())
           after = dict(line.split('|') for line in (temp/'upgraded').read_text().splitlines())
-          expected = [176,177,179,180,181,182]
+          expected = [176,177,179,180,181,182,183]
           added = sorted(set(after)-set(base))
           assert [int(name.split('/')[1].split('_')[0]) for name in added] == expected, added
           assert all(digest == after[name] for name, digest in base.items())
