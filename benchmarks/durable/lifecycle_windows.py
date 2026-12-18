@@ -6,13 +6,16 @@ from math import isclose
 import lifecycle as base
 
 CREATOR_DAYS = 120
+DEFAULT_CREATOR_SHARE = .15
+DEFAULT_EXCEPTION_TAIL = .02
 STATE = ('winners', 'identity', 'edges', 'lists')
 DETAIL = ('notes', 'other')
 AGING_POOLS = ('engagement', 'secondary', 'recent', 'transitions', 'operations', 'census')
 OTHER_OPEN_POOLS = ('daily_and_receipts', 'hourly', 'residual', 'live_search', 'task_growth', 'recovery')
 
 
-def rolling_stock(day, mix, rate, window, creator_share=.15, exception_tail=.02,
+def rolling_stock(day, mix, rate, window, creator_share=DEFAULT_CREATOR_SHARE,
+                  exception_tail=DEFAULT_EXCEPTION_TAIL,
                   structural=True, stabilization_day=None, state_day=None,
                   summary_snapshot_day=None):
     """Apply funded rolling detail and explicit hypothetical high-water caps.

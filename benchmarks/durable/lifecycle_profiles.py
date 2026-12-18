@@ -5,16 +5,19 @@ import sys
 from math import isclose, isfinite
 
 import lifecycle as base
-from lifecycle_windows import CREATOR_DAYS, DETAIL, STATE, rolling_stock
+from lifecycle_windows import (CREATOR_DAYS, DEFAULT_CREATOR_SHARE,
+                               DEFAULT_EXCEPTION_TAIL, DETAIL, STATE, rolling_stock)
 
 PROFILES = {
     'compact': 30,
     'balanced': 90,
     'archive': 90,
+    'custom_unlimited': 90,
     'custom_180': 180,
     'custom_no_optional_discovery': 90,
 }
-EXCEPTION = .02
+UNLIMITED = {'archive', 'custom_unlimited'}
+OPTIONAL_PROJECTION = {'custom_no_optional_discovery', 'custom_unlimited'}
 # Notes are the only ordinary signed cohort isolated in the current price
 # evidence. The mixed "other" bucket is deliberately unpriced here.
 SIGNED_NOTE_GB_PER_COUNT = base.c.SCALE * base.c.RAW[3] / base.c.RATE
@@ -45,12 +48,15 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     # The optional-only share remains unmeasured. Use zero as the main
     # case, with a sensitivity priced only on the disjoint "recent" pool.
     avoided_projection = 0.
-    if profile == 'custom_no_optional_discovery':
+    if profile in OPTIONAL_PROJECTION:
         avoided_projection = stock['recent'] * optional_projection
         stock['recent'] -= avoided_projection
     archive = 0.
-    if profile == 'archive':
-        archive = (max(0, day - CREATOR_DAYS) * (1 - EXCEPTION) * mix[3]
+    if profile in UNLIMITED:
+        creator_end = max(window, CREATOR_DAYS)
+        uncovered_creator_days = (min(day, creator_end) - min(day, window)) * (1 - DEFAULT_CREATOR_SHARE)
+        uncovered_older_days = max(0, day - creator_end) * (1 - DEFAULT_EXCEPTION_TAIL)
+        archive = ((uncovered_creator_days + uncovered_older_days) * mix[3]
                    * base.c.RATE * rate * SIGNED_NOTE_GB_PER_COUNT)
         # Rate is a fraction of primary cohort IDs with no current proof
         # obligation and an otherwise discarded payload. No empirical
@@ -74,20 +80,20 @@ def estimate(day, mix, rate, profile, structural=False, avoidance=0.,
     }
 
 
-def report(custom_days=None, **budget):
+def report(custom_days=None, custom_unlimited=False, **budget):
     writer = csv.writer(sys.stdout, lineterminator='\n')
     columns = estimate(0, base.c.M, 1, 'balanced').keys()
     writer.writerow(['mix', 'rate', 'profile', 'structural_hypothesis', 'avoidable_share',
                      'optional_projection_share', 'superseded_share', 'day',
                      *columns, 'annual_y9_to_y10', 'physical_plateau'])
-    profiles = list(PROFILES)
+    profiles = [profile for profile in PROFILES if profile != 'custom_unlimited' or custom_unlimited]
     if custom_days is not None:
         profiles.append('custom')
     for label, mix in base.MIXES.items():
         for rate in (110_679/base.c.RATE, 1, 1.5, 2):
             for profile in profiles:
-                options = (0., .1) if profile == 'custom_no_optional_discovery' else (0.,)
-                versions = (0., .5) if profile == 'archive' else (0.,)
+                options = (0., .1) if profile in OPTIONAL_PROJECTION else (0.,)
+                versions = (0., .5) if profile in UNLIMITED else (0.,)
                 for structural in (False, True):
                     for avoidable in (0., .1):
                         for optional in options:
@@ -115,6 +121,11 @@ def checks():
             assert compact['total'] <= balanced['total'] <= custom['total']
             assert isclose(archive['total'], balanced['total']+archive['archive_addon'])
             assert archive['engine'] == balanced['engine']
+            unlimited = estimate(day, mix, 1, 'custom_unlimited', optional_projection=.1)
+            assert unlimited['engine'] == balanced['engine']
+            assert isclose(unlimited['archive_addon'], archive['archive_addon'])
+            assert isclose(unlimited['total'] + unlimited['projection_avoidance'], archive['total'])
+            assert (archive['archive_addon'] > 0) == (day > 90 and mix[3] > 0)
             assert archive['state'] == compact['state'] == custom['state']
             assert isclose(sum(balanced[k] for k in ('postgres', 'engine', 'recovery')),
                            balanced['total'])
@@ -137,7 +148,10 @@ def positive_gb(raw):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--custom-days', type=int, help='add a finite comparison from 1 to 36525 days')
+    custom = parser.add_mutually_exclusive_group()
+    custom.add_argument('--custom-days', type=int, help='add a finite comparison from 1 to 36525 days')
+    custom.add_argument('--custom-unlimited', action='store_true',
+                        help='compare unlimited canonical history with independent projection options')
     parser.add_argument('--durable-ceiling', type=positive_gb, default=base.c.LIMIT, help='decimal GB')
     parser.add_argument('--host-free', type=positive_gb, default=base.FREE, help='decimal GB at the model anchor')
     parser.add_argument('--physical-reserve', type=positive_gb, default=100., help='decimal GB')
