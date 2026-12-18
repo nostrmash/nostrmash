@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
@@ -33,6 +35,15 @@ func (h *Handlers) projectSurfacesWithVersion(ctx context.Context, eventID strin
 	}
 	if !isSurfaceKind(kind) {
 		return nil
+	}
+	if h.lifecyclePreview.Application == "preview" {
+		if feature, optional := lifecycle.OptionalSurface(kind); optional {
+			intent := "desired_on"
+			if !h.lifecyclePreview.Features[feature] {
+				intent = "desired_off"
+			}
+			metrics.IncLifecyclePreview(string(feature), intent)
+		}
 	}
 	tags, err := h.loadEventTags(ctx, eventID)
 	if err != nil {

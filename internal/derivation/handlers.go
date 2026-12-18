@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 type derivationDB interface {
@@ -19,9 +20,10 @@ type derivationDB interface {
 }
 
 type Handlers struct {
-	pool        derivationDB
-	primaryPool *pgxpool.Pool
-	meili       MeilisearchSyncer
+	pool             derivationDB
+	primaryPool      *pgxpool.Pool
+	meili            MeilisearchSyncer
+	lifecyclePreview lifecycle.Effective
 
 	// firstImport is scoped to an existing admission transaction. Work
 	// that leaves that transaction is forbidden in this execution mode.
@@ -65,7 +67,8 @@ type MeilisearchSyncer interface {
 }
 
 type HandlersOptions struct {
-	MeiliClient MeilisearchSyncer
+	MeiliClient      MeilisearchSyncer
+	LifecyclePreview lifecycle.Effective
 	// AuthorAnalyticsWindows overrides the live author-analytics sweeper's
 	// window_days list. Values outside the schema CHECK ({7, 30, 90}) are
 	// dropped; an entirely-invalid list falls back to the package default.
@@ -110,6 +113,7 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 	handlers := &Handlers{
 		primaryPool:                      pool,
 		meili:                            options.MeiliClient,
+		lifecyclePreview:                 options.LifecyclePreview,
 		authorAnalyticsWindows:           normalizeAuthorAnalyticsWindows(options.AuthorAnalyticsWindows),
 		incrementalProfilePublicStats:    boolOptionOrDefault(options.IncrementalProfilePublicStats, true),
 		incrementalAuthorActivityDaily:   boolOptionOrDefault(options.IncrementalAuthorActivityDaily, true),

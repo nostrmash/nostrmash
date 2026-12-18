@@ -65,6 +65,7 @@ func ensureRegistered() {
 	registerAuthorMetadataMetrics()
 	registerContactListCrawlMetrics()
 	registerIngestorLoopMetrics()
+	registerLifecycleMetrics()
 	registerMeiliMetrics()
 	registerRelayRegistryMetrics()
 	registerRelayIntelMetrics()
