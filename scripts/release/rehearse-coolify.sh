@@ -101,8 +101,7 @@ try {
         $user->save();
         $user->teams()->syncWithoutDetaching([0=>["role"=>"owner"]]);
     }
-    $token=$user->createToken("disposable qualification",["root"],now()->addMinutes(15));
-    $token->accessToken->forceFill(["team_id"=>0])->save();
+    $token=$user->createToken("disposable qualification",["root"],now()->addMinutes(15),0);
     echo json_encode(["token"=>$token->plainTextToken,"project"=>$project->uuid,"server"=>$server->uuid,
         "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;
 } catch (Throwable $e) {
