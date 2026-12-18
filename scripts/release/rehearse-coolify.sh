@@ -10,7 +10,6 @@ root=$(mktemp -d)
 compose_dir=/data/coolify/source
 compose=(docker compose --env-file "$compose_dir/.env" -f "$compose_dir/docker-compose.yml" -f "$compose_dir/docker-compose.prod.yml")
 cleanup() {
-    if test -f "$root/https.pid"; then kill "$(cat "$root/https.pid")" || true; fi
     if test -f "$root/ssh.pid"; then sudo kill "$(cat "$root/ssh.pid")" || true; fi
     if test -f "$compose_dir/.env"; then "${compose[@]}" down -v || true; fi
 }
@@ -69,14 +68,24 @@ for (( attempt=0; attempt<60; attempt++ )); do
 done
 curl -fsS --max-time 3 http://127.0.0.1:8000/api/health >/dev/null
 
-docker exec coolify php artisan tinker --execute='
+docker exec -i coolify php > "$root/bootstrap.json" <<'PHP'
+<?php
+require '/var/www/html/vendor/autoload.php';
+$app=require '/var/www/html/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+try {
 $settings=App\Models\InstanceSettings::findOrFail(0); $settings->forceFill(["is_api_enabled"=>true])->save();
 $server=App\Models\Server::findOrFail(0); $server->forceFill(["ip"=>"host.docker.internal","port"=>2297])->save();
 $project=App\Models\Project::create(["name"=>"Disposable exact release fixture","team_id"=>0,"uuid"=>new_public_id()]);
 $token=App\Models\User::findOrFail(0)->createToken("disposable qualification",["root"],now()->addMinutes(15));
 $token->accessToken->forceFill(["team_id"=>0])->save();
 echo json_encode(["token"=>$token->plainTextToken,"project"=>$project->uuid,"server"=>$server->uuid,
-    "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;' > "$root/bootstrap.json"
+    "environment"=>$project->environments()->firstOrFail()->uuid]).PHP_EOL;
+} catch (Throwable $e) {
+    fwrite(STDERR, get_class($e).' at '.basename($e->getFile()).':'.$e->getLine().PHP_EOL);
+    exit(1);
+}
+PHP
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
     -addext 'subjectAltName=DNS:localhost' -keyout "$root/tls.key" -out "$root/tls.crt" 2>/dev/null
