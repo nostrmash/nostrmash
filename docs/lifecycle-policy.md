@@ -27,7 +27,7 @@ The API, ingestor, worker and trust worker load one versioned operator manifest,
 }
 ```
 
-These example budgets are operator input, and the preview reports them without changing controls. `go run ./cmd/lifecycle-policy manifest.json` prints the normalized policy, its SHA-256 digest and ordered proposed subscription kinds. `-previous old.json` compares manifests and reports age, feature and background acquisition changes. Keep the same manifest across roles. A changed policy requires a newer generation. Duplicate, unknown, null and noncanonical input fails validation. Roles continue to use their existing admission and pressure configuration.
+These example budgets are operator input, and the preview reports them without changing controls. `lifecycle-policy manifest.json` prints the normalized policy, its SHA-256 digest and ordered proposed subscription kinds. The release includes the CLI as a standalone artifact and at `/app/lifecycle-policy` in the container. A source checkout can run `go run ./cmd/lifecycle-policy manifest.json`. `-previous old.json` compares manifests and reports age, feature and background acquisition changes. Keep the same manifest across roles. A changed policy requires a newer generation. Duplicate, unknown, null and noncanonical input fails validation. Roles continue to use their existing admission and pressure configuration.
 
 ## Three independent choices
 
