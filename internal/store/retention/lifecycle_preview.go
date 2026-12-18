@@ -110,9 +110,7 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 		return LifecyclePreviewReport{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms';
-	                           SET LOCAL lock_timeout='150ms'; SET LOCAL temp_file_limit=0;
-	                           SET LOCAL max_parallel_workers_per_gather=0`); err != nil {
+	if err := GuardLifecycleTransaction(ctx, tx); err != nil {
 		return LifecyclePreviewReport{}, err
 	}
 	candidates, cutoff, err := ScanLifecycleCandidates(ctx, tx, req)
@@ -141,6 +139,18 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 		}
 	}
 	return result, tx.Commit(ctx)
+}
+
+// GuardLifecycleTransaction accepts a DBA-enforced role default of zero
+// temporary bytes without giving that role permission to raise the limit.
+// Existing operator connections can still set the same restriction locally.
+func GuardLifecycleTransaction(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SET LOCAL statement_timeout='1500ms';
+	                     SET LOCAL lock_timeout='150ms';
+	                     SET LOCAL max_parallel_workers_per_gather=0;
+	                     SELECT CASE WHEN current_setting('temp_file_limit') = '0' THEN '0'
+	                                 ELSE set_config('temp_file_limit','0',true) END`)
+	return err
 }
 
 // ScanLifecycleCandidates reuses the same indexed checks under a caller's
