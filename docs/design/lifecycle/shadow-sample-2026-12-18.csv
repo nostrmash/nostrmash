@@ -1,0 +1,7 @@
+kind,event_ids,jsonb_value_bytes,sightings,configured_origin,registry_other_origin,other_origin,applied_effect_receipts,creator_markers,queued_revisions,account_flags,repeated_notes,cross_author_repeated_notes,events_in_clipped_frames,events_at_effect_or_relay_cap
+0,58,87174,78,75,1,2,232,0,32,0,0,0,16,0
+1,42,34868,57,55,2,0,296,0,0,0,0,0,0,0
+3,33,260432,36,35,1,0,160,0,28,0,0,0,0,0
+7,18,12156,24,21,3,0,115,0,0,0,0,0,0,0
+10002,54,27432,99,23,76,0,216,0,43,0,0,0,32,0
+30311,25,36881,27,27,0,0,100,0,25,0,0,0,0,0
