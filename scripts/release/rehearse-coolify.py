@@ -78,11 +78,15 @@ require '/var/www/html/vendor/autoload.php';
 $app = require '/var/www/html/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 $jobs = App\Models\ApplicationDeploymentQueue::where('deployment_uuid', getenv('NM_FIXTURE_JOB'))->limit(1)->get();
-echo json_encode($jobs->map(fn ($job) => json_decode($job->getRawOriginal('logs') ?? '[]', true))->first());
+$failed = Illuminate\Support\Facades\DB::table('failed_jobs')->latest('id')->limit(4)->get(['exception']);
+echo json_encode([
+    "logs" => $jobs->map(fn ($job) => json_decode($job->getRawOriginal('logs') ?? '[]', true))->first(),
+    "exceptions" => $failed->pluck('exception'),
+]);
 """
     result = subprocess.run(["docker", "exec", "-i", "-e", "NM_FIXTURE_JOB=" + job["deployment_uuid"],
                              "coolify", "php"], input=query, capture_output=True, text=True, timeout=10)
-    logs = json.loads(result.stdout) if result.returncode == 0 else None
+    diagnostic = json.loads(result.stdout) if result.returncode == 0 else {}
     pattern = (r"Permission denied|Host key verification failed|Could not resolve hostname|"
                r"Connection refused|Connection timed out|could not read Username|"
                r"repository not found|Could not resolve host|invalid reference format|"
@@ -93,11 +97,19 @@ echo json_encode($jobs->map(fn ($job) => json_decode($job->getRawOriginal('logs'
                r"Locked|Network is unreachable|REMOTE HOST IDENTIFICATION HAS CHANGED|"
                r"Starting deployment|Preparing container|Compose file|unsupported|fatal|exception|denied|"
                r"error fetching|the provided|deployment was canceled|Exception in worker|invalid|"
-               r"Server not configured|destination|SSH host key|not trusted|blocked")
-    messages = [str(entry.get("output", "")) for entry in logs or [] if isinstance(entry, dict)]
+               r"Server not configured|destination|SSH host key|not trusted|blocked|"
+               r"No query results for model|Maximum attempts|MaxAttemptsExceededException|"
+               r"Typed property|must not be accessed before initialization|attempt to read property|"
+               r"Database connection|Undefined array key|unserialize|TypeError|"
+               r"Environment Variable|Dockerfile|Target class|unsafe|not allowed|"
+               r"Authentication failed|SQLSTATE\[[A-Z0-9]+\]|Serialization of|Call to a member function")
+    messages = [str(entry.get("output", "")) for entry in diagnostic.get("logs") or [] if isinstance(entry, dict)]
+    for exception in diagnostic.get("exceptions", []):
+        messages.append(exception.splitlines()[0])
+    origins = sorted(set(re.findall(r"/app/(Jobs|Models|Actions)/([A-Za-z]+\.php):(\d+)", "\n".join(messages))))
     categories = [sorted(set(re.findall(pattern, message, re.IGNORECASE))) for message in messages]
     print(json.dumps({"fixture_deployment_status": job.get("status"), "stored_messages": len(messages),
-                      "failure_categories": [category for category in categories if category]}, sort_keys=True))
+                      "failure_origins": origins, "failure_categories": [category for category in categories if category]}, sort_keys=True))
 
 
 def exercise(root, before, candidate, port):
