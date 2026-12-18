@@ -34,6 +34,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
-      - env:
+      - name: Verify binary membership and legacy recovery from signed winners
+        run: go test ./internal/derivation -run '^TestBinaryOnlyMembershipPreservesSGITransitionEvidence$' -v -count=1 -timeout=3m
+      - name: Compare matched paged readers
+        env:
           NOSTRMASH_HOSTED_GRAPH_POSTGRES: ${{ job.services.postgres.id }}
         run: go test ./internal/store/read -run '^TestBinaryFollowersPageHostedColdAndConcurrent$' -v -count=1 -timeout=8m

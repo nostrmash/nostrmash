@@ -244,6 +244,9 @@ func TestBinaryOnlyMembershipPreservesSGITransitionEvidence(t *testing.T) {
 		if err := pool.QueryRow(ctx, proofCount).Scan(&observed.proofs); err != nil {
 			t.Fatal(err)
 		}
+		if binary {
+			recoverTextGraphWinner(t, pool, second, targets[1:])
+		}
 		exec("DELETE FROM events WHERE id=$1", second.ID)
 		if err := pool.QueryRow(ctx, edgeCount).Scan(&observed.remaining); err != nil {
 			t.Fatal(err)
@@ -256,5 +259,53 @@ func TestBinaryOnlyMembershipPreservesSGITransitionEvidence(t *testing.T) {
 	want := observation{certificates: "0,1", dirty: "3", proofs: 2, edges: 2, remaining: 0, afterCascade: "0,0"}
 	if !reflect.DeepEqual(results, []observation{want, want}) {
 		t.Fatalf("binary membership changed signed or SGI evidence: %+v, want %+v per layout", results, want)
+	}
+}
+
+func recoverTextGraphWinner(t *testing.T, binary *pgxpool.Pool, candidate model.Event, want []string) {
+	t.Helper()
+	ctx := t.Context()
+	var raw []byte
+	// Resolve through the current winner as well as the proof dictionary.
+	// An older signed list can be valid and still be ineligible for recovery.
+	if err := binary.QueryRow(ctx, `SELECT e.raw_json FROM contact_lists_latest w
+		JOIN graph_source_proofs p ON p.event_id=w.event_id JOIN events e ON e.id=p.event_id
+		WHERE w.pubkey=$1 AND e.pubkey=w.pubkey AND e.kind=3 AND e.created_at=w.created_at`, candidate.Pubkey).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	signed := nostr.ParseAndValidate(raw, nostr.Options{})
+	if !signed.Valid() || signed.Event.ID != candidate.ID || signed.Event.Pubkey != candidate.Pubkey {
+		t.Fatal("binary authority did not return the exact signed winner")
+	}
+	recovery := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, recovery, "recover-legacy-graph-from-current-proof")
+	e := signed.Event
+	canonical := model.Event{ID: e.ID, Pubkey: e.Pubkey, Sig: e.Sig, Kind: e.Kind, CreatedAt: e.CreatedAt,
+		Content: e.Content, FirstSeenAt: candidate.FirstSeenAt, RawJSON: signed.RawJSON}
+	if err := store.NewPostgresStore(recovery).InsertCanonicalEvent(ctx, canonical, e.Tags, "wss://graph.fixture", candidate.FirstSeenAt); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate resumption after the signed source committed but the projector
+	// did not run. Retry the ordinary legacy projector twice.
+	for i := 0; i < 2; i++ {
+		project := derivation.NewHandlers(recovery)
+		if err := project.UpdateReplaceableState(ctx, e.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := project.ProjectContactListsLatest(ctx, e.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var actual []string
+	var matching bool
+	var historical int
+	if err := recovery.QueryRow(ctx, `SELECT array_agg(followed_pubkey ORDER BY followed_pubkey),
+		bool_and(source_event_id=$2 AND contact_list_created_at=$3), (SELECT count(*) FROM follower_gain_events)
+		FROM follower_edges WHERE follower_pubkey=$1`,
+		e.Pubkey, e.ID, e.CreatedAt).Scan(&actual, &matching, &historical); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(actual, want) || !matching || historical != 0 {
+		t.Fatalf("legacy recovery mismatch: edges=%v proof=%t created gains=%d", actual, matching, historical)
 	}
 }
