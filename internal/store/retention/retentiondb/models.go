@@ -1023,6 +1023,7 @@ type LifecycleEvidenceOwner struct {
 	KeyEpoch          int64
 	KeyRotatedAt      pgtype.Timestamptz
 	PreviousPublicKey []byte
+	ReferenceCount    int32
 }
 
 type LifecycleEvidencePin struct {
@@ -1059,6 +1060,15 @@ type LifecyclePolicyState struct {
 	Singleton          bool
 	ActiveGeneration   int64
 	ProposedGeneration pgtype.Int8
+	ReferenceCount     int32
+}
+
+type LifecycleReferenceReservation struct {
+	ID           int64
+	Owner        string
+	ReferenceKey []byte
+	EventID      string
+	CreatedAt    pgtype.Timestamptz
 }
 
 type LiveActivityStat struct {

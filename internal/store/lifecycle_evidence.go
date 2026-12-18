@@ -100,12 +100,12 @@ func ImportLifecycleEvidence(ctx context.Context, pool *pgxpool.Pool, input Life
 			return ErrLifecycleProposalChanged
 		}
 		var publicKey []byte
-		var limit int
+		var limit, ownerReferences int
 		var revisionFloor, keyEpoch int64
 		var currentReceipt *int64
-		if err := tx.QueryRow(ctx, `SELECT public_key, pin_limit, revision_floor, current_receipt_id, key_epoch
+		if err := tx.QueryRow(ctx, `SELECT public_key, pin_limit, revision_floor, current_receipt_id, key_epoch, reference_count
 			FROM lifecycle_evidence_owners WHERE owner=$1 FOR UPDATE`, a.Owner).
-			Scan(&publicKey, &limit, &revisionFloor, &currentReceipt, &keyEpoch); err != nil {
+			Scan(&publicKey, &limit, &revisionFloor, &currentReceipt, &keyEpoch, &ownerReferences); err != nil {
 			return err
 		}
 		signedEpoch := a.KeyEpoch
@@ -115,7 +115,7 @@ func ImportLifecycleEvidence(ctx context.Context, pool *pgxpool.Pool, input Life
 			signedEpoch = 1
 		}
 		if signedEpoch != keyEpoch || !ed25519.Verify(publicKey, message, input.Signature) ||
-			a.PinCount > limit || time.Now().Unix() >= a.ValidUntil {
+			a.PinCount+ownerReferences > limit || time.Now().Unix() >= a.ValidUntil {
 			return errors.New("lifecycle evidence fails producer verification, quota or freshness")
 		}
 		if currentReceipt != nil && a.Revision == revisionFloor {
@@ -133,9 +133,9 @@ func ImportLifecycleEvidence(ctx context.Context, pool *pgxpool.Pool, input Life
 			return errors.New("lifecycle evidence revision is stale or already occupied")
 		}
 		var otherPins int64
-		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(r.pin_count),0)
+		if err := tx.QueryRow(ctx, `SELECT s.reference_count + coalesce((SELECT sum(r.pin_count)
 			FROM lifecycle_evidence_owners o JOIN lifecycle_evidence_receipts r ON r.id=o.current_receipt_id
-			WHERE o.owner<>$1`, a.Owner).Scan(&otherPins); err != nil {
+			WHERE o.owner<>$1),0) FROM lifecycle_policy_state s WHERE s.singleton`, a.Owner).Scan(&otherPins); err != nil {
 			return err
 		}
 		if otherPins+int64(a.PinCount) > lifecyclePinPoolLimit {

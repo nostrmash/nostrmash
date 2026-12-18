@@ -175,7 +175,7 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 	}
 	cutoff := req.AsOf.UTC().AddDate(0, 0, -req.Days)
 	args := []any{cutoff, req.After.FirstSeenAt, req.After.ID, req.Limit, append([]string{}, req.ProtectedIDs...)}
-	pinned := `s.id=ANY($5)`
+	pinned := `s.id=ANY($5) OR EXISTS (SELECT FROM lifecycle_reference_reservations p WHERE p.event_id=s.id OFFSET 0)`
 	if req.EvidenceDigest != "" {
 		receipts, err := readCustodyReceipts(ctx, tx, req.Generation, req.EvidenceDigest, cutoff)
 		if err != nil {
