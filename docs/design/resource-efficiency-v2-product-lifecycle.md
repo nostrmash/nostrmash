@@ -1,10 +1,12 @@
 # NostrMash product-driven data lifecycle, spam prevention and storage sustainability
 
-**Strategy and decision record · 17 December 2026 UTC · investigation only**
+**Strategy and implementation decision record · updated 18 December 2026 UTC**
 
 **Keep broad discovery and the signed current graph. Give SmartFlowSocial first claim on verifiable creator evidence. Preserve Explorer's public navigation, discovery and honest dated statistics. Do not promise permanent global detail.** The server can support the present guarded investigation. It cannot be certified for the proposed long-term service. No measured combination currently meets the capacity objective. The first owner decision is what must remain provable locally when old content stops being a general-purpose archive.
 
 **Implementation update · 17 December.** Balanced product scope is the owner direction. The [first-tranche evidence and release gates](lifecycle/first-tranche.md) record the correctness changes, funding status and remaining tests. The [continuously refreshed service decision](lifecycle/continuously-refreshed.md) prices 30-, 90- and 120-day ordinary content and distinguishes retention from current-state growth. It defines what a proven physical plateau would require.
+
+**Implementation update · 18 December.** Acquisition, materialisation and retention are independent deployment choices. Balanced is the recommended fresh-install target after validation. Compact, Archive and custom horizons have independent preview resolution. Existing deployments continue under their present authority. The [18 December ledger](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation) records actual PRs, PostgreSQL fixture results, all 15 family budgets and outstanding release gates. The [profile scenario model](lifecycle/economics.md#deployment-policy-sensitivities--18-december) separates conditional retention, signed archive and optional projection costs with zero verified capacity credit.
 
 ## Evidence and how to use this plan
 
@@ -24,6 +26,8 @@ The supplied sustainability handoff `7eb3822` was current at kickoff. [Consolida
 Retain current limits and holds. **At 20:48:17** free 539.49 GB, PostgreSQL 2.4012 GB, Meilisearch 7.7052 GB, retained WAL .4194 GB, visible scratch zero. Including 1.680 GB outstanding, 11.7864 GB committed of 55. After 40.74 adverse week, **2.4736 GB** remains. The later verification saw intake allowed at 21:00:29 after an analytics hold, without a change of controls. The 100 GB physical reserve and 330 GB normal durable ceiling stand. These limits are independent. Newly measured maximum doubled 2/6/12-hour slopes would breach the **individual** weekly budgets for expanded tags, profiles and feed/discovery by .732/.492/.083 GB respectively. These are exposure estimates, not current overspends.
 
 At the existing 18 December review, check every family and drain, including graph warnings, before deciding on funding. Do not apply a feed-only fix on these readings. Charge no migration, recovery rehearsal or accelerated operations to that small residual. A new search recovery generation alone is about 5 GB. The normal durable limit confers no transition permission. Keep the 20 December advisory and matched weekly, 30 and 90-day checks. Do not wait until a three-year review to address a weeks-scale constraint.
+
+The 18 December 06:40 UTC authenticated preflight supersedes the older allocation forecast. It leaves 1.984 GB under the same transition stress floor. Expanded tags and feed/discovery retain adverse-week exposure. Profiles are within their current cap on this cut. The [consolidated inputs and conditional proposal](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation) require matched review and a verified rollback path. The current caps are still authoritative.
 
 ## Findings and proposed product contract
 

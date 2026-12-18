@@ -1194,9 +1194,17 @@ The [next combined hosted run](https://github.com/nostrmash/nostrmash/actions/ru
 
 The [combined recovery run](https://github.com/nostrmash/nostrmash/actions/runs/50147149872) at `40dfa5586f34b22228dd9b03f6ded700de5a9e8f` forced a signer-copy lock timeout with no partial rows, recovered alongside a real signed replacement, accepted another new winner on the legacy path with mirroring off, and reseeded the correct signed proof and membership. Calendar cap checks and the 7.2M-row refresh passed again at **5.55 / 5.47 s**. This tests live changes through one interrupted shadow and a rollback to the legacy path. The binary-only writer, actual cutover generation, hot-hub foreground tails and wider SGI consumer invalidation still require qualification.
 
-The existing Codex heartbeat for the 18 Dec decision remains active at 10:05 UTC after the observation window. Apply the reviewed feed limit only after the matched cohort and alert checks establish need and affordability. The 20 Dec advisory remains due.
+The existing Codex heartbeat for the 18 Dec decision remains active at 10:05 UTC after the observation window. Check all families in the matched cohort before proposing any cap change. The 20 Dec advisory remains due.
 
 
 ### Product lifecycle first implementation tranche
 
 The [tranche ledger](lifecycle/first-tranche.md) records independent application candidates, gate regressions, repeatable pressure and actor-shadow tooling, all-family funding and H/G/P/S isolated tests. It supersedes the older feed-only conditional execution suggestion for the 18 December review. The live cap stays unchanged pending the scheduled matched measurements and a consolidated decision. The [rolling-window sensitivity](lifecycle/continuously-refreshed.md) prices the distinct current-state, independent history and recovery obligations. No production savings credit or retention activation.
+
+### 18 December configurable lifecycle qualification
+
+The [authenticated preflight](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation) confirmed production `9126db4`, schema 175, at 06:40 UTC. Store, engine and commitments reached 12.276 GB. Headroom after 40.74 GB adverse-week draw was 1.984 GB. Physical availability was 570.731 GB at the cut. Fifteen family readings show expanded-tag and feed/discovery exposures. Profiles fit its cap on this cut. The scheduled window and alert verification remain due. The earlier rollback image tags were absent from the current host inventory. This evidence does not authorize a release, allocation increase or restoration work.
+
+The versioned policy resolver and active-baseline capability read are [#215](https://github.com/nostrmash/nostrmash/pull/215). The read-only indexed kind-1 evaluation and role preview pin are [#216](https://github.com/nostrmash/nostrmash/pull/216). [#214](https://github.com/nostrmash/nostrmash/pull/214) qualifies the bounded transactional deletion candidate offline. [#217](https://github.com/nostrmash/nostrmash/pull/217) removes one unused relay read per applicable nongroup surface projection. These and the prior #211–213 remain independently staged. No application merge, deployment, policy cutover, storage savings or expiry occurred.
+
+Rechecked isolated H seal, calendar and fence-related parity, G mirror and deep-page qualification, P rotation and the S evidence exporter. Authenticated Meilisearch task count was 749,832. Existing S task preservation and restore gates, H closure authority and G binary-only and production SGI parity gates remain. [Package evidence](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation)

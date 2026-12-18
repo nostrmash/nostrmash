@@ -21,7 +21,7 @@ def rolling_stock(day, mix, rate, window, creator_share=.15, exception_tail=.02,
     proven reuse and the capacity to serve every ongoing obligation in that
     pool. State caps require a product policy if natural saturation fails.
     """
-    if window not in (30, 90, 120) or not 0 <= creator_share <= 1 or not 0 <= exception_tail <= 1:
+    if not 1 <= window <= 36525 or not 0 <= creator_share <= 1 or not 0 <= exception_tail <= 1:
         raise ValueError("invalid lifecycle inputs")
 
     def cohort(age):
@@ -29,7 +29,7 @@ def rolling_stock(day, mix, rate, window, creator_share=.15, exception_tail=.02,
 
     stock = cohort(day)
     general = cohort(window)
-    creator = cohort(CREATOR_DAYS)
+    creator = cohort(max(window, CREATOR_DAYS))
     for k in DETAIL:
         stock[k] = (general[k] + creator_share * (creator[k] - general[k])
                     + exception_tail * (stock[k] - creator[k]))

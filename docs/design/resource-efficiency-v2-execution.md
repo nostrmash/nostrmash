@@ -4,6 +4,8 @@
 
 **17 Dec 2026 Riga · observations UTC, decimal GB/MB.** This public copy preserves the approved sequence and the applicable safety, correctness and recovery gates. The original audits and operator recovery evidence are held with the programme. The live record at the end supersedes the earlier snapshot.
 
+**18 December continuation.** Use the [latest lifecycle execution and release evidence](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation) for exact heads and current funding. The fifteen-family preflight does not fund incompatible recovery or a feed-only intervention. [Configurable policy programme](lifecycle/programme.md#configurable-policy-implementation--18-december)
+
 **Recovery succeeded. Sustainability is unproved.** The 433.67 GB recovered by discarding the corpus earns zero efficiency credit. A bootstrap hold is likely before disk pressure. Keep schema 175, secure continuity, eliminate work before encoding what remains and prove displaced versions actually drain before collecting more.
 
 ## Baseline verified before implementation
