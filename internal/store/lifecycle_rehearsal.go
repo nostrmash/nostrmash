@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,64 +23,29 @@ var ErrLifecycleGeneration = errors.New("lifecycle rehearsal generation changed"
 type LifecycleRehearsal struct {
 	store  *PostgresStore
 	policy lifecycle.Effective
+	schema string
 }
 
 func (r *LifecycleRehearsal) OwnsPool(pool *pgxpool.Pool) bool {
 	return r != nil && r.store.pool == pool
 }
 
-// OpenLifecycleRehearsal binds a resolved manifest. The test harness owns
-// installation and advancement of the persistent generation.
-func (s *PostgresStore) OpenLifecycleRehearsal(ctx context.Context, policy lifecycle.Effective) (*LifecycleRehearsal, error) {
-	if s == nil || s.pool == nil || policy.Application != "preview" ||
-		policy.Generation == 0 || policy.Generation > math.MaxInt64 || len(policy.Digest) != 64 {
-		return nil, errors.New("lifecycle rehearsal requires a resolved preview policy")
-	}
-	snapshot, err := policy.VerifiedCopy()
-	if err != nil {
-		return nil, err
-	}
-	var schema string
-	if err := s.pool.QueryRow(ctx, "SELECT current_schema").Scan(&schema); err != nil {
-		return nil, err
-	}
-	if !strings.HasPrefix(schema, "test_lifecycle_trial_") {
-		return nil, errors.New("lifecycle rehearsal requires a disposable lifecycle test schema")
-	}
-	rehearsal := &LifecycleRehearsal{store: s, policy: snapshot}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		_, err := rehearsal.readGeneration(ctx, tx, false)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rehearsal, nil
-}
-
-type lifecycleOwnership struct {
-	closedBefore int64
-	custody      bool
-	pins         []string
-}
-
-func (r *LifecycleRehearsal) readGeneration(ctx context.Context, tx pgx.Tx, exclusive bool) (lifecycleOwnership, error) {
-	query := `SELECT generation, digest, closed_before, custody_complete, protected_ids
-	             FROM lifecycle_rehearsal_policy WHERE singleton FOR SHARE`
+func (r *LifecycleRehearsal) readGeneration(ctx context.Context, tx pgx.Tx, exclusive bool) (int64, error) {
+	query := `SELECT generation, digest, closed_before FROM lifecycle_rehearsal_policy
+	           WHERE singleton AND current_schema()=$1 FOR SHARE`
 	if exclusive {
-		query = `SELECT generation, digest, closed_before, custody_complete, protected_ids
-		           FROM lifecycle_rehearsal_policy WHERE singleton FOR UPDATE`
+		query = `SELECT generation, digest, closed_before FROM lifecycle_rehearsal_policy
+		          WHERE singleton AND current_schema()=$1 FOR UPDATE`
 	}
-	var o lifecycleOwnership
-	var generation int64
+	var generation, closedBefore int64
 	var digest string
-	if err := tx.QueryRow(ctx, query).Scan(&generation, &digest, &o.closedBefore, &o.custody, &o.pins); err != nil {
-		return o, fmt.Errorf("read lifecycle authority: %w", err)
+	if err := tx.QueryRow(ctx, query, r.schema).Scan(&generation, &digest, &closedBefore); err != nil {
+		return 0, fmt.Errorf("read lifecycle authority: %w", err)
 	}
 	if uint64(generation) != r.policy.Generation || digest != r.policy.Digest {
-		return o, ErrLifecycleGeneration
+		return 0, ErrLifecycleGeneration
 	}
-	return o, nil
+	return closedBefore, nil
 }
 
 type LifecycleIntake struct {
@@ -130,7 +93,7 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 	}
 	intent := r.policy.AcquisitionIntent(req.Path, e.Kind)
 	err = pgx.BeginTxFunc(ctx, r.store.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		owner, err := r.readGeneration(ctx, tx, false)
+		closedBefore, err := r.readGeneration(ctx, tx, false)
 		if err != nil {
 			return err
 		}
@@ -154,7 +117,7 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 				return readmodel.ErrEventWithheld
 			}
 		}
-		if intent == lifecycle.LookupOnly || req.Path == lifecycle.EventLookup && e.CreatedAt < owner.closedBefore {
+		if intent == lifecycle.LookupOnly || req.Path == lifecycle.EventLookup && e.CreatedAt < closedBefore {
 			pending, complete, err := lifecycleDeletionEvidence(ctx, tx, e)
 			if err != nil {
 				return err
@@ -169,7 +132,7 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 			result = LifecycleIntakeResult{Disposition: "lookup_only", Signed: signed.RawJSON}
 			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
 		}
-		if e.Kind == 1 && e.CreatedAt < owner.closedBefore {
+		if e.Kind == 1 && e.CreatedAt < closedBefore {
 			// A covered old receipt may be observed again while its exact
 			// source is still retained. A missing row cannot reenter history.
 			var exists bool

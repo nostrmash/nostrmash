@@ -52,7 +52,6 @@ type LifecycleCandidate struct {
 	Cursor    LifecycleCursor
 	CreatedAt int64
 	JSONBytes int64
-	HasTags   bool
 	Reasons   []string
 }
 
@@ -68,6 +67,7 @@ WITH cohort AS MATERIALIZED (
 )
 SELECT s.id,s.first_seen_at,s.created_at,s.bytes,s.has_tags,
        s.id=ANY($5) AS pinned,
+       EXISTS(SELECT FROM replaceable_state w WHERE w.event_id=s.id OFFSET 0) AS current_winner,
        -- Every visible edge protects its direct ancestor. Applying this
        -- rule to each row also protects indirect ancestors without walking
        -- the whole graph. Leave unresolved or partially indexed roots held.
@@ -173,16 +173,17 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 	candidates := make([]LifecycleCandidate, 0, req.Limit)
 	for rows.Next() {
 		var row LifecycleCandidate
-		var explicit, conversation, creator, enforcement, financial, pending, historical bool
-		if err := rows.Scan(&row.Cursor.ID, &row.Cursor.FirstSeenAt, &row.CreatedAt, &row.JSONBytes, &row.HasTags,
-			&explicit, &conversation, &creator, &enforcement, &financial, &pending, &historical); err != nil {
+		var signedTags, explicit, winner, conversation, creator, enforcement, financial, pending, historical bool
+		if err := rows.Scan(&row.Cursor.ID, &row.Cursor.FirstSeenAt, &row.CreatedAt, &row.JSONBytes, &signedTags,
+			&explicit, &winner, &conversation, &creator, &enforcement, &financial, &pending, &historical); err != nil {
 			return nil, time.Time{}, err
 		}
 		reasons := []struct {
 			name  string
 			found bool
 		}{
-			{"explicit", explicit}, {"conversation", conversation}, {"creator", creator}, {"enforcement", enforcement},
+			{"signed_tags", signedTags}, {"explicit", explicit}, {"current_winner", winner},
+			{"conversation", conversation}, {"creator", creator}, {"enforcement", enforcement},
 			{"finance", financial}, {"pending", pending}, {"historical", historical},
 		}
 		for _, reason := range reasons {

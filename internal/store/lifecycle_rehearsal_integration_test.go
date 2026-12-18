@@ -22,7 +22,6 @@ import (
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
-	"github.com/nostrmash/nostrmash/internal/store/retention"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
@@ -31,43 +30,43 @@ func lifecycleFixture(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := dbtest.SetupSchemaPool(t, t.Context(), dbtest.DatabaseURL(t, "lifecycle rehearsal"), "lifecycle_trial")
 	derivationbootstrap.MustMigrate(t, t.Context(), pool, "lifecycle-rehearsal")
-	_, err := pool.Exec(t.Context(), `
-		CREATE TABLE lifecycle_rehearsal_policy (
-			singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
-			generation bigint NOT NULL CHECK (generation>0),
-			digest text NOT NULL CHECK (length(digest)=64),
-			closed_before bigint NOT NULL DEFAULT 0,
-			custody_complete boolean NOT NULL,
-			protected_ids text[] NOT NULL CHECK (cardinality(protected_ids)<=256)
-		)`)
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	return pool
 }
 
-func openLifecycleFixture(t *testing.T, pool *pgxpool.Pool, generation int, preset, overrides string, custody bool, pins ...string) *store.LifecycleRehearsal {
+func lifecycleFixturePolicy(t *testing.T, generation int, preset, overrides string) lifecycle.Effective {
 	t.Helper()
 	policy, err := config.ResolveLifecyclePolicy([]byte(fmt.Sprintf(`{"version":1,"generation":%d,"preset":%q,"capacity":{"postgres_bytes":12000000000,"search_bytes":5000000000,"free_reserve_bytes":1000000000}%s}`,
 		generation, preset, overrides)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tag, err := pool.Exec(t.Context(), `
-		INSERT INTO lifecycle_rehearsal_policy (generation,digest,custody_complete,protected_ids)
-		VALUES ($1,$2,$3,$4)
-		ON CONFLICT (singleton) DO UPDATE SET generation=EXCLUDED.generation,digest=EXCLUDED.digest,
-		    custody_complete=EXCLUDED.custody_complete,protected_ids=EXCLUDED.protected_ids
-		    WHERE lifecycle_rehearsal_policy.generation<EXCLUDED.generation
-	`, generation, policy.Digest, custody, append([]string{}, pins...))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("advance fixture policy: %v", err)
+	return policy
+}
+
+func lifecycleFixtureCustody(pins ...string) []store.LifecycleCustodyEvidence {
+	now := time.Now().UTC()
+	owners := []string{"creator", "enforcement", "financial", "user_references"}
+	evidence := make([]store.LifecycleCustodyEvidence, 0, len(owners))
+	for _, owner := range owners {
+		evidence = append(evidence, store.LifecycleCustodyEvidence{Owner: owner, Before: now, ValidUntil: now.Add(time.Hour)})
 	}
-	rehearsal, err := store.NewPostgresStore(pool).OpenLifecycleRehearsal(t.Context(), policy)
+	evidence[0].EventIDs = pins
+	return evidence
+}
+
+func openLifecycleFixture(t *testing.T, pool *pgxpool.Pool, prior *store.LifecycleRehearsal, generation int, preset, overrides string, custody bool, pins ...string) *store.LifecycleRehearsal {
+	t.Helper()
+	var evidence []store.LifecycleCustodyEvidence
+	if custody {
+		evidence = lifecycleFixtureCustody(pins...)
+	}
+	r, err := store.NewPostgresStore(pool).InstallLifecycleRehearsal(t.Context(), prior,
+		lifecycleFixturePolicy(t, generation, preset, overrides), evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return rehearsal
+	return r
 }
 
 func lifecycleSigned(t *testing.T, kind int, created time.Time, content string, tags ...[]string) (string, []byte) {
@@ -114,7 +113,7 @@ func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	ctx := t.Context()
 	pool := lifecycleFixture(t)
 	asOf := time.Now().UTC().Truncate(time.Second)
-	p := openLifecycleFixture(t, pool, 1, "balanced", `,"features":{"primal_compatibility":false,"live_activities":false,"polls_and_goals":false},"acquisition":{"0":"current_state","1311":"disabled"}`, true)
+	p := openLifecycleFixture(t, pool, nil, 1, "balanced", `,"features":{"primal_compatibility":false,"live_activities":false,"polls_and_goals":false},"acquisition":{"0":"current_state","1311":"disabled"}`, true)
 	project := derivation.NewHandlers(pool)
 	// Both accepted current and full lanes store immutable signed originals.
 	winner, current := lifecycleSigned(t, 0, asOf.Add(-time.Hour), `{"name":"new"}`)
@@ -159,7 +158,7 @@ func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", pollID)
 
-	cache := openLifecycleFixture(t, pool, 2, "compact", `,"features":{"search_and_discovery":false,"primal_compatibility":false,"engagement":false,"conversations":false,"creator_analytics":false},"acquisition":{"1":"on_demand"}`, true)
+	cache := openLifecycleFixture(t, pool, p, 2, "compact", `,"features":{"search_and_discovery":false,"primal_compatibility":false,"engagement":false,"conversations":false,"creator_analytics":false},"acquisition":{"1":"on_demand"}`, true)
 	noteID, note := lifecycleSigned(t, 1, asOf, "verified lookup")
 	lifecycleIngest(t, cache, note, asOf, "outside_scope", false)
 	lookup := store.LifecycleIntake{Path: lifecycle.EventLookup, RelayURL: "wss://relay.example.com", RequestedID: noteID, Payload: note, SeenAt: time.Now().UTC()}
@@ -195,7 +194,7 @@ func TestLifecycleRehearsalSurfaceWithOneConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	trial := openLifecycleFixture(t, pool, 1, "balanced", "", true)
+	trial := openLifecycleFixture(t, pool, nil, 1, "balanced", "", true)
 	now := time.Now().UTC()
 	id, poll := lifecycleSigned(t, 1068, now, "single connection poll", []string{"option", "one", "One choice"})
 	lifecycleIngest(t, trial, poll, now, "canonical", true)
@@ -255,7 +254,7 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	taggedID, tagged := lifecycleSigned(t, 1, old, "unclassified signed dependency", []string{"custom", "fixture"})
 	recentID, recent := lifecycleSigned(t, 1, old, "newly seen historical note")
 	_, reply := lifecycleSigned(t, 1, asOf, "retained descendant", []string{"e", parentID, "", "reply"})
-	p := openLifecycleFixture(t, pool, 1, "balanced", "", false, pinID)
+	p := openLifecycleFixture(t, pool, nil, 1, "balanced", "", false, pinID)
 	for _, raw := range [][]byte{del, parent, creator, pin, claimed, pending, tagged} {
 		lifecycleIngest(t, p, raw, old, "canonical", true)
 	}
@@ -268,12 +267,12 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	if _, err := pool.Exec(ctx, "INSERT INTO applied_stat_deltas(event_id,projection) VALUES ($1,'trial')", claimedID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32); err == nil {
+	if _, err := p.ExpireKind1(ctx, asOf, 32); err == nil {
 		t.Fatal("expiry accepted incomplete custody")
 	}
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", delID)
-	q := openLifecycleFixture(t, pool, 2, "balanced", "", true, pinID)
-	result, err := q.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
+	q := openLifecycleFixture(t, pool, p, 2, "balanced", "", true, pinID)
+	result, err := q.ExpireKind1(ctx, asOf, 32)
 	if err != nil || result.Expired != 1 || result.ClosedBefore != asOf.AddDate(0, 0, -90).Unix() ||
 		result.ProtectedByReason["signed_tags"] != 1 || result.ProtectedByReason["creator"] != 1 ||
 		result.ProtectedByReason["explicit"] != 1 || result.ProtectedJSONBytes == 0 {
@@ -326,11 +325,11 @@ func TestLifecycleRehearsalExpiryPreservesCustodyAndFencesReplay(t *testing.T) {
 	}
 	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", saturatedID)
 
-	archive := openLifecycleFixture(t, pool, 3, "archive", "", true, pinID)
+	archive := openLifecycleFixture(t, pool, q, 3, "archive", "", true, pinID)
 	if _, err := archive.Ingest(ctx, lookup); !errors.Is(err, readmodel.ErrEventWithheld) {
 		t.Fatalf("unlimited policy restored a deleted event: %v", err)
 	}
-	kept, err := archive.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
+	kept, err := archive.ExpireKind1(ctx, asOf, 32)
 	if err != nil || kept.Examined != 0 || kept.ClosedBefore != result.ClosedBefore {
 		t.Fatalf("archive altered closed history: %+v %v", kept, err)
 	}
@@ -342,7 +341,7 @@ func TestLifecycleRehearsalExpiryDefersToActiveGenerationWriter(t *testing.T) {
 	asOf := time.Now().UTC().Truncate(time.Second)
 	old := asOf.AddDate(0, 0, -135)
 	id, raw := lifecycleSigned(t, 1, old, "eligible without the live writer")
-	trial := openLifecycleFixture(t, pool, 1, "balanced", "", true)
+	trial := openLifecycleFixture(t, pool, nil, 1, "balanced", "", true)
 	lifecycleIngest(t, trial, raw, old, "canonical", true)
 	finishLifecycleNotes(t, pool, id)
 
@@ -367,7 +366,7 @@ func TestLifecycleRehearsalExpiryDefersToActiveGenerationWriter(t *testing.T) {
 	case err := <-writer:
 		t.Fatalf("writer could not acquire the generation: %v", err)
 	}
-	result, err := trial.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
+	result, err := trial.ExpireKind1(ctx, asOf, 32)
 	var locked *pgconn.PgError
 	if !errors.As(err, &locked) || locked.Code != "55P03" || result.Expired != 0 {
 		t.Fatalf("expiry did not defer behind the writer: %+v %v", result, err)
@@ -378,20 +377,89 @@ func TestLifecycleRehearsalExpiryDefersToActiveGenerationWriter(t *testing.T) {
 	if err := <-writer; err != nil {
 		t.Fatal(err)
 	}
-	next := openLifecycleFixture(t, pool, 2, "archive", "", true)
-	if _, err := trial.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32); !errors.Is(err, store.ErrLifecycleGeneration) {
+	next := openLifecycleFixture(t, pool, trial, 2, "archive", "", true)
+	if _, err := trial.ExpireKind1(ctx, asOf, 32); !errors.Is(err, store.ErrLifecycleGeneration) {
 		t.Fatalf("stale expiry remained active: %v", err)
 	}
-	result, err = next.ExpireKind1(ctx, asOf, retention.LifecycleCursor{}, 32)
+	result, err = next.ExpireKind1(ctx, asOf, 32)
 	if err != nil || result.Examined != 0 || result.ClosedBefore != 0 {
 		t.Fatalf("archive performed finite lifecycle work after the cut: %+v %v", result, err)
 	}
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", id)
 }
 
+func TestLifecycleRehearsalPersistentCursorAndCustody(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	db := store.NewPostgresStore(pool)
+	asOf := time.Now().UTC().Truncate(time.Second)
+	policy := lifecycleFixturePolicy(t, 1, "balanced", "")
+	pinnedAt := asOf.AddDate(0, 0, -140)
+	pinned, pinnedRaw := lifecycleSigned(t, 1, pinnedAt, "financial and creator witness")
+	missingCoverage := lifecycleFixtureCustody(pinned)
+	missingCoverage[1].Before = asOf.AddDate(0, 0, -91)
+	trial, err := db.InstallLifecycleRehearsal(ctx, nil, policy, missingCoverage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InstallLifecycleRehearsal(ctx, nil, policy, nil); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("bootstrap overwrote live custody: %v", err)
+	}
+	lifecycleIngest(t, trial, pinnedRaw, pinnedAt, "canonical", true)
+	finishLifecycleNotes(t, pool, pinned)
+	var eligibleIDs []string
+	for _, age := range []int{150, 135, 125} {
+		at := asOf.AddDate(0, 0, -age)
+		id, raw := lifecycleSigned(t, 1, at, fmt.Sprintf("eligible %d", age))
+		lifecycleIngest(t, trial, raw, at, "canonical", true)
+		eligibleIDs = append(eligibleIDs, id)
+	}
+	finishLifecycleNotes(t, pool, eligibleIDs...)
+	if _, err := trial.ExpireKind1(ctx, asOf, 1); err == nil {
+		t.Fatal("an owner inventory too old for this cutoff permitted expiry")
+	}
+	assertLifecycleCount(t, pool, 4, "SELECT count(*) FROM events WHERE kind=1")
+
+	nextPolicy := lifecycleFixturePolicy(t, 2, "balanced", "")
+	custody := lifecycleFixtureCustody(pinned)
+	custody[2].EventIDs = []string{pinned}
+	next, err := db.InstallLifecycleRehearsal(ctx, trial, nextPolicy, custody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.InstallLifecycleRehearsal(ctx, trial, lifecycleFixturePolicy(t, 3, "archive", ""), nil); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("stale owner replaced a newer generation: %v", err)
+	}
+	first, err := next.ExpireKind1(ctx, asOf, 1)
+	if err != nil || first.Complete || first.ExaminedTotal != 1 || first.ExpiredTotal != 1 {
+		t.Fatalf("first page: %+v %v", first, err)
+	}
+	if _, err := next.ExpireKind1(ctx, asOf.Add(-time.Hour), 1); err == nil {
+		t.Fatal("a different cutoff reused the current cursor")
+	}
+	reopened, err := db.OpenLifecycleRehearsal(ctx, nextPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := reopened.ExpireKind1(ctx, asOf, 1)
+	if err != nil || second.ExaminedTotal != 2 || second.ExpiredTotal != 1 || second.ProtectedByReason["explicit"] != 1 {
+		t.Fatalf("resumed pinned page: %+v %v", second, err)
+	}
+	finished, err := reopened.ExpireKind1(ctx, asOf, 4)
+	if err != nil || !finished.Complete || finished.ExaminedTotal != 4 || finished.ExpiredTotal != 3 {
+		t.Fatalf("final page: %+v %v", finished, err)
+	}
+	retry, err := next.ExpireKind1(ctx, asOf, 4)
+	if err != nil || !retry.Complete || retry.Examined != 0 || retry.Expired != 0 || retry.ExpiredTotal != 3 {
+		t.Fatalf("completed retry: %+v %v", retry, err)
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE kind=1 AND id=$1", pinned)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE kind=1")
+}
+
 func TestLifecycleRehearsalSnapshotsEffectivePolicy(t *testing.T) {
 	pool := lifecycleFixture(t)
-	p := openLifecycleFixture(t, pool, 1, "balanced", "", true)
+	p := openLifecycleFixture(t, pool, nil, 1, "balanced", "", true)
 	policy, err := config.ResolveLifecyclePolicy([]byte(`{"version":1,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":12000000000,"search_bytes":5000000000,"free_reserve_bytes":1000000000}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -424,7 +492,7 @@ func TestLifecycleRehearsalClockAlternatives(t *testing.T) {
 	} {
 		t.Run(tc.preset+tc.overrides, func(t *testing.T) {
 			pool := lifecycleFixture(t)
-			p := openLifecycleFixture(t, pool, 1, tc.preset, tc.overrides, true)
+			p := openLifecycleFixture(t, pool, nil, 1, tc.preset, tc.overrides, true)
 			asOf := time.Now().UTC().Truncate(time.Second)
 			for _, age := range []int{45, 120, 210} {
 				at := asOf.AddDate(0, 0, -age)
@@ -432,7 +500,7 @@ func TestLifecycleRehearsalClockAlternatives(t *testing.T) {
 				lifecycleIngest(t, p, raw, at, "canonical", true)
 				finishLifecycleNotes(t, pool, id)
 			}
-			examined, err := p.ExpireKind1(t.Context(), asOf, retention.LifecycleCursor{}, 32)
+			examined, err := p.ExpireKind1(t.Context(), asOf, 32)
 			if err != nil || examined.Expired != tc.want {
 				t.Fatalf("expiry=%+v err=%v", examined, err)
 			}
