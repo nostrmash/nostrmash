@@ -49,7 +49,7 @@ func TestLifecycleReservationsFenceConcurrentCanonicalRetirement(t *testing.T) {
 	}
 	_, err = pool.Exec(ctx, `DELETE FROM events WHERE id=$1`, first)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23503" || pgErr.TableName != "lifecycle_reference_reservations" {
+	if !errors.As(err, &pgErr) || pgErr.Code != "23001" || pgErr.ConstraintName != "lifecycle_reference_reservations_event_id_fkey" {
 		t.Fatalf("reserved canonical proof was not protected by a foreign key: %v", err)
 	}
 	if err := store.ReleaseLifecycleReference(ctx, pool, "creator", id); err != nil {
