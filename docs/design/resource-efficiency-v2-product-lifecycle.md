@@ -27,7 +27,7 @@ Retain current limits and holds. **At 20:48:17** free 539.49 GB, PostgreSQL 2.40
 
 At the existing 18 December review, check every family and drain, including graph warnings, before deciding on funding. Do not apply a feed-only fix on these readings. Charge no migration, recovery rehearsal or accelerated operations to that small residual. A new search recovery generation alone is about 5 GB. The normal durable limit confers no transition permission. Keep the 20 December advisory and matched weekly, 30 and 90-day checks. Do not wait until a three-year review to address a weeks-scale constraint.
 
-The 18 December 06:40 UTC authenticated preflight supersedes the older allocation forecast. It leaves 1.984 GB under the same transition stress floor. Expanded tags and feed/discovery retain adverse-week exposure. Profiles are within their current cap on this cut. The [consolidated inputs and conditional proposal](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation) require matched review and a verified rollback path. The current caps are still authoritative.
+The 18 December 07:26 UTC post-release preflight supersedes the older allocation forecast. It leaves 1.940 GB under the same transition stress floor. Expanded tags and feed/discovery retain adverse-week exposure. Profiles are within their current cap on this cut. The [consolidated inputs and conditional proposal](lifecycle/first-tranche.md#18-december-authenticated-preflight-and-implementation) require the scheduled review and a verified rollback path. The current caps are still authoritative.
 
 ## Findings and proposed product contract
 
