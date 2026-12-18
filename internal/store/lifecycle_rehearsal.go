@@ -21,9 +21,10 @@ var ErrLifecycleGeneration = errors.New("lifecycle rehearsal generation changed"
 // LifecycleRehearsal exercises real store paths in a disposable schema.
 // No serving role constructs it or creates its ownership table.
 type LifecycleRehearsal struct {
-	store  *PostgresStore
-	policy lifecycle.Effective
-	schema string
+	store           *PostgresStore
+	policy          lifecycle.Effective
+	schema          string
+	checkpointGroup string
 }
 
 func (r *LifecycleRehearsal) OwnsPool(pool *pgxpool.Pool) bool {
@@ -48,27 +49,42 @@ func (r *LifecycleRehearsal) readGeneration(ctx context.Context, tx pgx.Tx, excl
 	return closedBefore, nil
 }
 
+// AcquisitionIntent reports the installed rehearsal's resolved intake scope.
+func (r *LifecycleRehearsal) AcquisitionIntent(path lifecycle.AcquisitionPath, kind int) lifecycle.Intent {
+	return r.policy.AcquisitionIntent(path, kind)
+}
+
 type LifecycleIntake struct {
-	Path        lifecycle.AcquisitionPath
-	RelayURL    string
-	Payload     []byte
-	RequestedID string
-	SeenAt      time.Time
+	Path               lifecycle.AcquisitionPath
+	RelayURL           string
+	Payload            []byte
+	RequestedID        string
+	RequestedPubkey    string
+	RequestedCreatedAt int64
+	SeenAt             time.Time
 }
 
 type LifecycleIntakeResult struct {
-	Disposition      string
-	Inserted         bool
-	Signed           []byte
-	MissingAncestors bool
+	Disposition       string
+	Inserted          bool
+	Signed            []byte
+	MissingAncestors  bool
+	VerifiedID        string
+	VerifiedCreatedAt int64
 }
 
-// Ingest handles bounded signed background receipts and exact note lookups.
+// Ingest handles bounded signed background, exact note, and profile receipts.
 // Publication and backfill keep their distinct owners.
-func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (result LifecycleIntakeResult, err error) {
+func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (LifecycleIntakeResult, error) {
+	return r.IngestValidated(ctx, req, nostr.ParseAndValidate(req.Payload, nostr.Options{}))
+}
+
+// IngestValidated accepts the normal processor's verified result under the
+// rehearsal generation. The original signed JSON comes from that result.
+func (r *LifecycleRehearsal) IngestValidated(ctx context.Context, req LifecycleIntake, signed nostr.ValidationResult) (result LifecycleIntakeResult, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if req.Path != lifecycle.Background && req.Path != lifecycle.EventLookup {
+	if req.Path != lifecycle.Background && req.Path != lifecycle.EventLookup && req.Path != lifecycle.ProfileLookup {
 		return result, errors.New("lifecycle path has a separate authority")
 	}
 	now := time.Now().UTC()
@@ -80,16 +96,23 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 	if err != nil {
 		return result, err
 	}
-	signed := nostr.ParseAndValidate(req.Payload, nostr.Options{})
 	if !signed.Valid() {
 		return result, errors.New("invalid signed lifecycle event")
 	}
 	e := signed.Event
-	if nostr.ParseEventAttributes(e.ID, e.Tags).Expired(now.Unix()) {
+	attrs := nostr.ParseEventAttributes(e.ID, e.Tags)
+	if attrs.Expired(req.SeenAt.Unix()) || req.Path == lifecycle.EventLookup && attrs.Expired(now.Unix()) {
 		return result, readmodel.ErrEventWithheld
 	}
-	if req.Path == lifecycle.EventLookup && (e.ID != req.RequestedID || e.Kind != 1) {
-		return result, readmodel.ErrEventWithheld
+	switch req.Path {
+	case lifecycle.EventLookup:
+		if e.ID != req.RequestedID || e.Kind != 1 {
+			return result, readmodel.ErrEventWithheld
+		}
+	case lifecycle.ProfileLookup:
+		if e.Kind != 0 || e.ID != req.RequestedID || e.Pubkey != req.RequestedPubkey || e.CreatedAt != req.RequestedCreatedAt {
+			return result, readmodel.ErrEventWithheld
+		}
 	}
 	intent := r.policy.AcquisitionIntent(req.Path, e.Kind)
 	err = pgx.BeginTxFunc(ctx, r.store.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -106,6 +129,17 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 				if len(tag) != 0 && tag[0] == "-" {
 					return readmodel.ErrEventWithheld
 				}
+			}
+		}
+		if req.Path == lifecycle.ProfileLookup {
+			var visible bool
+			if err := tx.QueryRow(ctx, `SELECT NOT relay_intel_deleted($2,0,'',$1,$3)
+			    AND NOT EXISTS (SELECT FROM account_states WHERE pubkey=$2 AND state='blocked')`,
+				e.ID, e.Pubkey, e.CreatedAt).Scan(&visible); err != nil {
+				return err
+			}
+			if !visible {
+				return readmodel.ErrEventWithheld
 			}
 		}
 		if e.Kind == 1 {
@@ -150,11 +184,18 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 			return err
 		}
 		if intent == lifecycle.CurrentCandidate {
-			current, err := lifecycleCurrentCandidate(ctx, tx, e)
+			current, retained, err := lifecycleCurrentCandidate(ctx, tx, e)
 			if err != nil {
 				return err
 			}
 			if !current {
+				if retained {
+					if err := insertEventRelayProvenance(ctx, tx, e.ID, relay, req.SeenAt, e.Pubkey); err != nil {
+						return err
+					}
+					result.Disposition = "canonical_duplicate"
+					return nil
+				}
 				result.Disposition = "superseded"
 				return nil
 			}
@@ -165,7 +206,7 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 		if err != nil {
 			return err
 		}
-		if saved.ReplyBlocked {
+		if saved.ReplyBlocked || req.Path != lifecycle.Background && saved.SkipRelaySightings {
 			result.Disposition = "withheld"
 			return nil
 		}
@@ -180,6 +221,9 @@ func (r *LifecycleRehearsal) Ingest(ctx context.Context, req LifecycleIntake) (r
 	}
 	if result.Disposition == "withheld" {
 		return LifecycleIntakeResult{}, readmodel.ErrEventWithheld
+	}
+	if req.Path == lifecycle.Background && (result.Disposition == "canonical" || result.Disposition == "canonical_duplicate" || result.Disposition == "census") {
+		result.VerifiedID, result.VerifiedCreatedAt = e.ID, e.CreatedAt
 	}
 	return result, nil
 }
@@ -211,19 +255,21 @@ func markMissingLifecycleAncestors(ctx context.Context, tx pgx.Tx, tags [][]stri
 	)`, parent, root).Scan(&result.MissingAncestors)
 }
 
-func lifecycleCurrentCandidate(ctx context.Context, tx pgx.Tx, event *nostr.Event) (bool, error) {
+func lifecycleCurrentCandidate(ctx context.Context, tx pgx.Tx, event *nostr.Event) (current, retained bool, err error) {
 	if _, err := tx.Exec(ctx, "SELECT relay_intel_lock_coordinate($1,$2,'')", event.Pubkey, event.Kind); err != nil {
-		return false, err
+		return false, false, err
 	}
-	var candidate bool
-	err := tx.QueryRow(ctx, `
-		SELECT NOT relay_intel_deleted($1,$2,'',$3,$4)
-		       AND NOT EXISTS (
+	var visible, newer, stored bool
+	err = tx.QueryRow(ctx, `
+		SELECT NOT relay_intel_deleted($1,$2,'',$3,$4),
+		       EXISTS (
 		           SELECT FROM events other WHERE other.pubkey=$1 AND other.kind=$2
 		             AND (other.created_at>$4 OR (other.created_at=$4 AND other.id<$3))
 		             AND NOT relay_intel_deleted($1,$2,'',other.id,other.created_at)
-		       )`, event.Pubkey, event.Kind, event.ID, event.CreatedAt).Scan(&candidate)
-	return candidate, err
+		       ),
+		       EXISTS (SELECT FROM events WHERE id=$3 AND NOT compact_reply)
+		`, event.Pubkey, event.Kind, event.ID, event.CreatedAt).Scan(&visible, &newer, &stored)
+	return visible && !newer, visible && stored, err
 }
 
 // ProjectSurface gates the existing optional projector for live jobs, replay

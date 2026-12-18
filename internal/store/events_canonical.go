@@ -282,6 +282,12 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("store is not initialized")
 	}
+	return insertEventRelayProvenance(ctx, s.pool, eventID, relayURL, seenAt, pubkey)
+}
+
+func insertEventRelayProvenance(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, eventID, relayURL string, seenAt time.Time, pubkey string) error {
 	if strings.TrimSpace(eventID) == "" {
 		return fmt.Errorf("event id is required")
 	}
@@ -291,7 +297,7 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	if seenAt.IsZero() {
 		seenAt = time.Now().UTC()
 	}
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := db.Exec(ctx, `
 		INSERT INTO event_relays (event_id, relay_url, seen_at, pubkey)
 		SELECT $1::text,$2::text,$3::timestamptz,$4::text
 		WHERE NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$4)

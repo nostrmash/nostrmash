@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
-	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
@@ -60,15 +59,16 @@ type Counters struct {
 
 // Processor validates relay payloads and writes canonical/quarantine rows.
 type Processor struct {
-	log              *slog.Logger
-	store            EventStore
-	validateOpts     nostr.Options
-	lifecyclePreview *lifecycle.Effective
-	checkpointWriter CheckpointWriter
-	validCount       atomic.Uint64
-	dupeCount        atomic.Uint64
-	invalidCount     atomic.Uint64
-	gatedCount       atomic.Uint64
+	log                *slog.Logger
+	store              EventStore
+	validateOpts       nostr.Options
+	lifecyclePreview   *lifecycle.Effective
+	lifecycleRehearsal *store.LifecycleRehearsal
+	checkpointWriter   CheckpointWriter
+	validCount         atomic.Uint64
+	dupeCount          atomic.Uint64
+	invalidCount       atomic.Uint64
+	gatedCount         atomic.Uint64
 
 	// Trust gate (optional). When trustedAuthors is nil the gate is disabled
 	// and all valid events pass.
@@ -305,16 +305,7 @@ func (p *Processor) observeLifecyclePreview(ctx context.Context, kind int, looku
 	if p.lifecyclePreview == nil {
 		return
 	}
-	path := lifecycle.Background
-	if pool, ok := jobs.WorkerPoolFromContext(ctx); ok && pool == jobs.WorkerPoolBackfill {
-		path = lifecycle.Backfill
-	}
-	if lookup != nil {
-		path = lifecycle.EventLookup
-		if lookup.profile != nil {
-			path = lifecycle.ProfileLookup
-		}
-	}
+	path := lifecycleReceiptPath(ctx, lookup)
 	metrics.IncLifecyclePreview(string(path), string(p.lifecyclePreview.AcquisitionIntent(path, kind)))
 }
 
@@ -333,7 +324,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 	defer func() {
 		span.End(err)
 	}()
-	if lookup == nil {
+	if lookup == nil && p.lifecycleRehearsal == nil {
 		if handled, dedupErr := p.handleCachedDuplicate(ctx, relayURL, payload, seenAt, checkpoint); handled {
 			return dedupErr
 		}
@@ -361,6 +352,18 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 	if result.Valid() {
 		observeSubscriptionMatch(ctx, result.Event.Kind, false)
 		p.observeLifecyclePreview(ctx, result.Event.Kind, lookup)
+		if p.lifecycleRehearsal != nil {
+			path := lifecycleReceiptPath(ctx, lookup)
+			switch p.lifecycleRehearsal.AcquisitionIntent(path, result.Event.Kind) {
+			case lifecycle.SeparateAuthority:
+				return errors.New("rehearsal does not own this receipt path")
+			case lifecycle.OutsideScope:
+				if lookup != nil {
+					return readmodel.ErrEventWithheld
+				}
+				return nil
+			}
+		}
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
 		if p.dropBridged && attrs.Bridged() {
 			p.gatedCount.Add(1)
@@ -424,6 +427,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			return nil
 		}
 		if config.IsCensusKind(result.Event.Kind) {
+			if p.lifecycleRehearsal != nil {
+				return p.applyLifecycleRehearsal(ctx, relayURL, seenAt, result, checkpoint, lookup)
+			}
 			inserted, err := p.store.RecordKindCensus(
 				ctx, result.Event.ID, result.Event.Pubkey, result.Event.Kind, result.Event.CreatedAt,
 			)
@@ -503,6 +509,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				return readmodel.ErrEventWithheld
 			}
 			return nil
+		}
+		if p.lifecycleRehearsal != nil {
+			return p.applyLifecycleRehearsal(ctx, relayURL, seenAt, result, checkpoint, lookup)
 		}
 		event := model.Event{
 			ID:          result.Event.ID,

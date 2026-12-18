@@ -15,6 +15,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/hydration"
+	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -270,4 +271,106 @@ func (s *hydrationSearchRecorder) SyncEventsBatch(_ context.Context, _ *pgxpool.
 	}
 	s.eventIDs = append(s.eventIDs, ids...)
 	return nil
+}
+
+func TestLifecycleProfileLookupUsesGuardedSocketAndCurrentProof(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "lifecycle profile lookup"), "lifecycle_trial")
+	if err := store.Migrate(ctx, pool, "lifecycle-guarded-profile"); err != nil {
+		t.Fatal(err)
+	}
+	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := config.ResolveLifecyclePolicy([]byte(`{"version":1,"generation":1,"preset":"balanced",
+		"capacity":{"postgres_bytes":12000000000,"search_bytes":5000000000,"free_reserve_bytes":1000000000},
+		"acquisition":{"0":"current_state"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := store.NewPostgresStore(pool)
+	trial, err := s.InstallLifecycleRehearsal(ctx, nil, policy, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := os.MkdirTemp("/tmp", "nml-h-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	cfg := config.IngestorRuntimeConfig{Mode: "live", ContinuousAdmission: filepath.Join(dir, "lease.json"),
+		DatasetEpoch: "trial", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"}
+	attempts := make(chan time.Time, 8)
+	admission := &continuousAdmission{config: cfg, attempts: attempts,
+		slot: make(chan struct{}, 1), available: func() (uint64, error) { return continuousMinimumFree, nil }}
+	processor, err := live.NewProcessor(nil, s, nostr.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	processor.SetLifecycleRehearsal(trial)
+	r := runner{eventStore: s, processor: processor, kinds: []int{0, 1}, admission: admission}
+	allow := true
+	writeContinuousLease(t, cfg.ContinuousAdmission, continuousLease{"trial", "8:1", "42", time.Now(), &allow})
+	path := filepath.Join(dir, "p.sock")
+	listener, release, err := hydration.ListenForProfileAdmission(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	stopped := make(chan error, 1)
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	go func() {
+		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, r.admitEventObservation)
+	}()
+	client, err := hydration.NewProfileAdmissionClient(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	profile := func(age time.Duration, content, origin string) readmodel.ObservedProfile {
+		created := now.Add(-age).Unix()
+		pubkey, id, raw := rehearsalSignedEvent(t, 12, created, 0, content)
+		return readmodel.ObservedProfile{
+			Profile:           readmodel.Profile{Pubkey: pubkey, MetadataEventID: id, MetadataCreatedAt: created},
+			RelayObservations: []readmodel.RelayEventObservation{{RawJSON: raw, RelayURL: origin, ObservedAt: now}},
+		}
+	}
+	old := profile(time.Minute, `{"name":"earlier observed profile"}`, "wss://one.example")
+	newer := profile(30*time.Second, `{"name":"new signed profile"}`, "wss://one.example")
+	submit := func(input readmodel.ObservedProfile) error {
+		attempts <- time.Now()
+		return client.PersistFallbackProfile(ctx, input)
+	}
+	for _, input := range []readmodel.ObservedProfile{old, newer} {
+		if err := submit(input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old.RelayObservations[0].RelayURL = "wss://two.example"
+	if err := submit(old); err != nil {
+		t.Fatalf("committed superseded proof lost a valid sighting: %v", err)
+	}
+	unseen := profile(2*time.Minute, `{"name":"late obsolete profile"}`, "wss://two.example")
+	if err := submit(unseen); err == nil {
+		t.Fatal("socket acknowledged an unpersisted late version")
+	}
+	wrong := profile(10*time.Second, `{"name":"mismatched profile request"}`, "wss://two.example")
+	wrong.MetadataCreatedAt--
+	if err := submit(wrong); err == nil {
+		t.Fatal("socket accepted a receipt that disagreed with its signed timestamp")
+	}
+	var events, origins, checkpoints int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM events WHERE kind=0),
+		(SELECT count(*) FROM event_relays WHERE event_id=$1), (SELECT count(*) FROM ingest_checkpoints)`, old.MetadataEventID).
+		Scan(&events, &origins, &checkpoints); err != nil || events != 2 || origins != 2 || checkpoints != 0 {
+		t.Fatalf("profile evidence: events=%d origins=%d checkpoints=%d: %v", events, origins, checkpoints, err)
+	}
 }

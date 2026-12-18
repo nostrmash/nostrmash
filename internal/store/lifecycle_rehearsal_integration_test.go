@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -182,6 +184,77 @@ func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	}
 	repairLifecycleSurface(t, nextWorker, pollID)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM polls WHERE event_id=$1", pollID)
+}
+
+func TestLifecycleRehearsalCheckpointScopeAndGeneration(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	first := openLifecycleFixture(t, pool, nil, 1, "balanced", "", true)
+	primary, census, group := first.LiveSubscription()
+	if !slices.Contains(primary, 0) || slices.Contains(primary, 1244) || !slices.Contains(census, 1244) {
+		t.Fatalf("primary and census filters overlap or lost their inputs: %v / %v", primary, census)
+	}
+	const relayURL = "wss://relay.example.com"
+	resolve := func(p *store.LifecycleRehearsal, group string, strategy string, since int64) {
+		t.Helper()
+		resolver, err := live.NewResumeSinceResolver(p, group, 600, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolution, err := resolver.ResolveSince(ctx, relayURL)
+		if err != nil || resolution.Strategy != strategy || since != 0 && resolution.Since != since {
+			t.Fatalf("resume %s: %+v %v", strategy, resolution, err)
+		}
+	}
+	resolve(first, group, "bootstrap_lookback", 0)
+	tracker, err := live.NewCheckpointTracker(nil, first, group, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	created := now.Add(-time.Minute)
+	id, raw := lifecycleSigned(t, 0, created, `{"name":"verified checkpoint"}`)
+	observation := store.LifecycleIntake{Path: lifecycle.Background, RelayURL: relayURL, Payload: raw, SeenAt: now}
+	receipt, err := first.Ingest(ctx, observation)
+	if err != nil || receipt.VerifiedID != id || receipt.VerifiedCreatedAt != created.Unix() {
+		t.Fatalf("verified checkpoint receipt: %+v %v", receipt, err)
+	}
+	if err := tracker.MarkEventProcessed(ctx, relayURL, receipt.VerifiedID, receipt.VerifiedCreatedAt); err != nil {
+		t.Fatal(err)
+	}
+	resolve(first, group, "checkpoint", created.Unix()-5)
+
+	second := openLifecycleFixture(t, pool, first, 2, "balanced", `,"retention":{"canonical_background":{"mode":"finite","days":180}}`, true)
+	_, _, secondGroup := second.LiveSubscription()
+	if secondGroup != group {
+		t.Fatal("retention-only change rotated live checkpoints")
+	}
+	resolve(second, secondGroup, "checkpoint", created.Unix()-5)
+	if err := tracker.MarkEventProcessed(ctx, relayURL, id, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.FlushRelay(ctx, relayURL); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("stale tracker overwrote the new writer's checkpoint: %v", err)
+	}
+	resolve(second, secondGroup, "checkpoint", created.Unix()-5)
+
+	third := openLifecycleFixture(t, pool, second, 3, "balanced", `,"acquisition":{"0":"current_state"}`, true)
+	newPrimary, _, thirdGroup := third.LiveSubscription()
+	if thirdGroup == group || !slices.Equal(primary, newPrimary) {
+		t.Fatal("a change to current-state semantics did not isolate the cursor")
+	}
+	resolve(third, thirdGroup, "bootstrap_lookback", 0)
+	_, observation.Payload = lifecycleSigned(t, 0, created.Add(-time.Minute), `{"name":"obsolete"}`)
+	observed, err := third.Ingest(ctx, observation)
+	if err != nil || observed.Disposition != "superseded" || observed.VerifiedID != "" {
+		t.Fatalf("superseded receipt offered checkpoint progress: %+v %v", observed, err)
+	}
+	wrong := append([]byte{}, raw...)
+	wrong[len(wrong)-1] = 'x'
+	observation.Payload = wrong
+	if result, err := third.Ingest(ctx, observation); err == nil || result.VerifiedID != "" {
+		t.Fatalf("invalid payload offered checkpoint progress: %+v %v", result, err)
+	}
 }
 
 func TestLifecycleRehearsalSurfaceWithOneConnection(t *testing.T) {

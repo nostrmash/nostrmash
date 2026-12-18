@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -83,7 +84,19 @@ func (s *PostgresStore) lifecycleRehearsal(policy lifecycle.Effective) (*Lifecyc
 	if err != nil {
 		return nil, err
 	}
-	return &LifecycleRehearsal{store: s, policy: snapshot}, nil
+	live := make(map[int]lifecycle.AcquisitionMode)
+	for kind, mode := range snapshot.Acquisition {
+		switch mode {
+		case lifecycle.Full, lifecycle.CurrentState, lifecycle.Census:
+			live[kind] = mode
+		}
+	}
+	filters, err := json.Marshal(live)
+	if err != nil {
+		return nil, err
+	}
+	group := sha256.Sum256(filters)
+	return &LifecycleRehearsal{store: s, policy: snapshot, checkpointGroup: "lifecycle-live-v1-" + hex.EncodeToString(group[:])}, nil
 }
 
 func (r *LifecycleRehearsal) bindSchema(ctx context.Context, tx pgx.Tx) error {
