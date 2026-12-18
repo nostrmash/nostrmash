@@ -111,6 +111,10 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 		for _, lane := range []int{cycle % 2, 1 - cycle%2} {
 			command("docker", "restart", "--time", "3", container)
 			pool := open(1)
+			if _, err := pool.Exec(ctx, "SET track_io_timing=on"); err != nil {
+				pool.Close()
+				t.Fatal(err)
+			}
 			table := []string{"follower_edges", "follower_edges_binary"}[lane]
 			readBlocks := func() int64 {
 				t.Helper()
@@ -123,24 +127,42 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 				return blocks
 			}
 			before := readBlocks()
+			readIO := func() (int64, float64) {
+				t.Helper()
+				var bytes int64
+				var milliseconds float64
+				if _, err := pool.Exec(ctx, "SELECT pg_stat_force_next_flush(); SELECT pg_stat_clear_snapshot()"); err != nil {
+					pool.Close()
+					t.Fatal(err)
+				}
+				if err := pool.QueryRow(ctx, `SELECT coalesce(sum(read_bytes),0)::bigint, coalesce(sum(read_time),0)
+					FROM pg_stat_get_backend_io(pg_backend_pid()) WHERE object='relation'`).Scan(&bytes, &milliseconds); err != nil {
+					pool.Close()
+					t.Fatal(err)
+				}
+				return bytes, milliseconds
+			}
+			bytesBefore, millisecondsBefore := readIO()
 			command("sudo", "sh", "-c", "sync && echo 3 > /proc/sys/vm/drop_caches")
 			reader := New(pool)
 			sample := prepare(cursorAt(cycle), lane)
 			started := time.Now()
 			rows, next, err := reader.readFollowersPage(ctx, sample.query, sample.args, pageSize)
-			cold[lane] = append(cold[lane], time.Since(started))
+			wall := time.Since(started)
+			cold[lane] = append(cold[lane], wall)
 			if err != nil || len(rows) != 64 || next == nil {
 				pool.Close()
 				t.Fatalf("cold graph page lane=%d rows=%d: %v", lane, len(rows), err)
 			}
-			if _, err := pool.Exec(ctx, "SELECT pg_stat_force_next_flush(); SELECT pg_stat_clear_snapshot()"); err != nil {
+			bytesAfter, millisecondsAfter := readIO()
+			blocks := readBlocks() - before
+			if blocks <= 0 || bytesAfter <= bytesBefore || millisecondsAfter <= millisecondsBefore {
 				pool.Close()
-				t.Fatal(err)
+				t.Fatalf("cold graph lane %d reported no measurable relation read: blocks=%d bytes=%d io_ms=%.3f", lane,
+					blocks, bytesAfter-bytesBefore, millisecondsAfter-millisecondsBefore)
 			}
-			if after := readBlocks(); after <= before {
-				pool.Close()
-				t.Fatalf("cold graph lane %d reported no physical relation reads", lane)
-			}
+			t.Logf("cold attribution cycle=%d lane=%d wall=%s heap_and_index_blocks=%d backend_relation_bytes=%d backend_relation_read_ms=%.3f",
+				cycle, lane, wall, blocks, bytesAfter-bytesBefore, millisecondsAfter-millisecondsBefore)
 			pool.Close()
 			pair[lane] = page{rows, next}
 		}
