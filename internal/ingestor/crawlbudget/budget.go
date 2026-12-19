@@ -56,6 +56,7 @@ type Lease struct {
 type Pressure struct {
 	HealthyUntil time.Time `json:"healthy_until"`
 	Safe         bool      `json:"safe"`
+	Suspended    bool      `json:"suspended,omitempty"`
 }
 
 // Guard latches hard stops for all dispatches on the lease, including
@@ -64,6 +65,8 @@ type Guard struct {
 	mu           sync.Mutex
 	ctx          context.Context
 	stop         context.CancelFunc
+	work         context.Context
+	cancelWork   context.CancelFunc
 	lease        Lease
 	expiration   *time.Timer
 	remaining    Resources
@@ -78,7 +81,8 @@ func New(ctx context.Context, process string, lease Lease, now time.Time) (*Guar
 		return nil, fmt.Errorf("%w: invalid or expired grant for this process", ErrStopped)
 	}
 	ctx, stop := context.WithCancel(ctx)
-	g := &Guard{ctx: ctx, stop: stop, lease: lease, remaining: lease.Maximum}
+	work, cancelWork := context.WithCancel(ctx)
+	g := &Guard{ctx: ctx, stop: stop, work: work, cancelWork: cancelWork, lease: lease, remaining: lease.Maximum}
 	g.mu.Lock()
 	g.expiration = time.AfterFunc(time.Until(lease.ExpiresAt), g.expire)
 	g.mu.Unlock()
@@ -107,7 +111,7 @@ func (g *Guard) Renew(lease Lease, pressure Pressure, now time.Time) {
 		g.stopLocked("renewal changed the existing reservation")
 		return
 	}
-	if lease.ExpiresAt.After(g.lease.ExpiresAt) {
+	if g.work != nil && lease.ExpiresAt.After(g.lease.ExpiresAt) {
 		g.lease.ExpiresAt = lease.ExpiresAt
 		g.expiration.Reset(time.Until(lease.ExpiresAt))
 	}
@@ -130,9 +134,20 @@ func (g *Guard) checkPressure(pressure Pressure, now time.Time) {
 		g.stopLocked("lease expired")
 	case (!g.healthyUntil.IsZero() && !g.healthyUntil.After(now)) || !pressure.HealthyUntil.After(now):
 		g.stopLocked("pressure telemetry expired")
+	case pressure.Suspended && !pressure.Safe:
+		if g.work != nil {
+			g.cancelWork()
+			g.work = nil
+		}
+		g.healthyUntil = pressure.HealthyUntil
+	case pressure.Suspended:
+		g.stopLocked("conflicting pressure authorization")
 	case !pressure.Safe:
 		g.stopLocked("pressure limit breached")
 	default:
+		if g.work == nil {
+			g.work, g.cancelWork = context.WithCancel(g.ctx)
+		}
 		g.healthyUntil = pressure.HealthyUntil
 	}
 }
@@ -169,6 +184,9 @@ func (g *Guard) admit(pressure Pressure, maximum Resources, now time.Time, charg
 	if g.ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrStopped, g.ctx.Err())
 	}
+	if g.work == nil {
+		return nil, nil, fmt.Errorf("%w: pressure recovery pending", ErrStopped)
+	}
 	if charge {
 		g.remaining = g.remaining.subtract(maximum)
 	}
@@ -176,7 +194,7 @@ func (g *Guard) admit(pressure Pressure, maximum Resources, now time.Time, charg
 	if g.lease.ExpiresAt.Before(deadline) {
 		deadline = g.lease.ExpiresAt
 	}
-	ctx, cancel := context.WithDeadline(g.ctx, deadline)
+	ctx, cancel := context.WithDeadline(g.work, deadline)
 	return ctx, cancel, nil
 }
 
