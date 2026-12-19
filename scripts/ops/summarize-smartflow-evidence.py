@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 
 def summarize(rows):
     report = {"coverage": "typed_and_signed_sources_only", "unclassified": {}}
+    unresolved_groups = {"draft_metadata", "contest_drafts", "unbounded_signed_tags"}
     found = defaultdict(set)
     unresolved = Counter()
     seen = 0
@@ -17,7 +18,7 @@ def summarize(rows):
         record, owner, source, value = (row[k] for k in ("record", "owner", "source", "value"))
         if record == "snapshot" and source == report["coverage"] and "snapshot_at" not in report:
             report["snapshot_at"] = value
-        elif record == "unclassified" and source in ("draft_metadata", "contest_drafts"):
+        elif record == "unclassified" and source in unresolved_groups:
             report["unclassified"][source] = int(value)
         elif record == "reference" and owner in ("creator", "financial", "user_references"):
             seen += 1
@@ -29,7 +30,7 @@ def summarize(rows):
                 unresolved[(owner, source)] += 1
         else:
             raise ValueError("producer report record is invalid")
-    if "snapshot_at" not in report or set(report["unclassified"]) != {"draft_metadata", "contest_drafts"}:
+    if "snapshot_at" not in report or set(report["unclassified"]) != unresolved_groups:
         raise ValueError("producer report did not include its snapshot and unresolved source counts")
     report["truncated"] = seen == 120001
     report["producers"] = [

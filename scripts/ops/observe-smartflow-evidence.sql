@@ -35,16 +35,20 @@ direct(owner, source, event_id) AS (
     UNION ALL SELECT 'financial','contract.source',"sourceNoteId" FROM obligations
     UNION ALL SELECT 'financial','contract.entry',e."entryEventId" FROM obligations c JOIN "ContestEntry" e ON e."contestId"=c.id
 ),
-signed_posts(source, payload) AS (
+signed_posts(source, payload) AS NOT MATERIALIZED (
     SELECT 'post.signed',"signedEvent" FROM "Post" WHERE "signedEvent" IS NOT NULL
     UNION ALL SELECT 'post.event',"nostrEvent" FROM "Post" WHERE "nostrEvent" IS NOT NULL
     UNION ALL SELECT 'article.signed',"signedEvent" FROM "LongFormPost" WHERE "signedEvent" IS NOT NULL
+), checked_posts AS NOT MATERIALIZED (
+    SELECT source,payload,CASE WHEN jsonb_typeof(payload->'tags')='array'
+        THEN jsonb_array_length(payload->'tags')<=1024 AND pg_column_size(payload->'tags')<=262144
+        ELSE false END AS bounded_tags FROM signed_posts
 ),
 references_found AS (
     SELECT owner,source,event_id FROM direct WHERE event_id IS NOT NULL
     UNION ALL
-    SELECT 'user_references',p.source||'.tag',tag->>1 FROM signed_posts p
-    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(p.payload->'tags')='array'
+    SELECT 'user_references',p.source||'.tag',tag->>1 FROM checked_posts p
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN p.bounded_tags
         THEN p.payload->'tags' ELSE '[]'::jsonb END) tag
     WHERE tag->>0 IN ('e','E','q')
     UNION ALL
@@ -54,6 +58,7 @@ SELECT 'snapshot' AS record, null::text AS owner, 'typed_and_signed_sources_only
     transaction_timestamp()::text AS value
 UNION ALL SELECT 'unclassified',null,'draft_metadata',count(*)::text FROM "Post" WHERE "draftMeta" IS NOT NULL
 UNION ALL SELECT 'unclassified',null,'contest_drafts',count(*)::text FROM "ContestCreationDraft"
+UNION ALL SELECT 'unclassified',null,'unbounded_signed_tags',count(*)::text FROM checked_posts WHERE NOT bounded_tags
 UNION ALL (SELECT 'reference',owner,source,event_id FROM references_found LIMIT 120001)
 ) TO STDOUT WITH (FORMAT CSV, HEADER true);
 ROLLBACK;
