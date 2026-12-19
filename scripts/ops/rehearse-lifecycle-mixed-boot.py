@@ -105,11 +105,11 @@ def verify_activation_hold(dirs):
     # constraint stays installed throughout the ordinary mixed boot tests.
     psql = ["docker", "exec", os.environ["FIXTURE_POSTGRES"], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
             "-U", "nostrmash", "-d", "nostrmash", "-c"]
-    activate = ("UPDATE lifecycle_policy_state SET active_generation=proposed_generation, "
-                "active_digest=proposed_digest WHERE singleton AND active_generation=0 "
-                "AND proposed_generation=1 RETURNING active_generation;")
+    activate = ("UPDATE lifecycle_policy_state s SET active_generation=p.generation, active_digest=p.digest "
+                "FROM lifecycle_policy_generations p WHERE s.singleton AND s.active_generation=0 "
+                "AND s.proposed_generation=p.generation AND p.generation=1 RETURNING s.active_generation;")
     refused = subprocess.run(psql + [activate], capture_output=True, text=True, timeout=5)
-    assert refused.returncode != 0 and "lifecycle_active_legacy_only" in refused.stderr
+    assert refused.returncode != 0 and "lifecycle_active_legacy_only" in refused.stderr, refused.stderr
     simulate = ("BEGIN; ALTER TABLE lifecycle_policy_state DROP CONSTRAINT lifecycle_active_legacy_only; "
                 + activate + " COMMIT;")
     assert subprocess.check_output(psql + [simulate], text=True, timeout=5).strip() == "1"
