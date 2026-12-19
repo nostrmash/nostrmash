@@ -1,0 +1,33 @@
+# Temporary opt-in overlay for the Meilisearch service only. Its source paths
+# must be the operator's two independently bounded disk-backed filesystems.
+services:
+  meilisearch:
+    read_only: true
+    environment:
+      TMPDIR: /tmp
+      MEILI_SNAPSHOT_DIR: /recovery-snapshots
+    volumes:
+      - type: bind
+        source: ${NOSTRMASH_MEILI_CAPTURE_MOUNT:?Use a verified bounded capture filesystem}
+        target: /tmp
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NOSTRMASH_MEILI_ARCHIVE_MOUNT:?Use a verified bounded archive filesystem}
+        target: /recovery-snapshots
+        bind:
+          create_host_path: false
+      # Required read-only marker binds fail on recreation if a disk image
+      # disappeared and its empty backing mount directory is still present.
+      - type: bind
+        source: ${NOSTRMASH_MEILI_CAPTURE_MOUNT:?Use a verified bounded capture filesystem}/.recovery-bound
+        target: /run/nostrmash-meili-capture-bound
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${NOSTRMASH_MEILI_ARCHIVE_MOUNT:?Use a verified bounded archive filesystem}/.recovery-bound
+        target: /run/nostrmash-meili-archive-bound
+        read_only: true
+        bind:
+          create_host_path: false

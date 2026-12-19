@@ -20,6 +20,9 @@ CONTROL_TYPES = (
 )
 MAX_TASKS = 2_000
 PAGE_SIZE = 100
+AUTOMATIC_CLEANUP_THRESHOLD = 1_000_000
+AUTOMATIC_FINISHED_BATCH = 100_000
+FINISHED = {"succeeded", "failed", "canceled"}
 
 
 class RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -117,6 +120,33 @@ def capture(get, now):
     }
 
 
+def cleanup_exposure(get, report):
+    """Bound the first native scheduler batch without paging 100,000 tasks."""
+    pending = get("/tasks", {"statuses": "enqueued,processing", "limit": 1})["total"]
+    latest = get("/tasks", {"limit": 1})
+    high = latest["results"][0]["uid"] if latest["results"] else -1
+    count = report["total_tasks"]
+    if latest["total"] != count or high != report["high_uid"] or not 0 <= pending <= count <= high + 1:
+        raise RuntimeError("task stock changed before cleanup exposure could be measured")
+    finished = count - pending
+    missing_uids = high + 1 - count
+    protected = [item for item in report["protected"] if item["status"] in FINISHED]
+    if finished < AUTOMATIC_FINISHED_BATCH:
+        # Every currently finished task would be selected if cleanup ran now.
+        definite = possible = len(protected)
+    else:
+        lower_uid = AUTOMATIC_FINISHED_BATCH - 1
+        upper_uid = lower_uid + missing_uids + pending
+        definite = sum(item["uid"] <= lower_uid for item in protected)
+        possible = sum(item["uid"] <= upper_uid for item in protected)
+    return {
+        "tasks_to_cleanup_threshold": max(0, AUTOMATIC_CLEANUP_THRESHOLD - count),
+        "currently_finished_tasks": finished,
+        "protected_finished_candidates_lower": definite,
+        "protected_finished_candidates_upper": possible,
+    }
+
+
 def publish(path, payload):
     """Use a private temporary file and publish without replacing prior proof."""
     path = Path(path)
@@ -135,12 +165,19 @@ def publish(path, payload):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="Serving Meilisearch origin")
-    parser.add_argument("--output", required=True, help="New path in the existing protected operator evidence store")
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--output", help="New path in the existing protected operator evidence store")
+    output.add_argument("--cleanup-exposure", action="store_true", help="Report aggregate native scheduler exposure without writing an archive")
     args = parser.parse_args()
     key = os.environ.get("MEILI_ADMIN_API_KEY")
     if not key:
         parser.error("MEILI_ADMIN_API_KEY is required")
-    evidence = capture(request_api(args.url, key), datetime.datetime.now(datetime.timezone.utc))
+    get = request_api(args.url, key)
+    evidence = capture(get, datetime.datetime.now(datetime.timezone.utc))
+    if args.cleanup_exposure:
+        print(json.dumps({"total_tasks": evidence["total_tasks"], "protected_count": len(evidence["protected"]),
+                          **cleanup_exposure(get, evidence)}, sort_keys=True))
+        return
     raw = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     publish(args.output, raw)
     groups = Counter((item["status"], item["type"], item["error_code"]) for item in evidence["protected"])

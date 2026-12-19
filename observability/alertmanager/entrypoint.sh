@@ -2,9 +2,11 @@
 # Render Alertmanager config from env so Coolify can supply a webhook without
 # editing the checked-in YAML. Falls back to the null-receiver config.
 set -eu
+umask 077
 
 TEMPLATE_SRC="${ALERTMANAGER_CONFIG_TEMPLATE:-/etc/alertmanager/alertmanager.yml}"
 RENDERED="${ALERTMANAGER_CONFIG_RENDERED:-/tmp/alertmanager.rendered.yml}"
+TELEGRAM_RECEIVER=0
 
 if [ -n "${ALERTMANAGER_WEBHOOK_URL:-}" ]; then
   cat >"$RENDERED" <<EOF
@@ -69,6 +71,7 @@ inhibit_rules:
     equal: ["alertname"]
 EOF
 elif [ -n "${ALERTMANAGER_TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${ALERTMANAGER_TELEGRAM_CHAT_ID:-}" ]; then
+  TELEGRAM_RECEIVER=1
   PARSE_MODE="${ALERTMANAGER_TELEGRAM_PARSE_MODE:-HTML}"
   cat >"$RENDERED" <<EOF
 global:
@@ -152,4 +155,7 @@ else
   cp "$TEMPLATE_SRC" "$RENDERED"
 fi
 
+if [ "$TELEGRAM_RECEIVER" -eq 1 ]; then
+  exec /bin/sh /etc/alertmanager/telegram-log-filter.sh /bin/alertmanager --config.file="$RENDERED" --storage.path=/alertmanager "$@"
+fi
 exec /bin/alertmanager --config.file="$RENDERED" --storage.path=/alertmanager "$@"

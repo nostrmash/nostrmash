@@ -243,6 +243,65 @@ func TestProfileFieldsUseSameWinnerAsCanonicalMetadata(t *testing.T) {
 	assertProjection(replacement.ID, "next")
 }
 
+func TestProfileExternalIdentitiesReconcileOnlyChangedRows(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "profile-external-identity-reconciliation")
+	handlers := derivation.NewHandlers(pool)
+	pgStore := store.NewPostgresStore(pool)
+	author := strings.Repeat("ab", 32)
+	now := time.Now().UTC()
+	longPlatform := strings.Repeat("x", 32)
+	apply := func(id string, offset int64, tags [][]string) {
+		t.Helper()
+		event := newEventForTest(id, author, now.Unix()+offset, 0, tags, `{"name":"fixture"}`, now)
+		if err := insertEvents(t, ctx, pgStore, event); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.UpdateReplaceableState(ctx, event.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := handlers.ProjectProfileFields(ctx, event.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(platform string) (name, proof, revision string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT identity,proof,xmin::text FROM profile_external_identities WHERE pubkey=$1 AND platform=$2`, author, platform).
+			Scan(&name, &proof, &revision); err != nil {
+			t.Fatal(err)
+		}
+		return name, proof, revision
+	}
+	apply("identities-first", 0, [][]string{{"i", "github:owner", "proof-1"}, {"i", "forum:gone"},
+		{"i", longPlatform + "a:first"}, {"i", longPlatform + "b:last"}})
+	if name, _, _ := read(longPlatform); name != "last" {
+		t.Fatalf("normalization collision changed precedence: %s", name)
+	}
+	_, _, original := read("github")
+	apply("identities-second", 1, [][]string{{"i", "github:owner", "proof-1"}, {"i", "invalid"}})
+	if _, _, revision := read("github"); revision != original {
+		t.Fatal("an unchanged identity was rewritten")
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM profile_external_identities WHERE pubkey=$1`, author).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("obsolete platforms survived: %d %v", count, err)
+	}
+	apply("identities-third", 2, [][]string{{"i", "github:owner", "proof-2"}})
+	if name, proof, revision := read("github"); name != "owner" || proof != "proof-2" || revision == original {
+		t.Fatal("the changed proof did not replace the old one")
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM profile_external_identities WHERE pubkey=$1`, author); err != nil {
+		t.Fatal(err)
+	}
+	if err := handlers.ProjectProfileFields(ctx, "identities-third"); err != nil {
+		t.Fatal(err)
+	}
+	if _, proof, _ := read("github"); proof != "proof-2" {
+		t.Fatal("replay did not repair the missing identity")
+	}
+}
+
 func TestProjectGroupMessageAndPoll(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))

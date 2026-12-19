@@ -13,6 +13,7 @@ type Profile = readmodel.Profile
 
 type ProfilePublicStats struct {
 	Availability      string
+	GraphCoverage     *readmodel.GraphCoverage
 	Pubkey            string
 	FollowerCount     int64
 	FollowingCount    int64

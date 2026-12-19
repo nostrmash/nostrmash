@@ -1,0 +1,35 @@
+name: Search recovery rehearsal
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/search-recovery-rehearsal.yml'
+      - 'scripts/ops/rehearse-meili-task-history.py'
+      - 'scripts/ops/rehearse-meili-bounded-snapshot.py'
+      - 'scripts/ops/verify-meili-recovery-bounds.py'
+      - 'scripts/ops/verify-meili-current-recovery.py'
+      - 'scripts/ops/test_verify_meili_current_recovery.py'
+      - 'scripts/ops/fence-meili-recovery-deployments.py'
+      - 'scripts/ops/track-meili-recovery-snapshot.py'
+      - 'scripts/ops/test_track_meili_recovery_snapshot.py'
+      - 'docker-compose.meili-recovery.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pull the production-format Meilisearch version
+        run: docker pull mirror.gcr.io/getmeili/meilisearch:v1.56.0@sha256:1f578fa865f8251894b3bf38d6668d6209a3f451f8f65ab953e129d4c1db5ef4
+      - name: Restore both disposable generations and verify task and document parity
+        run: python3 -B scripts/ops/rehearse-meili-task-history.py
+      - name: Enforce disk-backed capture, archive and restore limits
+        run: python3 -B scripts/ops/rehearse-meili-bounded-snapshot.py
+      - name: Reconcile uncertain native snapshot dispatch without retrying capture
+        run: python3 -B scripts/ops/test_track_meili_recovery_snapshot.py
+      - name: Verify the native snapshot cut and distinguish mutable search fields
+        run: python3 -B scripts/ops/test_verify_meili_current_recovery.py

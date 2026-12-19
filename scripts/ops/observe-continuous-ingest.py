@@ -83,7 +83,7 @@ def queue_groups(limits):
     return QUEUE_GROUPS
 
 
-def load_budget(budget_path, queue_policy_path=None):
+def load_budget(budget_path, queue_policy_path=None, *, operating=False):
     budget = json.loads(budget_path.read_text())
     if queue_policy_path is not None:
         policy = json.loads(queue_policy_path.read_text())
@@ -92,11 +92,15 @@ def load_budget(budget_path, queue_policy_path=None):
         if "queue_budgets" in budget and budget["queue_budgets"] != policy:
             raise ValueError("host queue budgets disagree with the pinned policy")
         budget["queue_budgets"] = policy
-    validate_budget(budget)
+    if operating:
+        validate_operating_budget(budget)
+        budget["operating"] = True
+    else:
+        validate_budget(budget)
     return budget
 
 
-def validate_budget(budget):
+def validate_resource_identity(budget):
     if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", budget["postgres_container"])
             or not re.fullmatch(r"[0-9]{1,20}", budget["postgres_system_id"])
             or not re.fullmatch(r"[0-9]+:[0-9]+", budget["mount_id"])
@@ -104,6 +108,12 @@ def validate_budget(budget):
             or not Path(budget["meili_path"]).is_absolute()):
         raise ValueError("invalid resource identity")
     byte_value(budget, "other_reserved_bytes")
+
+
+def validate_budget(budget):
+    if "operating" in budget or "physical_reserve_bytes" in budget:
+        raise ValueError("the operating policy requires explicit selection")
+    validate_resource_identity(budget)
     byte_value(budget, "meili_baseline_bytes", minimum=1)
     byte_value(budget, "meili_growth_ceiling_bytes", minimum=1, maximum=MAX_MEILI_ALLOWANCE)
     byte_value(budget, "meili_drain_bytes", minimum=1, maximum=budget["meili_growth_ceiling_bytes"])
@@ -115,13 +125,46 @@ def validate_budget(budget):
     for key in ("graph_edges", "graph_history"):
         byte_value(budget["families"][key], "outstanding_and_peak_bytes", minimum=350_000_000)
     if "queue_budgets" in budget:
-        limits = budget["queue_budgets"]
-        if not isinstance(limits, dict) or limits.keys() != queue_groups(limits).keys():
-            raise ValueError("the queue review must cover all workloads")
-        for limit in limits.values():
-            high = byte_value(limit, "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
-            byte_value(limit, "low", maximum=high - 1)
-            byte_value(limit, "max_age_seconds", minimum=1)
+        validate_queues(budget["queue_budgets"])
+
+
+def validate_queues(limits, *, allow_cooldown=False):
+    if not isinstance(limits, dict) or limits.keys() != queue_groups(limits).keys():
+        raise ValueError("the queue review must cover all workloads")
+    for group, limit in limits.items():
+        if "cooldown_aware_resume" in limit and (not allow_cooldown or group != "author-analytics"
+                                                  or type(limit["cooldown_aware_resume"]) is not bool):
+            raise ValueError("cooldown-aware resume is limited to the ordinary author queue")
+        high = byte_value(limit, "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
+        byte_value(limit, "low", maximum=high - 1)
+        byte_value(limit, "max_age_seconds", minimum=1)
+
+
+def validate_operating_budget(budget):
+    required = {"version", "epoch", "mount_id", "postgres_system_id", "postgres_container",
+                "meili_path", "other_reserved_bytes", "physical_reserve_bytes",
+                "durable_ceiling_bytes", "meili_drain_bytes", "families", "queue_budgets"}
+    if (not isinstance(budget, dict) or budget.keys() != required
+            or type(budget["version"]) is not int or budget["version"] != 1):
+        raise ValueError("unknown or incomplete operating policy")
+    validate_resource_identity(budget)
+    byte_value(budget, "physical_reserve_bytes", minimum=1)
+    ceiling = byte_value(budget, "durable_ceiling_bytes", minimum=1)
+    byte_value(budget, "meili_drain_bytes", minimum=1, maximum=ceiling)
+    if set(budget["families"]) != FAMILIES.keys():
+        raise ValueError("the operating policy must account for every storage family")
+    for family in budget["families"].values():
+        if not {"outstanding_and_peak_bytes"} <= family.keys() <= {"outstanding_and_peak_bytes", "advisory_bytes"}:
+            raise ValueError("operating families support commitments and advisories only")
+        byte_value(family, "outstanding_and_peak_bytes", maximum=ceiling)
+        if "advisory_bytes" in family:
+            byte_value(family, "advisory_bytes", minimum=1, maximum=ceiling)
+    if max(WORK_BYTES, durable_commitment(budget)) >= ceiling:
+        raise ValueError("outstanding work consumes the operating ceiling")
+    limits = budget["queue_budgets"]
+    validate_queues(limits, allow_cooldown=True)
+    if limits.keys() != QUEUE_GROUPS_WITH_SEPARATE_SEARCH.keys():
+        raise ValueError("the operating policy requires independent search pressure checks")
 
 
 def apply_transition(budget, transition):
@@ -183,12 +226,15 @@ class WorkloadQueues:
             age = max(ages[queue] for queue in queues)
             if not math.isfinite(age) or age < 0:
                 raise ValueError("invalid queue age")
-            below_low = below_low and depth <= limit["low"]
+            resume_depth = depth
+            if limit.get("cooldown_aware_resume"):
+                resume_depth = byte_value(sample["resume_depths"], "author_analytics", maximum=depth)
+            below_low = below_low and resume_depth <= limit["low"]
             if age >= limit["max_age_seconds"]:
                 reason = "age"
             elif depth >= limit["high"]:
                 reason = "depth"
-            elif group in self.paused and depth > limit["low"]:
+            elif group in self.paused and resume_depth > limit["low"]:
                 reason = "drain"
             else:
                 continue
@@ -203,19 +249,35 @@ def evaluate(budget, sample, previous, trend=None):
     warnings = []
     if sample["mount_id"] != budget["mount_id"] or sample["postgres_system_id"] != budget["postgres_system_id"]:
         return ["resource-identity"], warnings
+    operating = budget.get("operating", False)
     transition_ceiling = budget.get("transition_durable_ceiling_bytes")
-    commitment = durable_commitment(budget) if transition_ceiling is not None else WORK_BYTES
+    commitment = durable_commitment(budget) if operating or transition_ceiling is not None else WORK_BYTES
     work = max(WORK_BYTES, commitment)
-    if sample["free"] - budget["other_reserved_bytes"] < RESERVE + work:
+    physical_reserve = budget["physical_reserve_bytes"] if operating else RESERVE
+    durable_ceiling = budget["durable_ceiling_bytes"] if operating else DURABLE_CEILING
+    physical_floor = physical_reserve + budget["other_reserved_bytes"] + work
+    if sample["free"] < physical_floor:
         holds.append("physical-reserve")
     durable = sample["pg_bytes"] + sample["meili_bytes"]
-    if durable + work >= DURABLE_CEILING:
+    if durable + work >= durable_ceiling:
         holds.append("durable-ceiling")
-    meili_growth = max(0, sample["meili_bytes"] - budget["meili_baseline_bytes"])
-    meili_committed = meili_growth + budget["meili_drain_bytes"]
-    if meili_committed >= budget["meili_growth_ceiling_bytes"]:
-        holds.append("meili-incremental-allocation")
     elapsed = sample["monotonic"] - trend["monotonic"] if trend is not None else 0
+    if operating:
+        prev_durable = trend["pg_bytes"] + trend["meili_bytes"] + work if trend else None
+        if near_limit(durable + work, durable_ceiling, prev_durable, elapsed):
+            warnings.append("durable-capacity")
+        # Forecasts are advisory; the lease is governed by measured stock,
+        # current work commitments and actual queue and WAL pressure.
+        if trend and 0 < elapsed and physical_floor <= sample["free"] and (
+            (trend["free"] - sample["free"]) * TRANSITION_WARNING_SECONDS
+            >= (sample["free"] - physical_floor) * elapsed
+        ):
+            warnings.append("physical-capacity")
+    else:
+        meili_growth = max(0, sample["meili_bytes"] - budget["meili_baseline_bytes"])
+        meili_committed = meili_growth + budget["meili_drain_bytes"]
+        if meili_committed >= budget["meili_growth_ceiling_bytes"]:
+            holds.append("meili-incremental-allocation")
     if transition_ceiling is not None:
         if durable + commitment >= transition_ceiling:
             holds.append("transition-durable-ceiling")
@@ -245,6 +307,10 @@ def evaluate(budget, sample, previous, trend=None):
         allocated = sum(byte_value(sample["tables"], table) for table in tables)
         family = budget["families"][name]
         forecast = allocated + family["outstanding_and_peak_bytes"]
+        if operating:
+            if "advisory_bytes" in family and forecast >= family["advisory_bytes"]:
+                warnings.append(name)
+            continue
         if forecast >= min(750_000_000, family["ceiling_bytes"]):
             warnings.append(name)
         if transition_ceiling is not None:
@@ -270,6 +336,17 @@ def queue_query(budget):
         cap = byte_value(limits[group], "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
         for queue in queues:
             table, stamp, predicate = QUEUE_SOURCES[queue]
+            if queue == "author_analytics" and limits[group].get("cooldown_aware_resume"):
+                # Match the serving sweeper's claim lease and refresh gap.
+                # Active claims still count as work. A missing fresh projection
+                # never earns a cooldown discount. The raw sample stays capped.
+                entries.append(f"""'{queue}',(SELECT json_build_array(count(*),
+                    GREATEST(0,extract(epoch FROM now()-min(q.marked_at))),
+                    count(*) FILTER (WHERE q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS NULL))
+                    FROM (SELECT pubkey,marked_at,claimed_at FROM {table} ORDER BY marked_at,pubkey LIMIT {cap}) q
+                    LEFT JOIN LATERAL (SELECT true AS present FROM author_engagement_stats e
+                        WHERE e.pubkey=q.pubkey AND e.updated_at >= now()-interval '3 minutes' LIMIT 1) fresh ON true)""")
+                continue
             entries.append(
                 f"'{queue}',(SELECT json_build_array(count(*), GREATEST(0, "
                 f"extract(epoch FROM now()-min({stamp})))) "
@@ -313,6 +390,8 @@ def capture(budget, directory):
         queue_samples = sample.pop("queue_samples")
         sample["outstanding_queues"] = {name: counts[0] for name, counts in queue_samples.items()}
         sample["oldest_queue_seconds"] = {name: counts[1] for name, counts in queue_samples.items()}
+        if budget["queue_budgets"]["author-analytics"].get("cooldown_aware_resume"):
+            sample["resume_depths"] = {"author_analytics": queue_samples["author_analytics"][2]}
     sample["pending"] = sum(sample["outstanding_queues"].values())
     return dict(sample, mount_id=mount, free=fs.f_bavail * fs.f_frsize,
                 meili_bytes=int(blocks.stdout.split()[0]), monotonic=mono, observed_at=at)
@@ -359,15 +438,28 @@ def resource_report(budget, sample):
     for name, tables in FAMILIES.items():
         review = budget["families"][name]
         allocated = sum(byte_value(sample["tables"], table) for table in tables)
-        families[name] = dict(allocated_bytes=allocated,
-                              committed_bytes=allocated + review["outstanding_and_peak_bytes"],
-                              ceiling_bytes=review["ceiling_bytes"])
-    return dict(event="continuous_admission_resources", epoch=budget["epoch"],
+        families[name] = dict(allocated_bytes=allocated, committed_bytes=allocated + review["outstanding_and_peak_bytes"])
+        if budget.get("operating"):
+            if "advisory_bytes" in review:
+                families[name]["advisory_bytes"] = review["advisory_bytes"]
+        else:
+            families[name]["ceiling_bytes"] = review["ceiling_bytes"]
+    report = dict(event="continuous_admission_resources", epoch=budget["epoch"],
                 observed_at=sample["observed_at"].isoformat(), free_bytes=sample["free"],
                 postgres_bytes=sample["pg_bytes"], meili_bytes=sample["meili_bytes"],
-                meili_baseline_bytes=budget["meili_baseline_bytes"],
                 retained_wal_bytes=sample["retained_wal"], wal_position_bytes=sample["wal_position"],
                 temporary_bytes=sample["temporary_bytes"], families=families)
+    if budget.get("operating"):
+        report.update(policy="operating-v1", physical_reserve_bytes=budget["physical_reserve_bytes"],
+                      durable_ceiling_bytes=budget["durable_ceiling_bytes"],
+                      durable_commitment_bytes=durable_commitment(budget),
+                      other_reserved_bytes=budget["other_reserved_bytes"],
+                      outstanding_queues=sample["outstanding_queues"], oldest_queue_seconds=sample["oldest_queue_seconds"])
+        if "resume_depths" in sample:
+            report["resume_depths"] = sample["resume_depths"]
+    else:
+        report["meili_baseline_bytes"] = budget["meili_baseline_bytes"]
+    return report
 
 
 def run(budget, output, reader_gid):
@@ -400,6 +492,8 @@ def run(budget, output, reader_gid):
         status = (allow, holds, warnings)
         if status != last_status:
             report = dict(allow=allow, holds=holds, warnings=warnings)
+            if budget.get("operating"):
+                report.update(policy="operating-v1", observed_at=at.isoformat())
             if any(is_queue_hold(reason) for reason in holds):
                 report["outstanding_queues"] = sample["outstanding_queues"]
                 if workload_queues is None:
@@ -410,7 +504,10 @@ def run(budget, output, reader_gid):
             last_status = status
         if (previous is not None and holds != ["resource-identity"]
                 and (last_resource_report is None or sample["monotonic"] - last_resource_report >= RESOURCE_REPORT_SECONDS)):
-            print(json.dumps(resource_report(budget, sample)), flush=True)
+            report = resource_report(budget, sample)
+            if budget.get("operating"):
+                report.update(holds=holds, warnings=warnings)
+            print(json.dumps(report), flush=True)
             last_resource_report = sample["monotonic"]
             if trend is None or sample["monotonic"] - trend["monotonic"] >= 1800:
                 trend = sample
@@ -441,11 +538,13 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--reader-gid", type=int, required=True)
     parser.add_argument("--queue-policy", type=Path, help="versioned independent queue budgets")
-    parser.add_argument("--transition", type=Path, help="reviewed continuous-only ceiling overrides")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--transition", type=Path, help="reviewed continuous-only ceiling overrides")
+    policy.add_argument("--operating-policy", action="store_true", help="use a versioned ordinary operating budget")
     parser.add_argument("--shadow", action="store_true", help="compare with legacy without publishing")
     args = parser.parse_args()
     try:
-        budget = load_budget(args.budget, args.queue_policy)
+        budget = load_budget(args.budget, args.queue_policy, operating=args.operating_policy)
         if args.transition is not None:
             transition = apply_transition(budget, json.loads(args.transition.read_text()))
             if args.shadow:
