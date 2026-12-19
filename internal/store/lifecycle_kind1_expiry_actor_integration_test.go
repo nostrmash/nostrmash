@@ -263,6 +263,27 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	if err != nil || len(preview.PayloadByID) != 1 || len(preview.PayloadByID[eligible]) != 64 || len(preview.EvidenceReceipts) != 4 {
 		t.Fatalf("exact read-only review selected unexpected sources: %+v %v", preview, err)
 	}
+	single := previewRequest
+	single.Limit = 1
+	var scanned, selected int
+	for range 6 {
+		page, err := retention.New(auditor).PreviewKind1ExpiryPage(ctx, single)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scanned += page.Scanned
+		selected += len(page.PayloadByID)
+		if !page.PageFull {
+			break
+		}
+		if page.Next == single.After {
+			t.Fatal("an independently protected row blocked the rolling selector cursor")
+		}
+		single.After = page.Next
+	}
+	if scanned != 3 || selected != 1 {
+		t.Fatalf("bounded continuation changed the candidate cohort: scanned=%d selected=%d", scanned, selected)
+	}
 	validTicket := stage(eligible, receipts, 0)
 	deleted, frontier, err := call(validTicket)
 	if err != nil || deleted != 1 || frontier != now.AddDate(0, 0, -90).Unix() {

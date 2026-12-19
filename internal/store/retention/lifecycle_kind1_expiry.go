@@ -29,6 +29,8 @@ type Kind1ExpiryPage struct {
 	PayloadByID      map[string]string `json:"payload_sha256_by_id"`
 	Scanned          int               `json:"scanned"`
 	PayloadBytes     int64             `json:"payload_bytes"`
+	Next             LifecycleCursor   `json:"next"`
+	PageFull         bool              `json:"page_full"`
 }
 
 // PreviewKind1ExpiryPage returns a proposed manifest without creating a
@@ -59,17 +61,21 @@ func (s *Retention) PreviewKind1ExpiryPage(ctx context.Context, req LifecyclePre
 		if err != nil {
 			return err
 		}
-		page.Cutoff, page.Scanned = cutoff, len(candidates)
+		page.Cutoff, page.Next = cutoff, req.After
+		page.PageFull = len(candidates) == req.Limit
 		page.EvidenceReceipts, err = readCustodyReceipts(ctx, tx, req.Generation, req.EvidenceDigest, cutoff, true)
 		if err != nil {
 			return err
 		}
 		ids := make([]string, 0, min(len(candidates), 32))
 		for _, row := range candidates {
+			page.Scanned++
+			page.Next = row.Cursor
 			if len(row.Reasons) == 0 && row.CreatedAt < cutoff.Unix() && row.Cursor.FirstSeenAt.Before(cutoff) {
 				ids = append(ids, row.Cursor.ID)
 				page.PayloadBytes += row.JSONBytes
 				if len(ids) == cap(ids) {
+					page.PageFull = page.PageFull || page.Scanned < len(candidates)
 					break
 				}
 			}

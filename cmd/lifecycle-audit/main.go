@@ -62,6 +62,8 @@ func run() error {
 	custody := flag.Bool("registered-custody", false, "require four current signed inventories for this proposed generation")
 	activeCustody := flag.Bool("active-custody", false, "require four current signed inventories for this elected generation")
 	exactKind1 := flag.Bool("exact-kind1-candidates", false, "output at most 32 exact candidate hashes from one active-custody page")
+	afterSeen := flag.String("after-first-seen", "", "resume exact kind-1 review after this RFC3339 observation time")
+	afterID := flag.String("after-id", "", "resume exact kind-1 review after this event ID at the observation time")
 	expirySQL := flag.Bool("print-kind1-expiry-install-sql", false, "print the separate DBA installation SQL without connecting to a database")
 	flag.Parse()
 	if *expirySQL {
@@ -81,6 +83,9 @@ func run() error {
 	}
 	if *exactKind1 && (!*activeCustody || *pages != 1 || *family != "canonical_background" || *pinFile != "") {
 		return fmt.Errorf("exact kind-1 candidates require one page of canonical background with active custody")
+	}
+	if (*afterSeen != "" || *afterID != "") && (!*exactKind1 || *afterSeen == "" || *afterID == "") {
+		return fmt.Errorf("supply the complete observation-time and ID cursor for one exact kind-1 page")
 	}
 	effective, err := config.LoadLifecyclePolicy()
 	if err != nil {
@@ -152,6 +157,13 @@ func run() error {
 		request.ActiveEvidence = *activeCustody
 	}
 	if *exactKind1 {
+		if *afterSeen != "" {
+			seen, err := time.Parse(time.RFC3339Nano, *afterSeen)
+			if err != nil || !seen.Before(boundary) {
+				return fmt.Errorf("the candidate cursor requires a past RFC3339 observation time")
+			}
+			request.After = retention.LifecycleCursor{FirstSeenAt: seen, ID: *afterID}
+		}
 		page, err := reader.PreviewKind1ExpiryPage(ctx, request)
 		if err != nil {
 			return err
