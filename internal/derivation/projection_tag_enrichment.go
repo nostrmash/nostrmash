@@ -293,20 +293,29 @@ func hasTagEnrichmentInput(kind int, tags [][]string) bool {
 }
 
 func replaceExternalIdentitiesTx(ctx context.Context, tx pgx.Tx, pubkey string, tags [][]string) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM profile_external_identities WHERE pubkey = $1`, pubkey); err != nil {
-		return err
+	identities := parseExternalIdentities(tags)
+	platforms := make([]string, len(identities))
+	names := make([]string, len(identities))
+	proofs := make([]string, len(identities))
+	for i, identity := range identities {
+		platforms[i], names[i], proofs[i] = identity.Platform, identity.Identity, identity.Proof
 	}
-	for _, identity := range parseExternalIdentities(tags) {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO profile_external_identities (pubkey, platform, identity, proof)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (pubkey, platform) DO UPDATE
-			SET identity = EXCLUDED.identity,
-			    proof = EXCLUDED.proof,
-			    updated_at = now()
-		`, pubkey, identity.Platform, identity.Identity, identity.Proof); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Distinct original platform names can collide after truncation. Preserve
+	// the last parsed row in that case, as in the former sequential upserts.
+	_, err := tx.Exec(ctx, `
+		WITH desired AS MATERIALIZED (
+			SELECT DISTINCT ON (platform) platform, identity, proof
+			FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY AS i(platform, identity, proof, ordinal)
+			ORDER BY platform, ordinal DESC
+		), removed AS (
+			DELETE FROM profile_external_identities stored
+			WHERE stored.pubkey = $1 AND NOT EXISTS (SELECT 1 FROM desired WHERE platform = stored.platform)
+		)
+		INSERT INTO profile_external_identities AS stored (pubkey, platform, identity, proof)
+		SELECT $1, platform, identity, proof FROM desired
+		ON CONFLICT (pubkey, platform) DO UPDATE
+		SET identity = EXCLUDED.identity, proof = EXCLUDED.proof, updated_at = now()
+		WHERE (stored.identity, stored.proof) IS DISTINCT FROM (EXCLUDED.identity, EXCLUDED.proof)
+	`, pubkey, platforms, names, proofs)
+	return err
 }
