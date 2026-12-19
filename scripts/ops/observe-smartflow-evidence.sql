@@ -35,12 +35,15 @@ direct(owner, source, event_id) AS (
     UNION ALL SELECT 'financial','contract.source',"sourceNoteId" FROM obligations
     UNION ALL SELECT 'financial','contract.entry',e."entryEventId" FROM obligations c JOIN "ContestEntry" e ON e."contestId"=c.id
 ),
-signed_posts(source, payload) AS NOT MATERIALIZED (
-    SELECT 'post.signed',"signedEvent" FROM "Post" WHERE "signedEvent" IS NOT NULL
-    UNION ALL SELECT 'post.event',"nostrEvent" FROM "Post" WHERE "nostrEvent" IS NOT NULL
-    UNION ALL SELECT 'article.signed',"signedEvent" FROM "LongFormPost" WHERE "signedEvent" IS NOT NULL
+signed_posts(source, payload, published_id, requires_id) AS NOT MATERIALIZED (
+    SELECT 'post.signed',"signedEvent","nostrEventId",true FROM "Post"
+        WHERE "signedEvent" IS NOT NULL AND "signedEvent"<>'null'::jsonb
+    UNION ALL SELECT 'post.event',"nostrEvent","nostrEventId","currentState"='PUBLISHED' FROM "Post"
+        WHERE "nostrEvent" IS NOT NULL AND "nostrEvent"<>'null'::jsonb
+    UNION ALL SELECT 'article.signed',"signedEvent","nostrEventId",true FROM "LongFormPost"
+        WHERE "signedEvent" IS NOT NULL AND "signedEvent"<>'null'::jsonb
 ), checked_posts AS NOT MATERIALIZED (
-    SELECT source,payload,CASE WHEN jsonb_typeof(payload->'tags')='array'
+    SELECT source,payload,published_id,requires_id,CASE WHEN jsonb_typeof(payload->'tags')='array'
         THEN jsonb_array_length(payload->'tags')<=1024 AND pg_column_size(payload->'tags')<=262144
         ELSE false END AS bounded_tags FROM signed_posts
 ),
@@ -52,7 +55,9 @@ references_found AS (
         THEN p.payload->'tags' ELSE '[]'::jsonb END) tag
     WHERE tag->>0 IN ('e','E','q')
     UNION ALL
-    SELECT 'creator',p.source||'.id',p.payload->>'id' FROM signed_posts p
+    SELECT 'creator',p.source||'.id',CASE WHEN p.payload->>'id' ~ '^[0-9a-f]{64}$' THEN p.payload->>'id'
+        WHEN p.published_id ~ '^[0-9a-f]{64}$' THEN p.published_id ELSE NULL END
+    FROM signed_posts p WHERE p.requires_id OR p.payload->>'id' IS NOT NULL
 )
 SELECT 'snapshot' AS record, null::text AS owner, 'typed_and_signed_sources_only' AS source,
     transaction_timestamp()::text AS value
