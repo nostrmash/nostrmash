@@ -12,11 +12,25 @@ import (
 // kind counter. A repeated event id does not count twice. The raw row is
 // pruned later; kind_activity_daily is kept.
 func (s *PostgresStore) RecordKindCensus(ctx context.Context, eventID, pubkey string, kind int, createdAt int64) (bool, error) {
+	return s.recordKindCensus(ctx, eventID, pubkey, kind, createdAt, false)
+}
+
+// RecordBackfillKindCensus keeps historical census receipts under their page authority.
+func (s *PostgresStore) RecordBackfillKindCensus(ctx context.Context, eventID, pubkey string, kind int, createdAt int64) (bool, error) {
+	return s.recordKindCensus(ctx, eventID, pubkey, kind, createdAt, true)
+}
+
+func (s *PostgresStore) recordKindCensus(ctx context.Context, eventID, pubkey string, kind int, createdAt int64, historical bool) (bool, error) {
 	if s == nil || s.pool == nil {
 		return false, fmt.Errorf("store is not initialized")
 	}
 	inserted := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if historical {
+			if err := requireLegacyBackfill(ctx, tx); err != nil {
+				return err
+			}
+		}
 		var err error
 		inserted, err = recordKindCensusTx(ctx, tx, eventID, pubkey, kind, createdAt)
 		return err

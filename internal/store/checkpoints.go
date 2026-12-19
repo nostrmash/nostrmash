@@ -76,6 +76,14 @@ func (s *PostgresStore) UpsertIngestCheckpoint(ctx context.Context, checkpoint m
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("store is not initialized")
 	}
+	if strings.TrimSpace(checkpoint.Mode) == model.ModeBackfill {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := requireLegacyBackfill(ctx, tx); err != nil {
+				return err
+			}
+			return upsertIngestCheckpoint(ctx, tx, checkpoint)
+		})
+	}
 	return upsertIngestCheckpoint(ctx, s.pool, checkpoint)
 }
 

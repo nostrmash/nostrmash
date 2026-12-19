@@ -265,7 +265,7 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 }
 
 func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte) error {
-	return p.handle(ctx, relayURL, payload, time.Now().UTC(), p.checkpointWriter, nil)
+	return p.handle(ctx, relayURL, payload, time.Now().UTC(), p.checkpointWriter, nil, nil)
 }
 
 type requestedProfile struct {
@@ -315,22 +315,29 @@ func (p *Processor) handleObservation(ctx context.Context, relayURL string, payl
 	if seenAt.IsZero() || seenAt.After(now) || (lookup.profile == nil && now.Sub(seenAt) > 10*time.Second) {
 		return errors.New("invalid relay observation time")
 	}
-	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup)
+	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup, nil)
 }
 
-func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, lookup *requestedObservation) (err error) {
+func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, lookup *requestedObservation, page *requestedBackfill) (err error) {
 	ctx, span := traceutil.StartSpan(ctx, "ingest.live.handle_event",
 		traceutil.KV("relay.url", relayURL),
 	)
 	defer func() {
 		span.End(err)
 	}()
-	if lookup == nil && p.lifecycleRehearsal == nil {
+	if lookup == nil && page == nil && p.lifecycleRehearsal == nil {
 		if handled, dedupErr := p.handleCachedDuplicate(ctx, relayURL, payload, seenAt, checkpoint); handled {
 			return dedupErr
 		}
 	}
 	result := nostr.ParseAndValidate(payload, p.validateOpts)
+	if page != nil && result.Valid() {
+		if !page.matches(result.Event) {
+			return nil
+		}
+		createdAt := result.Event.CreatedAt
+		page.verified = &createdAt
+	}
 	if lookup != nil {
 		if !result.Valid() || result.Event.ID != lookup.eventID {
 			return errors.New("signed observation does not match the requested event")
@@ -434,7 +441,11 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			if p.lifecycleRehearsal != nil {
 				return p.applyLifecycleRehearsal(ctx, relayURL, seenAt, result, checkpoint, lookup)
 			}
-			inserted, err := p.store.RecordKindCensus(
+			record := p.store.RecordKindCensus
+			if page != nil {
+				record = page.writer.RecordBackfillKindCensus
+			}
+			inserted, err := record(
 				ctx, result.Event.ID, result.Event.Pubkey, result.Event.Kind, result.Event.CreatedAt,
 			)
 			if err != nil {
@@ -530,7 +541,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 
 		insert := p.store.InsertCanonicalEventWithResult
-		if lookup != nil {
+		if page != nil {
+			insert = page.writer.InsertBackfillEvent
+		} else if lookup != nil {
 			guarded, ok := p.store.(interface {
 				InsertGuardedNote(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
 				InsertGuardedProfile(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)

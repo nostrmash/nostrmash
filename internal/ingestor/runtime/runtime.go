@@ -453,7 +453,10 @@ func runLifecycle(
 				ConnectTimeout: cfg.Backfill.ConnectTimeout,
 				IdleTimeout:    cfg.Backfill.IdleTimeout,
 			},
-			handlerWithPool(runner.processor.Handle, jobs.WorkerPoolBackfill),
+			func(ctx context.Context, relayURL string, payload []byte, page backfill.PageRequest) (*int64, error) {
+				return runner.processor.HandleBackfillPageEvent(jobs.WithWorkerPool(ctx, jobs.WorkerPoolBackfill),
+					relayURL, payload, page.Kinds, page.Since, page.Until)
+			},
 		)
 		if backfillErr != nil {
 			log.Error("backfill_runner_config", "error", backfillErr)
