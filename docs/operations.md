@@ -274,6 +274,33 @@ unit under hold if verification fails. Journal warnings report the existing
 review deadline. Verify the operator alert route and set the review reminder
 before switching. The review deadline never raises a ceiling.
 
+#### Ordinary production resource policy
+
+Run `observe-continuous-ingest.py <policy.json> <admission.json> --reader-gid <gid> --operating-policy`
+for a deployment on ordinary resource accounting. The version-1 JSON contains
+`epoch`, `mount_id`, `postgres_system_id`, `postgres_container`, `meili_path`,
+`physical_reserve_bytes`, `durable_ceiling_bytes`, `other_reserved_bytes`,
+`meili_drain_bytes`, and the 15 tracked `families`. Each family contains
+`outstanding_and_peak_bytes` and may include `advisory_bytes`. Provide
+`queue_budgets` or pin the full queue policy using `--queue-policy`. An
+explicitly selected operating policy rejects transition settings. The lease
+format, renewal cadence and resource identity checks are the same.
+
+Account for live PostgreSQL and Meilisearch allocation once. The durable
+ceiling includes outstanding ordinary family work and search drain. The
+physical guard preserves its reserve and separately booked host work. Price
+migrations, recovery and temporary work before reserving space. Capacity trend
+and family thresholds are advisory. Actual allocation, WAL, scratch,
+qualification and queue pressure can hold intake.
+
+Save and verify the current unit, override, budget and timer inventory. Compare
+the old and new decisions on identical read-only captures, install a single
+publisher under explicit denial, and check a fresh operating report and lease
+after restart. Retire the obsolete renewal and reversion units once these
+checks pass. Retain the verified predecessor under private custody for an
+explicit rollback. Connect `alert-operating-resources.py` to the existing
+Alertmanager route and verify capacity and stale-lease reporting.
+
 For an epoch-managed Coolify deployment, set the Compose location to `docker-compose.epoch.yml` after the reviewed bounded bootstrap. It combines `docker-compose.coolify.yml` and `docker-compose.continuous.yml` in a single parsed project. Persist `NOSTRMASH_DATASET_EPOCH`, the verified filesystem and PostgreSQL identities, the read-only observer directory, the approved live relays and registry seeds, and the post-reset `ANALYTICS_WEEKLY_COVERAGE_START`. The API and trust worker use the epoch as their Redis prefix. The overlay holds audience publication, qualification shadow, persistent fallback, backfill and contact-list crawling while keeping Compact PageRank, bounded analytics, search synchronization and registry processing enabled. Keep the existing protected configuration and dedicated service connections in the saved deployment settings. Check the rendered configuration and image revision, and confirm the observer can hold and resume intake, before restoring automatic deployments. [Coolify Compose deployment](https://coolify.io/docs/applications/builds/docker-compose)
 
 The production epoch entrypoint uses `docker-compose.coolify-epoch-bind.yml` to pin the existing external Meilisearch volume and the existing read-only observer directory. Coolify 4.7.11 checks the unexpanded Compose source and rejects the portable overlay's parameter expressions in those storage fields. Compare the bindings with the running dedicated resources before saving the entrypoint. Other installations can use the portable `docker-compose.continuous.yml` overlay with their verified `NOSTRMASH_CONTINUOUS_CONTROL_DIR` and `NOSTRMASH_MEILI_VOLUME_NAME`.
@@ -291,6 +318,12 @@ The epoch-managed entrypoint requires `NOSTRMASH_MEILI_VOLUME_NAME`. Use the Doc
 Use `nostrmash_ingest_continuous_frames_total` to compare configured and registry frames reaching guarded admission, processor attempts and handled or failed attempts. Handled frames include duplicates and rejections. Compare with the processor outcome counters and first-sighting rows for accepted-event throughput and relay contribution. The frame counter starts at guarded admission, after the connector's frame filtering. `nostrmash_ingest_continuous_held` reports the latest lease and mount check. Compare `nostrmash_ingest_continuous_phase_seconds` across lease wait, write-slot wait, rate-token wait and processing. A frame holding a write slot can still be waiting for a rate token. Use both wait phases and processor latency before attributing slot wait to database contention. Use the histogram counts and frame counters to identify cancellations or lease rechecks.
 
 Stage `NOSTRMASH_LIVE_WORKERS`, `INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND` and `INGESTOR_CONTINUOUS_MAX_WRITES` independently. The defaults of one worker, five attempts per second and one write keep the starting configuration comparable to the prior production baseline. The candidate supports up to 20 attempts per second and four concurrent writes within the current guard. Compare useful commits, per-relay first and later sightings, queue age and search freshness before selecting a sustained setting. A missing or held lease pauses new dials and writes. Connected streams retain a small bounded buffer and may reconnect when a relay closes them. A failed write reconnects its relay from the durable checkpoint. Coverage resumes only after a new successful live boundary on a reconnected stream.
+
+Use the epoch overlay's `NOSTRMASH_LIVE_AUTHOR_ANALYTICS_WORKERS` and
+`NOSTRMASH_LIVE_PROFILE_STATS_WORKERS` to pace the two independently guarded
+queues. The corresponding `*_BATCH_SIZE` overrides keep their ten-row defaults.
+Change one measured bottleneck per stage and compare queue age, completed
+repairs, lock contention, search synchronisation and database connections.
 
 For a standalone installation using the unguarded mode:
 
