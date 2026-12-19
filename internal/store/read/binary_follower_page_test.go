@@ -107,9 +107,9 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 }
 
 type inspectedGraphPlan struct {
-	Name  string `json:"Subplan Name"`
-	Rows  int    `json:"Actual Rows"`
-	Loops int    `json:"Actual Loops"`
+	Name  string  `json:"Subplan Name"`
+	Rows  float64 `json:"Actual Rows"`
+	Loops float64 `json:"Actual Loops"`
 	Plans []inspectedGraphPlan
 }
 
