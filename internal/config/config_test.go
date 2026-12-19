@@ -357,6 +357,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	t.Setenv("PRIMAL_WS_ALLOWED_ORIGINS", "")
 	t.Setenv("PRIMAL_WS_ALLOW_ANY_ORIGIN", "")
 	t.Setenv("API_DISCOVERY_CACHE_ENABLED", "")
+	t.Setenv("API_KIND_CALENDAR_ENABLED", "")
 	t.Setenv("API_DISCOVERY_CACHE_MAX_ENTRIES", "")
 	t.Setenv("API_DISCOVERY_CACHE_BUNDLE_TTL", "")
 	t.Setenv("API_DISCOVERY_CACHE_DISCOVERY_TTL", "")
@@ -372,6 +373,9 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.HTTP.MaxBatchSize != 200 || cfg.HTTP.RateLimitRPM != 240 || cfg.HTTP.RateLimitBurst != 60 {
 		t.Fatalf("unexpected api defaults: %#v", cfg.HTTP)
+	}
+	if cfg.KindCalendar.Enabled {
+		t.Fatal("kind calendar refresh should be disabled by default")
 	}
 	if cfg.HTTP.DiscoveryRateLimitRPM != 90 ||
 		cfg.HTTP.PersonalizedRateLimitRPM != 30 ||
@@ -432,6 +436,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	t.Setenv("PRIMAL_WS_ALLOW_ANY_ORIGIN", "true")
 	t.Setenv("DEBUG_ADDR", "127.0.0.1:6060")
 	t.Setenv("API_DISCOVERY_CACHE_ENABLED", "false")
+	t.Setenv("API_KIND_CALENDAR_ENABLED", "true")
 	t.Setenv("API_DISCOVERY_CACHE_MAX_ENTRIES", "120")
 	t.Setenv("API_DISCOVERY_CACHE_BUNDLE_TTL", "20s")
 	t.Setenv("API_DISCOVERY_CACHE_DISCOVERY_TTL", "30s")
@@ -446,6 +451,9 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	}
 	if cfg.HTTP.MaxBatchSize != 75 {
 		t.Fatalf("unexpected max batch size: %d", cfg.HTTP.MaxBatchSize)
+	}
+	if !cfg.KindCalendar.Enabled {
+		t.Fatal("kind calendar refresh should accept explicit activation")
 	}
 	if cfg.HTTP.DiscoveryRateLimitRPM != 88 ||
 		cfg.HTTP.SuggestRateLimitRPM != 77 ||

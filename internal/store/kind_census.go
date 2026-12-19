@@ -17,7 +17,19 @@ func (s *PostgresStore) RecordKindCensus(ctx context.Context, eventID, pubkey st
 	}
 	inserted := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		day := time.Unix(createdAt, 0).UTC().Format("2006-01-02")
+		day := time.Unix(createdAt, 0).UTC().Format(time.DateOnly)
+		var admission string
+		var authoritative bool
+		if err := tx.QueryRow(ctx, "SELECT historical_admit($1,$2::date,$3,$4,'census'), historical_owns_totals()",
+			eventID, day, kind, pubkey).Scan(&admission, &authoritative); err != nil {
+			return fmt.Errorf("record historical census admission: %w", err)
+		}
+		if authoritative && admission != "accepted" {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, "SELECT historical_apply_kind($1,$2::date,'census')", eventID, day); err != nil {
+			return fmt.Errorf("apply historical census effect: %w", err)
+		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO kind_census_events (event_id, kind, pubkey, created_at, seen_day)
 			VALUES ($1, $2, $3, $4, $5::date)
@@ -30,7 +42,10 @@ func (s *PostgresStore) RecordKindCensus(ctx context.Context, eventID, pubkey st
 			return nil
 		}
 		inserted = true
-		return bumpKindActivityTx(ctx, tx, pubkey, kind, day)
+		if !authoritative {
+			return bumpKindActivityTx(ctx, tx, pubkey, kind, day)
+		}
+		return nil
 	})
 	return inserted, err
 }

@@ -52,12 +52,32 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		return err
 	}
 
-	pool, err := store.OpenPool(ctx, cfg.Shared.Database.URL, cfg.Shared.Database.MaxConns, "nostrmash-"+cfg.Shared.ServiceName)
+	database := cfg.Shared.Database
+	calendarEnabled := cfg.KindCalendar.Enabled && cfg.DiscoveryCache.Enabled
+	if calendarEnabled {
+		database, err = reserveCalendarConnection(database)
+		if err != nil {
+			return err
+		}
+	}
+	pool, err := store.OpenPool(ctx, database.URL, database.MaxConns, "nostrmash-"+cfg.Shared.ServiceName)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 	metrics.RegisterDBPool(pool)
+	var calendarPool *pgxpool.Pool
+	if calendarEnabled {
+		background, err := calendarPoolConfig(pool.Config(), cfg.KindCalendar.DatabaseURL)
+		if err != nil {
+			return err
+		}
+		calendarPool, err = pgxpool.NewWithConfig(ctx, background)
+		if err != nil {
+			return err
+		}
+		defer calendarPool.Close()
+	}
 
 	appVersion := envOrDefault("APP_VERSION", "dev")
 	version := resolveBuildVersion(build.Version, appVersion)
@@ -311,6 +331,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	handlers, err := api.NewHandlersWithOptions(queryStore, api.HandlersOptions{
 		MaxBatchSize:             cfg.HTTP.MaxBatchSize,
 		Pool:                     pool,
+		KindCalendarPool:         calendarPool,
 		QueryOptions:             queryOptions,
 		Hydration:                cfg.Hydration,
 		RelayCatalogFreshness:    cfg.RelayCatalogFreshness,
@@ -526,6 +547,41 @@ func resolveBuildVersion(buildVersion, appVersion string) string {
 		return v
 	}
 	return strings.TrimSpace(appVersion)
+}
+
+func reserveCalendarConnection(database config.DatabaseConfig) (config.DatabaseConfig, error) {
+	pool, err := pgxpool.ParseConfig(database.URL)
+	if err != nil {
+		return database, errors.New("invalid database pool configuration for the kind calendar")
+	}
+	if database.MaxConns <= 0 {
+		database.MaxConns = pool.MaxConns
+	}
+	if database.MaxConns < 4 || pool.MinConns >= database.MaxConns || pool.MinIdleConns >= database.MaxConns {
+		return database, errors.New("kind calendar needs one connection and at least three remaining API connections")
+	}
+	database.MaxConns--
+	return database, nil
+}
+
+func calendarPoolConfig(background *pgxpool.Config, credentialsURL string) (*pgxpool.Config, error) {
+	if credentialsURL != "" {
+		credentials, err := pgxpool.ParseConfig(credentialsURL)
+		if err != nil {
+			return nil, errors.New("invalid calendar database credentials URL")
+		}
+		source, role := background.ConnConfig, credentials.ConnConfig
+		if source.Host != role.Host || source.Port != role.Port || source.Database != role.Database {
+			return nil, errors.New("kind calendar credentials must target the serving database")
+		}
+		// Retain the serving database's TLS, routes and pool settings.
+		source.User, source.Password = role.User, role.Password
+	}
+	background.MaxConns = 1
+	background.MinConns = 0
+	background.MinIdleConns = 0
+	background.ConnConfig.RuntimeParams["application_name"] = "nostrmash-api-kind-calendar"
+	return background, nil
 }
 
 func envOrDefault(key, def string) string {

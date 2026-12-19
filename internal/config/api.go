@@ -14,6 +14,7 @@ type APIConfig struct {
 	Relay          APIRelayConfig
 	RelayFallback  APIRelayFallbackConfig
 	DiscoveryCache APIDiscoveryCacheConfig
+	KindCalendar   APIKindCalendarConfig
 	Meilisearch    MeilisearchConfig
 	Hydration      HydrationConfig
 	// RelayCatalogFreshness is how recently a read probe must have succeeded
@@ -120,6 +121,11 @@ type APIDiscoveryCacheConfig struct {
 	TrendingTTL    time.Duration
 	StatsTTL       time.Duration
 	PublicStatsTTL time.Duration
+}
+
+type APIKindCalendarConfig struct {
+	Enabled     bool
+	DatabaseURL string
 }
 
 type MeilisearchConfig struct {
@@ -353,6 +359,10 @@ func LoadAPI() (APIConfig, error) {
 			TrendingTTL:    discoveryTrendingTTL,
 			StatsTTL:       discoveryStatsTTL,
 			PublicStatsTTL: discoveryPublicStatsTTL,
+		},
+		KindCalendar: APIKindCalendarConfig{
+			Enabled:     getEnvBool("API_KIND_CALENDAR_ENABLED", false),
+			DatabaseURL: strings.TrimSpace(getEnv("API_KIND_CALENDAR_DATABASE_URL", "")),
 		},
 		Meilisearch: MeilisearchConfig{
 			Enabled:      getEnvBool("MEILI_ENABLED", false),

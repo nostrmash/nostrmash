@@ -249,6 +249,11 @@ func insertCanonicalEventTx(
 	}
 
 	if outcome.EventInserted {
+		authoredDay := time.Unix(event.CreatedAt, 0).UTC().Format(time.DateOnly)
+		if _, err := tx.Exec(ctx, "SELECT historical_admit($1,$2::date,$3,$4,'stored')",
+			event.ID, authoredDay, event.Kind, event.Pubkey); err != nil {
+			return outcome, fmt.Errorf("record historical admission: %w", err)
+		}
 		if err := indexNewAuthorFeedEventTx(ctx, tx, event, tags); err != nil {
 			return outcome, err
 		}

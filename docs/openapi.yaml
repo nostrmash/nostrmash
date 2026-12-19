@@ -3310,6 +3310,20 @@ paths:
       responses:
         '200':
           description: Thread shape series
+  /api/v2/discovery/stats/kinds:
+    get:
+      tags: [public]
+      summary: Kind counts over completed UTC calendar dates
+      description: Recorded observations and author-days use a local rollup. Retained distinct authors count the exact union of available membership. Observed and complete distinct counts are null until their coverage is established. The response can be unavailable while a background refresh runs.
+      parameters:
+        - in: query
+          name: window
+          schema: { type: string, enum: [1d, 7d, 30d], default: 7d }
+      responses:
+        '200':
+          description: Calendar bounds, coverage, snapshot state, and per-kind counts
+        '400':
+          $ref: '#/components/responses/Error'
   /api/v1/discovery/zaps/leaderboard:
     get:
       tags: [public]

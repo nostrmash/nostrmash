@@ -22,10 +22,11 @@ func TestEventVectorUpgradePreservesSignedEventsAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending, err := dbmigrate.Pending(ctx, pool)
-	if err != nil || !slices.Equal(pending, []string{
+	want := []string{
 		"000174_crawl_refresh_retirement.sql", "000175_drop_legacy_events_content_vector.sql",
-	}) {
-		t.Fatalf("expected the exact ordered upgrade from schema 173, got %v with %v", pending, err)
+	}
+	if err != nil || len(pending) < len(want) || !slices.Equal(pending[:len(want)], want) {
+		t.Fatalf("expected the 173 to 175 upgrade before later migrations, got %v with %v", pending, err)
 	}
 	const createdAt int64 = 1796083200
 	const content = "Search continuity after the event vector upgrade"
