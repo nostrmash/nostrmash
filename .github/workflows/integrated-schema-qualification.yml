@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: f4890a1bcbe1d107a48fd56c73e88fe0f73c1cb8
+          ref: f54276f7250710b96a412afbaaa71003d0ae7d76
           path: foundation-source
           persist-credentials: false
       - uses: actions/setup-go@v7
