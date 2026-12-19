@@ -54,6 +54,9 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 	slices.Sort(ids)
 	inventory := func(owner string, docs []string, revision int64, cutoff time.Time, keyEpoch ...int64) store.LifecycleEvidenceImport {
 		t.Helper()
+		if docs == nil {
+			docs = []string{}
+		}
 		digest := sha256.New()
 		for _, id := range docs {
 			key, err := hex.DecodeString(id)

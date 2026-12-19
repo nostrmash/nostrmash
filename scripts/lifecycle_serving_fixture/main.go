@@ -45,6 +45,7 @@ type fixture struct {
 	Exact       event   `json:"exact"`
 	Ancestor    event   `json:"ancestor"`
 	Reply       event   `json:"reply"`
+	Closed      event   `json:"closed"`
 	Rejected    event   `json:"rejected"`
 	Crawl       []event `json:"crawl"`
 }
@@ -109,6 +110,7 @@ func serve(path string) error {
 		Profile:     signed(key, now, 0, `{"name":"guarded profile"}`, [][]string{}),
 		Exact:       signed(key, now, 1, "guarded exact note", [][]string{}),
 		Ancestor:    signed(key, now-120, 1, "guarded ancestor", [][]string{{"e", strings.Repeat("2", 64), "", "root"}}),
+		Closed:      signed(key, now-95*86400, 1, "verified closed-window read through", [][]string{{"e", strings.Repeat("3", 64), "", "root"}}),
 		Rejected:    signed(key, now-60, 1, "expired through lookup", [][]string{{"expiration", fmt.Sprint(now - 1)}}),
 	}
 	f.Reply = signed(key, now, 1, "thread with missing ancestry", [][]string{
@@ -138,15 +140,16 @@ func serve(path string) error {
 	mux := http.NewServeMux()
 	cut := filepath.Join(filepath.Dir(path), "balanced-cut")
 	var firstStoredPrimary atomic.Bool
-	mux.HandleFunc("/configured", relay([]event{f.Legacy}, []event{f.Note, f.Overlap, f.Reply}, f.Crawl, cut, &firstStoredPrimary))
-	mux.HandleFunc("/dynamic", relay(nil, []event{f.Contact, f.Census, f.CensusOlder}, nil, cut, nil))
+	mux.HandleFunc("/configured", relay([]event{f.Legacy}, []event{f.Note, f.Overlap, f.Reply}, f.Crawl,
+		[]event{f.Exact, f.Ancestor, f.Rejected, f.Closed}, cut, &firstStoredPrimary))
+	mux.HandleFunc("/dynamic", relay(nil, []event{f.Contact, f.Census, f.CensusOlder}, nil, nil, cut, nil))
 	mux.HandleFunc("/publish", publicationRelay)
-	mux.HandleFunc("/lookup", relay([]event{f.Profile, f.Exact, f.Ancestor, f.Rejected}, nil, []event{f.Profile}, "", nil))
+	mux.HandleFunc("/lookup", relay(nil, nil, []event{f.Profile}, nil, "", nil))
 	server := http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 5 * time.Second}
 	return server.ServeTLS(listener, os.Getenv("LIFECYCLE_FIXTURE_CERT"), os.Getenv("LIFECYCLE_FIXTURE_KEY"))
 }
 
-func relay(legacy, active, authors []event, cut string, disconnect *atomic.Bool) http.HandlerFunc {
+func relay(legacy, active, authors, exact []event, cut string, disconnect *atomic.Bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var upgrader websocket.Upgrader
 		ws, err := upgrader.Upgrade(w, r, nil)
@@ -180,10 +183,13 @@ func relay(legacy, active, authors []event, cut string, disconnect *atomic.Bool)
 			if split {
 				selected = active
 			}
-			if len(filter.Authors) != 0 {
+			switch {
+			case len(filter.Authors) != 0:
 				selected = authors
+			case len(filter.IDs) != 0:
+				selected = exact
 			}
-			interrupted := split && disconnect != nil && len(filter.Authors) == 0 &&
+			interrupted := split && disconnect != nil && len(filter.Authors) == 0 && len(filter.IDs) == 0 &&
 				!strings.HasSuffix(sub, "-census") && disconnect.CompareAndSwap(false, true)
 			for _, event := range selected {
 				if (len(filter.Kinds) == 0 || slices.Contains(filter.Kinds, event.Kind)) &&

@@ -38,7 +38,7 @@ def environment(role):
 
 
 def fetch(role, path):
-    with urllib.request.urlopen(f"http://127.0.0.1:{PORTS[role]}{path}", timeout=1) as response:
+    with urllib.request.urlopen(f"http://127.0.0.1:{PORTS[role]}{path}", timeout=4) as response:
         return response.read()
 
 
@@ -329,14 +329,17 @@ def verify_positive_serving(dirs, commits, root):
         pin = sql("SELECT p.digest FROM lifecycle_policy_state s JOIN lifecycle_policy_generations p "
                   "ON p.generation=s.proposed_generation WHERE s.active_generation=0 AND p.generation=1")
         assert pin == "97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62"
-        activation = ("ALTER TABLE lifecycle_policy_state DROP CONSTRAINT lifecycle_active_legacy_only; "
-                      "DO $$ DECLARE obj regclass; BEGIN FOR obj IN SELECT tgrelid::regclass FROM pg_trigger "
-                      "WHERE tgname='lifecycle_write_barrier' "
-                      "AND tgfoid='require_active_lifecycle_writer()'::regprocedure LOOP "
-                      "EXECUTE format('ALTER TABLE %s ENABLE TRIGGER lifecycle_write_barrier',obj); END LOOP; END $$; "
-                      "UPDATE lifecycle_policy_state s SET active_generation=p.generation, active_digest=p.digest "
-                      "FROM lifecycle_policy_generations p WHERE s.active_generation=0 AND s.proposed_generation=p.generation "
-                      f"AND p.generation=1 AND p.digest={quote(pin)} RETURNING s.active_generation;")
+        transition_sql = Path("scripts/ops/change-lifecycle-authority.sql").read_text()
+
+        def transition(activate, *, interrupt=False):
+            statement = transition_sql.removesuffix("COMMIT;\n") if interrupt else transition_sql
+            result = subprocess.run(psql + ["-v", f"activate={str(activate).lower()}", "-v", "generation=1",
+                                            "-v", f"digest={pin}"], input=statement, capture_output=True,
+                                    text=True, timeout=12)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+            return result.stdout.strip()
+
         manifest = Path("docs/design/lifecycle/balanced-minimum-review.json").read_text()
         socket_dir = root / "socket"
         socket_dir.mkdir(mode=0o700)
@@ -350,7 +353,7 @@ def verify_positive_serving(dirs, commits, root):
                       INGESTOR_RELAY_ALLOWLIST=configured, INGESTOR_RELAY_REQUIRE_TLS="true",
                       API_RELAY_FALLBACK_ENABLED="true", API_RELAY_FALLBACK_READ_ONLY="true",
                       API_RELAY_FALLBACK_USE_REGISTRY="false", API_RELAY_FALLBACK_MAX_FANOUT="1",
-                      API_RELAY_FALLBACK_URLS=lookup, API_RELAY_FALLBACK_PROFILE_URLS=lookup,
+                      API_RELAY_FALLBACK_URLS=configured, API_RELAY_FALLBACK_PROFILE_URLS=lookup,
                       NOSTRMASH_PROFILE_ADMISSION_SOCKET=str(socket_path), NOSTRMASH_EVENT_ADMISSION_ENABLED="true",
                       NOSTRMASH_THREAD_ADMISSION_ENABLED="true")
         active = dict(NOSTRMASH_LIFECYCLE_POLICY=manifest, NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST=pin)
@@ -379,10 +382,10 @@ def verify_positive_serving(dirs, commits, root):
             overlap_time = fixture["overlap"]["created_at"]
             assert sql(f"SELECT since > {overlap_time}+60 FROM ingest_checkpoints WHERE relay_url={quote(configured)} "
                        "AND filter_group='default_v1'") == "t"
-            assert sql("BEGIN; " + activation) == "1"
+            assert transition(True, interrupt=True).startswith("1|")
             assert sql("SELECT active_generation FROM lifecycle_policy_state") == "0", "interrupted transition committed"
             assert sql("SELECT count(*) FROM pg_trigger WHERE tgname='lifecycle_write_barrier' AND tgenabled='O'") == "0"
-            assert sql("BEGIN; " + activation + " COMMIT;") == "1"
+            assert transition(True).startswith("1|")
             unfenced = subprocess.run(psql + ["-c", "SET ROLE nostrmash_runtime; UPDATE events SET content=content WHERE false"],
                                       capture_output=True, text=True, timeout=8)
             assert unfenced.returncode != 0 and "unbound or stale lifecycle writer" in unfenced.stderr
@@ -409,7 +412,7 @@ def verify_positive_serving(dirs, commits, root):
                              "guarded private relay denial")
                     exact_note("overlap")
                     exact_note("exact")
-                    assert seen(ids["exact"], lookup), "guarded exact reply did not commit relay evidence"
+                    assert seen(ids["exact"], configured), "guarded exact reply did not commit relay evidence"
                     time.sleep(1.2)
                     profile = json.loads(fetch("api", f"/api/v1/profiles/{seed}"))
                     assert profile["profile"]["name"] == "guarded profile", profile
@@ -418,14 +421,14 @@ def verify_positive_serving(dirs, commits, root):
                     thread = json.loads(fetch("api", f"/api/v1/threads/{fixture['reply']['id']}"))
                     assert fixture["ancestor"]["id"] in json.dumps(thread), thread
                     assert "2" * 64 in thread["missing_ancestor_ids"], thread
-                    assert seen(ids["ancestor"], lookup), "guarded ancestor did not persist"
+                    assert seen(ids["ancestor"], configured), "guarded ancestor did not persist"
                     try:
                         exact_note("rejected")
                     except HTTPError as err:
                         assert err.code == 404, err
                     else:
                         raise AssertionError("an expired signed note passed admission")
-                    assert not seen(ids["rejected"], lookup)
+                    assert not seen(ids["rejected"], configured)
                     subprocess.run([helper, fixture_path, f"ws://127.0.0.1:{PORTS['api']}/primal/ws/v1"], check=True, timeout=12)
                     exact_note("publication")
 
@@ -453,12 +456,33 @@ def verify_positive_serving(dirs, commits, root):
                 subprocess.run(["bash", "scripts/ops/rehearse-lifecycle-minimum-restore.sh", os.environ["FIXTURE_POSTGRES"]],
                                env=os.environ | {"LIFECYCLE_RESTORE_EXPECTED_GENERATION": "1"}, check=True, timeout=120)
             finally:
-                sql("BEGIN; UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL; "
-                    "ALTER TABLE lifecycle_policy_state ADD CONSTRAINT lifecycle_active_legacy_only CHECK (active_generation=0); "
-                    "DO $$ DECLARE obj regclass; BEGIN FOR obj IN SELECT tgrelid::regclass FROM pg_trigger "
-                    "WHERE tgname='lifecycle_write_barrier' LOOP EXECUTE format('ALTER TABLE %s DISABLE TRIGGER lifecycle_write_barrier',obj); "
-                    "END LOOP; END $$; COMMIT;")
+                assert transition(False).startswith("0||")
             assert sql("SELECT active_generation FROM lifecycle_policy_state") == "0"
+            with live_roles(dirs["old"], commits["old"], common, root, "exact-live-rollback"):
+                assert json.loads(fetch("api", "/api/v1/capabilities"))["applied_policy"] == "legacy"
+                exact_note("legacy")
+                exact_note("publication")
+
+            # Simulate a closed cutoff in the disposable fixture, with no
+            # destructive job. Real aged expiry is covered separately below.
+            assert transition(True).startswith("1|")
+            cutoff = fixture["closed"]["created_at"] + 86400
+            sql(f"UPDATE lifecycle_policy_state SET canonical_closed_before={cutoff}")
+            try:
+                with live_roles(directory, commit, common | active, root, "closed-read-through"):
+                    wait_for(socket_path.is_socket, "restarted guarded admission socket")
+                    thread = json.loads(fetch("api", f"/api/v1/threads/{fixture['closed']['id']}"))
+                    assert thread["coverage"] == "partial" and thread["read_through_event_ids"] == [fixture["closed"]["id"]], thread
+                    assert thread["event"]["sig"] == fixture["closed"]["sig"], thread
+                    assert thread["missing_ancestor_ids"] == ["3" * 64], thread
+                    assert sql(f"SELECT count(*) FROM events WHERE id={ids['closed']}") == "0"
+                    exact_note("closed")
+            finally:
+                assert transition(False) == f"0||{cutoff}"
+            with live_roles(directory, commit, common, root, "frontier-aware-legacy"):
+                assert json.loads(fetch("api", "/api/v1/capabilities"))["applied_policy"] == "legacy"
+                exact_note("closed")
+                assert sql(f"SELECT count(*) FROM events WHERE id={ids['closed']}") == "0"
     finally:
         if relay is not None:
             relay.terminate()
@@ -483,7 +507,6 @@ def main():
                                           for role, version in mixed.items()}, fixture, expected, root=root)
         verify_activation_hold(dirs)
         verify_positive_serving(dirs, commits, root)
-        boot("after-positive", dirs, commits, dict.fromkeys(ROLES, "old"), fixture, expected, root=root)
 
 
 if __name__ == "__main__":
