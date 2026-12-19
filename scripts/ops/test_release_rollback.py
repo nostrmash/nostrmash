@@ -63,9 +63,11 @@ class ReleaseRollbackTest(unittest.TestCase):
             root = Path(work)
             compose_path = root / "source.json"
             roles = rollback.APP_ROLES + ("edge",)
+            marker = "synthetic_telegram_credential_for_tests_only"
             compose_path.write_text(json.dumps({"services": {
                 role: {"image": "fixture:mutable", "build": {"context": "."},
-                       "environment": {"POLICY": "synthetic", "LITERAL": "$${fixture_missing}:$$second"}} for role in roles
+                       "environment": {"POLICY": "synthetic", "LITERAL": "$${fixture_missing}:$$second",
+                                       "ALERTMANAGER_TELEGRAM_BOT_TOKEN": marker}} for role in roles
             }}))
             scratch = root / "fixture.tar.gz"
             app, edge = image_archive(scratch)
@@ -86,8 +88,11 @@ class ReleaseRollbackTest(unittest.TestCase):
                     rollback.capture(next_release)
             folder = root / args.source
             self.assertEqual(0, (folder / "compose.json").stat().st_mode & 0o077)
+            self.assertNotIn(marker, (folder / "compose.json").read_text())
             manifest, compose = rollback.verified(folder, args.source, args.schema)
             self.assertEqual(archived, manifest)
+            legacy = rollback.restore_config(compose_path.read_bytes(), {"app": app, "edge": edge})
+            self.assertNotIn(marker, json.dumps(legacy))
             for role in roles:
                 service = compose["services"][role]
                 self.assertEqual(edge if role == "edge" else app, service["image"])

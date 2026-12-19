@@ -62,6 +62,7 @@ services:
     volumes:
       - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
       - ./alertmanager/entrypoint.sh:/etc/alertmanager/entrypoint.sh:ro
+      - ./alertmanager/telegram-log-filter.sh:/etc/alertmanager/telegram-log-filter.sh:ro
       - alertmanager_data:/alertmanager
     expose:
       - "9093"
