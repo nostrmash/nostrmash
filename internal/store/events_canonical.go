@@ -322,6 +322,15 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	return insertEventRelayProvenance(ctx, s.pool, eventID, relayURL, seenAt, pubkey)
 }
 
+func (s *PostgresStore) InsertReplayProvenance(ctx context.Context, eventID, relayURL string, seenAt time.Time, pubkey string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := requireLegacyBackfill(ctx, tx); err != nil {
+			return err
+		}
+		return insertEventRelayProvenance(ctx, tx, eventID, relayURL, seenAt, pubkey)
+	})
+}
+
 func insertEventRelayProvenance(ctx context.Context, db interface {
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }, eventID, relayURL string, seenAt time.Time, pubkey string) error {

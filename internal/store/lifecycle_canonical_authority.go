@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -66,6 +67,22 @@ func requireLegacyBackfill(ctx context.Context, tx pgx.Tx) error {
 		return errors.New("historical page ingestion requires separate recovery authority")
 	}
 	return nil
+}
+
+// WithLegacyReplayScope keeps the reviewed generation stable while replay
+// uses the existing job handlers and their separate database transactions.
+func (s *PostgresStore) WithLegacyReplayScope(ctx context.Context, run func(context.Context) error) error {
+	if s.pool.Config().MaxConns < 2 {
+		return errors.New("replay needs a separate connection for its lifecycle fence")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := requireLegacyBackfill(ctx, tx); err != nil {
+			return err
+		}
+		return run(ctx)
+	})
 }
 
 // FenceOptionalSurface protects the projection commit from a concurrent

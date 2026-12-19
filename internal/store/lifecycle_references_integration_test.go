@@ -150,3 +150,46 @@ func TestLifecycleReservationsFenceConcurrentCanonicalRetirement(t *testing.T) {
 	assertLifecycleCount(t, pool, 1, "SELECT reference_count FROM lifecycle_policy_state WHERE singleton")
 	assertLifecycleCount(t, pool, 1, "SELECT reference_count FROM lifecycle_evidence_owners WHERE owner='creator'")
 }
+
+func TestLifecycleEnforcementProofDoesNotStarveUntrustedReportPurge(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	now := time.Now().UTC()
+	observed := now.AddDate(0, 0, -100)
+	trial := openLifecycleFixture(t, pool, nil, 1, "balanced", "", false)
+	target := strings.Repeat("d", 64)
+	protected, firstProof := lifecycleSigned(t, 1984, observed.Add(-time.Hour), "case evidence", []string{"e", target, "spam"})
+	ordinary, secondProof := lifecycleSigned(t, 1984, observed, "ordinary report", []string{"e", target, "spam"})
+	lifecycleIngest(t, trial, firstProof, observed, "canonical", true)
+	lifecycleIngest(t, trial, secondProof, observed, "canonical", true)
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET status='succeeded', finished_at=clock_timestamp()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed) VALUES ($1,1,false)`, strings.Repeat("c", 64)); err != nil {
+		t.Fatal(err)
+	}
+	seed := sha256.Sum256([]byte("fixture reporting authority"))
+	key := ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+	if _, err := pool.Exec(ctx, `INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ('enforcement',$1,1)`, []byte(key)); err != nil {
+		t.Fatal(err)
+	}
+	reservation, err := store.ReserveLifecycleReference(ctx, pool, "enforcement", strings.Repeat("b", 64), protected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	purge := store.NewPostgresStore(pool).Retention
+	cutoff := now.AddDate(0, 0, -90)
+	if count, err := purge.PurgeUntrustedAuthorEvents(ctx, cutoff, cutoff, 1); err != nil || count != 1 {
+		t.Fatalf("retire one ordinary report: %d %v", count, err)
+	}
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", protected)
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", ordinary)
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1", target)
+	if err := store.ReleaseLifecycleReference(ctx, pool, "enforcement", reservation); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := purge.PurgeUntrustedAuthorEvents(ctx, cutoff, cutoff, 1); err != nil || count != 1 {
+		t.Fatalf("retire released report: %d %v", count, err)
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", protected)
+}
