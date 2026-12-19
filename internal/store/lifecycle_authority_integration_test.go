@@ -27,23 +27,23 @@ func TestDurableLifecycleProposalAndServingBoundary(t *testing.T) {
 	if err != nil || initial.AppliedPolicy != "legacy" || initial.ActiveGeneration != 0 || initial.Proposed != nil {
 		t.Fatalf("initial active policy: %+v %v", initial, err)
 	}
-	policy := func(generation int, preset string) lifecycle.Effective {
+	policy := func(version, generation int, preset string) lifecycle.Effective {
 		t.Helper()
-		manifest := fmt.Sprintf(`{"version":1,"generation":%d,"preset":%q,"capacity":{
-			"postgres_bytes":12000000000,"search_bytes":5000000000,"free_reserve_bytes":1000000000}}`, generation, preset)
+		manifest := fmt.Sprintf(`{"version":%d,"generation":%d,"preset":%q,"capacity":{
+			"postgres_bytes":12000000000,"search_bytes":5000000000,"free_reserve_bytes":1000000000}}`, version, generation, preset)
 		p, err := config.ResolveLifecyclePolicy([]byte(manifest))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	first := policy(1, "balanced")
+	first := policy(1, 1, "balanced")
 	staged, err := store.ProposeLifecyclePolicy(ctx, pool, first, store.LifecycleProposalRef{})
 	if err != nil || staged.Proposed == nil || staged.Proposed.Digest != first.Digest || staged.ActiveGeneration != 0 {
 		t.Fatalf("initial proposal: %+v %v", staged, err)
 	}
 	from := staged.Proposed.LifecycleProposalRef
-	archive, compact := policy(2, "archive"), policy(3, "compact")
+	archive, compact := policy(2, 2, "archive"), policy(2, 3, "compact")
 	races := make(chan error, 2)
 	for _, next := range []lifecycle.Effective{archive, compact} {
 		go func() {
@@ -74,7 +74,8 @@ func TestDurableLifecycleProposalAndServingBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := store.ReadLifecycleAuthority(ctx, reopened)
-	if err != nil || state.Proposed == nil || state.Proposed.Generation <= 1 || state.AppliedPolicy != "legacy" {
+	if err != nil || state.Proposed == nil || state.Proposed.Generation <= 1 || state.AppliedPolicy != "legacy" ||
+		state.Proposed.Policy.Version != lifecycle.StateConfigVersion || state.Proposed.Policy.State == nil {
 		t.Fatalf("restart changed authority: %+v %v", state, err)
 	}
 	if retry, err := store.ProposeLifecyclePolicy(ctx, reopened, state.Proposed.Policy, from); err != nil || retry.Proposed.PreparedAt != state.Proposed.PreparedAt {
@@ -123,6 +124,12 @@ func TestDurableLifecycleProposalAndServingBoundary(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, "UPDATE lifecycle_policy_state SET active_generation=1"); err == nil {
 		t.Fatal("an unqualified generation became active")
+	}
+	_, err = pool.Exec(ctx, `UPDATE lifecycle_policy_generations SET effective_policy=jsonb_set(effective_policy,'{version}','3')
+		WHERE generation=(SELECT proposed_generation FROM lifecycle_policy_state)`)
+	var invalidVersion *pgconn.PgError
+	if !errors.As(err, &invalidVersion) || invalidVersion.ConstraintName != "lifecycle_manifest_supported_version" {
+		t.Fatalf("authority accepted an unsupported manifest format: %v", err)
 	}
 	// Alter only a staged document, and leave the actual legacy policy readable.
 	if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_generations SET effective_policy=jsonb_set(effective_policy,'{preset}','"invalid"')
