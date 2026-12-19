@@ -48,6 +48,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
+      - name: Check serving optional surface jobs under both staged policies
+        run: go test -race ./internal/store -run '^TestLifecycleServingSurfaceJobsAndRepairFollowActiveAuthority$' -v -count=1 -timeout=90s
       - name: Apply exact production migration chain
         working-directory: production-source
         run: go run ./cmd/migrate
