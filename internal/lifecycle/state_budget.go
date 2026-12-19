@@ -7,19 +7,18 @@ const (
 	OptionalGraph    OptionalStateFamily = "graph_edges"
 )
 
-// OptionalCapacity is an observed cut from the same lifecycle generation.
-// All byte margins are net of ordinary commitments and required evidence.
-// Outstanding belongs only to this optional family.
+// OptionalCapacity is an ordinary operating cut from the same lifecycle
+// generation. Margins are net of commitments and required evidence, including
+// funded recovery or migration work. Outstanding belongs to this family.
 type OptionalCapacity struct {
-	Generation       uint64
-	PolicyDigest     string
-	Permitting       bool
-	Allocated        int64
-	Outstanding      int64
-	DurableMargin    int64
-	HostMargin       int64
-	RecoveryMargin   int64
-	TransitionMargin int64
+	Generation     uint64
+	PolicyDigest   string
+	Permitting     bool
+	Allocated      int64
+	Outstanding    int64
+	DurableMargin  int64
+	HostMargin     int64
+	RecoveryMargin int64
 }
 
 type BudgetOutcome struct {
@@ -50,7 +49,7 @@ func (p Effective) PreviewOptionalState(family OptionalStateFamily, estimatedByt
 	}
 	remaining := max(0, *limit-capacity.Allocated)
 	familyFree := max(0, remaining-capacity.Outstanding)
-	available := max(0, min(familyFree, capacity.DurableMargin, capacity.HostMargin, capacity.RecoveryMargin, capacity.TransitionMargin))
+	available := max(0, min(familyFree, capacity.DurableMargin, capacity.HostMargin, capacity.RecoveryMargin))
 	if estimatedBytes > available {
 		return BudgetOutcome{Status: "unfunded", UnmetBytes: estimatedBytes - available}
 	}
