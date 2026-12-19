@@ -166,15 +166,18 @@ def run(work, exits):
     FIXTURE["wait_ready"](url)
     assert request(url, documents + "/march") == accepted
 
-    filler = targets["scratch"] / "unavailable-space"
-    command("fallocate", "-l", str(free(targets["scratch"]) - 4096), str(filler))
-    try:
-        failed = snapshot(url, "failed")
-        assert not current.exists(), "full capture scratch published an incomplete snapshot"
-        assert fingerprint(previous) == previous_digest
-        assert request(url, documents + "/march") == accepted
-    finally:
-        filler.unlink()
+    exhausted = {}
+    for lane in ("scratch", "snapshots"):
+        filler = targets[lane] / "unavailable-space"
+        command("fallocate", "-l", str(free(targets[lane]) - 4096), str(filler))
+        try:
+            failed = snapshot(url, "failed")
+            assert not current.exists(), f"full {lane} published an incomplete snapshot"
+            assert fingerprint(previous) == previous_digest
+            assert request(url, documents + "/march") == accepted
+            exhausted[lane] = failed["status"]
+        finally:
+            filler.unlink()
 
     snapshot(url)
     assert current.stat().st_dev == targets["snapshots"].stat().st_dev
@@ -197,7 +200,8 @@ def run(work, exits):
         BOUNDARY["check_volume"](targets[name], path, VOLUME_BYTES)
     charge = sum(volumes.values())
     assert len(backing) * VOLUME_BYTES <= charge <= len(backing) * (VOLUME_BYTES + MIB), volumes
-    print(json.dumps({"capture_scratch_refused_when_full": failed["status"],
+    print(json.dumps({"capture_scratch_refused_when_full": exhausted["scratch"],
+                      "archive_refused_when_full": exhausted["snapshots"],
                       "restored_document_and_protected_receipts": True, "previous_unchanged": True,
                       "backing_files_allocated_bytes": charge,
                       "snapshot_bytes": current.stat().st_size}, sort_keys=True))

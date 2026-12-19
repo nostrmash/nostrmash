@@ -2,7 +2,9 @@
 """Exercise strict comparison and bounded fallback for moving search indexes."""
 
 from pathlib import Path
+import json
 import runpy
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -57,6 +59,31 @@ class RecoveryComparisonTest(unittest.TestCase):
             self.compare(use_serving=False)
         self.recovered = self.before
         self.assertEqual(self.compare(use_serving=False)["exact_documents_verified"], 1)
+
+
+class RecoveryEvidenceTest(unittest.TestCase):
+    def test_rolls_forward_protected_inventory_without_replacing_prior_evidence(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            original, current = root / "original.json", root / "current.json"
+            tasks = {uid: {"uid": uid, "status": "failed", "type": "documentAdditionOrUpdate"}
+                     for uid in range(58)}
+            original.write_text(json.dumps({"records": [verify["task_fields"](tasks[uid]) for uid in range(57)]}))
+            fields = verify["EXPORT_FIELDS"]
+            added = []
+            for uid in (0, 57):
+                evidence = verify["task_fields"](tasks[uid])
+                added.append({**tasks[uid], **{name: evidence[key] for name, key in fields.items()}})
+            report = {"version": "1.56.0", "high_uid": 60, "protected": added}
+            current.write_text(json.dumps(report))
+            task_digests = verify["task_digests"]
+            with patch.dict(task_digests.__globals__, {"watch": lambda _, path: tasks[int(path.split("/")[-1])]}):
+                self.assertEqual(len(task_digests("serving", original)), 57)
+                self.assertEqual(len(task_digests("serving", original, current)), 58)
+                added[0]["status"] = "canceled"
+                current.write_text(json.dumps(report))
+                with self.assertRaisesRegex(ValueError, "disagree"):
+                    task_digests("serving", original, current)
 
 
 if __name__ == "__main__":

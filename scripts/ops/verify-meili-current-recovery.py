@@ -14,6 +14,10 @@ SCRIPTS = Path(__file__).resolve().parent
 FENCE = runpy.run_path(str(SCRIPTS / "fence-meili-recovery-deployments.py"))
 LIVE_DOCUMENT_FIELDS = {"documents": {"freshness"}, "profiles": {"metadata_created_at", "metadata_event_id"}}
 TASK_TAIL_LIMIT = 24
+TASK_EVIDENCE_BYTES = 512 * 1024
+TASK_EVIDENCE_LIMIT = 2_000
+EXPORT_FIELDS = {"index_uid": "indexUid", "batch_uid": "batchUid", "canceled_by": "canceledBy",
+                 "enqueued_at": "enqueuedAt", "finished_at": "finishedAt", "error_code": "errorCode"}
 
 
 def digest(value):
@@ -37,17 +41,42 @@ def task_fields(task):
     return {**{field: task.get(field) for field in fields}, "errorCode": (task.get("error") or {}).get("code")}
 
 
-def task_digests(container, file):
-    evidence = json.loads(file.read_text())["records"]
-    uids = {record["uid"] for record in evidence}
-    if len(evidence) != 57 or len(uids) != 57:
+def bounded_evidence(path):
+    with path.open("rb") as source:
+        raw = source.read(TASK_EVIDENCE_BYTES + 1)
+    if len(raw) > TASK_EVIDENCE_BYTES:
+        raise ValueError("protected task manifest exceeds the read limit")
+    return json.loads(raw)
+
+
+def task_digests(container, file, current_file=None):
+    original = bounded_evidence(file)["records"]
+    tasks = {record["uid"]: record for record in original}
+    if len(original) != 57 or len(tasks) != 57:
         raise ValueError("expected the complete original 57-task evidence inventory")
+    if current_file is not None:
+        current = bounded_evidence(current_file)
+        records = current["protected"]
+        if current["version"] != "1.56.0" or not 1 <= len(records) <= TASK_EVIDENCE_LIMIT:
+            raise ValueError("additional evidence exceeds the qualified version or size")
+        seen = set()
+        for record in records:
+            uid = record["uid"]
+            if type(uid) is not int or not 0 <= uid <= current["high_uid"] or uid in seen:
+                raise ValueError("additional evidence contains an invalid task ID")
+            seen.add(uid)
+            canonical = {key: record[key] for key in ("uid", "status", "type")}
+            canonical.update({key: record[name] for name, key in EXPORT_FIELDS.items()})
+            if uid in tasks and tasks[uid] != canonical:
+                raise ValueError("original and current protected task evidence disagree")
+            tasks[uid] = canonical
+    if len(tasks) > TASK_EVIDENCE_LIMIT:
+        raise ValueError("combined protected task evidence exceeds the checked limit")
     result = {}
-    for record in evidence:
-        uid = record["uid"]
+    for uid, record in sorted(tasks.items()):
         live = watch(container, f"/tasks/{uid}")
         if task_fields(live) != record:
-            raise ValueError("an existing protected task no longer matches the original evidence")
+            raise ValueError("an existing protected task no longer matches preserved evidence")
         result[str(uid)] = digest(live)
     return result
 
@@ -129,6 +158,7 @@ def main():
     parser.add_argument("container")
     parser.add_argument("baseline", type=Path)
     parser.add_argument("--task-evidence", type=Path)
+    parser.add_argument("--current-task-evidence", type=Path, help="verify the current bounded export in addition to the original inventory")
     parser.add_argument("--serving", help="compare changed documents to the serving engine at a verified snapshot cut")
     parser.add_argument("--snapshot-task", type=int, help="exact succeeded snapshot UID on the serving engine")
     args = parser.parse_args()
@@ -136,13 +166,15 @@ def main():
         if (args.action != "compare" or not args.serving or args.serving == args.container or
                 not args.snapshot_task or args.snapshot_task < 1):
             parser.error("comparison needs a distinct serving container and a positive snapshot UID")
+    if args.action == "compare" and (args.task_evidence or args.current_task_evidence):
+        parser.error("comparison uses the task evidence already sealed in the baseline")
     if args.baseline.parent.stat().st_mode & 0o077:
         parser.error("a private on-host verification directory is required")
     try:
         if args.action == "record":
             if not args.task_evidence or args.baseline.exists():
                 raise ValueError("recording requires the original protected-task manifest and an empty reference path")
-            tasks = task_digests(args.container, args.task_evidence)
+            tasks = task_digests(args.container, args.task_evidence, args.current_task_evidence)
             indexes = inventory(args.container)
             FENCE["save"](args.baseline, {"protected_tasks": tasks, "indexes": indexes})
             result = {"protected_tasks": len(tasks), "indexes": sorted(indexes),
