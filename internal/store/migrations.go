@@ -27,11 +27,19 @@ const schemaWaitTimeout = 5 * time.Minute
 // postmortem).
 func EnsureSchemaReady(ctx context.Context, pool *pgxpool.Pool, appVersion string, migrateOnBoot bool) error {
 	if migrateOnBoot {
-		return Migrate(ctx, pool, appVersion)
+		if err := Migrate(ctx, pool, appVersion); err != nil {
+			return err
+		}
+	} else {
+		waitCtx, cancel := context.WithTimeout(ctx, schemaWaitTimeout)
+		defer cancel()
+		if err := dbmigrate.WaitUntilApplied(waitCtx, pool, 2*time.Second); err != nil {
+			return err
+		}
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, schemaWaitTimeout)
-	defer cancel()
-	return dbmigrate.WaitUntilApplied(waitCtx, pool, 2*time.Second)
+	// All four serving roles verify the same durable active generation before
+	// intake, derivation, or creation of a reader. Legacy has no per-event cost.
+	return checkServingLifecycleAuthority(ctx, pool)
 }
 
 // Ping checks database connectivity.
