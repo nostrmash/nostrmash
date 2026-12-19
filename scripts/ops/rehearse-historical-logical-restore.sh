@@ -5,6 +5,8 @@ test "${GITHUB_ACTIONS:-}" = true
 test "${RUNNER_ENVIRONMENT:-}" = github-hosted
 source_container=${1:?pass the disposable workflow database container}
 [[ $source_container =~ ^[0-9a-f]{64}$ ]]
+expected_generation=${LIFECYCLE_RESTORE_EXPECTED_GENERATION:-0}
+[[ $expected_generation =~ ^[0-9]+$ ]]
 fixture_image=$(docker inspect -f '{{.Image}}' "$source_container")
 [[ $fixture_image =~ ^sha256:[0-9a-f]{64}$ ]]
 
@@ -23,16 +25,20 @@ mkdir -- "$scratch/physical"
 trap cleanup EXIT
 
 source_sql=(docker exec -i "$source_container" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
-"${source_sql[@]}" <<'SQL'
+"${source_sql[@]}" -v expected_generation="$expected_generation" <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout = '2s';
+SELECT set_config('nostrmash.expected_fixture_generation', :'expected_generation', true);
 DO $$ BEGIN
     IF NOT EXISTS (SELECT FROM events WHERE length(sig)=128 AND jsonb_typeof(raw_json)='object') THEN
         RAISE EXCEPTION 'fixture must contain signed sources before recovery';
     END IF;
     IF NOT EXISTS (SELECT FROM lifecycle_policy_state s JOIN lifecycle_policy_generations p
-         ON p.generation=s.proposed_generation WHERE s.active_generation=0 AND p.effective_policy->>'version'='2') THEN
-        RAISE EXCEPTION 'fixture is missing a durable current-state proposal under Legacy';
+         ON p.generation=s.proposed_generation
+         WHERE s.active_generation=current_setting('nostrmash.expected_fixture_generation')::bigint
+           AND (s.active_generation=0 OR (s.active_generation=p.generation AND s.active_digest=p.digest))
+           AND p.effective_policy->>'version'='2') THEN
+        RAISE EXCEPTION 'fixture is missing the expected durable current-state authority';
     END IF;
 END $$;
 INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through,authority_from)
@@ -58,7 +64,7 @@ SELECT (SELECT count(*) FROM schema_migrations_audit),
        (SELECT count(*) FROM historical_effects),
        (SELECT count(*) FROM historical_kind_members),
        (SELECT count(*) FROM lifecycle_reference_reservations),
-       (SELECT active_generation FROM lifecycle_policy_state),
+       (SELECT active_generation||':'||coalesce(active_digest,'')||':'||canonical_closed_before FROM lifecycle_policy_state),
        (SELECT p.digest||':'||encode(sha256(convert_to(p.effective_policy::text,'UTF8')),'hex') FROM lifecycle_policy_state s
         JOIN lifecycle_policy_generations p ON p.generation=s.proposed_generation),
        (SELECT epoch FROM historical_effect_scope),
@@ -68,6 +74,7 @@ SQL
 }
 expected=$(observe "${source_sql[@]}")
 source_system=$("${source_sql[@]}" -c 'SELECT system_identifier FROM pg_control_system()')
+runtime_role=$("${source_sql[@]}" -c "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname='nostrmash_runtime')")
 umask 077
 docker exec "$source_container" pg_dump -Fc -U nostrmash -d nostrmash > "$scratch/fixture.dump"
 restore=$(docker run -d --network none --tmpfs /var/lib/postgresql:rw,size=256m \
@@ -77,6 +84,10 @@ for attempt in {1..30}; do
     sleep 1
 done
 docker exec "$restore" pg_isready -q -h 127.0.0.1 -U nostrmash -d nostrmash
+if [[ $runtime_role = t ]]; then
+    docker exec "$restore" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash -c \
+        'CREATE ROLE nostrmash_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT 80'
+fi
 # The destination can read only the transferred dump. It has no route to the source.
 docker exec -i "$restore" pg_restore --exit-on-error --single-transaction -U nostrmash -d nostrmash < "$scratch/fixture.dump"
 restored_sql=(docker exec -i "$restore" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
@@ -106,6 +117,12 @@ ROLLBACK;
 SQL
 }
 test "$(observe "${restored_sql[@]}")" = "$expected"
+verify_runtime() {
+    if [[ $runtime_role = t ]]; then
+        test "$("$@" -c "SET ROLE nostrmash_runtime; SELECT generation FROM lifecycle_claim_canonical_write()")" = "$expected_generation"
+    fi
+}
+verify_runtime "${restored_sql[@]}"
 verify_replay "${restored_sql[@]}"
 printf 'Isolated storage restore preserved signed events, checksums and historical receipts (%s dump bytes).\n' "$(wc -c < "$scratch/fixture.dump")"
 docker rm -f "$restore" >/dev/null
@@ -144,6 +161,7 @@ test "$("${restored_sql[@]}" -c 'SELECT pg_is_in_recovery()')" = f
 test "$(observe "${restored_sql[@]}")" = "$expected"
 acl_sql="SELECT has_table_privilege('historical_reader_ci','kind_activity_daily','SELECT'), has_table_privilege('historical_reader_ci','kind_activity_daily','INSERT')"
 test "$("${restored_sql[@]}" -c "$acl_sql")" = 't|f'
+verify_runtime "${restored_sql[@]}"
 verify_replay "${restored_sql[@]}"
 printf 'Network-isolated physical restore verified manifest, WAL, legacy reader ACL and exact replay (%s bytes before boot, %s after).\n' \
     "$before_boot" "$(sudo du -sB1 "$scratch/physical" | cut -f 1)"

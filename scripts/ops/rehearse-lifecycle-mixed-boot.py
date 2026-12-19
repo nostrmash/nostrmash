@@ -335,6 +335,8 @@ def verify_positive_serving(directory, commit, root):
                               "checkpoints": len(before), "relay_paths": ["configured", "dynamic"],
                               "reconnect": True, "primal_local_commit": True}, sort_keys=True))
             verify_live_crawler(sql, fixture, configured, directory, commit, common, root)
+            subprocess.run(["bash", "scripts/ops/rehearse-historical-logical-restore.sh", os.environ["FIXTURE_POSTGRES"]],
+                           env=os.environ | {"LIFECYCLE_RESTORE_EXPECTED_GENERATION": "1"}, check=True, timeout=120)
         finally:
             sql("BEGIN; UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL; "
                 "ALTER TABLE lifecycle_policy_state ADD CONSTRAINT lifecycle_active_legacy_only CHECK (active_generation=0); COMMIT;")
