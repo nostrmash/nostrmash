@@ -31,11 +31,12 @@ type event struct {
 }
 
 type fixture struct {
-	Relay       string `json:"relay"`
-	Note        event  `json:"note"`
-	Contact     event  `json:"contact"`
-	Census      event  `json:"census"`
-	Publication event  `json:"publication"`
+	Relay       string  `json:"relay"`
+	Note        event   `json:"note"`
+	Contact     event   `json:"contact"`
+	Census      event   `json:"census"`
+	Publication event   `json:"publication"`
+	Crawl       []event `json:"crawl"`
 }
 
 func main() {
@@ -92,6 +93,17 @@ func serve(path string) error {
 		Census:      signed(key, now, 1244, "bounded census", [][]string{}),
 		Publication: signed(key, now, 1, "balanced Primal publication", [][]string{}),
 	}
+	for i := 0; i < 3; i++ {
+		author, err := btcec.NewPrivateKey()
+		if err != nil {
+			return err
+		}
+		target, err := btcec.NewPrivateKey()
+		if err != nil {
+			return err
+		}
+		f.Crawl = append(f.Crawl, signed(author, now, 3, "", [][]string{{"p", hex.EncodeToString(schnorr.SerializePubKey(target.PubKey()))}}))
+	}
 	raw, err := json.Marshal(f)
 	if err != nil {
 		return err
@@ -103,13 +115,13 @@ func serve(path string) error {
 		return err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/configured", relay(f.Note))
-	mux.HandleFunc("/dynamic", relay(f.Contact, f.Census))
+	mux.HandleFunc("/configured", relay([]event{f.Note}, f.Crawl))
+	mux.HandleFunc("/dynamic", relay([]event{f.Contact, f.Census}, nil))
 	server := http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second}
 	return server.Serve(listener)
 }
 
-func relay(events ...event) http.HandlerFunc {
+func relay(events, crawl []event) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var upgrader websocket.Upgrader
 		ws, err := upgrader.Upgrade(w, r, nil)
@@ -127,12 +139,24 @@ func relay(events ...event) http.HandlerFunc {
 				continue
 			}
 			var sub string
-			var filter struct{ Kinds []int }
+			var filter struct {
+				Kinds   []int
+				Authors []string
+			}
 			if json.Unmarshal(request[1], &sub) != nil || json.Unmarshal(request[2], &filter) != nil {
 				return
 			}
 			_ = ws.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			for _, event := range events {
+			selected := events
+			if len(filter.Authors) != 0 {
+				selected = make([]event, 0, len(crawl))
+				for _, candidate := range crawl {
+					if slices.Contains(filter.Authors, candidate.Pubkey) {
+						selected = append(selected, candidate)
+					}
+				}
+			}
+			for _, event := range selected {
 				if slices.Contains(filter.Kinds, event.Kind) {
 					if err := ws.WriteJSON([]any{"EVENT", sub, event}); err != nil {
 						return

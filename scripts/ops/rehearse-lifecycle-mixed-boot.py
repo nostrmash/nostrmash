@@ -4,6 +4,7 @@
 import json
 import os
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -176,6 +177,77 @@ def quote(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def verify_live_crawler(sql, fixture, configured, directory, commit, common, root):
+    permit = root / "crawl-permit.json"
+    maximum_wal = 64 << 20
+    crawl_env = common | dict(INGESTOR_CONTACT_CRAWL_ENABLED="true", INGESTOR_CONTACT_CRAWL_PILOT_FILE=str(permit),
+                              INGESTOR_CONTACT_CRAWL_INTERVAL="1s", INGESTOR_CONTACT_CRAWL_BATCH_SIZE="1",
+                              INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY="1", INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST=configured,
+                              WORKER_BACKFILL_CONCURRENCY="1")
+
+    def grant(process, maximum, author="", extension=75):
+        now = datetime.now(timezone.utc)
+        value = {"author": author, "mode": "first_import_v2" if author else "first_import_adaptive_v1",
+                 "lease": {"process": process, "expires_at": (now + timedelta(seconds=extension)).isoformat(),
+                           "maximum": {"authors": maximum, "requests": maximum, "bytes": maximum * ((3 << 20) + (64 << 10)),
+                                       "edges": maximum * 64, "first_import_attempts": maximum, "wal_bytes": maximum * maximum_wal}},
+                 "pressure": {"healthy_until": (now + timedelta(seconds=40)).isoformat(), "safe": True},
+                 "relays": [configured], "max_requests_per_relay": maximum, "max_wal_bytes_per_attempt": maximum_wal}
+        pending = permit.with_suffix(".tmp")
+        pending.write_text(json.dumps(value))
+        pending.replace(permit)
+
+    def wait_process(phase):
+        found = []
+
+        def find_process():
+            for line in (root / f"{phase}-ingestor.log").read_text().splitlines():
+                try:
+                    frame = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if frame.get("msg") == "contact_list_crawl_waiting_for_pilot_lease":
+                    found.append(frame["process"])
+                    return True
+            return False
+
+        wait_for(find_process, "crawler permit process")
+        assert len(found[0]) == 32
+        return found[0]
+
+    def seed_crawler(event):
+        sql(f"INSERT INTO contact_list_crawl(pubkey,hop) VALUES ({quote(event['pubkey'])},0)")
+
+    def applied(event):
+        owner, target, event_id = map(quote, (event["pubkey"], event["tags"][0][1], event["id"]))
+        return sql(f"SELECT EXISTS(SELECT FROM follower_edges WHERE follower_pubkey={owner} AND followed_pubkey={target} "
+                   f"AND source_event_id={event_id}) AND EXISTS(SELECT FROM contact_list_crawl WHERE pubkey={owner} "
+                   f"AND expansion_event_id={event_id} AND lease_token IS NULL) "
+                   f"AND NOT EXISTS(SELECT FROM follower_gain_events WHERE follower_pubkey={owner}) "
+                   f"AND NOT EXISTS(SELECT FROM follower_loss_events WHERE follower_pubkey={owner})") == "t"
+
+    assert sql("SELECT canonical_closed_before FROM lifecycle_policy_state") == "0"
+    first, second, third = fixture["crawl"]
+    seed_crawler(first)
+    with live_roles(directory, commit, crawl_env, root, "crawler-canary"):
+        previous = wait_process("crawler-canary")
+        grant(previous, 1, first["pubkey"])
+        wait_for(lambda: applied(first), "one-author crawler snapshot without synthetic transitions")
+
+    seed_crawler(second)
+    with live_roles(directory, commit, crawl_env, root, "crawler-adaptive"):
+        process = wait_process("crawler-adaptive")
+        assert process != previous and not applied(second), "a previous canary permit survived process restart"
+        grant(process, 2)
+        wait_for(lambda: applied(second), "initial adaptive crawler snapshot")
+        grant(process, 2, extension=120)
+        seed_crawler(third)
+        wait_for(lambda: applied(third), "renewed adaptive crawler snapshot")
+    assert sql("SELECT count(*) FROM jobs WHERE job_type='contact_crawl_first_import' AND status='succeeded'") == "3"
+    print(json.dumps({"phase": "crawler", "canary": 1, "adaptive": 2, "renewed": True, "stale_permit_rejected": True,
+                      "synthetic_transitions": 0, "closed_frontier": 0}, sort_keys=True))
+
+
 def verify_positive_serving(directory, commit, root):
     psql = ["docker", "exec", "-i", os.environ["FIXTURE_POSTGRES"], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
             "-U", "nostrmash", "-d", "nostrmash"]
@@ -262,6 +334,7 @@ def verify_positive_serving(directory, commit, root):
             print(json.dumps({"phase": "positive_serving", "generation": 1, "roles": list(ROLES),
                               "checkpoints": len(before), "relay_paths": ["configured", "dynamic"],
                               "reconnect": True, "primal_local_commit": True}, sort_keys=True))
+            verify_live_crawler(sql, fixture, configured, directory, commit, common, root)
         finally:
             sql("BEGIN; UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL; "
                 "ALTER TABLE lifecycle_policy_state ADD CONSTRAINT lifecycle_active_legacy_only CHECK (active_generation=0); COMMIT;")
