@@ -100,6 +100,36 @@ def boot(name, dirs, commits, versions, fixture, expected, *, root):
             log.close()
 
 
+def verify_activation_hold(dirs):
+    # This database belongs to the hosted service container. The production
+    # constraint stays installed throughout the ordinary mixed boot tests.
+    psql = ["docker", "exec", os.environ["FIXTURE_POSTGRES"], "psql", "-XqAt", "-v", "ON_ERROR_STOP=1",
+            "-U", "nostrmash", "-d", "nostrmash", "-c"]
+    activate = ("UPDATE lifecycle_policy_state SET active_generation=proposed_generation, "
+                "active_digest=proposed_digest WHERE singleton AND active_generation=0 "
+                "AND proposed_generation=1 RETURNING active_generation;")
+    refused = subprocess.run(psql + [activate], capture_output=True, text=True, timeout=5)
+    assert refused.returncode != 0 and "lifecycle_active_legacy_only" in refused.stderr
+    simulate = ("BEGIN; ALTER TABLE lifecycle_policy_state DROP CONSTRAINT lifecycle_active_legacy_only; "
+                + activate + " COMMIT;")
+    assert subprocess.check_output(psql + [simulate], text=True, timeout=5).strip() == "1"
+    try:
+        for version in ("foundation", "staged"):
+            for role in ROLES:
+                env = dict(environment(role), INGESTOR_MODE="live", INGESTOR_RELAY_URLS="wss://127.0.0.1:9")
+                result = subprocess.run([dirs[version] / role], env=env, capture_output=True, text=True, timeout=10)
+                assert result.returncode != 0, f"{version}/{role} booted under an unsupported generation"
+                assert "binary does not support the active lifecycle generation" in result.stdout + result.stderr, (
+                    f"{version}/{role} did not refuse the active generation")
+                print(json.dumps({"phase": "activation_hold", "role": role, "revision": version,
+                                  "generation": 1, "refused": True}, sort_keys=True))
+    finally:
+        reset = ("BEGIN; UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL WHERE singleton; "
+                 "ALTER TABLE lifecycle_policy_state ADD CONSTRAINT lifecycle_active_legacy_only "
+                 "CHECK (active_generation=0); COMMIT;")
+        subprocess.run(psql + [reset], check=True, timeout=5)
+
+
 def main():
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("Run only in the isolated hosted workflow")
@@ -108,14 +138,16 @@ def main():
     expected = json.loads(fixture.read_text().splitlines()[0])["payload"]
     with tempfile.TemporaryDirectory(prefix="nm-mixed-boot-") as temp:
         root = Path(temp)
-        dirs = {key: root / key for key in ("old", "staged")}
+        dirs = {key: root / key for key in ("old", "staged", "foundation")}
         commits = {key: build(path, dirs[key]) for key, path in
-                   (("old", Path(sys.argv[1]).resolve()), ("staged", source))}
+                   (("old", Path(sys.argv[1]).resolve()), ("staged", source),
+                    ("foundation", Path(sys.argv[2]).resolve()))}
         mixed = dict(api="old", ingestor="staged", worker="staged", trust_worker="old")
         boot("mixed", dirs, commits, mixed, fixture, expected, root=root)
         boot("reciprocal", dirs, commits, {role: "old" if version == "staged" else "staged"
                                           for role, version in mixed.items()}, fixture, expected, root=root)
-        boot("rollback", dirs, commits, dict.fromkeys(ROLES, "old"), fixture, expected, root=root)
+        verify_activation_hold(dirs)
+        boot("rollback", dirs, commits, dict.fromkeys(ROLES, "foundation"), fixture, expected, root=root)
 
 
 if __name__ == "__main__":

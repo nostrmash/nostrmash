@@ -162,8 +162,10 @@ jobs:
           JSON
           go run ./cmd/lifecycle-policy -propose-store "$RUNNER_TEMP/lifecycle-v2.json" | jq -e '
             .active_generation == 0 and .applied_policy == "legacy" and .proposed.policy.version == 2'
-      - name: Boot production and staged application roles on the expanded Legacy schema
-        run: python3 -B scripts/ops/rehearse-lifecycle-mixed-boot.py production-source
+      - name: Qualify mixed Legacy roles, disabled activation, and foundation rollback
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: python3 -B scripts/ops/rehearse-lifecycle-mixed-boot.py production-source foundation-source
       - name: Restore the combined database into a separate network-isolated PostgreSQL instance
         env:
           FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
