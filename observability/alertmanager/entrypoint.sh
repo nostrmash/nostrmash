@@ -2,6 +2,7 @@
 # Render Alertmanager config from env so Coolify can supply a webhook without
 # editing the checked-in YAML. Falls back to the null-receiver config.
 set -eu
+umask 077
 
 TEMPLATE_SRC="${ALERTMANAGER_CONFIG_TEMPLATE:-/etc/alertmanager/alertmanager.yml}"
 RENDERED="${ALERTMANAGER_CONFIG_RENDERED:-/tmp/alertmanager.rendered.yml}"

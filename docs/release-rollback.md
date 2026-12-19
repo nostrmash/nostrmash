@@ -10,6 +10,12 @@ Keep the current known-good application and edge image pair in a private archive
 
 The hosted cold-restore workflow uses real application and edge builds and disposable PostgreSQL. It verifies archive retrieval after both tagged images and their IDs are gone from its image store. It checks API and edge readiness against the packaged schema. Production capture and actual artifact custody require independent evidence.
 
+## Private configuration and safe diagnostic output
+
+Use `scripts/ops/production-readback.py --project "$COMPOSE_PROJECT_NAME"` for serving identity and operational settings. It validates and returns a fixed set of fields. Full Docker environment, Compose output and health logs belong inside the private operator boundary. In particular, avoid rendering selected identity and an environment listing in the same Docker format string.
+
+Alertmanager belongs to its separate observability deployment. App archive capture and generated recovery definitions exclude its `ALERTMANAGER_*` settings. The manifest contains the saved application's configuration hash and accepts only known receipt fields. Historical archives keep their original, verified contents under private custody. Generating a recovery definition from them excludes those alert transport settings. Rotation and current receiver verification remain separate from application rollback.
+
 ## Deployments with unchanged runtime code
 
 `scripts/release/runtime-changes.py` compares the verified deployed SHA with a proposed SHA. The initial allowlist covers `docs/testing.md` and Go test files directly under `internal/query`; the build excludes the former and the serving binaries do not compile the latter. The classifier retains Compose, runtime code, edge configuration, images, migration inputs and every unreviewed path. It requests a deploy across divergent history.
