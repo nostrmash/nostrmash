@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 	storeread "github.com/nostrmash/nostrmash/internal/store/read"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -53,6 +54,9 @@ func TestGetProfilePublicSummary_ReturnsProductShapedPayload(t *testing.T) {
 	if payload.Pubkey != "pk_1" || payload.MetadataEventID != "evt_meta_1" || payload.MetadataCreatedAt != 123 {
 		t.Fatalf("unexpected summary profile envelope: %#v", payload)
 	}
+	if payload.GraphCoverage != nil {
+		t.Fatal("legacy projection produced attested graph coverage")
+	}
 	if payload.Stats.FollowerCount != 10 || payload.Stats.FollowingCount != 7 || payload.Stats.NoteCount != 40 || payload.Stats.ReplyCount != 8 {
 		t.Fatalf("unexpected summary stats: %#v", payload.Stats)
 	}
@@ -82,6 +86,45 @@ func TestGetProfilePublicSummary_ReturnsProductShapedPayload(t *testing.T) {
 	}
 	if payload.IdentityDetails.Title == "" || len(payload.IdentityDetails.Fields) == 0 {
 		t.Fatalf("expected identity details module, got %#v", payload.IdentityDetails)
+	}
+}
+
+func TestProfileSummaryReportsGraphCoverageIndependentOfEnrichment(t *testing.T) {
+	coverage := readmodel.GraphCoverage{Version: 1, ScopeID: "covered-sources", MeasurementGeneration: 3,
+		Direction: "incoming", Coverage: "partial", Measurement: "observed_subset", Continuity: "break"}
+	handlers := mustNewHandlers(t, fakeEventReader{
+		getProfileByPubkey: func(context.Context, string) (store.ProfileProjection, error) {
+			return store.ProfileProjection{
+				Pubkey: "pk_1", ProfileJSON: json.RawMessage(`{"name":"alice"}`),
+			}, nil
+		},
+		getProfilePublicStatsByPubkey: func(context.Context, string) (store.ProfilePublicStatsProjection, error) {
+			return store.ProfilePublicStatsProjection{
+				Pubkey: "pk_1", Availability: readmodel.ProfileStatsReady, FollowerCount: 24, GraphCoverage: &coverage,
+			}, nil
+		},
+		getRelatedProfilesFn: func(context.Context, string, int) ([]storeread.RelatedProfile, error) {
+			return nil, nil
+		},
+		getRisingProfilesFn: func(context.Context, time.Duration, int, int) ([]storeread.TrendingProfile, error) {
+			return nil, nil
+		},
+	}, 10)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/users/{pubkey}/summary", handlers.GetProfilePublicSummary)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/pk_1/summary?include_recent_notes=false", nil))
+	var payload struct {
+		Stats    profileSummaryStatsResponse `json:"stats"`
+		Coverage *readmodel.GraphCoverage    `json:"graph_coverage"`
+		Partial  bool                        `json:"partial"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || payload.Partial || payload.Coverage == nil || *payload.Coverage != coverage ||
+		payload.Stats.FollowerCount != 24 || payload.Stats.Availability != readmodel.ProfileStatsReady {
+		t.Fatalf("scope and enrichment were conflated or count changed: %+v", payload)
 	}
 }
 

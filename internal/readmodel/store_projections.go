@@ -373,6 +373,7 @@ const (
 
 type ProfilePublicStatsProjection struct {
 	Availability      string
+	GraphCoverage     *GraphCoverage
 	Pubkey            string
 	FollowerCount     int64
 	FollowingCount    int64
