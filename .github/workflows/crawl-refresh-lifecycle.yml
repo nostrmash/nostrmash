@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ops/crawl-refresh-lifecycle-qualification
+      - ops/crawl-refresh-baseline
   pull_request:
     paths:
       - 'internal/**/*crawl*'
