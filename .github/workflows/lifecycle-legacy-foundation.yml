@@ -37,7 +37,6 @@ jobs:
     env:
       DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
-      FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,6 +49,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
+      - name: Identify the isolated PostgreSQL service
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: printf 'FIXTURE_POSTGRES=%s\n' "$FIXTURE_POSTGRES" >> "$GITHUB_ENV"
       - name: Apply exact production baseline
         working-directory: production-source
         run: go run ./cmd/migrate
