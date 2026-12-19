@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -68,6 +69,36 @@ func TestGetTrendingNotes_WindowsAndOrdering(t *testing.T) {
 	}
 	if last7d[0].EventID != "note_c" {
 		t.Fatalf("expected older but highly engaged note_c to rank first in 7d window, got %#v", last7d[0])
+	}
+
+	if _, err := pool.Exec(ctx, "UPDATE note_discovery_stats SET primary_language='en' WHERE event_id IN ('note_a','note_c')"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NOSTRMASH_DISCOVERY_RANK_FLOOR_UTC", now.AddDate(0, 0, -31).Format(time.DateOnly))
+	bounded := NewPostgresStore(pool)
+	for _, lang := range []string{"", "en", "und", "und-uncertain"} {
+		for _, offset := range []int{0, 1} {
+			original, err := pgStore.GetTrendingNotes(ctx, 7*24*time.Hour, lang, 2, offset)
+			if err != nil {
+				t.Fatal(err)
+			}
+			actual, err := bounded.GetTrendingNotes(ctx, 7*24*time.Hour, lang, 2, offset)
+			if err != nil || !reflect.DeepEqual(original, actual) {
+				t.Fatalf("rank generation changed page %q/%d: expected %+v, got %+v (%v)", lang, offset, original, actual, err)
+			}
+		}
+	}
+	cursor := int64(100000)
+	for _, age := range []time.Duration{7 * 24 * time.Hour, 90 * 24 * time.Hour} {
+		start := now.Add(-age).Unix()
+		expected, err := pgStore.GetPrimalTrendingNotes(ctx, "score_7d", start, 2, 1, &cursor, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := bounded.GetPrimalTrendingNotes(ctx, "score_7d", start, 2, 1, &cursor, false)
+		if err != nil || !reflect.DeepEqual(expected, actual) {
+			t.Fatalf("Primal cursor age %v changed under new generation: expected %+v, got %+v (%v)", age, expected, actual, err)
+		}
 	}
 }
 
