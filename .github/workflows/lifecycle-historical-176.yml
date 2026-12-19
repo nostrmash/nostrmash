@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ops/lifecycle-historical-176
+      - ops/historical-serving-136
 
 permissions:
   contents: read
