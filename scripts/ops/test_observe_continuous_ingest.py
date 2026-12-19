@@ -76,6 +76,71 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         self.sample["pg_bytes"] = 322_000_000_000
         self.assertIn("durable-ceiling", evaluate(self.budget, self.sample, self.previous)[0])
 
+    def operating_policy(self):
+        source = self.budget
+        fields = ("epoch", "mount_id", "postgres_system_id", "postgres_container",
+                  "meili_path", "other_reserved_bytes", "meili_drain_bytes")
+        return dict({name: source[name] for name in fields}, version=1,
+                    physical_reserve_bytes=100_000_000_000, durable_ceiling_bytes=330_000_000_000,
+                    families={name: dict(outstanding_and_peak_bytes=row["outstanding_and_peak_bytes"],
+                                         advisory_bytes=row["ceiling_bytes"])
+                              for name, row in source["families"].items()})
+
+    def load_operating(self, policy=None, *, enabled=True):
+        queue = Path(__file__).with_name("continuous-ingest-queue-policy.json")
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "policy.json"
+            path.write_text(json.dumps(self.operating_policy() if policy is None else policy))
+            return observer["load_budget"](path, queue, operating=enabled)
+
+    def test_operating_policy_restarts_without_transition_or_family_ceilings(self):
+        budget = self.load_operating()
+        self.assertEqual(self.load_operating(), budget)
+        self.sample.update(pg_bytes=65_000_000_000, meili_bytes=12_000_000_000)
+        self.sample["tables"]["events"] = 20_000_000_000
+        holds, warnings = evaluate(budget, self.sample, self.previous)
+        self.assertEqual(holds, [])
+        self.assertIn("canonical", warnings)
+        self.assertNotIn("transition_durable_ceiling_bytes", budget)
+        sample = dict(self.sample, observed_at=datetime(2026, 12, 19, tzinfo=timezone.utc),
+                      outstanding_queues={}, oldest_queue_seconds={})
+        report = observer["resource_report"](budget, sample)
+        self.assertEqual(set(report["families"]), set(FAMILIES))
+        self.assertEqual(report["policy"], "operating-v1")
+        self.assertEqual(report["families"]["canonical"]["advisory_bytes"], 1_000_000_000)
+        self.assertNotIn("ceiling_bytes", report["families"]["canonical"])
+        self.assertNotIn("meili_baseline_bytes", report)
+
+    def test_operating_policy_preserves_capacity_pressure_and_work_commitments(self):
+        budget = self.load_operating()
+        work = observer["durable_commitment"](budget)
+        available = 100_000_000_000 + budget["other_reserved_bytes"] + work
+        committed = 330_000_000_000 - work - self.sample["meili_bytes"]
+        sample = dict(self.sample, free=available - 1, pg_bytes=committed, retained_wal=8_000_000_000,
+                      temporary_bytes=1 << 30, qualification_held=False, wal_position=10**9)
+        holds, _ = evaluate(budget, sample, self.previous)
+        self.assertEqual(set(holds), {"physical-reserve", "durable-ceiling", "retained-wal-or-temp",
+                                      "qualification-fence", "generated-wal"})
+        self.assertIn("no-comparable-wal-sample", evaluate(budget, self.sample, None)[0])
+        self.assertEqual(evaluate(budget, dict(self.sample, mount_id="8:2"), self.previous)[0], ["resource-identity"])
+        q = WorkloadQueues(budget["queue_budgets"])
+        holds, _ = q.observe(dict(self.sample, outstanding_queues=dict(
+            search=1, derivation=0, author_analytics=0, profile_statistics=0),
+            oldest_queue_seconds=dict(search=20., derivation=0., author_analytics=0., profile_statistics=0.)))
+        self.assertEqual(holds, ["queue-search-age"])
+
+    def test_operating_policy_refuses_legacy_fallback_and_malformed_commitments(self):
+        with self.assertRaises((KeyError, ValueError)):
+            self.load_operating(enabled=False)
+        for field, value in (("physical_reserve_bytes", 0), ("durable_ceiling_bytes", 1),
+                             ("transition_durable_ceiling_bytes", 55_000_000_000)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.load_operating(dict(self.operating_policy(), **{field: value}))
+        policy = self.operating_policy()
+        policy["families"]["canonical"]["ceiling_bytes"] = 1_000_000_000
+        with self.assertRaisesRegex(ValueError, "advisories only"):
+            self.load_operating(policy)
+
     def transition(self):
         self.budget["queue_budgets"] = REVIEWED_QUEUES
         keys = ("families", "meili_growth_ceiling_bytes", "meili_drain_bytes",

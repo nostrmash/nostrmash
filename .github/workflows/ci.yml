@@ -7,6 +7,15 @@ on:
   pull_request:
 
 jobs:
+  operating-resource-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate admission and resource alert fixtures
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_alert_operating_resources.py'
+
   checks:
     runs-on: ubuntu-latest
     services:
@@ -140,10 +149,6 @@ jobs:
           bash scripts/ops/rehearse-protected-cutover.sh
           bash scripts/ops/rehearse-cutover-services.sh
 
-      - name: Rehearse search task history recovery in disposable containers
-        if: github.event_name == 'pull_request' && github.head_ref == 'resource-efficiency-v2/search-task-lifecycle'
-        run: python3 -B scripts/ops/rehearse-meili-task-history.py
-
       - name: Verify the continuous ingest observer against the disposable schema
         env:
           ADMISSION_TEST_POSTGRES: ${{ job.services.postgres.id }}
@@ -201,6 +206,10 @@ jobs:
           INGESTOR_DYNAMIC_RELAY_SLOTS: '1'
           NOSTRMASH_REGISTRY_MAX_ACTIVE: '8'
           NOSTRMASH_LIVE_WORKERS: '2'
+          NOSTRMASH_LIVE_AUTHOR_ANALYTICS_WORKERS: '2'
+          NOSTRMASH_LIVE_AUTHOR_ANALYTICS_BATCH_SIZE: '20'
+          NOSTRMASH_LIVE_PROFILE_STATS_WORKERS: '2'
+          NOSTRMASH_LIVE_PROFILE_STATS_BATCH_SIZE: '20'
           INGESTOR_CONTINUOUS_ATTEMPTS_PER_SECOND: '10'
           API_VERSIONED_AUDIENCE_ENABLED: 'true'
           TRUST_ENABLE_QUALIFIED_AUDIENCE_SHADOW: 'true'
@@ -285,6 +294,9 @@ jobs:
           assert worker['RELAY_REGISTRY_DISCOVERY_ENABLED'] == 'true'
           assert all(worker[f'WORKER_{sweeper}_SWEEPER_ENABLED'] == 'true'
                      for sweeper in ('AUTHOR_ANALYTICS', 'PROFILE_STATS', 'MEILISEARCH'))
+          assert all(worker[f'WORKER_{sweeper}_SWEEPER_CONCURRENCY'] == '2'
+                     and worker[f'WORKER_{sweeper}_SWEEPER_BATCH_SIZE'] == '20'
+                     for sweeper in ('AUTHOR_ANALYTICS', 'PROFILE_STATS'))
           assert all(ingest[flag] == 'false'
                      for flag in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_BACKFILL_ENABLED', 'RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK'))
           assert ingest['RELAY_REGISTRY_ENABLED'] == 'true'
