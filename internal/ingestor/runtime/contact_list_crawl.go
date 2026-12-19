@@ -173,7 +173,13 @@ func runContactListCrawlCycle(
 			return
 		}
 		if grant.predecessor != "" {
-			claimed, err = st.ClaimContactListRefresh(ctx, grant.author, grant.predecessor, claimLease)
+			if frontier, supported := st.(interface {
+				ClaimOrEnrollContactListRefresh(context.Context, string, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
+			}); supported {
+				claimed, err = frontier.ClaimOrEnrollContactListRefresh(ctx, grant.author, grant.predecessor, claimLease, cfg.MaxPending)
+			} else {
+				claimed, err = st.ClaimContactListRefresh(ctx, grant.author, grant.predecessor, claimLease)
+			}
 		} else if frontier, supported := st.(interface {
 			ClaimOrEnrollContactListFirstImport(context.Context, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
 		}); supported {

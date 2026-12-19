@@ -426,37 +426,71 @@ func (a *LiveLifecycle) ClaimNextContactListFirstImport(ctx context.Context, lea
 }
 
 func (s *PostgresStore) ClaimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration) ([]ContactListCrawlEntry, error) {
-	return s.claimContactListRefresh(ctx, author, predecessor, lease, LifecycleProposalRef{})
+	return s.claimContactListRefresh(ctx, author, predecessor, lease, LifecycleProposalRef{}, 0)
 }
 
 func (a *LiveLifecycle) ClaimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration) ([]ContactListCrawlEntry, error) {
-	return a.claimContactListRefresh(ctx, author, predecessor, lease, a.expected)
+	return a.claimContactListRefresh(ctx, author, predecessor, lease, a.expected, 0)
+}
+
+// ClaimOrEnrollContactListRefresh allows one explicitly granted current source
+// to enter the bounded frontier independently of the first-import scheduler.
+func (a *LiveLifecycle) ClaimOrEnrollContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration, cap int) ([]ContactListCrawlEntry, error) {
+	if a.expected.Generation == 0 {
+		cap = 0
+	}
+	return a.claimContactListRefresh(ctx, author, predecessor, lease, a.expected, cap)
 }
 
 // Claim only the exact predecessor specified in the permit. The commit path
 // checks the signed source and graph coordinates again under the writer lock.
-func (s *PostgresStore) claimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration, authority LifecycleProposalRef) ([]ContactListCrawlEntry, error) {
-	if s == nil || s.pool == nil || !contactlist.ValidPubkey(author) || !contactlist.ValidPubkey(predecessor) || lease <= 0 {
+func (s *PostgresStore) claimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration, authority LifecycleProposalRef, cap int) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || !contactlist.ValidPubkey(author) || !contactlist.ValidPubkey(predecessor) || lease <= 0 || cap < 0 {
 		return nil, fmt.Errorf("contact-list refresh requires an exact author and predecessor")
 	}
-	var entries []ContactListCrawlEntry
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
-			return err
-		}
-		if err := FenceContactCrawl(ctx, tx, authority); err != nil {
-			return err
-		}
-		var err error
-		entries, err = claimCrawlLane(ctx, tx,
-			`pubkey=$3 AND EXISTS (SELECT FROM contact_lists_latest WHERE pubkey=$3 AND event_id=$4)`,
-			"bounded_refresh", 1, lease, author, predecessor)
-		return err
-	})
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return entries, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+		return nil, err
+	}
+	if err := FenceContactCrawl(ctx, tx, authority); err != nil {
+		return nil, err
+	}
+	const predicate = `pubkey=$3 AND EXISTS (SELECT FROM contact_lists_latest WHERE pubkey=$3 AND event_id=$4)
+		AND NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$3)
+		AND NOT EXISTS (SELECT FROM account_states WHERE pubkey=$3 AND state='blocked')`
+	entries, err := claimCrawlLane(ctx, tx, predicate, "bounded_refresh", 1, lease, author, predecessor)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) == 0 && cap > 0 {
+		enrolled, err := enrollContactListRefresh(ctx, tx, author, predecessor, cap)
+		if err != nil || !enrolled {
+			return nil, err
+		}
+		entries, err = claimCrawlLane(ctx, tx, predicate, "bounded_refresh", 1, lease, author, predecessor)
+		if err != nil || len(entries) == 0 {
+			return nil, err
+		}
+	}
+	return entries, tx.Commit(ctx)
+}
+
+func enrollContactListRefresh(ctx context.Context, tx pgx.Tx, author, predecessor string, cap int) (bool, error) {
+	resident, err := lockCrawlCapacity(ctx, tx)
+	if err != nil || resident >= cap {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop, found_list)
+		SELECT pubkey, 0, true FROM contact_lists_latest WHERE pubkey=$1 AND event_id=$2
+		ON CONFLICT (pubkey) DO NOTHING`, author, predecessor)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	return true, setCrawlResidentCount(ctx, tx, resident+1)
 }
 
 // ClaimOrEnrollContactListFirstImport claims existing work first, and can

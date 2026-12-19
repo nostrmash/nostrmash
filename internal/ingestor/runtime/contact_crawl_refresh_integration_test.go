@@ -84,9 +84,6 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 	if err := derivation.NewHandlers(pool).DeriveEventBundle(ctx, prior.Event.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, "INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0) ON CONFLICT DO NOTHING", prior.Event.Pubkey); err != nil {
-		t.Fatal(err)
-	}
 	manifest, err := os.ReadFile("../../../docs/design/lifecycle/balanced-minimum-review.json")
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +110,7 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 	}
 	authority := store.LifecycleProposalRef{Generation: policy.Generation, Digest: policy.Digest}
 	admission := newCrawlRecoveryAdmission(processor, queue, authority)
-	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour}
+	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxPending: 100, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour}
 	grant := crawlPermitGrant{
 		process: strings.Repeat("a", 32), author: prior.Event.Pubkey,
 		candidate: later.Event.ID, predecessor: prior.Event.ID,
@@ -134,6 +131,11 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 	run(mismatched)
 	if requests.Load() != 0 || debits.Load() != 0 {
 		t.Fatalf("wrong predecessor dispatched %d relay requests and %d debits", requests.Load(), debits.Load())
+	}
+	var frontierExists bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM contact_list_crawl WHERE pubkey=$1)", prior.Event.Pubkey).
+		Scan(&frontierExists); err != nil || frontierExists {
+		t.Fatalf("wrong predecessor enrolled a frontier row: %t %v", frontierExists, err)
 	}
 	run(grant)
 	if requests.Load() != 1 || debits.Load() != 1 {
