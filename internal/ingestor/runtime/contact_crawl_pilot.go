@@ -245,7 +245,8 @@ func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbud
 		return crawlbudget.Pressure{}
 	}
 	if !p.matches(state) || state.Pressure.HealthyUntil.After(now.Add(45*time.Second)) ||
-		state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) {
+		state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) ||
+		(state.Pressure.Suspended && p.mode != adaptiveFirstImportPermitMode) {
 		return crawlbudget.Pressure{}
 	}
 	return state.Pressure

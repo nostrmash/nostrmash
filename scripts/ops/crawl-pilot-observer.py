@@ -159,7 +159,7 @@ def load_retirement(data):
     return data, expires
 
 
-def publish(path, data, healthy_until, safe, reader_gid=None):
+def publish(path, data, healthy_until, safe, reader_gid=None, suspended=False):
     if data["mode"] == "scoped_retirement_v1":
         state = {key: data[key] for key in ("event_id", "valid_until", "max_wal_bytes")}
         for key in ("expected_spent_at", "trim_oversized"):
@@ -179,6 +179,8 @@ def publish(path, data, healthy_until, safe, reader_gid=None):
         if data["mode"] == "bounded_refresh_v1":
             for key in ("candidate_event_id", "predecessor_event_id", "retirement_wal_bytes"):
                 state[key] = data[key]
+        if suspended:
+            state["pressure"]["suspended"] = True
     # The observer writes in the mounted directory and the ingestor reads a
     # whole version. Launch the observer under the mount's intended owner.
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False, encoding="utf-8") as file:
@@ -317,12 +319,96 @@ def guarded_adaptive(args, data, expiry):
         publish(args.output, data, expiry, False, args.reader_gid)
 
 
+def observe_recoverable_adaptive(args, data, expiry):
+    container, filesystem, limits = local_controls(args, data)
+    scope = permit_scope(data)
+    try:
+        previous_permit = json.loads(args.output.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        previous_permit = {}
+    if previous_permit.get("lease", {}).get("process") == data["lease"]["process"]:
+        raise ValueError("a restarted observer cannot rebase WAL for an existing process grant")
+
+    def aggregates():
+        return evaluate(data["checks"], lambda expression: query_value(data["prometheus"], expression))
+
+    checks = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        previous = read_host_pressure(container, filesystem)
+        initial_wal = previous[2]
+        aggregate_start = time.monotonic()
+        pending = checks.submit(aggregates)
+        verified_at = None
+        paused = False
+        quiet_since = None
+        while datetime.datetime.now(datetime.timezone.utc) < expiry:
+            time.sleep(2)
+            current = read_host_pressure(container, filesystem)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            if now >= expiry:
+                return 0
+            failures = host_failures(previous, current, limits)
+            if current[2] - initial_wal >= data["lease"]["maximum"]["wal_bytes"]:
+                failures.append("grant_wal_budget")
+            terminal = [failure for failure in failures if failure != "generated_wal"]
+            if pending.done():
+                terminal.extend(pending.result())
+                verified_at = aggregate_start
+                aggregate_start = time.monotonic()
+                pending = checks.submit(aggregates)
+            if time.monotonic() - (aggregate_start if verified_at is None else verified_at) >= 15:
+                terminal.append("aggregate_freshness")
+            if terminal:
+                print("Adaptive crawl stopped. Unverified controls: " + ", ".join(terminal), flush=True)
+                return 1
+            paused, quiet_since = recoverable_wal_state(previous, current, limits, failures, paused, quiet_since)
+            previous = current
+            if verified_at is None:
+                continue
+            renewed, deadline = load_configuration(args.config)
+            if permit_scope(renewed) != scope or deadline < expiry:
+                raise ValueError("adaptive renewal changed scope, resources, controls or shortened the deadline")
+            if not paused:
+                data, expiry = renewed, deadline
+            aggregate_remaining = 15 - (time.monotonic() - verified_at)
+            healthy_until = min(expiry, now + datetime.timedelta(seconds=min(10, aggregate_remaining)))
+            publish(args.output, data, healthy_until, not paused, args.reader_gid, suspended=paused)
+        return 0
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as err:
+        print(f"Adaptive crawl stopped. {type(err).__name__} in the local guard or renewal.", flush=True)
+        return 1
+    finally:
+        try:
+            publish(args.output, data, expiry, False, args.reader_gid)
+        finally:
+            checks.shutdown(wait=False, cancel_futures=True)
+
+
+def recoverable_wal_state(previous, current, limits, failures, paused, quiet_since):
+    rate = (current[2] - previous[2]) / (current[0] - previous[0])
+    if "generated_wal" in failures:
+        if not paused:
+            print(f"Adaptive crawl suspended. Cluster WAL rate={rate:.0f} B/s.", flush=True)
+        return True, None
+    if not paused:
+        return False, None
+    if rate > limits["max_generated_wal_bytes_per_second"] * 0.75:
+        return True, None
+    quiet_since = previous[0] if quiet_since is None else quiet_since
+    if current[0] - quiet_since < 30:
+        return True, quiet_since
+    print("Adaptive crawl resumed after 30 seconds of lower WAL pressure.", flush=True)
+    return False, None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="reviewed JSON with lease and aggregate pressure checks")
     parser.add_argument("output", type=Path, help="operator-owned pressure file path")
     parser.add_argument("--reader-gid", type=int, help="numeric group that can read the atomically replaced file")
     parser.add_argument("--once", action="store_true", help="evaluate and write one heartbeat")
+    parser.add_argument("--resume-after-wal-brake", action="store_true",
+                        help="resume only the existing adaptive grant after sustained lower WAL pressure")
     parser.add_argument("--local-guard", nargs=2, metavar=("POSTGRES_CONTAINER", "FILESYSTEM"),
                         help="fence a one-shot permit with live filesystem and cluster WAL checks")
     args = parser.parse_args()
@@ -333,7 +419,11 @@ def main():
         if data["mode"] == "first_import_adaptive_v1":
             if args.once or not args.local_guard:
                 raise ValueError("adaptive first import requires continuous local disk and WAL checks")
+            if args.resume_after_wal_brake:
+                return observe_recoverable_adaptive(args, data, expiry)
             return guarded_adaptive(args, data, expiry)
+        if args.resume_after_wal_brake:
+            raise ValueError("only an adaptive first-import grant can resume after generated WAL pressure")
         if args.local_guard:
             if not args.once:
                 raise ValueError("--local-guard requires --once")
