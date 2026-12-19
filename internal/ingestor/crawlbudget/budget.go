@@ -147,6 +147,16 @@ func (g *Guard) stopLocked(reason string) {
 // The returned context is canceled by a stop, lease expiry or telemetry
 // expiry. The caller cancels it after its finite work finishes.
 func (g *Guard) Reserve(pressure Pressure, maximum Resources, now time.Time) (context.Context, context.CancelFunc, error) {
+	return g.admit(pressure, maximum, now, true)
+}
+
+// Check permits one bounded queue lookup without spending a network or
+// projection reservation. Reserve still owns the atomic debit at dispatch.
+func (g *Guard) Check(pressure Pressure, maximum Resources, now time.Time) (context.Context, context.CancelFunc, error) {
+	return g.admit(pressure, maximum, now, false)
+}
+
+func (g *Guard) admit(pressure Pressure, maximum Resources, now time.Time, charge bool) (context.Context, context.CancelFunc, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.checkPressure(pressure, now)
@@ -159,7 +169,9 @@ func (g *Guard) Reserve(pressure Pressure, maximum Resources, now time.Time) (co
 	if g.ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrStopped, g.ctx.Err())
 	}
-	g.remaining = g.remaining.subtract(maximum)
+	if charge {
+		g.remaining = g.remaining.subtract(maximum)
+	}
 	deadline := pressure.HealthyUntil
 	if g.lease.ExpiresAt.Before(deadline) {
 		deadline = g.lease.ExpiresAt
