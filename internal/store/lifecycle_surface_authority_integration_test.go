@@ -54,7 +54,7 @@ func TestLifecycleServingSurfaceJobsAndRepairFollowActiveAuthority(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	off := lifecycleFixturePolicy(t, 1, "balanced", `,"features":{"polls_and_goals":false}`)
+	off := lifecycleFixturePolicy(t, 1, "balanced", `,"features":{"primal_compatibility":false,"polls_and_goals":false}`)
 	activate(off, store.LifecycleProposalRef{})
 	for _, id := range []string{poll, group} {
 		if err := derivation.ProcessJob(ctx, h, derivation.Job{JobType: derivation.JobTypeDeriveEventBundle,
