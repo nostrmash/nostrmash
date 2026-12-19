@@ -104,19 +104,23 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 				return fmt.Errorf("delete follower edges for author: %w", err)
 			}
 
-			if len(contacts) > 0 {
-				// Replace the set in one INSERT. Using a row loop here would
-				// hold the coordinate and follower stripes over one PG round
-				// trip per target.
+			for _, followedPubkey := range contacts {
 				if _, err := tx.Exec(ctx, `
 					INSERT INTO follower_edges (
-						followed_pubkey, follower_pubkey, source_event_id,
-						contact_list_created_at, derivation_version
+						followed_pubkey,
+						follower_pubkey,
+						source_event_id,
+						contact_list_created_at,
+						derivation_version
 					)
-					SELECT followed_pubkey, $2, $3, $4, $5
-					FROM unnest($1::text[]) AS targets(followed_pubkey)
-				`, contacts, pubkey, winnerID, winnerCreatedAt, followerWriteVersion); err != nil {
-					return fmt.Errorf("replace follower edges for author: %w", err)
+					VALUES ($1, $2, $3, $4, $5)
+					ON CONFLICT (followed_pubkey, follower_pubkey) DO UPDATE
+					SET source_event_id = EXCLUDED.source_event_id,
+					    contact_list_created_at = EXCLUDED.contact_list_created_at,
+					    derivation_version = EXCLUDED.derivation_version,
+					    updated_at = now()
+				`, followedPubkey, pubkey, winnerID, winnerCreatedAt, followerWriteVersion); err != nil {
+					return fmt.Errorf("upsert follower edge: %w", err)
 				}
 			}
 			// A coordinate lock plus atomic projection and deltas make a
