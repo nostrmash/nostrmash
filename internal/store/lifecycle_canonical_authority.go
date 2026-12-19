@@ -53,6 +53,22 @@ func requireLegacyBackfill(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+// FenceOptionalSurface protects the projection commit from a concurrent
+// policy change. Active lifecycle writers recheck source presence after the
+// generation lock, since expiry could have run after the initial kind read.
+func (s *PostgresStore) FenceOptionalSurface(ctx context.Context, tx pgx.Tx, id string, feature lifecycle.Feature) (bool, error) {
+	policy, _, err := claimCanonicalLifecycle(ctx, tx)
+	if err != nil || policy == nil {
+		return err == nil, err
+	}
+	if !policy.Features[feature] {
+		return false, nil
+	}
+	var present bool
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM events WHERE id=$1)`, id).Scan(&present)
+	return present, err
+}
+
 // OwnsPool identifies the pool used by this authority's serving entry point.
 func (s *PostgresStore) OwnsPool(pool *pgxpool.Pool) bool {
 	return s != nil && s.pool != nil && s.pool == pool

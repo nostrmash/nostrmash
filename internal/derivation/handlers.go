@@ -24,11 +24,18 @@ type surfaceLifecycleRehearsal interface {
 	ProjectSurface(context.Context, string, func(context.Context, pgx.Tx, string) error) error
 }
 
+// SurfaceLifecycleAuthority resolves a projection against the deployment
+// generation held by the writer's transaction.
+type SurfaceLifecycleAuthority interface {
+	FenceOptionalSurface(context.Context, pgx.Tx, string, lifecycle.Feature) (bool, error)
+}
+
 type Handlers struct {
 	pool             derivationDB
 	primaryPool      *pgxpool.Pool
 	meili            MeilisearchSyncer
 	lifecyclePreview lifecycle.Effective
+	surfaceAuthority SurfaceLifecycleAuthority
 	surfaceRehearsal surfaceLifecycleRehearsal
 	reportCustody    reportEvidenceRehearsal
 
@@ -88,6 +95,7 @@ func (h *Handlers) WithSurfaceLifecycleRehearsal(trial surfaceLifecycleRehearsal
 		return nil, fmt.Errorf("surface rehearsal requires the same disposable pool as the writer")
 	}
 	isolated := *h
+	isolated.surfaceAuthority = nil
 	isolated.surfaceRehearsal = trial
 	return &isolated, nil
 }
@@ -103,6 +111,7 @@ type MeilisearchSyncer interface {
 type HandlersOptions struct {
 	MeiliClient      MeilisearchSyncer
 	LifecyclePreview lifecycle.Effective
+	SurfaceAuthority SurfaceLifecycleAuthority
 	// AuthorAnalyticsWindows overrides the live author-analytics sweeper's
 	// window_days list. Values outside the schema CHECK ({7, 30, 90}) are
 	// dropped; an entirely-invalid list falls back to the package default.
@@ -148,6 +157,7 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 		primaryPool:                      pool,
 		meili:                            options.MeiliClient,
 		lifecyclePreview:                 options.LifecyclePreview,
+		surfaceAuthority:                 options.SurfaceAuthority,
 		authorAnalyticsWindows:           normalizeAuthorAnalyticsWindows(options.AuthorAnalyticsWindows),
 		incrementalProfilePublicStats:    boolOptionOrDefault(options.IncrementalProfilePublicStats, true),
 		incrementalAuthorActivityDaily:   boolOptionOrDefault(options.IncrementalAuthorActivityDaily, true),
