@@ -3,12 +3,14 @@ package trust
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
@@ -26,11 +28,12 @@ type compactRankGraph struct {
 const rankEdgeBlockSize = 1 << 15
 
 type compactGraphBuilder struct {
-	nodeIDs map[string]uint32
-	pubkeys []string
-	degrees []uint32
-	edges   [][][2]uint32
-	count   uint32
+	binaryKeys bool
+	nodeIDs    map[string]uint32
+	pubkeys    []string
+	degrees    []uint32
+	edges      [][][2]uint32
+	count      uint32
 }
 
 func (b *compactGraphBuilder) nodeID(raw []byte) uint32 {
@@ -43,13 +46,23 @@ func (b *compactGraphBuilder) nodeID(raw []byte) uint32 {
 	key := string(raw)
 	id := uint32(len(b.pubkeys))
 	b.nodeIDs[key] = id
-	b.pubkeys = append(b.pubkeys, key)
+	if b.binaryKeys {
+		b.pubkeys = append(b.pubkeys, hex.EncodeToString(raw))
+	} else {
+		b.pubkeys = append(b.pubkeys, key)
+	}
 	b.degrees = append(b.degrees, 0)
 	return id
 }
 
 func (b *compactGraphBuilder) addEdge(follower, followed []byte) error {
-	follower, followed = bytes.TrimSpace(follower), bytes.TrimSpace(followed)
+	if b.binaryKeys {
+		if len(follower) != 32 || len(followed) != 32 {
+			return fmt.Errorf("invalid binary pubkey in compact graph")
+		}
+	} else {
+		follower, followed = bytes.TrimSpace(follower), bytes.TrimSpace(followed)
+	}
 	if len(follower) == 0 || len(followed) == 0 {
 		return nil
 	}
@@ -102,10 +115,23 @@ func (b *compactGraphBuilder) build(ctx context.Context) (compactRankGraph, erro
 }
 
 func loadCompactGraphFromPostgres(ctx context.Context, pool *pgxpool.Pool) (compactRankGraph, error) {
-	var builder compactGraphBuilder
+	return loadCompactGraph(ctx, pool, false)
+}
+
+func loadCompactGraph(ctx context.Context, pool *pgxpool.Pool, binaryShadow bool) (compactRankGraph, error) {
+	builder := compactGraphBuilder{binaryKeys: binaryShadow}
 	started := time.Now()
 	err := withHeavyStatementTimeout(ctx, pool, trustEdgeScanStatementTimeout, func(conn *pgxpool.Conn) error {
-		rows, err := conn.Query(ctx, "SELECT follower_pubkey, followed_pubkey FROM follower_edges")
+		var rows pgx.Rows
+		var err error
+		if binaryShadow {
+			// bytea in binary protocol avoids an intermediate text
+			// rendering on every edge. Encode each distinct node once.
+			rows, err = conn.Query(ctx, "SELECT follower, followed FROM follower_edges_binary",
+				pgx.QueryResultFormats{pgx.BinaryFormatCode, pgx.BinaryFormatCode})
+		} else {
+			rows, err = conn.Query(ctx, "SELECT follower_pubkey, followed_pubkey FROM follower_edges")
+		}
 		if err != nil {
 			return fmt.Errorf("query follower edges for compact ranking: %w", err)
 		}
