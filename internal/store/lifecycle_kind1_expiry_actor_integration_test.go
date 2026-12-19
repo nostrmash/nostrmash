@@ -73,9 +73,8 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		VALUES ('expiry-fixture',current_date,'fixture',1,current_date-1,current_date)`); err != nil {
 		t.Fatal(err)
 	}
-	seed := func(label string, firstSeen time.Time) (string, []byte) {
+	materialize := func(id string, raw []byte, firstSeen time.Time) {
 		t.Helper()
-		id, raw := lifecycleSigned(t, 1, old, label)
 		tx, err := owner.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -91,6 +90,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
+	}
+	seed := func(label string, firstSeen time.Time) (string, []byte) {
+		t.Helper()
+		id, raw := lifecycleSigned(t, 1, old, label)
+		materialize(id, raw, firstSeen)
 		return id, raw
 	}
 	eligible, eligibleRaw := seed("ordinary aged signed source", old)
@@ -183,6 +187,20 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	if err := producerPool.QueryRow(ctx, `SELECT lifecycle_expiry.release_producer_reference(1,$1,$2,$3)`, digest, finite, key[:]).Scan(&released); err != nil || !released {
 		t.Fatalf("producer reservation could not release: %t %v", released, err)
 	}
+	unobserved, unobservedRaw := lifecycleSigned(t, 1, old, "an independently referenced signed source")
+	unobservedLabel := "a producer reference predating canonical acquisition"
+	unobservedReceipt, err := reserve(unobserved, unobservedLabel)
+	if err != nil {
+		t.Fatalf("trusted intake coverage incorrectly blocked a producer reference: %v", err)
+	}
+	if err := producerPool.QueryRow(ctx, `SELECT event_id FROM lifecycle_expiry.producer_reference_page($1::bigint-1,1)`, unobservedReceipt).
+		Scan(&reconciledID); err != nil || reconciledID != unobserved {
+		t.Fatalf("the producer could not reconcile its pre-acquisition receipt: %q %v", reconciledID, err)
+	}
+	materialize(unobserved, unobservedRaw, old)
+	if duplicate, err := reserve(unobserved, unobservedLabel); err != nil || duplicate != unobservedReceipt {
+		t.Fatalf("canonical acquisition changed the producer receipt: %d %v", duplicate, err)
+	}
 	if _, err := producerPool.Exec(ctx, `SELECT lifecycle_expiry.apply_kind1_ticket($1::uuid)`, protectedTicket); err == nil {
 		t.Fatal("the producer could exercise expiry authority")
 	}
@@ -231,7 +249,7 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	}
 	assertLifecycleCount(t, owner, 1, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1 AND owner='enforcement'", report)
 	assertLifecycleCount(t, owner, 1, "SELECT count(*) FROM report_targets WHERE report_event_id=$1 AND target_value=$2", report, late)
-	for _, ticket := range []string{protectedTicket, stage(late, receipts, 0)} {
+	for _, ticket := range []string{protectedTicket, stage(late, receipts, 0), stage(unobserved, receipts, 0)} {
 		if _, _, err := call(ticket); err == nil || !strings.Contains(err.Error(), "protection") {
 			t.Fatalf("a new reference or late first observation did not refuse expiry: %v", err)
 		}
@@ -260,6 +278,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	if outcome, err := intake.InsertCanonicalEventWithResult(servingCtx, archived, tags, "wss://relay.example.com", now); !errors.Is(err, readmodel.ErrEventWithheld) || outcome.EventInserted {
 		t.Fatalf("ordinary re-entry recreated deleted canonical data: %+v %v", outcome, err)
 	}
+	key = sha256.Sum256([]byte(unobservedLabel))
+	if err := producerPool.QueryRow(ctx, `SELECT lifecycle_expiry.release_producer_reference(1,$1,$2,$3)`, digest, unobservedReceipt, key[:]).Scan(&released); err != nil || !released {
+		t.Fatalf("pre-acquisition receipt could not release after observation: %t %v", released, err)
+	}
+	assertLifecycleCount(t, owner, 0, "SELECT count(*) FROM lifecycle_expiry.unobserved_references WHERE event_id=$1", unobserved)
 	var survivors, expired int
 	if err := owner.QueryRow(ctx, "SELECT count(*) FILTER(WHERE id IN ($1,$2)),count(*) FILTER(WHERE id=$3) FROM events",
 		protected, late, eligible).Scan(&survivors, &expired); err != nil || survivors != 2 || expired != 0 {

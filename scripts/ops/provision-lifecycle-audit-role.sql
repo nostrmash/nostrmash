@@ -78,6 +78,13 @@ WHERE EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('public.lifecy
     AND attname='active_digest' AND NOT attisdropped)
 \gexec
 
+SELECT format('GRANT USAGE ON SCHEMA lifecycle_expiry TO %I', :'audit_role')
+WHERE to_regclass('lifecycle_expiry.unobserved_references') IS NOT NULL
+\gexec
+SELECT format('GRANT SELECT (event_id) ON lifecycle_expiry.unobserved_references TO %I', :'audit_role')
+WHERE to_regclass('lifecycle_expiry.unobserved_references') IS NOT NULL
+\gexec
+
 SELECT format('ALTER ROLE %I IN DATABASE %I SET %s', :'audit_role', current_database(), setting)
 FROM (VALUES ('temp_file_limit=0'), ('default_transaction_read_only=on'), ('search_path=pg_catalog,public')) AS config(setting) \gexec
 COMMIT;

@@ -46,6 +46,18 @@ CREATE TABLE lifecycle_expiry.producer_logins (
     evidence_owner text NOT NULL UNIQUE REFERENCES public.lifecycle_evidence_owners(owner)
 );
 
+-- External producers can reference exact signed IDs before trusted acquisition
+-- sees them. Share the existing receipt sequence and budgets. Locally present
+-- sources still receive the restrictive canonical foreign key.
+CREATE TABLE lifecycle_expiry.unobserved_references (
+    id bigint PRIMARY KEY DEFAULT nextval('public.lifecycle_reference_reservations_id_seq'),
+    owner text NOT NULL REFERENCES public.lifecycle_evidence_owners(owner),
+    reference_key bytea NOT NULL CHECK (octet_length(reference_key)=32),
+    event_id text NOT NULL CHECK (event_id ~ '^[0-9a-f]{64}$'),
+    UNIQUE (owner,reference_key)
+);
+CREATE INDEX unobserved_references_event ON lifecycle_expiry.unobserved_references(event_id);
+
 CREATE FUNCTION lifecycle_expiry.lock_reference_budget(expected_generation bigint, expected_digest text)
 RETURNS integer LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -75,8 +87,11 @@ BEGIN
         RAISE EXCEPTION 'reference custody requires an exact source and registered producer';
     END IF;
     total_references := lifecycle_expiry.lock_reference_budget(expected_generation, expected_digest);
-    SELECT r.id,r.event_id INTO existing_id,existing_event FROM public.lifecycle_reference_reservations r
-        WHERE r.owner=producer AND r.reference_key=source_key;
+    SELECT r.id,r.event_id INTO existing_id,existing_event FROM (
+        SELECT id,event_id FROM public.lifecycle_reference_reservations WHERE owner=producer AND reference_key=source_key
+        UNION ALL
+        SELECT id,event_id FROM lifecycle_expiry.unobserved_references WHERE owner=producer AND reference_key=source_key
+    ) r;
     IF FOUND THEN
         IF existing_event<>source_id THEN
             RAISE EXCEPTION 'reference key is already associated with a different source';
@@ -91,8 +106,13 @@ BEGIN
     IF owner_used>=owner_limit OR total_references+signed_pins>=120000 THEN
         RAISE EXCEPTION 'reference custody reservation is full';
     END IF;
-    INSERT INTO public.lifecycle_reference_reservations(owner,reference_key,event_id)
-        VALUES (producer,source_key,source_id) RETURNING id INTO existing_id;
+    IF EXISTS (SELECT FROM public.events WHERE id=source_id) THEN
+        INSERT INTO public.lifecycle_reference_reservations(owner,reference_key,event_id)
+            VALUES (producer,source_key,source_id) RETURNING id INTO existing_id;
+    ELSE
+        INSERT INTO lifecycle_expiry.unobserved_references(owner,reference_key,event_id)
+            VALUES (producer,source_key,source_id) RETURNING id INTO existing_id;
+    END IF;
     UPDATE public.lifecycle_evidence_owners SET reference_count=reference_count+1 WHERE owner=producer;
     UPDATE public.lifecycle_policy_state SET reference_count=reference_count+1 WHERE singleton;
     RETURN existing_id;
@@ -130,6 +150,9 @@ BEGIN
     PERFORM lifecycle_expiry.lock_reference_budget(expected_generation,expected_digest);
     DELETE FROM public.lifecycle_reference_reservations r WHERE r.owner=producer AND r.id=receipt AND r.reference_key=source_key;
     IF NOT FOUND THEN
+        DELETE FROM lifecycle_expiry.unobserved_references r WHERE r.owner=producer AND r.id=receipt AND r.reference_key=source_key;
+    END IF;
+    IF NOT FOUND THEN
         RETURN false;
     END IF;
     UPDATE public.lifecycle_evidence_owners SET reference_count=reference_count-1 WHERE owner=producer;
@@ -149,8 +172,13 @@ BEGIN
         RAISE EXCEPTION 'a bounded producer reconciliation page is required';
     END IF;
     SELECT evidence_owner INTO STRICT producer FROM lifecycle_expiry.producer_logins WHERE login=session_user;
-    RETURN QUERY SELECT r.id,r.reference_key,r.event_id FROM public.lifecycle_reference_reservations r
-        WHERE r.owner=producer AND r.id>after_receipt ORDER BY r.id LIMIT page_size;
+    RETURN QUERY SELECT r.id,r.reference_key,r.event_id FROM (
+        (SELECT a.id,a.reference_key,a.event_id FROM public.lifecycle_reference_reservations a
+            WHERE a.owner=producer AND a.id>after_receipt ORDER BY a.id LIMIT page_size)
+        UNION ALL
+        (SELECT b.id,b.reference_key,b.event_id FROM lifecycle_expiry.unobserved_references b
+            WHERE b.owner=producer AND b.id>after_receipt ORDER BY b.id LIMIT page_size)
+    ) r ORDER BY r.id LIMIT page_size;
 END $$;
 
 -- The same dependency selector powers the read-only preview and this write.
@@ -229,6 +257,7 @@ BEGIN
     ), reviewed AS MATERIALIZED (
         SELECT s.id,s.first_seen_at,s.created_at,s.bytes,s.has_tags,
             EXISTS (SELECT FROM public.lifecycle_reference_reservations p WHERE p.event_id=s.id OFFSET 0)
+            OR EXISTS (SELECT FROM lifecycle_expiry.unobserved_references p WHERE p.event_id=s.id OFFSET 0)
             OR EXISTS (SELECT FROM public.lifecycle_evidence_pins p WHERE p.receipt_id=ANY(receipt_ids) AND p.event_key=decode(s.id,'hex'))
         /* KIND1_SHARED_DEPENDENCIES */
     )
