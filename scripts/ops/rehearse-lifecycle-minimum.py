@@ -412,6 +412,14 @@ def verify_positive_serving(dirs, commits, root):
                                          "AND filter_group<>'default_v1'").find("not publicly routable") >= 0,
                              "guarded private relay denial")
                     exact_note("overlap")
+                    batch = urllib.request.Request(f"http://127.0.0.1:{PORTS['api']}/api/v1/events/batch",
+                                                   data=json.dumps({"ids": [fixture["exact"]["id"], fixture["rejected"]["id"]]}).encode(),
+                                                   headers={"Content-Type": "application/json"})
+                    with urllib.request.urlopen(batch, timeout=4) as response:
+                        result = json.load(response)
+                    assert [event["id"] for event in result["events"]] == [fixture["exact"]["id"]], result
+                    assert result["missing"] == [fixture["rejected"]["id"]], result
+                    assert not seen(ids["exact"], configured), "read-only batch persisted a relay observation"
                     exact_note("exact")
                     assert seen(ids["exact"], configured), "guarded exact reply did not commit relay evidence"
                     time.sleep(1.2)

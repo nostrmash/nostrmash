@@ -204,6 +204,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		}
 		profilePersister = client
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
+			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
 			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
 				observations, err := lookupClient.FetchObservedEventsByIDs(ctx, []string{eventID})
 				if err != nil {
@@ -235,6 +236,15 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if slices.ContainsFunc(event.Tags, func(tag []string) bool {
 					return len(tag) != 0 && tag[0] == "-"
 				}) {
+					allowed, err := queryStore.GuardedNoteReadThrough(ctx, []store.GuardedNoteSource{{
+						ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt,
+					}})
+					if err != nil {
+						return nil, err
+					}
+					if !allowed[eventID] {
+						return nil, readmodel.ErrEventWithheld
+					}
 					return observation.RawJSON, nil
 				}
 				if len(observation.RelayObservations) == 0 {
