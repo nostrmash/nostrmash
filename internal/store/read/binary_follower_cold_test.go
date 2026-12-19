@@ -17,17 +17,21 @@ import (
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
-// Match the three disjoint binary seek ranges on the established text
-// indexes. This query is limited to the benchmark comparison.
+// Match the demand-limited binary seeks on the established text indexes.
+// This query is limited to the benchmark comparison.
 func textFollowersPrefixSeek(target string, count int, cursor *readmodel.FollowerCursor) (string, []any) {
 	const selectText = "SELECT follower_pubkey, source_event_id, contact_list_created_at FROM follower_edges WHERE followed_pubkey=$1"
 	const order = " ORDER BY contact_list_created_at DESC, source_event_id DESC, follower_pubkey ASC"
-	query := `SELECT json_build_object('follower_pubkey', follower_pubkey,
+	query := "WITH same_source AS MATERIALIZED (" + selectText +
+		" AND contact_list_created_at=$2 AND source_event_id=$3 AND follower_pubkey>$4" + order + " LIMIT $5), " +
+		"same_time AS MATERIALIZED (" + selectText +
+		" AND contact_list_created_at=$2 AND source_event_id<$3" + order + " LIMIT ($5-(SELECT count(*) FROM same_source))), " +
+		"older_time AS MATERIALIZED (" + selectText + " AND contact_list_created_at<$2" + order +
+		" LIMIT ($5-(SELECT count(*) FROM same_source)-(SELECT count(*) FROM same_time))) " +
+		`SELECT json_build_object('follower_pubkey', follower_pubkey,
 	  'source_event_id', source_event_id, 'contact_list_created_at', contact_list_created_at)::text,
-	  contact_list_created_at, source_event_id, follower_pubkey FROM ((` +
-		selectText + " AND contact_list_created_at=$2 AND source_event_id=$3 AND follower_pubkey>$4" + order + " LIMIT $5) UNION ALL (" +
-		selectText + " AND contact_list_created_at=$2 AND source_event_id<$3" + order + " LIMIT $5) UNION ALL (" +
-		selectText + " AND contact_list_created_at<$2" + order + " LIMIT $5)) candidates" + order + " LIMIT $5"
+	  contact_list_created_at, source_event_id, follower_pubkey
+	  FROM (SELECT * FROM same_source UNION ALL SELECT * FROM same_time UNION ALL SELECT * FROM older_time) candidates` + order
 	return query, []any{target, cursor.ContactListCreatedAt, cursor.SourceEventID, cursor.FollowerPubkey, count}
 }
 
@@ -106,7 +110,7 @@ func TestBinaryFollowersPageHostedColdAndConcurrent(t *testing.T) {
 		return preparedPage{query, args}
 	}
 	var cold, concurrent [2][]time.Duration
-	for cycle := 0; cycle < 8; cycle++ {
+	for cycle := range 24 {
 		var pair [2]page
 		for _, lane := range []int{cycle % 2, 1 - cycle%2} {
 			command("docker", "restart", "--time", "3", container)
