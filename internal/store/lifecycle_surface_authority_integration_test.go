@@ -44,18 +44,24 @@ func TestLifecycleServingSurfaceJobsAndRepairFollowActiveAuthority(t *testing.T)
 	if _, err := pool.Exec(ctx, "ALTER TABLE lifecycle_policy_state DROP CONSTRAINT lifecycle_active_legacy_only"); err != nil {
 		t.Fatal(err)
 	}
-	activate := func(policy lifecycle.Effective, parent store.LifecycleProposalRef) {
+	activate := func(policy lifecycle.Effective) {
 		t.Helper()
-		if _, err := store.ProposeLifecyclePolicy(ctx, pool, policy, parent); err != nil {
-			t.Fatal(err)
-		}
 		if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_state SET active_generation=$1,active_digest=$2 WHERE singleton`,
 			policy.Generation, policy.Digest); err != nil {
 			t.Fatal(err)
 		}
 	}
 	off := lifecycleFixturePolicy(t, 1, "balanced", `,"features":{"primal_compatibility":false,"polls_and_goals":false}`)
-	activate(off, store.LifecycleProposalRef{})
+	on := lifecycleFixturePolicy(t, 2, "balanced", "")
+	// Stage both manifests under Legacy. This test simulates the activation
+	// cut in a disposable database without changing the serving startup hold.
+	if _, err := store.ProposeLifecyclePolicy(ctx, pool, off, store.LifecycleProposalRef{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ProposeLifecyclePolicy(ctx, pool, on, store.LifecycleProposalRef{Generation: off.Generation, Digest: off.Digest}); err != nil {
+		t.Fatal(err)
+	}
+	activate(off)
 	for _, id := range []string{poll, group} {
 		if err := derivation.ProcessJob(ctx, h, derivation.Job{JobType: derivation.JobTypeDeriveEventBundle,
 			Payload: json.RawMessage(fmt.Sprintf(`{"event_id":%q}`, id))}); err != nil {
@@ -68,8 +74,7 @@ func TestLifecycleServingSurfaceJobsAndRepairFollowActiveAuthority(t *testing.T)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", poll)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM polls WHERE event_id=$1", legacy)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM group_messages WHERE event_id=$1", group)
-	on := lifecycleFixturePolicy(t, 2, "balanced", "")
-	activate(on, store.LifecycleProposalRef{Generation: off.Generation, Digest: off.Digest})
+	activate(on)
 	repairLifecycleSurface(t, h, poll)
 	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM polls WHERE event_id=$1", poll)
 }
