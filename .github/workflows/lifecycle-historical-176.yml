@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 3833421d60d64e964968f388610837245f548351
+          ref: 3c89398ce44bccb60f4bd6cf751c3869ee679047
           path: minimum-source
           persist-credentials: false
       - uses: actions/setup-go@v7
