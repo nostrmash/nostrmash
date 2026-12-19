@@ -26,6 +26,15 @@ source_sql=(docker exec -i "$source_container" psql -XqAt -v ON_ERROR_STOP=1 -U 
 "${source_sql[@]}" <<'SQL'
 BEGIN;
 SET LOCAL statement_timeout = '2s';
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM events WHERE length(sig)=128 AND jsonb_typeof(raw_json)='object') THEN
+        RAISE EXCEPTION 'fixture must contain signed sources before recovery';
+    END IF;
+    IF NOT EXISTS (SELECT FROM lifecycle_policy_state s JOIN lifecycle_policy_generations p
+         ON p.generation=s.proposed_generation WHERE s.active_generation=0 AND p.effective_policy->>'version'='2') THEN
+        RAISE EXCEPTION 'fixture is missing a durable current-state proposal under Legacy';
+    END IF;
+END $$;
 INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,closed_through,authority_from)
 SELECT 'hosted-restore', d, 'fixture', 1, d-1, d FROM (SELECT (now() AT TIME ZONE 'UTC')::date-2 AS d) utc;
 DO $$
@@ -50,6 +59,8 @@ SELECT (SELECT count(*) FROM schema_migrations_audit),
        (SELECT count(*) FROM historical_kind_members),
        (SELECT count(*) FROM lifecycle_reference_reservations),
        (SELECT active_generation FROM lifecycle_policy_state),
+       (SELECT p.digest||':'||encode(sha256(convert_to(p.effective_policy::text,'UTF8')),'hex') FROM lifecycle_policy_state s
+        JOIN lifecycle_policy_generations p ON p.generation=s.proposed_generation),
        (SELECT epoch FROM historical_effect_scope),
        (SELECT sum(events) FROM historical_kind_totals),
        (SELECT sum(author_days) FROM historical_kind_totals);
@@ -85,6 +96,10 @@ BEGIN
     END IF;
     IF (SELECT count(*) FROM kind_activity_daily WHERE day=d AND kind=1 AND event_count=1 AND unique_authors=1) <> 1 THEN
         RAISE EXCEPTION 'restored compatibility aggregate differs';
+    END IF;
+    UPDATE historical_effect_scope SET closed_through=d;
+    IF historical_admit(repeat('3c',32),d,1,repeat('2b',32),'stored') <> 'late' THEN
+        RAISE EXCEPTION 'restored closed window accepted a late effect';
     END IF;
 END $$;
 ROLLBACK;

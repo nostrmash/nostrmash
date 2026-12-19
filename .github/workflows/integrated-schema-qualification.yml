@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - resource-efficiency-v2/integrated-schema-qualification
+      - ops/integrated-schema-184
   workflow_dispatch:
 
 permissions:
@@ -32,10 +33,13 @@ jobs:
       TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 279dd85ca9fead16cf0ace3dca069bcd30ccb6c5
+          ref: 802435565a5d574f3e85409e54e73679e6a29b58
           path: production-source
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
@@ -89,7 +93,7 @@ jobs:
           temp = Path(os.environ['RUNNER_TEMP'])
           base = dict(line.split('|') for line in (temp/'schema175').read_text().splitlines())
           after = dict(line.split('|') for line in (temp/'upgraded').read_text().splitlines())
-          expected = [176,177,179,180,181,182,183]
+          expected = [176,177,179,180,181,182,183,184]
           added = sorted(set(after)-set(base))
           assert [int(name.split('/')[1].split('_')[0]) for name in added] == expected, added
           assert all(digest == after[name] for name, digest in base.items())
@@ -100,10 +104,21 @@ jobs:
       - name: Reopen the upgraded database with the production migrator
         working-directory: production-source
         run: go run ./cmd/migrate
+      - name: Store a current-state-only proposal before booting both revisions
+        run: |
+          cat > "$RUNNER_TEMP/lifecycle-v2.json" <<'JSON'
+          {"version":2,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":330000000000,"search_bytes":10000000000,"free_reserve_bytes":100000000000}}
+          JSON
+          go run ./cmd/lifecycle-policy -propose-store "$RUNNER_TEMP/lifecycle-v2.json" | jq -e '
+            .active_generation == 0 and .applied_policy == "legacy" and .proposed.policy.version == 2'
       - name: Boot production and staged application roles on the expanded Legacy schema
         run: python3 -B scripts/ops/rehearse-lifecycle-mixed-boot.py production-source
       - name: Qualify combined history, lifecycle, graph and reader contracts
         run: go test -race ./internal/dbmigrate ./internal/derivation ./internal/store ./internal/store/retention ./internal/store/read ./internal/trust ./internal/app/api ./internal/api_primal -run 'Historical|Lifecycle|BinaryGraph|BinaryShadow|BinaryFollowers|Capabilities|Broadcast' -v -count=1 -timeout=8m
+      - name: Compare exact binary follower cursors after disk cache eviction
+        env:
+          DURABLE_REHEARSAL_POSTGRES: ${{ job.services.postgres.id }}
+        run: go test -count=1 -run '^TestDurableGraphRestartCold$' -v ./internal/store/read
       - name: Restore the combined database into a separate network-isolated PostgreSQL instance
         env:
           FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
