@@ -38,7 +38,9 @@ direct(owner, source, event_id) AS (
 signed_posts(source, payload, published_id, requires_id) AS NOT MATERIALIZED (
     SELECT 'post.signed',"signedEvent","nostrEventId",true FROM "Post"
         WHERE "signedEvent" IS NOT NULL AND "signedEvent"<>'null'::jsonb
-    UNION ALL SELECT 'post.event',"nostrEvent","nostrEventId","currentState"='PUBLISHED' FROM "Post"
+    UNION ALL SELECT 'post.event',"nostrEvent",CASE WHEN "nostrEventId" ~ '^[0-9a-f]{64}$' THEN "nostrEventId"
+        WHEN "signedEvent"->>'id' ~ '^[0-9a-f]{64}$' AND "signedEvent"->>'sig' ~ '^[0-9a-f]{128}$'
+            THEN "signedEvent"->>'id' END,"currentState"='PUBLISHED' FROM "Post"
         WHERE "nostrEvent" IS NOT NULL AND "nostrEvent"<>'null'::jsonb
     UNION ALL SELECT 'article.signed',"signedEvent","nostrEventId",true FROM "LongFormPost"
         WHERE "signedEvent" IS NOT NULL AND "signedEvent"<>'null'::jsonb
@@ -61,7 +63,15 @@ references_found AS (
 )
 SELECT 'snapshot' AS record, null::text AS owner, 'typed_and_signed_sources_only' AS source,
     transaction_timestamp()::text AS value
-UNION ALL SELECT 'unclassified',null,'draft_metadata',count(*)::text FROM "Post" WHERE "draftMeta" IS NOT NULL
+UNION ALL SELECT 'unclassified',null,'draft_metadata',count(*)::text FROM "Post"
+    WHERE "draftMeta" IS NOT NULL AND (
+        jsonb_typeof("draftMeta") IS DISTINCT FROM 'object'
+        OR EXISTS (SELECT FROM jsonb_object_keys(CASE WHEN jsonb_typeof("draftMeta")='object'
+            THEN "draftMeta" ELSE '{}'::jsonb END) AS k(key) WHERE key NOT IN ('attachmentMeta','contentWithTokens'))
+        OR ("draftMeta" ? 'attachmentMeta' AND jsonb_typeof("draftMeta"->'attachmentMeta') IS DISTINCT FROM 'array')
+        OR ("draftMeta" ? 'contentWithTokens' AND ("currentState" <> 'PUBLISHED'
+            OR jsonb_typeof("draftMeta"->'contentWithTokens') IS DISTINCT FROM 'string'))
+    )
 UNION ALL SELECT 'unclassified',null,'contest_drafts',count(*)::text FROM "ContestCreationDraft"
 UNION ALL SELECT 'unclassified',null,'unbounded_signed_tags',count(*)::text FROM checked_posts WHERE NOT bounded_tags
 UNION ALL (SELECT 'reference',owner,source,event_id FROM references_found LIMIT 120001)

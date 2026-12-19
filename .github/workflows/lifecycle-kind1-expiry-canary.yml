@@ -66,3 +66,9 @@ jobs:
           "${psql[@]}" -v audit_role=kind1_audit_fixture < scripts/ops/provision-lifecycle-audit-role.sql
       - name: Qualify the exact actor, live signed custody and closed-frontier controls
         run: go test ./internal/store ./internal/store/retention -run 'LifecycleExactKind1ExpiryActor|LifecycleAudit|PreviewLifecycle' -v -count=1 -timeout=3m
+      - name: Read the next exact page through the restricted application command
+        run: |
+          export DATABASE_URL="$TEST_EXPIRY_AUDIT_LOGIN_URL"
+          export NOSTRMASH_LIFECYCLE_POLICY="$(cat docs/design/lifecycle/balanced-minimum-review.json)"
+          go run ./cmd/lifecycle-audit -at "$(date -u +%FT%TZ)" -size 1 -active-custody -exact-kind1-candidates > "$RUNNER_TEMP/next-expiry-page.json"
+          jq -e '.generation==1 and (.evidence_receipts|length)==4 and .scanned==1 and .page_full' "$RUNNER_TEMP/next-expiry-page.json"
