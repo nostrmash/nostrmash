@@ -1,5 +1,7 @@
 # Delivery programme
 
+The [minimum production activation candidate](activation.md) is the current release order. The schedules and funding figures below preserve the original investigation. Production uses the permanent resource policy. Keep all 15 families observable and price temporary work separately from the 330 GB normal durable ceiling and 100 GB physical reserve. [Current release and operating receipts](first-tranche.md#legacy-foundation-search-custody-and-minimum-activation--19-december)
+
 This is a work order for subsequent review. None of the live steps are approved here. Use released main, never merge the planning branch as an application release. Recheck [latest release evidence](../resource-efficiency-v2-evidence.md#post-release-and-exact-head-verification), [consolidation](../pr-backlog-consolidation-2026-12-17.md) and [owner register](../resource-efficiency-v2-product-lifecycle.md#decisions). Preserve PRs and SGI holds. One independently reviewable PR per behavior below, split fixtures from authority changes. N/F/W paths and reader expectations follow [products](products.md). Estimates are engineering days per package, excluding observation time. Decision numbers are gates for changing production, never required to run an offline comparison.
 
 ## Shared acceptance, funding and recovery
