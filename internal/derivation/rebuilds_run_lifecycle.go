@@ -7,12 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 )
 
 func (h *Handlers) markRebuildRunRunning(ctx context.Context, runID int64) (ProjectionRebuildRun, error) {
 	out := ProjectionRebuildRun{}
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return out, fmt.Errorf("begin tx: %w", err)
 	}
@@ -96,7 +98,7 @@ func (h *Handlers) markRebuildRunFailed(ctx context.Context, runID int64, lastEr
 }
 
 func (h *Handlers) markRebuildRunSucceeded(ctx context.Context, run ProjectionRebuildRun) error {
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}

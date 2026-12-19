@@ -24,6 +24,10 @@ func claimCanonicalLifecycle(ctx context.Context, tx pgx.Tx) (*lifecycle.Effecti
 		FROM lifecycle_claim_canonical_write()`).Scan(&generation, &digest, &raw, &closedBefore); err != nil {
 		return nil, 0, fmt.Errorf("claim canonical lifecycle authority: %w", err)
 	}
+	if bound, ok := lifecycle.ServingFromContext(ctx); ok && (generation != bound.Generation ||
+		generation != 0 && (digest == nil || *digest != bound.Digest)) {
+		return nil, 0, ErrLifecycleGeneration
+	}
 	if generation == 0 {
 		return nil, closedBefore, nil
 	}

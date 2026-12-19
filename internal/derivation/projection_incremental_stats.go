@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
@@ -79,7 +81,7 @@ func (h *Handlers) ApplyIncrementalAuthorStats(ctx context.Context, eventID stri
 	}
 	isReply, replyTargetEventID := replyTargetFromTags(eventID, tags)
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin incremental stats tx: %w", err)
 	}

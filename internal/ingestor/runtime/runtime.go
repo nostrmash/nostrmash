@@ -19,6 +19,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
@@ -117,7 +118,7 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	if window != nil {
 		expectedPGSystemID = window.plan.PGSystemID
 	}
-	pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, expectedPGSystemID)
+	ctx, pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, expectedPGSystemID)
 	if err != nil {
 		return err
 	}
@@ -170,14 +171,15 @@ func BootstrapRuntime(
 	cfg config.IngestorConfig,
 	build BuildInfo,
 ) (*pgxpool.Pool, func(), error) {
-	return bootstrapRuntime(ctx, log, cfg, build, "")
+	_, pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, "")
+	return pool, shutdown, err
 }
 
-func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo, expectedPGSystemID string) (*pgxpool.Pool, func(), error) {
+func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo, expectedPGSystemID string) (context.Context, *pgxpool.Pool, func(), error) {
 	pool, err := store.OpenPool(ctx, cfg.Shared.Database.URL, cfg.Shared.Database.MaxConns, "nostrmash-"+cfg.Shared.ServiceName)
 	if err != nil {
 		log.Error("db_connect", "error", err)
-		return nil, func() {}, fmt.Errorf("db connect: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("db connect: %w", err)
 	}
 	if expectedPGSystemID != "" {
 		checkCtx, cancel := context.WithTimeout(ctx, bootstrapWriteTimeout)
@@ -186,7 +188,7 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 		cancel()
 		if err != nil || actual != expectedPGSystemID {
 			pool.Close()
-			return nil, func() {}, errors.New("bootstrap could not verify the connected PostgreSQL cluster identity")
+			return ctx, nil, func() {}, errors.New("bootstrap could not verify the connected PostgreSQL cluster identity")
 		}
 	}
 	metrics.RegisterDBPool(pool)
@@ -196,7 +198,7 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 	if err := runtimebootstrap.InitTracing(ctx, log, cfg.Shared.ServiceName, "ingestor", version, cfg.Shared.Environment); err != nil {
 		log.Error("tracing_init", "error", err)
 		pool.Close()
-		return nil, func() {}, fmt.Errorf("tracing init: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("tracing init: %w", err)
 	}
 	runtimebootstrap.RegisterBuildAndDeployment(
 		log,
@@ -207,24 +209,32 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 		build.Commit,
 		build.Time,
 	)
-	if err := store.EnsureSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot); err != nil {
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
 		log.Error("migrate", "error", err)
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
-		return nil, func() {}, fmt.Errorf("migrate: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("migrate: %w", err)
+	}
+	if serving, active := lifecycle.ServingFromContext(ctx); active && serving.Generation != 0 &&
+		(cfg.Runtime.Mode != "live" || cfg.Runtime.BootstrapPlan != "" || cfg.Backfill.Enabled ||
+			cfg.TrustFetch.Enabled || cfg.AuthorMetadataDiscovery.Enabled) {
+		runtimebootstrap.ShutdownTracing(log)
+		pool.Close()
+		return ctx, nil, func() {}, errors.New("active lifecycle requires live intake without held alternate acquisition lanes")
 	}
 	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
 		log.Error("ensure_registered_derivations", "error", err)
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
-		return nil, func() {}, fmt.Errorf("ensure registered derivations: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("ensure registered derivations: %w", err)
 	}
 	log.Info("registered_derivations_ready", "count", len(derivation.RegisteredDerivations))
 	shutdown := func() {
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
 	}
-	return pool, shutdown, nil
+	return ctx, pool, shutdown, nil
 }
 
 func buildRunner(

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -80,7 +81,8 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		"build_time", strings.TrimSpace(build.Time),
 		"environment", cfg.Shared.Environment,
 	)
-	if err := store.EnsureSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot); err != nil {
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
 		return err
 	}
 
@@ -446,6 +448,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	handler = api.WithPanicRecovery(log, handler)
 
 	srv := &http.Server{
+		BaseContext:  func(net.Listener) context.Context { return ctx },
 		Addr:         cfg.HTTP.Addr,
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,

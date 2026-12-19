@@ -85,17 +85,6 @@ func checkActiveLifecycleGeneration(generation uint64) error {
 	return nil
 }
 
-func checkServingLifecycleAuthority(ctx context.Context, pool *pgxpool.Pool) error {
-	// Verify the sole active authority. A proposal is never a serving dependency.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	var generation uint64
-	if err := pool.QueryRow(ctx, `SELECT active_generation FROM lifecycle_policy_state WHERE singleton`).Scan(&generation); err != nil {
-		return fmt.Errorf("read serving lifecycle authority: %w", err)
-	}
-	return checkActiveLifecycleGeneration(generation)
-}
-
 // ReadLifecycleAuthority reports the policy the application actually applies
 // and the latest proposal. A locally resolved preview never changes this state.
 func ReadLifecycleAuthority(ctx context.Context, pool *pgxpool.Pool) (LifecycleAuthority, error) {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -92,7 +94,7 @@ func (h *Handlers) claimPendingMeilisearchSyncs(ctx context.Context, limit int, 
 			target = meiliClaimNotes
 		}
 	}
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return meiliClaim{}, err
 	}
@@ -134,12 +136,12 @@ func (h *Handlers) claimPendingMeilisearchSyncs(ctx context.Context, limit int, 
 	return claim, nil
 }
 
-func (h *Handlers) finishMeilisearchClaim(claim meiliClaim, completed []string, rotateFailed bool) error {
+func (h *Handlers) finishMeilisearchClaim(parent context.Context, claim meiliClaim, completed []string, rotateFailed bool) error {
 	// Cancellation of a worker also cancels its batch. Release immediately when
 	// possible. If the database is down, a later worker recovers the expired lease.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return err
 	}
