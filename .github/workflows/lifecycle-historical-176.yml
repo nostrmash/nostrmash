@@ -93,9 +93,12 @@ jobs:
           "${psql[@]}" <<'SQL'
           CREATE ROLE historical_old_fixture LOGIN NOINHERIT;
           CREATE ROLE historical_new_fixture LOGIN NOINHERIT;
+          CREATE ROLE nostrmash_history_operations NOLOGIN NOINHERIT;
+          CREATE ROLE nostrmash_history_maintenance LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role';
           GRANT SELECT, INSERT, UPDATE, DELETE ON client_author_daily, client_daily,
               content_flags_daily, kind_activity_daily, kind_author_daily TO historical_old_fixture, historical_new_fixture;
           SQL
+          "${psql[@]}" -v writer_login=historical_new_fixture < scripts/ops/prepare-historical-maintenance.sql
           cut=("${psql[@]}" -v generation=1 -v digest="$digest" -v first_day="$first_day"
             -v epoch=historical-election-fixture -v filter_version=fixture -v derivation_version=1
             -v old_login=historical_old_fixture -v writer_login=historical_new_fixture)
@@ -115,3 +118,12 @@ jobs:
           "${psql[@]}" -c 'DELETE FROM kind_activity_daily'
           "${cut[@]}" < scripts/ops/elect-historical-authority.sql
           "${psql[@]}" -c "SELECT historical_owns_totals(),has_table_privilege('historical_old_fixture','client_daily','SELECT'),NOT has_table_privilege('historical_old_fixture','client_daily','INSERT'),has_table_privilege('historical_new_fixture','client_daily','INSERT')" | grep -Fx 't|t|t|t'
+          maintenance=(docker exec -e PGPASSWORD=ephemeral-fixture-role -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1
+            -h 127.0.0.1 -U nostrmash_history_maintenance -d "$db")
+          "${maintenance[@]}" -c "SELECT current_setting('temp_file_limit'),NOT has_table_privilege(current_user,'events','DELETE'),NOT has_function_privilege(current_user,'historical_prune_sealed(date,integer)','EXECUTE')" | grep -Fx '32MB|t|t'
+          if "${maintenance[@]}" -c "SELECT historical_maintain_generation(2,'$digest','seal')"; then
+            echo 'stale generation could operate on the calendar' >&2
+            exit 1
+          fi
+          "${maintenance[@]}" -c "SELECT historical_maintain_generation(1,'$digest','open')" | grep -Fx 'opened'
+          "${maintenance[@]}" -c "SELECT historical_maintain_generation(1,'$digest','seal')" | grep -Fx 'open'

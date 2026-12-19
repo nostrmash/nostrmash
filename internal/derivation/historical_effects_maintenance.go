@@ -11,7 +11,7 @@ import (
 
 // Reuse the relay window scheduler. Open tomorrow before midnight and close
 // at most one date per tick. Transactions for each phase release date locks
-// before the next phase. Only a separate scope decision permits pruning.
+// before the next phase. The serving maintenance login holds no pruning authority.
 func (h *Handlers) advanceHistoricalEffects(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
@@ -26,65 +26,31 @@ func (h *Handlers) advanceHistoricalEffects(parent context.Context) error {
 	if !enabled {
 		return nil
 	}
-	err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
-		if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
-			return err
-		}
+	serving, bound := lifecycle.ServingFromContext(ctx)
+	if h.historicalMaintenancePool == nil || prune || !bound || serving.Generation == 0 {
+		return fmt.Errorf("historical closure requires the separate maintenance login and sealed receipt custody")
+	}
+	err := pgx.BeginFunc(ctx, h.historicalMaintenancePool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='100ms'"); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `
-			SELECT historical_open_day((now() AT TIME ZONE 'UTC')::date),
-			       historical_open_day((now() AT TIME ZONE 'UTC')::date+1)
-		`)
+		_, err := tx.Exec(ctx, `SELECT historical_maintain_generation($1,$2,'open')`, serving.Generation, serving.Digest)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("open UTC historical cohorts: %w", err)
 	}
 	var outcome string
-	if err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
-		if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
-			return err
-		}
+	if err := pgx.BeginFunc(ctx, h.historicalMaintenancePool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='2s'"); err != nil {
 			return err
 		}
-		var capped bool
-		if err := tx.QueryRow(ctx, "SELECT setting::bigint BETWEEN 0 AND 32768 FROM pg_settings WHERE name='temp_file_limit'").Scan(&capped); err != nil {
-			return err
-		}
-		if !capped {
-			return fmt.Errorf("historical closure requires a DBA-set temporary-file limit of at most 32 MiB")
-		}
-		return tx.QueryRow(ctx, "SELECT historical_seal_next()").Scan(&outcome)
+		return tx.QueryRow(ctx, `SELECT historical_maintain_generation($1,$2,'seal')`, serving.Generation, serving.Digest).Scan(&outcome)
 	}); err != nil {
 		return fmt.Errorf("close historical effect day: %w", err)
 	}
 	if outcome == "mismatch" {
 		return fmt.Errorf("historical effect reconciliation failed")
 	}
-	if !prune {
-		return nil
-	}
-	return pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
-		if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'"); err != nil {
-			return err
-		}
-		// Select the next incomplete date by its partial index. An
-		// interrupted run resumes the next pending family of this date.
-		_, err := tx.Exec(ctx, `
-			SELECT historical_prune_sealed(d.day, 5000)
-			FROM (
-				SELECT b.day FROM historical_effect_days b
-				JOIN historical_effect_scope s ON s.epoch=b.epoch
-				WHERE b.sealed_at IS NOT NULL AND b.evidence_retired_at IS NULL
-				  AND b.day<=s.closed_through AND s.prune_sealed ORDER BY b.day LIMIT 1
-			) AS d
-		`)
-		return err
-	})
+	return nil
 }

@@ -225,6 +225,7 @@ services:
       <<: *depends-on-migrate
     environment:
       <<: *common-env
+      WORKER_HISTORICAL_MAINTENANCE_DATABASE_URL: ${WORKER_HISTORICAL_MAINTENANCE_DATABASE_URL:-}
       METRICS_ADDR: ${WORKER_METRICS_ADDR:-:9090}
       DEBUG_ADDR: ${WORKER_DEBUG_ADDR:-}
       # Distinct from the ingestor URL. Empty leaves the heartbeat off.

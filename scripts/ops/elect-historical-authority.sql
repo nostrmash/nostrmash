@@ -99,6 +99,8 @@ BEGIN
     INSERT INTO public.historical_effect_scope (epoch, first_day, filter_version, derivation_version,
                                                 authority_from, closed_through)
     VALUES (election_epoch, first_day, filter_version, derivation_version, first_day, first_day - 1);
+    INSERT INTO public.historical_effect_days (day, epoch, authoritative)
+    VALUES (first_day, election_epoch, true);
 END $$;
 
 SELECT epoch, authority_from, closed_through, prune_sealed FROM public.historical_effect_scope WHERE singleton;
