@@ -64,7 +64,7 @@ type LifecycleCandidate struct {
 
 const lifecyclePreviewSQL = `
 WITH cohort AS MATERIALIZED (
- SELECT id, created_at, first_seen_at, compact_reply, pg_column_size(raw_json) AS bytes,
+ SELECT id, pubkey, created_at, first_seen_at, compact_reply, pg_column_size(raw_json) AS bytes,
         (raw_json->'tags') IS DISTINCT FROM '[]'::jsonb AS has_tags,
         coalesce((raw_json->'tags') @> '[["-"]]'::jsonb,false) AS protected_event
  FROM events
@@ -90,6 +90,9 @@ const lifecyclePreviewChecksSQL = ` AS pinned,
         AS conversation,
        EXISTS(SELECT FROM creator_age_replay_targets c WHERE c.event_id=s.id OFFSET 0)
         OR EXISTS(SELECT FROM creator_age_archived_contributions c WHERE c.source_id=s.id OFFSET 0)
+        OR EXISTS(SELECT FROM creator_event_milestones c WHERE c.event_id=s.id OFFSET 0)
+        OR EXISTS(SELECT FROM creator_post_age_series c WHERE c.event_id=s.id OFFSET 0)
+        OR EXISTS(SELECT FROM reply_count_contributions c WHERE c.source_event_id=s.id OFFSET 0)
         AS creator,
        s.compact_reply OR s.protected_event
         OR EXISTS(SELECT FROM report_targets r WHERE r.tag_name='e' AND r.target_value=s.id OFFSET 0)
@@ -100,6 +103,7 @@ const lifecyclePreviewChecksSQL = ` AS pinned,
        EXISTS(SELECT FROM jobs j WHERE j.idempotency_key='derive_event_bundle:' || s.id
                     AND j.status IN ('pending','running','dead') OFFSET 0)
         OR EXISTS(SELECT FROM pending_meilisearch_syncs m WHERE m.event_id=s.id OFFSET 0)
+        OR EXISTS(SELECT FROM profile_public_stats p WHERE p.pubkey=s.pubkey AND p.time_joined=s.created_at OFFSET 0)
         AS pending,
        EXISTS(SELECT FROM applied_stat_deltas h WHERE h.event_id=s.id OFFSET 0)
         OR EXISTS(SELECT FROM historical_effects h WHERE h.event_key=historical_exact_key(s.id)
@@ -196,6 +200,9 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 			return nil, time.Time{}, err
 		}
 		args = append(args, receipts)
+		if req.ActiveEvidence {
+			pinned += ` OR EXISTS (SELECT FROM lifecycle_expiry.unobserved_references p WHERE p.event_id=s.id OFFSET 0)`
+		}
 		pinned += ` OR CASE WHEN s.id ~ '^[0-9a-f]{64}$' THEN EXISTS (
 			SELECT FROM lifecycle_evidence_pins p WHERE p.receipt_id=ANY($6) AND p.event_key=decode(s.id,'hex')
 		) ELSE true END`
@@ -248,7 +255,7 @@ func readCustodyReceipts(ctx context.Context, tx pgx.Tx, generation uint64, dige
 		JOIN lifecycle_evidence_receipts r ON r.owner=o.owner AND r.id=o.current_receipt_id
 		WHERE s.singleton AND g.generation=$1 AND g.digest=$2
 		  AND (NOT $4 AND s.active_generation=0 OR $4 AND s.active_digest=g.digest)
-		  AND r.generation=g.generation AND r.revision=o.revision_floor AND r.key_epoch=o.key_epoch
+		  AND r.generation=g.generation AND r.policy_digest=g.digest AND r.revision=o.revision_floor AND r.key_epoch=o.key_epoch
 		  AND r.cutoff >= $3 AND r.valid_until > statement_timestamp()+interval '2 seconds'
 		  AND r.public_key=o.public_key`, generation, digest, cutoff, active)
 	if err != nil {

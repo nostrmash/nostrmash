@@ -61,7 +61,18 @@ func run() error {
 	pinFile := flag.String("pins", "", "optional local manifest of additive protected references")
 	custody := flag.Bool("registered-custody", false, "require four current signed inventories for this proposed generation")
 	activeCustody := flag.Bool("active-custody", false, "require four current signed inventories for this elected generation")
+	exactKind1 := flag.Bool("exact-kind1-candidates", false, "output at most 32 exact candidate hashes from one active-custody page")
+	afterSeen := flag.String("after-first-seen", "", "resume exact kind-1 review after this RFC3339 observation time")
+	afterID := flag.String("after-id", "", "resume exact kind-1 review after this event ID at the observation time")
+	expirySQL := flag.Bool("print-kind1-expiry-install-sql", false, "print the separate DBA installation SQL without connecting to a database")
 	flag.Parse()
+	if *expirySQL {
+		if flag.NFlag() != 1 || flag.NArg() != 0 {
+			return fmt.Errorf("render the expiry installation SQL as a standalone operation")
+		}
+		_, err := io.WriteString(os.Stdout, retention.Kind1ExpiryInstallSQL())
+		return err
+	}
 	boundary, err := time.Parse(time.RFC3339, *at)
 	if err != nil || boundary.After(time.Now()) || flag.NArg() != 0 ||
 		*pages < 1 || *pages > 4 || *size < 1 || *size > 128 {
@@ -69,6 +80,12 @@ func run() error {
 	}
 	if *custody && *activeCustody {
 		return fmt.Errorf("select either staged or active custody evidence")
+	}
+	if *exactKind1 && (!*activeCustody || *pages != 1 || *family != "canonical_background" || *pinFile != "") {
+		return fmt.Errorf("exact kind-1 candidates require one page of canonical background with active custody")
+	}
+	if (*afterSeen != "" || *afterID != "") && (!*exactKind1 || *afterSeen == "" || *afterID == "") {
+		return fmt.Errorf("supply the complete observation-time and ID cursor for one exact kind-1 page")
 	}
 	effective, err := config.LoadLifecyclePolicy()
 	if err != nil {
@@ -138,6 +155,20 @@ func run() error {
 	if *custody || *activeCustody {
 		request.EvidenceDigest = effective.Digest
 		request.ActiveEvidence = *activeCustody
+	}
+	if *exactKind1 {
+		if *afterSeen != "" {
+			seen, err := time.Parse(time.RFC3339Nano, *afterSeen)
+			if err != nil || !seen.Before(boundary) {
+				return fmt.Errorf("the candidate cursor requires a past RFC3339 observation time")
+			}
+			request.After = retention.LifecycleCursor{FirstSeenAt: seen, ID: *afterID}
+		}
+		page, err := reader.PreviewKind1ExpiryPage(ctx, request)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(page)
 	}
 	results := make([]retention.LifecyclePreviewReport, 0, *pages)
 	for i := 0; i < *pages; i++ {

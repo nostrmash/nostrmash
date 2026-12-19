@@ -39,6 +39,7 @@ type Handlers struct {
 	surfaceAuthority          SurfaceLifecycleAuthority
 	surfaceRehearsal          surfaceLifecycleRehearsal
 	reportCustody             reportEvidenceRehearsal
+	durableReportCustody      bool
 
 	// Scoped crawl admission forbids work that leaves the transaction.
 	// First import also suppresses notifications and rebuilds only the
@@ -150,6 +151,26 @@ func NewHandlers(pool *pgxpool.Pool) *Handlers {
 
 func (h *Handlers) SetHistoricalMaintenancePool(pool *pgxpool.Pool) {
 	h.historicalMaintenancePool = pool
+}
+
+// EnableDurableReportCustody connects the real projector to the dedicated
+// database function after the producer and its runtime grant are staged.
+func (h *Handlers) EnableDurableReportCustody(ctx context.Context) error {
+	authority, ok := lifecycle.ServingFromContext(ctx)
+	if !ok || authority.Generation == 0 {
+		return fmt.Errorf("durable report custody requires positive serving authority")
+	}
+	var ready bool
+	if err := h.pool.QueryRow(ctx, `SELECT has_function_privilege(current_user,
+		to_regprocedure('lifecycle_expiry.reserve_report_source(bigint,text,text)'), 'EXECUTE')
+		IS TRUE AND EXISTS (SELECT FROM lifecycle_evidence_owners WHERE owner='enforcement')`).Scan(&ready); err != nil {
+		return fmt.Errorf("check durable report custody: %w", err)
+	}
+	if !ready {
+		return fmt.Errorf("durable report custody requires a configured enforcement owner and scoped serving grant")
+	}
+	h.durableReportCustody = true
+	return nil
 }
 
 func boolOptionOrDefault(v *bool, def bool) bool {

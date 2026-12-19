@@ -38,10 +38,20 @@ func run() error {
 	inspect := flag.Bool("inspect-store", false, "read the durable deployment authority using DATABASE_URL")
 	propose := flag.Bool("propose-store", false, "record a proposal using the operator DATABASE_URL")
 	evidence := flag.String("import-evidence", "", "record a bounded signed evidence inventory using the operator DATABASE_URL")
+	sign := flag.String("sign-evidence", "", "sign one complete producer inventory offline into a private file")
+	key := flag.String("producer-key", "", "private Ed25519 PKCS#8 PEM file for -sign-evidence")
+	outputPath := flag.String("signed-output", "", "new private output file for -sign-evidence")
 	rotate := flag.String("rotate-evidence-key", "", "compare and change an authenticated producer key using the operator DATABASE_URL")
 	generation := flag.Uint64("expected-generation", 0, "last reviewed proposal generation, zero for an empty authority")
 	digest := flag.String("expected-digest", "", "exact digest of the last reviewed proposal")
 	flag.Parse()
+	if *sign != "" || *key != "" || *outputPath != "" {
+		if *sign == "" || *key == "" || *outputPath == "" || *evidence != "" || *rotate != "" || *inspect || *propose ||
+			*previous != "" || *generation != 0 || *digest != "" || flag.NArg() != 0 {
+			return fmt.Errorf("signing requires one complete inventory, one private producer key and one new private output")
+		}
+		return signEvidence(*sign, *key, *outputPath)
+	}
 	if *evidence != "" || *rotate != "" {
 		if (*evidence != "") == (*rotate != "") || *inspect || *propose || *previous != "" || *generation != 0 || *digest != "" || flag.NArg() != 0 {
 			return fmt.Errorf("use one custody action and one approved document")
