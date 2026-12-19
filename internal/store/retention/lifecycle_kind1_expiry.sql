@@ -34,6 +34,8 @@ CREATE TABLE lifecycle_expiry.kind1_tickets (
     consumed_at timestamptz,
     deleted bigint,
     final_wal_bytes bigint,
+    failure_state text,
+    failure_reason text,
     CHECK ((consumed_at IS NULL) = (deleted IS NULL))
 );
 
@@ -136,9 +138,9 @@ BEGIN
 END $$;
 
 -- The same dependency selector powers the read-only preview and this write.
-CREATE FUNCTION lifecycle_expiry.apply_kind1_ticket(ticket_id uuid)
+CREATE FUNCTION lifecycle_expiry.expire_kind1_page(ticket_id uuid)
 RETURNS TABLE (deleted bigint, frontier bigint, wal_bytes bigint)
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp SET timezone = 'UTC' AS $$
+LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp SET timezone = 'UTC' AS $$
 DECLARE
     ticket lifecycle_expiry.kind1_tickets%ROWTYPE;
     policy jsonb;
@@ -233,9 +235,39 @@ BEGIN
     IF wal_bytes >= ticket.max_wal_bytes THEN
         RAISE EXCEPTION 'the page exceeded its WAL reservation';
     END IF;
-    UPDATE lifecycle_expiry.kind1_tickets t SET consumed_at=clock_timestamp(), deleted=apply_kind1_ticket.deleted,
+    UPDATE lifecycle_expiry.kind1_tickets t SET consumed_at=clock_timestamp(), deleted=expire_kind1_page.deleted,
         final_wal_bytes=wal_bytes WHERE t.id=ticket_id;
     RETURN NEXT;
+END $$;
+
+-- Run the destructive work in an exception block so a refused page rolls
+-- back its writes while spending the ticket. An autocommit operator records
+-- that result even for a caught query cancellation. An uncertain connection
+-- exit still requires inspection before any new authorization.
+CREATE FUNCTION lifecycle_expiry.apply_kind1_ticket(ticket_id uuid)
+RETURNS TABLE (deleted bigint, frontier bigint, wal_bytes bigint, refusal text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    held_frontier bigint;
+    initial_lsn pg_lsn;
+    reason text;
+    failure text;
+BEGIN
+    SELECT t.expected_frontier INTO STRICT held_frontier FROM lifecycle_expiry.kind1_tickets t
+        WHERE t.id=ticket_id AND t.consumed_at IS NULL AND t.expires_at>clock_timestamp() FOR UPDATE NOWAIT;
+    initial_lsn := pg_current_wal_insert_lsn();
+    BEGIN
+        RETURN QUERY SELECT p.deleted,p.frontier,p.wal_bytes,NULL::text FROM lifecycle_expiry.expire_kind1_page(ticket_id) p;
+    EXCEPTION WHEN query_canceled OR OTHERS THEN
+        GET STACKED DIAGNOSTICS reason=MESSAGE_TEXT, failure=RETURNED_SQLSTATE;
+        wal_bytes := pg_wal_lsn_diff(pg_current_wal_insert_lsn(),initial_lsn)::bigint;
+        UPDATE lifecycle_expiry.kind1_tickets t SET consumed_at=clock_timestamp(), deleted=0,
+            final_wal_bytes=wal_bytes, failure_state=failure, failure_reason=reason WHERE t.id=ticket_id;
+        deleted := 0;
+        frontier := held_frontier;
+        refusal := reason;
+        RETURN NEXT;
+    END;
 END $$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA lifecycle_expiry FROM PUBLIC;

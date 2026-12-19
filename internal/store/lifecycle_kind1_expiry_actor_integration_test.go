@@ -112,7 +112,12 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	call := func(ticket string) (int64, int64, error) {
 		t.Helper()
 		var deleted, frontier int64
-		err := actor.QueryRow(ctx, `SELECT deleted,frontier FROM lifecycle_expiry.apply_kind1_ticket($1::uuid)`, ticket).Scan(&deleted, &frontier)
+		var refusal *string
+		err := actor.QueryRow(ctx, `SELECT deleted,frontier,refusal FROM lifecycle_expiry.apply_kind1_ticket($1::uuid)`, ticket).
+			Scan(&deleted, &frontier, &refusal)
+		if err == nil && refusal != nil {
+			err = errors.New(*refusal)
+		}
 		return deleted, frontier, err
 	}
 	if _, _, err := call(stage(eligible, []int64{1, 2, 3, 4}, 0)); err == nil || !strings.Contains(err.Error(), "authenticated evidence") {
@@ -221,6 +226,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	for _, ticket := range []string{protectedTicket, stage(late, receipts, 0)} {
 		if _, _, err := call(ticket); err == nil || !strings.Contains(err.Error(), "protection") {
 			t.Fatalf("a new reference or late first observation did not refuse expiry: %v", err)
+		}
+		assertLifecycleCount(t, owner, 1, `SELECT count(*) FROM lifecycle_expiry.kind1_tickets
+			WHERE id=$1::uuid AND consumed_at IS NOT NULL AND deleted=0 AND failure_state IS NOT NULL`, ticket)
+		if _, _, err := call(ticket); err == nil {
+			t.Fatal("an aborted deletion retained a spendable grant")
 		}
 	}
 	preview, err := retention.New(auditor).PreviewKind1ExpiryPage(ctx, previewRequest)
