@@ -330,7 +330,7 @@ func (t *CheckpointTracker) RecordAnalyticsCoverage(ctx context.Context, url str
 	store, ok := t.store.(interface {
 		SaveAnalyticsRelayCoverage(context.Context, string, string, time.Time, time.Time) error
 	})
-	if !ok || t.filterGroup != "default_v1" || !end.After(start) {
+	if !ok || (t.filterGroup != "default_v1" && t.census == nil) || !end.After(start) {
 		return nil
 	}
 	return store.SaveAnalyticsRelayCoverage(ctx, url, t.filterGroup, start, end)
