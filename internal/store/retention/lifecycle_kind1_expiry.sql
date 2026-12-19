@@ -37,43 +37,102 @@ CREATE TABLE lifecycle_expiry.kind1_tickets (
     CHECK ((consumed_at IS NULL) = (deleted IS NULL))
 );
 
--- The production report projector reserves the signed source before writing
--- its targets. This obtains the exclusive authority lock before the usual
--- shared serving bind. Both the reservation and projection commit together.
-CREATE FUNCTION lifecycle_expiry.reserve_report_source(expected_generation bigint, expected_digest text, report_id text)
-RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+-- Each external system uses its own provisioned login. Only the owner writes
+-- this registry. Membership or SET ROLE cannot replace the original login.
+CREATE TABLE lifecycle_expiry.producer_logins (
+    login name PRIMARY KEY,
+    evidence_owner text NOT NULL UNIQUE REFERENCES public.lifecycle_evidence_owners(owner)
+);
+
+CREATE FUNCTION lifecycle_expiry.lock_reference_budget(expected_generation bigint, expected_digest text)
+RETURNS integer LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
-    reference_key bytea;
+    held integer;
+BEGIN
+    IF expected_generation IS NULL OR expected_generation <= 0 THEN
+        RAISE EXCEPTION 'reference custody requires a positive serving generation';
+    END IF;
+    SELECT s.reference_count INTO STRICT held FROM public.lifecycle_policy_state s
+        WHERE s.singleton AND s.active_generation=expected_generation AND s.active_digest=expected_digest FOR UPDATE NOWAIT;
+    RETURN held;
+END $$;
+
+CREATE FUNCTION lifecycle_expiry.reserve_source(expected_generation bigint, expected_digest text,
+    producer text, source_key bytea, source_id text)
+RETURNS bigint LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
     total_references integer;
     owner_limit integer;
     owner_used integer;
     signed_pins integer;
+    existing_id bigint;
+    existing_event text;
 BEGIN
-    IF expected_generation <= 0 OR report_id !~ '^[0-9a-f]{64}$' THEN
-        RAISE EXCEPTION 'report custody requires an exact signed source and generation';
+    IF producer IS NULL OR source_key IS NULL OR octet_length(source_key)<>32
+        OR source_id IS NULL OR source_id !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'reference custody requires an exact source and registered producer';
     END IF;
-    SELECT s.reference_count INTO STRICT total_references FROM public.lifecycle_policy_state s
-        WHERE s.singleton AND s.active_generation=expected_generation AND s.active_digest=expected_digest FOR UPDATE NOWAIT;
-    IF NOT EXISTS (SELECT FROM public.events e WHERE e.id=report_id AND e.kind=1984 AND length(e.sig)=128) THEN
-        RAISE EXCEPTION 'report custody requires a canonical signed report';
-    END IF;
-    reference_key := sha256(convert_to('nostrmash/report-proof/v1/' || report_id,'UTF8'));
-    IF EXISTS (SELECT FROM public.lifecycle_reference_reservations r WHERE r.owner='enforcement'
-        AND r.reference_key=reserve_report_source.reference_key AND r.event_id=report_id) THEN
-        RETURN;
+    total_references := lifecycle_expiry.lock_reference_budget(expected_generation, expected_digest);
+    SELECT r.id,r.event_id INTO existing_id,existing_event FROM public.lifecycle_reference_reservations r
+        WHERE r.owner=producer AND r.reference_key=source_key;
+    IF FOUND THEN
+        IF existing_event<>source_id THEN
+            RAISE EXCEPTION 'reference key is already associated with a different source';
+        END IF;
+        RETURN existing_id;
     END IF;
     SELECT o.pin_limit,o.reference_count+coalesce(r.pin_count,0) INTO STRICT owner_limit,owner_used
         FROM public.lifecycle_evidence_owners o LEFT JOIN public.lifecycle_evidence_receipts r ON r.id=o.current_receipt_id
-        WHERE o.owner='enforcement' FOR UPDATE OF o;
+        WHERE o.owner=producer FOR UPDATE OF o;
     SELECT coalesce(sum(r.pin_count),0) INTO signed_pins
         FROM public.lifecycle_evidence_owners o JOIN public.lifecycle_evidence_receipts r ON r.id=o.current_receipt_id;
     IF owner_used>=owner_limit OR total_references+signed_pins>=120000 THEN
-        RAISE EXCEPTION 'report custody reservation is full';
+        RAISE EXCEPTION 'reference custody reservation is full';
     END IF;
     INSERT INTO public.lifecycle_reference_reservations(owner,reference_key,event_id)
-        VALUES ('enforcement', reference_key, report_id);
-    UPDATE public.lifecycle_evidence_owners SET reference_count=reference_count+1 WHERE owner='enforcement';
+        VALUES (producer,source_key,source_id) RETURNING id INTO existing_id;
+    UPDATE public.lifecycle_evidence_owners SET reference_count=reference_count+1 WHERE owner=producer;
     UPDATE public.lifecycle_policy_state SET reference_count=reference_count+1 WHERE singleton;
+    RETURN existing_id;
+END $$;
+
+-- The exclusive scope is bound before the projector requests its shared
+-- serving lock. The report proof and target projection commit together.
+CREATE FUNCTION lifecycle_expiry.reserve_report_source(expected_generation bigint, expected_digest text, report_id text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM public.events e WHERE e.id=report_id AND e.kind=1984 AND length(e.sig)=128) THEN
+        RAISE EXCEPTION 'report custody requires a canonical signed report';
+    END IF;
+    PERFORM lifecycle_expiry.reserve_source(expected_generation,expected_digest,'enforcement',
+        sha256(convert_to('nostrmash/report-proof/v1/' || report_id,'UTF8')),report_id);
+END $$;
+
+CREATE FUNCTION lifecycle_expiry.reserve_producer_reference(expected_generation bigint, expected_digest text,
+    source_key bytea, source_id text)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    producer text;
+BEGIN
+    SELECT evidence_owner INTO STRICT producer FROM lifecycle_expiry.producer_logins WHERE login=session_user;
+    RETURN lifecycle_expiry.reserve_source(expected_generation,expected_digest,producer,source_key,source_id);
+END $$;
+
+CREATE FUNCTION lifecycle_expiry.release_producer_reference(expected_generation bigint, expected_digest text,
+    receipt bigint, source_key bytea)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    producer text;
+BEGIN
+    SELECT evidence_owner INTO STRICT producer FROM lifecycle_expiry.producer_logins WHERE login=session_user;
+    PERFORM lifecycle_expiry.lock_reference_budget(expected_generation,expected_digest);
+    DELETE FROM public.lifecycle_reference_reservations r WHERE r.owner=producer AND r.id=receipt AND r.reference_key=source_key;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    UPDATE public.lifecycle_evidence_owners SET reference_count=reference_count-1 WHERE owner=producer;
+    UPDATE public.lifecycle_policy_state SET reference_count=reference_count-1 WHERE singleton;
+    RETURN true;
 END $$;
 
 -- The same dependency selector powers the read-only preview and this write.
@@ -179,8 +238,7 @@ BEGIN
     RETURN NEXT;
 END $$;
 
-REVOKE ALL ON FUNCTION lifecycle_expiry.apply_kind1_ticket(uuid) FROM PUBLIC;
-REVOKE ALL ON FUNCTION lifecycle_expiry.reserve_report_source(bigint,text,text) FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA lifecycle_expiry FROM PUBLIC;
 GRANT USAGE ON SCHEMA lifecycle_expiry TO nostrmash_lifecycle_expirer;
 GRANT EXECUTE ON FUNCTION lifecycle_expiry.apply_kind1_ticket(uuid) TO nostrmash_lifecycle_expirer;
 GRANT USAGE ON SCHEMA lifecycle_expiry TO :"report_writer";

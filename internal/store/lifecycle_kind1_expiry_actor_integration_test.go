@@ -24,7 +24,8 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	ownerURL := os.Getenv("TEST_EXPIRY_ACTOR_DATABASE_URL")
 	expiryURL := os.Getenv("TEST_EXPIRY_ACTOR_LOGIN_URL")
 	servingURL := os.Getenv("TEST_EXPIRY_SERVING_LOGIN_URL")
-	if ownerURL == "" || expiryURL == "" || servingURL == "" {
+	producerURL := os.Getenv("TEST_EXPIRY_PRODUCER_LOGIN_URL")
+	if ownerURL == "" || expiryURL == "" || servingURL == "" || producerURL == "" {
 		t.Skip("requires an isolated public-schema database with the separately installed expiry actor")
 	}
 	ctx := t.Context()
@@ -43,6 +44,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(serving.Close)
+	producerPool, err := pgxpool.New(ctx, producerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(producerPool.Close)
 	var digest string
 	if err := owner.QueryRow(ctx, `SELECT active_digest FROM lifecycle_policy_state WHERE active_generation=1`).Scan(&digest); err != nil {
 		t.Fatal(err)
@@ -111,7 +117,8 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := owner.Exec(ctx, "INSERT INTO lifecycle_evidence_owners(owner, public_key, pin_limit) VALUES ($1,$2,8)", producer, []byte(public)); err != nil {
+		if _, err := owner.Exec(ctx, `INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ($1,$2,8)
+			ON CONFLICT (owner) DO UPDATE SET public_key=excluded.public_key`, producer, []byte(public)); err != nil {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(nil)
@@ -130,8 +137,29 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		receipts = append(receipts, receipt)
 	}
 	protectedTicket := stage(protected, receipts, 0)
-	if _, err := store.ReserveLifecycleReference(ctx, owner, "creator", strings.Repeat("c", 64), protected); err != nil {
+	reserve := func(source, label string) (int64, error) {
+		var receipt int64
+		key := sha256.Sum256([]byte(label))
+		err := producerPool.QueryRow(ctx, `SELECT lifecycle_expiry.reserve_producer_reference(1,$1,$2,$3)`, digest, key[:], source).Scan(&receipt)
+		return receipt, err
+	}
+	if _, err := reserve(protected, "a committed source reference"); err != nil {
 		t.Fatal(err)
+	}
+	finite, err := reserve(eligible, "a reference rolled back in its producer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if duplicate, err := reserve(eligible, "a reference rolled back in its producer"); err != nil || duplicate != finite {
+		t.Fatalf("producer retry reservation changed: %d %v", duplicate, err)
+	}
+	key := sha256.Sum256([]byte("a reference rolled back in its producer"))
+	var released bool
+	if err := producerPool.QueryRow(ctx, `SELECT lifecycle_expiry.release_producer_reference(1,$1,$2,$3)`, digest, finite, key[:]).Scan(&released); err != nil || !released {
+		t.Fatalf("producer reservation could not release: %t %v", released, err)
+	}
+	if _, err := producerPool.Exec(ctx, `SELECT lifecycle_expiry.apply_kind1_ticket($1::uuid)`, protectedTicket); err == nil {
+		t.Fatal("the producer could exercise expiry authority")
 	}
 	servingCtx := lifecycle.WithServingGeneration(ctx, lifecycle.Effective{Generation: 1, Digest: digest, Preset: lifecycle.Balanced})
 	defaultStore := store.NewPostgresStore(serving)
