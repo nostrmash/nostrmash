@@ -54,7 +54,7 @@ func (s *PostgresStore) PersistFallbackProfile(ctx context.Context, pp readmodel
 			CreatedAt: signed.CreatedAt, Kind: signed.Kind, Content: signed.Content,
 			RawJSON: observation.RawJSON, FirstSeenAt: observation.ObservedAt,
 		}
-		if err := s.InsertCanonicalEvent(ctx, event, signed.Tags, observation.RelayURL, observation.ObservedAt); err != nil {
+		if _, err := s.InsertGuardedProfile(ctx, event, signed.Tags, observation.RelayURL, observation.ObservedAt); err != nil {
 			return fmt.Errorf("persist signed profile event: %w", err)
 		}
 	}

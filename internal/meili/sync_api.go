@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -437,7 +438,7 @@ func prunePendingMeilisearchSyncs(ctx context.Context, pool *pgxpool.Pool, syncS
 	if pool == nil {
 		return 0, nil
 	}
-	tag, err := pool.Exec(ctx, `
+	tag, err := lifecycle.ExecServing(ctx, pool, `
 		DELETE FROM pending_meilisearch_syncs
 		WHERE marked_at <= $1 AND claim_token IS NULL
 	`, syncStartedAt)

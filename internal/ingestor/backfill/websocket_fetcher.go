@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
 var (
@@ -27,6 +28,7 @@ type WebsocketFetcher struct {
 
 	ConnectTimeout time.Duration
 	IdleTimeout    time.Duration
+	PublicOnly     bool
 }
 
 // PageLimits bounds locally accepted relay data, including unsolicited frames.
@@ -80,12 +82,18 @@ func (f WebsocketFetcher) fetchPage(ctx context.Context, relayURL string, reques
 	dialer := websocket.Dialer{
 		Proxy: http.ProxyFromEnvironment,
 	}
+	dial := (&net.Dialer{}).DialContext
+	if f.PublicOnly {
+		dialer.Proxy = nil
+		dialer.NetDialContext = relayurl.DialPublic
+		dial = relayurl.DialPublic
+	}
 	if limits.WireReadBytes > 0 {
 		// The approved destination is the relay itself. Keep both limits
 		// below TLS, and avoid transparent HTTP proxy retries or redirection.
 		dialer.Proxy = nil
 		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			conn, err := dial(ctx, network, addr)
 			if err != nil {
 				return nil, err
 			}

@@ -51,7 +51,7 @@ func decodeLifecycleEvidence(input LifecycleEvidenceImport, now time.Time) ([][]
 	if !slices.Contains([]string{"creator", "enforcement", "financial", "user_references"}, a.Owner) ||
 		a.Generation == 0 || a.Revision < 1 || a.KeyEpoch < 0 || a.Cutoff <= 0 || a.Cutoff > now.Unix() ||
 		a.ValidUntil <= now.Unix() || a.ValidUntil > now.Add(24*time.Hour).Unix() ||
-		a.PinCount != len(input.EventIDs) || a.PinCount > lifecyclePinPoolLimit || len(input.Signature) != ed25519.SignatureSize {
+		input.EventIDs == nil || a.PinCount != len(input.EventIDs) || a.PinCount > lifecyclePinPoolLimit || len(input.Signature) != ed25519.SignatureSize {
 		return nil, nil, errors.New("lifecycle evidence has invalid identity, clock or size")
 	}
 	ids := make([][]byte, 0, len(input.EventIDs))
@@ -73,8 +73,8 @@ func decodeLifecycleEvidence(input LifecycleEvidenceImport, now time.Time) ([][]
 	return ids, sum, nil
 }
 
-// ImportLifecycleEvidence accepts a signed inventory for the current proposed
-// generation and replaces the owner's inventory atomically. It never advances retention.
+// ImportLifecycleEvidence replaces the owner's signed inventory for the
+// active generation, or the pending proposal while Legacy serves.
 func ImportLifecycleEvidence(ctx context.Context, pool *pgxpool.Pool, input LifecycleEvidenceImport) (int64, error) {
 	a := input.Attestation
 	ids, sum, err := decodeLifecycleEvidence(input, time.Now())
@@ -96,7 +96,11 @@ func ImportLifecycleEvidence(ctx context.Context, pool *pgxpool.Pool, input Life
 		if err != nil {
 			return err
 		}
-		if state.Proposed == nil || state.Proposed.LifecycleProposalRef != (LifecycleProposalRef{a.Generation, a.PolicyDigest}) {
+		expected := LifecycleProposalRef{state.ActiveGeneration, state.ActiveDigest}
+		if state.ActiveGeneration == 0 && state.Proposed != nil {
+			expected = state.Proposed.LifecycleProposalRef
+		}
+		if expected != (LifecycleProposalRef{a.Generation, a.PolicyDigest}) {
 			return ErrLifecycleProposalChanged
 		}
 		var publicKey []byte

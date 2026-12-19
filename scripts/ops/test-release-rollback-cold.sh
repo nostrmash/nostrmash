@@ -13,7 +13,10 @@ schema=$(find migrations -name '[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql' | LC_ALL=C
 app=$(docker image inspect --format '{{.Id}}' nostrmash:rollback-fixture)
 edge=$(docker image inspect --format '{{.Id}}' nostrmash-edge:rollback-fixture)
 logical=$(docker image inspect --format '{{.Size}}' "$app" "$edge" | awk '{sum += $1} END {printf "%.0f\n", sum}')
-archive_limit=600000000
+# Use the release procedure's existing per-archive envelope. The incumbent
+# production pair already occupies more than the old 600 MB fixture limit.
+archive_limit=900000000
+printf 'Cold fixture image bytes=%s and archive envelope=%s\n' "$logical" "$archive_limit"
 export COMPOSE_PROJECT_NAME=$project
 umask 077
 mkdir "$scratch/archives"

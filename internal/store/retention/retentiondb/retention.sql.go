@@ -429,6 +429,8 @@ DELETE FROM event_relays er
 USING candidates c
 WHERE er.event_id = c.event_id
   AND er.relay_url = c.relay_url
+  AND NOT er.is_first_seen
+  AND er.seen_at < $1
 `
 
 type PurgeStaleEventRelaysParams struct {
@@ -438,8 +440,8 @@ type PurgeStaleEventRelaysParams struct {
 
 // Deletes duplicate provenance older than seen_before. The earliest-seen
 // row per event (is_first_seen, maintained by triggers in migration 000070)
-// is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
-// cost tracks deletable backlog, not total table size.
+// stays protected, including changes while waiting for the row lock.
+// The candidate scan uses idx_event_relays_purge_nonfirst_seen_at.
 func (q *Queries) PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEventRelaysParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeStaleEventRelays, arg.SeenBefore, arg.RowLimit)
 	if err != nil {
@@ -966,6 +968,9 @@ SELECT c.event_id
 FROM untrusted_purge_candidates c
 WHERE c.created_at < $1::bigint
   AND c.first_seen_at < $2
+  AND NOT EXISTS (
+    SELECT 1 FROM lifecycle_reference_reservations r WHERE r.event_id = c.event_id
+  )
   AND EXISTS (SELECT 1 FROM trust_graph_snapshot)
   AND NOT EXISTS (
     SELECT 1 FROM trust_graph_snapshot s

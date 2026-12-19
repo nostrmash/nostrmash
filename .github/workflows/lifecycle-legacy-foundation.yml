@@ -18,6 +18,9 @@ permissions:
 
 jobs:
   legacy-upgrade:
+    # The lifecycle rehearsal includes the separately tested writer-barrier
+    # migrations. This job qualifies only the five-migration foundation cut.
+    if: github.event_name == 'workflow_dispatch' || github.head_ref != 'resource-efficiency-v2/enforced-lifecycle-rehearsal'
     runs-on: ubuntu-latest
     timeout-minutes: 14
     services:

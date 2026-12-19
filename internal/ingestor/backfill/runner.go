@@ -2,7 +2,6 @@ package backfill
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -26,6 +25,10 @@ type CheckpointStore interface {
 
 // MessageHandler persists one event payload from a relay.
 type MessageHandler func(ctx context.Context, relayURL string, payload []byte) error
+
+// PageMessageHandler returns the timestamp of a verified event consumed under
+// the requested filter. A nil receipt supplies no evidence for cursor progress.
+type PageMessageHandler func(context.Context, string, []byte, PageRequest) (*int64, error)
 
 // PageRequest defines one relay history request.
 type PageRequest struct {
@@ -72,7 +75,7 @@ type Runner struct {
 	cfg       Config
 	store     CheckpointStore
 	fetcher   PageFetcher
-	onMessage MessageHandler
+	onMessage PageMessageHandler
 	nowFn     func() time.Time
 }
 
@@ -81,7 +84,7 @@ func NewRunner(
 	cfg Config,
 	store CheckpointStore,
 	fetcher PageFetcher,
-	onMessage MessageHandler,
+	onMessage PageMessageHandler,
 ) (*Runner, error) {
 	if store == nil {
 		return nil, fmt.Errorf("checkpoint store is required")
@@ -164,12 +167,13 @@ func (r *Runner) runRelay(ctx context.Context, relayURL string) (err error) {
 		}
 
 		fetchCtx, fetchSpan := traceutil.StartSpan(ctx, "ingest.backfill.fetch_page", traceutil.KV("relay.url", relayURL))
-		page, err := r.fetcher.FetchPage(fetchCtx, relayURL, PageRequest{
+		request := PageRequest{
 			Kinds: r.cfg.Kinds,
 			Since: requestSince,
 			Until: r.cfg.Until,
 			Limit: r.cfg.PageLimit,
-		})
+		}
+		page, err := r.fetcher.FetchPage(fetchCtx, relayURL, request)
 		fetchSpan.End(err)
 		if err != nil {
 			_ = r.markFailed(ctx, checkpoint, cursor)
@@ -178,18 +182,18 @@ func (r *Runner) runRelay(ctx context.Context, relayURL string) (err error) {
 
 		var maxCreatedAt *int64
 		for _, payload := range page.Events {
-			if err := r.onMessage(ctx, relayURL, payload); err != nil {
+			verified, err := r.onMessage(ctx, relayURL, payload, request)
+			if err != nil {
 				_ = r.markFailed(ctx, checkpoint, cursor)
 				return fmt.Errorf("persist page event relay %s: %w", relayURL, err)
 			}
-			createdAt, ok := extractCreatedAt(payload)
-			if !ok {
-				continue
+			if verified != nil && (maxCreatedAt == nil || *verified > *maxCreatedAt) {
+				maxCreatedAt = verified
 			}
-			if maxCreatedAt == nil || createdAt > *maxCreatedAt {
-				v := createdAt
-				maxCreatedAt = &v
-			}
+		}
+		if len(page.Events) > 0 && maxCreatedAt == nil {
+			_ = r.markFailed(ctx, checkpoint, cursor)
+			return fmt.Errorf("backfill page from %s contained no verified events within the requested filter", relayURL)
 		}
 
 		if maxCreatedAt != nil && (cursor == nil || *maxCreatedAt > *cursor) {
@@ -303,19 +307,6 @@ func cloneInt64(v *int64) *int64 {
 	}
 	c := *v
 	return &c
-}
-
-func extractCreatedAt(payload []byte) (int64, bool) {
-	var envelope struct {
-		CreatedAt int64 `json:"created_at"`
-	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
-		return 0, false
-	}
-	if envelope.CreatedAt < 0 {
-		return 0, false
-	}
-	return envelope.CreatedAt, true
 }
 
 func parseCursorInt64(cursor *string) *int64 {

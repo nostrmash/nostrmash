@@ -65,6 +65,7 @@ type Guard struct {
 	ctx          context.Context
 	stop         context.CancelFunc
 	lease        Lease
+	expiration   *time.Timer
 	remaining    Resources
 	healthyUntil time.Time
 	reason       string
@@ -76,8 +77,40 @@ func New(ctx context.Context, process string, lease Lease, now time.Time) (*Guar
 		lease.Maximum.Bytes == 0 || lease.Maximum.Edges == 0 {
 		return nil, fmt.Errorf("%w: invalid or expired grant for this process", ErrStopped)
 	}
-	ctx, stop := context.WithDeadline(ctx, lease.ExpiresAt)
-	return &Guard{ctx: ctx, stop: stop, lease: lease, remaining: lease.Maximum}, nil
+	ctx, stop := context.WithCancel(ctx)
+	g := &Guard{ctx: ctx, stop: stop, lease: lease, remaining: lease.Maximum}
+	g.mu.Lock()
+	g.expiration = time.AfterFunc(time.Until(lease.ExpiresAt), g.expire)
+	g.mu.Unlock()
+	return g, nil
+}
+
+func (g *Guard) expire() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reason == "" && !g.lease.ExpiresAt.After(time.Now()) {
+		g.stopLocked("lease expired")
+	}
+}
+
+// Renew extends the current process grant's deadline with fresh pressure.
+// It never refills a resource, revives a latched guard, or extends a task
+// already dispatched with its own deadline.
+func (g *Guard) Renew(lease Lease, pressure Pressure, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checkPressure(pressure, now)
+	if g.reason != "" || g.ctx.Err() != nil {
+		return
+	}
+	if lease.Process != g.lease.Process || lease.Maximum != g.lease.Maximum || lease.ExpiresAt.Before(g.lease.ExpiresAt) {
+		g.stopLocked("renewal changed the existing reservation")
+		return
+	}
+	if lease.ExpiresAt.After(g.lease.ExpiresAt) {
+		g.lease.ExpiresAt = lease.ExpiresAt
+		g.expiration.Reset(time.Until(lease.ExpiresAt))
+	}
 }
 
 // Observe cancels in-flight work on a hard resource stop. Dispatchers must
@@ -106,6 +139,7 @@ func (g *Guard) checkPressure(pressure Pressure, now time.Time) {
 
 func (g *Guard) stopLocked(reason string) {
 	g.reason = reason
+	g.expiration.Stop()
 	g.stop()
 }
 
@@ -113,6 +147,16 @@ func (g *Guard) stopLocked(reason string) {
 // The returned context is canceled by a stop, lease expiry or telemetry
 // expiry. The caller cancels it after its finite work finishes.
 func (g *Guard) Reserve(pressure Pressure, maximum Resources, now time.Time) (context.Context, context.CancelFunc, error) {
+	return g.admit(pressure, maximum, now, true)
+}
+
+// Check permits one bounded queue lookup without spending a network or
+// projection reservation. Reserve still owns the atomic debit at dispatch.
+func (g *Guard) Check(pressure Pressure, maximum Resources, now time.Time) (context.Context, context.CancelFunc, error) {
+	return g.admit(pressure, maximum, now, false)
+}
+
+func (g *Guard) admit(pressure Pressure, maximum Resources, now time.Time, charge bool) (context.Context, context.CancelFunc, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.checkPressure(pressure, now)
@@ -125,8 +169,14 @@ func (g *Guard) Reserve(pressure Pressure, maximum Resources, now time.Time) (co
 	if g.ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrStopped, g.ctx.Err())
 	}
-	g.remaining = g.remaining.subtract(maximum)
-	ctx, cancel := context.WithDeadline(g.ctx, pressure.HealthyUntil)
+	if charge {
+		g.remaining = g.remaining.subtract(maximum)
+	}
+	deadline := pressure.HealthyUntil
+	if g.lease.ExpiresAt.Before(deadline) {
+		deadline = g.lease.ExpiresAt
+	}
+	ctx, cancel := context.WithDeadline(g.ctx, deadline)
 	return ctx, cancel, nil
 }
 
@@ -135,5 +185,9 @@ func (g *Guard) Done() <-chan struct{} {
 }
 
 func (g *Guard) Close() {
-	g.stop()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.reason == "" {
+		g.stopLocked("closed")
+	}
 }

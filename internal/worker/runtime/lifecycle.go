@@ -21,7 +21,7 @@ func Run(ctx context.Context, log Logger, cfg config.WorkerConfig, build BuildIn
 		return err
 	}
 	defer shutdown()
-	RunLifecycle(ctx, log, cfg, bootstrap, claimLoop)
+	RunLifecycle(bootstrap.servingContext, log, cfg, bootstrap, claimLoop)
 	return nil
 }
 

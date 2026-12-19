@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/query"
@@ -38,6 +39,15 @@ func Ready(pool *pgxpool.Pool) http.HandlerFunc {
 		if err := pool.Ping(ctx); err != nil {
 			writeError(r.Context(), w, http.StatusServiceUnavailable, "dependency_unavailable", "database is not reachable")
 			return
+		}
+		if bound, ok := lifecycle.ServingFromContext(ctx); ok {
+			var matches bool
+			err := pool.QueryRow(ctx, `SELECT active_generation=$1 AND coalesce(active_digest,'')=$2
+				FROM lifecycle_policy_state WHERE singleton`, bound.Generation, bound.Digest).Scan(&matches)
+			if err != nil || !matches {
+				writeError(ctx, w, http.StatusServiceUnavailable, "dependency_unavailable", "lifecycle generation requires a coordinated restart")
+				return
+			}
 		}
 		if r.URL.Query().Get("format") == "prometheus" {
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -72,6 +82,7 @@ type Handlers struct {
 
 	relationshipWitnessToken string
 	creatorAnalyticsToken    string
+	creatorEvidenceAuthority creatorEvidenceAuthority
 }
 
 var apiErrLog = logging.New("api")

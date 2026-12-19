@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
@@ -20,12 +21,18 @@ import (
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
-const firstImportPermitMode = "first_import_v2"
+const (
+	firstImportPermitMode         = "first_import_v2"
+	adaptiveFirstImportPermitMode = "first_import_adaptive_v1"
+	maxCrawlPermitWindow          = 5 * time.Minute
+)
 
 type crawlPermitGrantKey struct{}
 type crawlPermitGrant struct {
 	process, author string
 	maxWALBytes     int64
+	adaptive        bool
+	charge          func() error
 }
 
 type crawlPilotFile struct {
@@ -39,7 +46,10 @@ type crawlPilotFile struct {
 }
 
 type crawlPilot struct {
+	continuousPressure    func(time.Time) error
+	mu                    sync.Mutex
 	path, process, author string
+	mode                  string
 	lease                 crawlbudget.Lease
 	perRelayCap           int64
 	maxWALBytes           int64
@@ -94,6 +104,13 @@ func readCrawlPilot(path string) (crawlPilotFile, error) {
 }
 
 func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor int64) (context.Context, context.CancelFunc, error) {
+	return p.reserveAfterSlotCheck(parent, cfg, maxEdgeWritesPerAuthor, nil)
+}
+
+func (p *crawlPilot) reserveAfterSlotCheck(parent context.Context, cfg config.IngestorContactCrawlConfig, maxEdgeWritesPerAuthor int64,
+	checkSlot func(context.Context, string) error) (context.Context, context.CancelFunc, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	state, err := readCrawlPilot(p.path)
 	now := time.Now()
 	if err != nil {
@@ -106,50 +123,99 @@ func (p *crawlPilot) reserve(parent context.Context, cfg config.IngestorContactC
 		return nil, nil, fmt.Errorf("crawl pilot requires a bound on accepted edge writes")
 	}
 	if p.guard == nil {
-		if state.Mode != firstImportPermitMode {
+		if state.Mode != firstImportPermitMode && state.Mode != adaptiveFirstImportPermitMode {
 			return nil, nil, fmt.Errorf("crawl pilot requires explicit first-import authorization")
 		}
 		approved := slices.Sorted(maps.Keys(normalizedRelaySet(cfg.RelayAllowlist, relayurl.NormalizeOptions{})))
-		if len(approved) != 1 || !slices.Equal(state.Relays, approved) {
+		if len(approved) == 0 || !slices.Equal(state.Relays, approved) {
 			return nil, nil, fmt.Errorf("crawl pilot permit differs from the effective relay allowlist")
 		}
-		if !contactlist.ValidPubkey(state.Author) || cfg.BatchSize != 1 || cfg.MaxRelaysPerPubkey != 1 || state.MaxRequestsPerRelay != 1 {
-			return nil, nil, fmt.Errorf("crawl proof requires one explicit author and one relay request")
+		if cfg.BatchSize != 1 || cfg.MaxRelaysPerPubkey <= 0 || state.MaxRequestsPerRelay <= 0 || state.MaxRequestsPerRelay > state.Lease.Maximum.Requests {
+			return nil, nil, fmt.Errorf("crawl first import requires one author slot and bounded relay requests")
 		}
 		if state.MaxWALBytesPerAttempt <= 0 || state.MaxWALBytesPerAttempt > math.MaxInt64/crawlMaxBatch ||
 			state.MaxWALBytesPerAttempt > state.Lease.Maximum.WALBytes {
 			return nil, nil, fmt.Errorf("crawl pilot requires a per-attempt WAL charge within the global grant")
 		}
-		if state.Lease.Maximum != worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, state.MaxWALBytesPerAttempt) {
-			return nil, nil, fmt.Errorf("crawl proof requires an exact single-attempt reservation")
-		}
-		if state.Lease.ExpiresAt.After(now.Add(5 * time.Minute)) {
-			return nil, nil, fmt.Errorf("crawl proof cannot exceed five minutes")
+		if state.Mode == firstImportPermitMode {
+			if !contactlist.ValidPubkey(state.Author) || len(approved) != 1 || cfg.MaxRelaysPerPubkey != 1 || state.MaxRequestsPerRelay != 1 {
+				return nil, nil, fmt.Errorf("crawl proof requires one explicit author and one relay request")
+			}
+			if state.Lease.Maximum != worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, state.MaxWALBytesPerAttempt) || state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) {
+				return nil, nil, fmt.Errorf("crawl proof requires an exact single-attempt reservation within five minutes")
+			}
+		} else if state.Author != "" {
+			return nil, nil, fmt.Errorf("adaptive first import uses the oldest due eligible author")
+		} else if state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) {
+			return nil, nil, fmt.Errorf("adaptive first import requires a renewable permit within five minutes")
 		}
 		guard, err := crawlbudget.New(parent, p.process, state.Lease, now)
 		if err != nil {
 			return nil, nil, err
 		}
-		p.guard, p.lease, p.author = guard, state.Lease, state.Author
+		p.guard, p.lease, p.author, p.mode = guard, state.Lease, state.Author, state.Mode
 		p.perRelayCap, p.approvedRelays, p.maxWALBytes = state.MaxRequestsPerRelay, approved, state.MaxWALBytesPerAttempt
 	} else if !p.matches(state) {
 		p.guard.Observe(crawlbudget.Pressure{}, now)
-		return nil, nil, fmt.Errorf("crawl pilot lease cannot be replaced in an active process")
+		return nil, nil, fmt.Errorf("crawl pilot renewal changed the active scope or resource commitment")
 	}
-	ctx, cancel, err := p.guard.Reserve(p.checkPressure(state, now), worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.maxWALBytes), now)
+	pressure := p.checkPressure(state, now)
+	if p.mode == adaptiveFirstImportPermitMode {
+		p.guard.Renew(state.Lease, pressure, now)
+	}
+	maximum := worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.maxWALBytes)
+	grant := crawlPermitGrant{process: p.process, author: p.author, maxWALBytes: p.maxWALBytes, adaptive: p.mode == adaptiveFirstImportPermitMode}
+	if checkSlot != nil {
+		checkCtx, done, err := p.guard.Check(pressure, maximum, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := checkSlot(checkCtx, p.process); err != nil {
+			done()
+			return nil, nil, err
+		}
+		grant.charge = func() error {
+			if err := checkCtx.Err(); err != nil {
+				return err
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			now := time.Now()
+			current, err := readCrawlPilot(p.path)
+			if err != nil {
+				p.guard.Observe(crawlbudget.Pressure{}, now)
+				return err
+			}
+			_, cancel, err := p.guard.Reserve(p.checkPressure(current, now), maximum, now)
+			if cancel != nil {
+				cancel()
+			}
+			return err
+		}
+		return context.WithValue(checkCtx, crawlPermitGrantKey{}, grant), done, nil
+	}
+	ctx, cancel, err := p.guard.Reserve(pressure, maximum, time.Now())
 	if err != nil {
 		return nil, nil, err
 	}
-	return context.WithValue(ctx, crawlPermitGrantKey{}, crawlPermitGrant{process: p.process, author: p.author, maxWALBytes: p.maxWALBytes}), cancel, nil
+	return context.WithValue(ctx, crawlPermitGrantKey{}, grant), cancel, nil
 }
 
 func (p *crawlPilot) matches(state crawlPilotFile) bool {
-	return state.Mode == firstImportPermitMode && state.Author == p.author && state.MaxWALBytesPerAttempt == p.maxWALBytes &&
-		state.Lease == p.lease && state.MaxRequestsPerRelay == p.perRelayCap && slices.Equal(state.Relays, p.approvedRelays)
+	lease := state.Lease
+	if p.mode == adaptiveFirstImportPermitMode {
+		lease.ExpiresAt = p.lease.ExpiresAt
+	}
+	return state.Mode == p.mode && state.Author == p.author && state.MaxWALBytesPerAttempt == p.maxWALBytes &&
+		lease == p.lease && state.MaxRequestsPerRelay == p.perRelayCap && slices.Equal(state.Relays, p.approvedRelays)
 }
 
 func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
-	if !p.matches(state) || state.Pressure.HealthyUntil.After(now.Add(45*time.Second)) {
+	if p.continuousPressure != nil && p.continuousPressure(now) != nil {
+		return crawlbudget.Pressure{}
+	}
+	if !p.matches(state) || state.Pressure.HealthyUntil.After(now.Add(45*time.Second)) ||
+		state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) {
 		return crawlbudget.Pressure{}
 	}
 	return state.Pressure
@@ -165,13 +231,20 @@ func (p *crawlPilot) monitor(ctx context.Context) {
 		case <-p.guard.Done():
 			return
 		case <-ticker.C:
+			p.mu.Lock()
 			state, err := readCrawlPilot(p.path)
 			now := time.Now()
 			if err != nil {
 				p.guard.Observe(crawlbudget.Pressure{}, now)
+				p.mu.Unlock()
 				return
 			}
-			p.guard.Observe(p.checkPressure(state, now), now)
+			if p.mode == adaptiveFirstImportPermitMode {
+				p.guard.Renew(state.Lease, p.checkPressure(state, now), now)
+			} else {
+				p.guard.Observe(p.checkPressure(state, now), now)
+			}
+			p.mu.Unlock()
 		}
 	}
 }

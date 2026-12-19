@@ -374,6 +374,7 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 
 	coverage := relayCoverage{sink: r.statusSink, log: r.log, url: relayURL}
 	usable := false
+	done := monitorDone(conn)
 
 	for {
 		select {
@@ -381,15 +382,26 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 			return false
 		case message, ok := <-conn.Messages():
 			if !ok {
-				r.reportStatus(ctx, relayURL, StateErrored, "connection_closed")
+				detail := "connection_closed"
+				select {
+				case err := <-conn.Done():
+					if err != nil {
+						detail = err.Error()
+					}
+				default:
+				}
+				r.reportStatus(ctx, relayURL, StateErrored, detail)
 				return !usable
 			}
 			if message.StoredEvents != nil {
+				recordStoredEvents(ctx, r.statusSink, r.log, relayURL, *message.StoredEvents)
+				if message.StoredEvents.Census {
+					continue
+				}
 				if message.StoredEvents.Valid() {
 					backoff.Reset()
 					usable = true
 				}
-				recordStoredEvents(ctx, r.statusSink, r.log, relayURL, *message.StoredEvents)
 				coverage.start(*message.StoredEvents)
 				continue
 			}
@@ -409,7 +421,7 @@ func (r *Reconciler) streamMessages(ctx context.Context, relayURL string, conn C
 			}
 			usable = usable || !message.PrimaryAt.IsZero()
 			coverage.progress(ctx, message.PrimaryAt)
-		case err, ok := <-conn.Done():
+		case err, ok := <-done:
 			if !ok || err != nil {
 				errStr := "connection_closed"
 				if err != nil {

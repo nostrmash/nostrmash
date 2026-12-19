@@ -17,6 +17,7 @@ type ResumeSinceResolver struct {
 	bootstrapLookbackSeconds int64
 	overlapSeconds           int64
 	nowFn                    func() time.Time
+	firstOverlap             *CheckpointTracker
 }
 
 func NewResumeSinceResolver(
@@ -47,6 +48,11 @@ func NewResumeSinceResolver(
 	}, nil
 }
 
+// ReconcileFirstSubscription enables a durable first overlap for a split lane.
+func (r *ResumeSinceResolver) ReconcileFirstSubscription(tracker *CheckpointTracker) {
+	r.firstOverlap = tracker
+}
+
 func (r *ResumeSinceResolver) ResolveSince(
 	ctx context.Context,
 	relayURL string,
@@ -56,6 +62,13 @@ func (r *ResumeSinceResolver) ResolveSince(
 		return relay.SinceResolution{}, fmt.Errorf("load live checkpoint: %w", err)
 	}
 	now := r.nowFn().UTC().Unix()
+	if r.firstOverlap != nil && (checkpoint == nil || checkpoint.EOSESeenAt == nil) {
+		since, err := r.firstOverlap.startReconciliation(ctx, relayURL, now, r.bootstrapLookbackSeconds)
+		return relay.SinceResolution{
+			Since: since, Strategy: "first_overlap_coverage_unknown",
+			BootstrapLookbackSeconds: r.bootstrapLookbackSeconds, OverlapSeconds: r.overlapSeconds,
+		}, err
+	}
 	if checkpoint != nil && checkpoint.Since != nil {
 		strategy := "checkpoint"
 		since := max(0, *checkpoint.Since) - r.overlapSeconds

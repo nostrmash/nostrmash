@@ -18,6 +18,17 @@ import (
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
+type canonicalWritePath uint8
+
+const (
+	canonicalDirect canonicalWritePath = iota
+	canonicalGuardedNote
+	canonicalProfileLookup
+	canonicalRelayLookup
+	canonicalPublication
+	canonicalBackfill
+)
+
 // InsertCanonicalEvent stores a canonical event, its expanded tags, and relay provenance.
 // Event + tags + provenance are written in one transaction.
 func (s *PostgresStore) InsertCanonicalEvent(
@@ -39,7 +50,14 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	relayURL string,
 	relaySeenAt time.Time,
 ) (outcome CanonicalInsertResult, err error) {
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, false)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, canonicalDirect)
+}
+
+// InsertBackfillEvent records an event from an explicitly bounded legacy
+// historical page under the same runtime authority as its checkpoint.
+func (s *PostgresStore) InsertBackfillEvent(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (CanonicalInsertResult, error) {
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalBackfill)
 }
 
 // GuardedNoteVisible checks current local visibility for a signed kind-1 miss.
@@ -67,11 +85,21 @@ func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event
 	if event.Kind != 1 {
 		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
 	}
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, true)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalGuardedNote)
+}
+
+// InsertGuardedProfile accepts an exact signed profile receipt after the
+// transport has verified its requested identity and observation.
+func (s *PostgresStore) InsertGuardedProfile(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (CanonicalInsertResult, error) {
+	if event.Kind != 0 {
+		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
+	}
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalProfileLookup)
 }
 
 func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Event, tags [][]string,
-	relayURL string, relaySeenAt time.Time, guardedNote bool) (outcome CanonicalInsertResult, err error) {
+	relayURL string, relaySeenAt time.Time, path canonicalWritePath) (outcome CanonicalInsertResult, err error) {
 	started := time.Now()
 	ctx, span := traceutil.StartSpan(ctx, "store.insert_canonical_event")
 	defer func() {
@@ -93,16 +121,25 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if guardedNote {
-		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
-		if err != nil {
+	switch path {
+	case canonicalBackfill:
+		if err := requireLegacyBackfill(ctx, tx); err != nil {
 			return outcome, err
 		}
-		if !visible {
-			return outcome, readmodel.ErrEventWithheld
+		fallthrough
+	case canonicalDirect:
+		outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
+	default:
+		policy, closedBefore, claimErr := claimCanonicalLifecycle(ctx, tx)
+		if claimErr != nil {
+			return outcome, claimErr
+		}
+		if path == canonicalPublication {
+			outcome, err = s.publishCanonicalWithPolicy(ctx, tx, policy, closedBefore, event, tags, relayURL, relaySeenAt)
+		} else {
+			outcome, err = s.hydrateCanonicalWithPolicy(ctx, tx, policy, closedBefore, path, event, tags, relayURL, relaySeenAt)
 		}
 	}
-	outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
 	if err != nil {
 		return outcome, err
 	}
@@ -282,6 +319,21 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("store is not initialized")
 	}
+	return insertEventRelayProvenance(ctx, s.pool, eventID, relayURL, seenAt, pubkey)
+}
+
+func (s *PostgresStore) InsertReplayProvenance(ctx context.Context, eventID, relayURL string, seenAt time.Time, pubkey string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := requireLegacyBackfill(ctx, tx); err != nil {
+			return err
+		}
+		return insertEventRelayProvenance(ctx, tx, eventID, relayURL, seenAt, pubkey)
+	})
+}
+
+func insertEventRelayProvenance(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, eventID, relayURL string, seenAt time.Time, pubkey string) error {
 	if strings.TrimSpace(eventID) == "" {
 		return fmt.Errorf("event id is required")
 	}
@@ -291,7 +343,7 @@ func (s *PostgresStore) InsertEventRelayProvenance(
 	if seenAt.IsZero() {
 		seenAt = time.Now().UTC()
 	}
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := db.Exec(ctx, `
 		INSERT INTO event_relays (event_id, relay_url, seen_at, pubkey)
 		SELECT $1::text,$2::text,$3::timestamptz,$4::text
 		WHERE NOT EXISTS (SELECT FROM spam_accounts WHERE pubkey=$4)

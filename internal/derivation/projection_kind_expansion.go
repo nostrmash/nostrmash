@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -41,7 +43,7 @@ func (h *Handlers) projectCommentEdgesWithVersion(ctx context.Context, eventID s
 		parentAddr = nostr.FirstAddress(tags, "a")
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin comment edges tx: %w", err)
 	}
@@ -124,11 +126,16 @@ func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID 
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin report targets tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if h.reportCustody != nil && len(targets) != 0 {
+		if err := h.reportCustody.ProtectReportSource(ctx, tx, eventID); err != nil {
+			return fmt.Errorf("reserve enforcement evidence: %w", err)
+		}
+	}
 	writeVersion, err := resolveDerivationWriteVersion(
 		ctx, tx, DerivationReportTargets, ReportTargetsVersion,
 		"Project NIP-56 report targets from kind=1984 e and p tags",
@@ -224,7 +231,7 @@ func (h *Handlers) projectAddressRepostContributions(ctx context.Context, eventI
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin address repost tx: %w", err)
 	}

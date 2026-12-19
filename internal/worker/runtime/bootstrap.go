@@ -25,6 +25,7 @@ type BuildInfo struct {
 }
 
 type Bootstrap struct {
+	servingContext         context.Context
 	Pool                   *pgxpool.Pool
 	Queue                  Queue
 	Store                  *store.PostgresStore
@@ -73,7 +74,8 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 		build.Commit,
 		build.Time,
 	)
-	if err := store.EnsureSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot); err != nil {
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
 		log.Error("migrate", "error", err)
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
@@ -120,6 +122,7 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 	handlers := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
 		MeiliClient:      meiliClient,
 		LifecyclePreview: cfg.Shared.Lifecycle,
+		SurfaceAuthority: postgresStore,
 		// The author-analytics sweeper (spawned below when enabled) reads its
 		// window list from the handlers instance; invalid/empty values fall back
 		// to the derivation package default.
@@ -153,6 +156,7 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 	}
 
 	bootstrap := Bootstrap{
+		servingContext:         ctx,
 		Pool:                   pool,
 		Queue:                  queue,
 		Store:                  postgresStore,

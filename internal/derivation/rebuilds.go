@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -43,7 +45,7 @@ func (h *Handlers) TriggerProjectionRebuild(ctx context.Context, params TriggerP
 		return out, fmt.Errorf("target version must be positive")
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return out, fmt.Errorf("begin tx: %w", err)
 	}

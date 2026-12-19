@@ -97,17 +97,23 @@ func (s *Retention) PurgeUntrustedAuthorEvents(
 		if err != nil {
 			return fmt.Errorf("select untrusted author event candidates: %w", err)
 		}
-		rows, err = s.reverseAndDeleteTx(ctx, tx, q, ids)
-		if err != nil {
-			return err
-		}
 		if len(ids) == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM untrusted_purge_candidates WHERE event_id = ANY($1::text[])`, ids); err != nil {
+		eligible, err := lockUnprotectedUntrustedEvents(ctx, tx, ids)
+		if err != nil {
+			return err
+		}
+		rows, err = s.reverseAndDeleteTx(ctx, tx, q, eligible)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM untrusted_purge_candidates c WHERE c.event_id = ANY($1::text[])
+			AND NOT EXISTS (SELECT FROM events WHERE id=c.event_id)`, ids); err != nil {
 			return fmt.Errorf("drop purged untrusted candidates: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM untrusted_purge_deferred WHERE event_id = ANY($1::text[])`, ids); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM untrusted_purge_deferred c WHERE c.event_id = ANY($1::text[])
+			AND NOT EXISTS (SELECT FROM events WHERE id=c.event_id)`, ids); err != nil {
 			return fmt.Errorf("drop purged untrusted deferred: %w", err)
 		}
 		return nil
@@ -117,4 +123,23 @@ func (s *Retention) PurgeUntrustedAuthorEvents(
 		return 0, fmt.Errorf("purge untrusted author events: %w", err)
 	}
 	return rows, nil
+}
+
+func lockUnprotectedUntrustedEvents(ctx context.Context, tx pgx.Tx, ids []string) ([]string, error) {
+	// An evidence reservation takes a foreign-key lock on the canonical row.
+	// A separate read after locking sees any reservation that won the race.
+	rows, err := tx.Query(ctx, `SELECT id FROM events WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE SKIP LOCKED`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("lock untrusted author events: %w", err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(locked) == 0 {
+		return locked, err
+	}
+	rows, err = tx.Query(ctx, `SELECT e.id FROM events e WHERE e.id=ANY($1::text[])
+		AND NOT EXISTS (SELECT FROM lifecycle_reference_reservations r WHERE r.event_id=e.id)`, locked)
+	if err != nil {
+		return nil, fmt.Errorf("recheck untrusted event custody: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

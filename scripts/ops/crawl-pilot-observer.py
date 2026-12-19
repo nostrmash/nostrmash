@@ -85,21 +85,33 @@ def load_configuration(path):
     now = datetime.datetime.now(datetime.timezone.utc)
     if not expires.tzinfo or not now < expires <= now + datetime.timedelta(minutes=5):
         raise ValueError("the operator lease requires an expiry within five minutes")
-    if data["mode"] != "first_import_v2":
+    mode = data["mode"]
+    author = data.get("author")
+    if mode == "first_import_v2":
+        if not isinstance(author, str) or not re.fullmatch(r"[0-9a-f]{64}", author):
+            raise ValueError("the proof requires one explicit canonical author")
+    elif mode == "first_import_adaptive_v1":
+        if author != "" or not re.fullmatch(r"[0-9a-f]{32}", lease["process"]):
+            raise ValueError("adaptive first import requires the running process identity and no explicit author")
+    else:
         raise ValueError("the operator lease requires explicit first-import authorization")
-    if not isinstance(data.get("author"), str) or not re.fullmatch(r"[0-9a-f]{64}", data["author"]):
-        raise ValueError("the proof requires one explicit canonical author")
     totals = lease["maximum"]
     for field in ("authors", "requests", "bytes", "edges", "first_import_attempts", "wal_bytes"):
         if type(totals[field]) is not int or totals[field] <= 0:
             raise ValueError(f"the operator lease requires a positive integer {field} budget")
-    if any(totals[field] != 1 for field in ("authors", "requests", "first_import_attempts")):
+    attempts = totals["first_import_attempts"]
+    if mode == "first_import_v2" and any(totals[field] != 1 for field in ("authors", "requests", "first_import_attempts")):
         raise ValueError("the proof permits exactly one author, relay request and import attempt")
+    if mode == "first_import_adaptive_v1" and (attempts != totals["authors"] or totals["requests"] < attempts):
+        raise ValueError("adaptive first import requires explicit author, attempt and relay budgets")
     cap = data["max_wal_bytes_per_attempt"]
-    if type(cap) is not int or cap != totals["wal_bytes"]:
+    if type(cap) is not int or cap <= 0 or cap * attempts > totals["wal_bytes"] or (
+        mode == "first_import_v2" and cap != totals["wal_bytes"]
+    ):
         raise ValueError("the operator lease requires a per-attempt WAL charge within the global grant")
     relays = data["relays"]
-    if not isinstance(relays, list) or len(relays) != 1 or not all(isinstance(url, str) for url in relays):
+    relay_limit = 1 if mode == "first_import_v2" else totals["requests"]
+    if not isinstance(relays, list) or not 1 <= len(relays) <= relay_limit or not all(isinstance(url, str) for url in relays):
         raise ValueError("supply the sorted, canonicalized crawler relay allowlist")
     if relays != sorted(set(relays)):
         raise ValueError("the crawler relay allowlist must be sorted and unique")
@@ -108,7 +120,7 @@ def load_configuration(path):
         if relay.scheme not in {"ws", "wss"} or not relay.hostname or relay.username or relay.password or relay.fragment:
             raise ValueError("supply the canonicalized, credential-free crawler relay allowlist")
     cap = data["max_requests_per_relay"]
-    if type(cap) is not int or cap != 1:
+    if type(cap) is not int or not 1 <= cap <= totals["requests"]:
         raise ValueError("the operator lease requires a per-relay cap within the global grant")
     return data, expires
 
@@ -171,11 +183,7 @@ def host_failures(previous, current, limits):
     return failures
 
 
-def guarded_once(args, data, expiry):
-    # The observer publishes only one safe inode. All later writes revoke it.
-    # A killed observer also leaves the permit with a short, fixed expiry.
-    started = datetime.datetime.now(datetime.timezone.utc)
-    expiry = min(expiry, started + datetime.timedelta(seconds=45))
+def local_controls(args, data):
     container, filesystem = args.local_guard
     limits = data.get("local_limits", {})
     fields = ("min_free_bytes", "max_retained_wal_bytes", "max_generated_wal_bytes_per_second")
@@ -183,6 +191,15 @@ def guarded_once(args, data, expiry):
         type(limits.get(name)) is not int or limits[name] <= 0 for name in fields
     ):
         raise ValueError("the local guard requires an exact container and three positive local limits")
+    return container, filesystem, limits
+
+
+def guarded_once(args, data, expiry):
+    # The observer publishes only one safe inode. All later writes revoke it.
+    # A killed observer also leaves the permit with a short, fixed expiry.
+    started = datetime.datetime.now(datetime.timezone.utc)
+    expiry = min(expiry, started + datetime.timedelta(seconds=45))
+    container, filesystem, limits = local_controls(args, data)
     authorized = False
     try:
         failures = evaluate(data["checks"], lambda expr: query_value(data["prometheus"], expr))
@@ -214,6 +231,48 @@ def guarded_once(args, data, expiry):
         publish(args.output, data, expiry, False, args.reader_gid)
 
 
+def permit_scope(data):
+    return {**data, "lease": {key: value for key, value in data["lease"].items() if key != "expires_at"}}
+
+
+def guarded_adaptive(args, data, expiry):
+    container, filesystem, limits = local_controls(args, data)
+    scope = permit_scope(data)
+    try:
+        while True:
+            started = datetime.datetime.now(datetime.timezone.utc)
+            if started >= expiry:
+                return 0
+            renewed, deadline = load_configuration(args.config)
+            if permit_scope(renewed) != scope or deadline < expiry:
+                raise ValueError("adaptive renewal changed scope, resources, controls or shortened the deadline")
+            failures = evaluate(data["checks"], lambda expr: query_value(data["prometheus"], expr))
+            previous = read_host_pressure(container, filesystem)
+            time.sleep(2)
+            current = read_host_pressure(container, filesystem)
+            failures.extend(host_failures(previous, current, limits))
+            observed = datetime.datetime.now(datetime.timezone.utc)
+            healthy_until = min(deadline, started + datetime.timedelta(seconds=30))
+            if failures or observed >= min(expiry, healthy_until):
+                print("Adaptive crawl stopped. Unverified controls: " + (", ".join(failures) or "heartbeat deadline"), flush=True)
+                return 1
+            data, expiry = renewed, deadline
+            publish(args.output, data, healthy_until, True, args.reader_gid)
+            while datetime.datetime.now(datetime.timezone.utc) < min(expiry, observed + datetime.timedelta(seconds=5)):
+                previous = current
+                time.sleep(2)
+                current = read_host_pressure(container, filesystem)
+                failures = host_failures(previous, current, limits)
+                if failures:
+                    print("Adaptive crawl stopped. Unverified controls: " + ", ".join(failures), flush=True)
+                    return 1
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as err:
+        print(f"Adaptive crawl stopped. {type(err).__name__} in the local guard or renewal.", flush=True)
+        return 1
+    finally:
+        publish(args.output, data, expiry, False, args.reader_gid)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path, help="reviewed JSON with lease and aggregate pressure checks")
@@ -227,6 +286,10 @@ def main():
         parser.error("reader group must be a valid numeric gid")
     try:
         data, expiry = load_configuration(args.config)
+        if data["mode"] == "first_import_adaptive_v1":
+            if args.once or not args.local_guard:
+                raise ValueError("adaptive first import requires continuous local disk and WAL checks")
+            return guarded_adaptive(args, data, expiry)
         if args.local_guard:
             if not args.once:
                 raise ValueError("--local-guard requires --once")

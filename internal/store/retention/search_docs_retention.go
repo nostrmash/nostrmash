@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
 
@@ -39,7 +41,34 @@ func (s *Retention) TrimSearchDocumentBodies(
 		return 0, false, fmt.Errorf("maxBodyChars must be at least %d, got %d", SearchDocsTrimMinBodyChars, maxBodyChars)
 	}
 
-	trimmed, more, err = s.scanCursorPage(ctx, "search_documents_trim", "groom_search_documents_trim", batchLimit, func(q *retentiondb.Queries, id, freshness string) (cursorPage, error) {
+	trimmed, more, err = s.scanCursorPage(ctx, "search_documents_trim", "groom_search_documents_trim", batchLimit,
+		searchBodyTrimPage(ctx, freshnessBefore, maxBodyChars, batchLimit))
+	if err != nil {
+		return 0, false, fmt.Errorf("trim stale search document bodies: %w", err)
+	}
+	return trimmed, more, nil
+}
+
+// RehearseSearchDocumentBodyTrim uses the same indexed batch operation with
+// an isolated cursor. Its caller owns the disposable schema and policy fence.
+func RehearseSearchDocumentBodyTrim(ctx context.Context, tx pgx.Tx, freshnessBefore time.Time, batchLimit int) (int64, bool, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO retention_scan_cursor(target) VALUES($1) ON CONFLICT DO NOTHING`, rehearsalSearchTrimTarget); err != nil {
+		return 0, false, err
+	}
+	page, more, err := scanCursorPageTx(ctx, tx, retentiondb.New(tx), rehearsalSearchTrimTarget, batchLimit,
+		searchBodyTrimPage(ctx, freshnessBefore, SearchDocsTrimMinBodyChars, batchLimit))
+	return page.changed, more, err
+}
+
+const rehearsalSearchTrimTarget = "lifecycle_search_body_trim"
+
+func ResetRehearsalSearchTrim(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `DELETE FROM retention_scan_cursor WHERE target=$1`, rehearsalSearchTrimTarget)
+	return err
+}
+
+func searchBodyTrimPage(ctx context.Context, freshnessBefore time.Time, maxBodyChars, batchLimit int) func(*retentiondb.Queries, string, string) (cursorPage, error) {
+	return func(q *retentiondb.Queries, id, freshness string) (cursorPage, error) {
 		r, err := q.TrimSearchDocumentsPage(ctx, retentiondb.TrimSearchDocumentsPageParams{
 			FreshnessBefore: tsz(freshnessBefore.UTC()),
 			LastFreshness:   freshness,
@@ -48,9 +77,5 @@ func (s *Retention) TrimSearchDocumentBodies(
 			MaxBodyChars:    int32(maxBodyChars),
 		})
 		return cursorPage{lastID: r.LastID, subkey: r.LastFreshness, scanned: r.Scanned, changed: r.Trimmed}, err
-	})
-	if err != nil {
-		return 0, false, fmt.Errorf("trim stale search document bodies: %w", err)
 	}
-	return trimmed, more, nil
 }

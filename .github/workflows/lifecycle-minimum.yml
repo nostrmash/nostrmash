@@ -1,0 +1,116 @@
+name: Lifecycle minimum release
+
+on:
+  push:
+    branches:
+      - resource-efficiency-v2/enforced-lifecycle-rehearsal
+      - ops/lifecycle-minimum-release
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  schema-184-serving:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: a97084bbee6efe937d85a8d99423e609984bf586
+          path: production-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - name: Identify the isolated PostgreSQL service
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: printf 'FIXTURE_POSTGRES=%s\n' "$FIXTURE_POSTGRES" >> "$GITHUB_ENV"
+      - name: Apply exact production baseline and check contended upgrade
+        run: |
+          set -euo pipefail
+          (cd production-source && go run ./cmd/migrate)
+          psql=(docker exec -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+          audit='SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id'
+          "${psql[@]}" -c "$audit" > "$RUNNER_TEMP/schema184"
+          tail -1 "$RUNNER_TEMP/schema184" | cut -d '|' -f 1 | grep -Fx migrations/000184_lifecycle_manifest_versions.sql
+          # Real runtime grants exist before installing the new migrations.
+          "${psql[@]}" < production-source/scripts/ops/bootstrap-runtime-role.sql
+          go build -o "$RUNNER_TEMP/migrate-minimum" ./cmd/migrate
+          lock_pid=
+          trap 'if [[ -n "$lock_pid" ]]; then kill "$lock_pid" 2>/dev/null || true; fi' EXIT
+          "${psql[@]}" -c "BEGIN; LOCK events IN ROW EXCLUSIVE MODE; SELECT pg_sleep(20); ROLLBACK;" &
+          lock_pid=$!
+          for attempt in {1..30}; do
+            if "${psql[@]}" -c "SELECT count(*) FROM pg_locks WHERE relation='events'::regclass AND mode='RowExclusiveLock' AND granted" | grep -Fx 1; then
+              break
+            fi
+            sleep .1
+          done
+          if DATABASE_URL="$DATABASE_URL&lock_timeout=1000&statement_timeout=10000" "$RUNNER_TEMP/migrate-minimum" > "$RUNNER_TEMP/contention.log" 2>&1; then
+            echo "contended migration succeeded unexpectedly" >&2
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/contention.log"
+          grep -E '55P03|could not obtain lock' "$RUNNER_TEMP/contention.log"
+          "${psql[@]}" -c "$audit" | diff -u "$RUNNER_TEMP/schema184" -
+          "${psql[@]}" -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid<>pg_backend_pid() AND query LIKE 'BEGIN; LOCK events%'" | grep -Fx t
+          wait "$lock_pid" || true
+          lock_pid=
+          DATABASE_URL="$DATABASE_URL&lock_timeout=1000&statement_timeout=10000" "$RUNNER_TEMP/migrate-minimum"
+          "${psql[@]}" -c "$audit" > "$RUNNER_TEMP/schema185"
+          python3 - <<'PY'
+          import os
+          from hashlib import sha256
+          from pathlib import Path
+
+          tmp = Path(os.environ["RUNNER_TEMP"])
+          before, after = (dict(line.split("|") for line in (tmp / name).read_text().splitlines())
+                           for name in ("schema184", "schema185"))
+          added = sorted(set(after) - set(before))
+          assert [int(name.split("/")[1].split("_")[0]) for name in added] == [183, 185], added
+          assert all(after[name] == checksum for name, checksum in before.items())
+          assert all(sha256(Path(name).read_bytes()).hexdigest() == checksum for name, checksum in after.items())
+          for name in added:
+              print(name, after[name])
+          PY
+          "${psql[@]}" -c "SELECT active_generation=0 AND canonical_closed_before=0,
+            to_regclass('binary_graph_control') IS NULL AND to_regclass('historical_effect_scope') IS NULL,
+            (SELECT count(*) FROM pg_trigger WHERE tgname='lifecycle_write_barrier' AND tgenabled='D')=10,
+            NOT has_table_privilege('nostrmash_runtime','lifecycle_policy_state','UPDATE')
+            FROM lifecycle_policy_state WHERE singleton" | grep -Fx 't|t|t|t'
+          (cd production-source && go run ./cmd/migrate)
+          "${psql[@]}" -c "$audit" | diff -u "$RUNNER_TEMP/schema185" -
+        timeout-minutes: 4
+      - name: Qualify mixed Legacy and active serving on the exact text-graph release
+        run: |
+          printf '127.0.0.1 lifecycle-private.invalid\n' | sudo tee -a /etc/hosts >/dev/null
+          policy=docs/design/lifecycle/balanced-minimum-review.json
+          go run ./cmd/lifecycle-policy -propose-store "$policy" | jq -e '
+            .active_generation == 0 and .applied_policy == "legacy" and
+            .proposed.digest == "97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62"'
+          python3 -B scripts/ops/rehearse-lifecycle-minimum.py production-source
+      - name: Exercise exact serving, custody, crawler, and rollback regressions
+        run: |
+          go test -race ./internal/dbmigrate ./internal/derivation ./internal/store ./internal/store/retention ./internal/ingestor/... ./internal/worker/runtime ./internal/app/api ./internal/api_primal -run 'Lifecycle|Guarded|ContactCrawl|FirstImport|CrawlPilot|ResumeSince|StoredEvents|Broadcast' -v -count=1 -timeout=8m

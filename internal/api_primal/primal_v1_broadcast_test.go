@@ -44,6 +44,7 @@ func TestBroadcastLocalOutcomes(t *testing.T) {
 		{"duplicate", broadcastPersister{outcome: CanonicalPublicationDuplicate}, true, "duplicate: already stored locally"},
 		{"compact", broadcastPersister{outcome: CanonicalPublicationRestricted}, true, "stored with restricted visibility"},
 		{"blocked", broadcastPersister{outcome: CanonicalPublicationBlocked}, false, "blocked: local reply policy"},
+		{"outside policy", broadcastPersister{outcome: CanonicalPublicationOutsidePolicy}, false, "blocked: local deployment policy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reply := broadcastLocalResult(t, WSGateway{opts: WSGatewayOptions{Persister: tc.persister}})
@@ -78,19 +79,22 @@ func TestBroadcastRemoteSuccessSurvivesLocalFailure(t *testing.T) {
 	}))
 	defer relay.Close()
 	relayURL := "ws" + strings.TrimPrefix(relay.URL, "http")
-	g := WSGateway{opts: WSGatewayOptions{
-		Persister: broadcastPersister{err: errors.New("fixture commit failed")},
-		Publisher: relaypublish.New(),
-	}}
-	event := buildSignedAuthEvent(t)
-	frames, err := g.primalV1Broadcast(t.Context(), map[string]any{"event": event, "relays": []any{relayURL}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	responses := decodeBroadcastResponses(t, frames, event["id"])
-	if len(responses) != 2 || responses[0][0] != localBroadcastRelay || responses[0][1].([]any)[2] != false ||
-		responses[1][0] != relayURL || responses[1][1].([]any)[2] != true {
-		t.Fatalf("unexpected local or remote acknowledgement: %v", responses)
+	for _, fixture := range []broadcastPersister{
+		{err: errors.New("fixture commit failed")}, {outcome: CanonicalPublicationOutsidePolicy},
+	} {
+		publisher := relaypublish.New()
+		publisher.Dialer = websocket.DefaultDialer
+		g := WSGateway{opts: WSGatewayOptions{Persister: fixture, Publisher: publisher}}
+		event := buildSignedAuthEvent(t)
+		frames, err := g.primalV1Broadcast(t.Context(), map[string]any{"event": event, "relays": []any{relayURL}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		responses := decodeBroadcastResponses(t, frames, event["id"])
+		if len(responses) != 2 || responses[0][0] != localBroadcastRelay || responses[0][1].([]any)[2] != false ||
+			responses[1][0] != relayURL || responses[1][1].([]any)[2] != true {
+			t.Fatalf("unexpected local or remote acknowledgement: %v", responses)
+		}
 	}
 }
 

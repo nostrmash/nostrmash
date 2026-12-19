@@ -100,6 +100,64 @@ func TestCrawlPilotRequiresSecureProcessIdentity(t *testing.T) {
 	}
 }
 
+func TestAdaptiveCrawlPermitConsumesItsFiniteGrantAndStopsOnPressure(t *testing.T) {
+	now := time.Now()
+	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}}
+	pilot := &crawlPilot{path: filepath.Join(t.TempDir(), "lease.json"), process: "adaptive"}
+	state := crawlPilotFile{Mode: adaptiveFirstImportPermitMode, MaxRequestsPerRelay: 2, MaxWALBytesPerAttempt: 1 << 20,
+		Relays: cfg.RelayAllowlist, Pressure: crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(30 * time.Second)},
+		Lease: crawlbudget.Lease{Process: pilot.process, ExpiresAt: now.Add(time.Minute), Maximum: crawlbudget.Resources{
+			Authors: 2, Requests: 2, Bytes: 2 * (crawlWireReadBytes + crawlWireWriteBytes), Edges: 40, FirstImportAttempts: 2, WALBytes: 2 << 20,
+		}},
+	}
+	write := func() {
+		t.Helper()
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(pilot.path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write()
+	if _, _, err := pilot.reserveAfterSlotCheck(t.Context(), cfg, 20, func(context.Context, string) error {
+		return errors.New("occupied slot")
+	}); err == nil {
+		t.Fatal("an occupied slot reached dispatch")
+	}
+	for i := 0; i < 3; i++ {
+		ctx, cancel, err := pilot.reserveAfterSlotCheck(t.Context(), cfg, 20, func(context.Context, string) error { return nil })
+		if err != nil || ctx.Err() != nil {
+			t.Fatalf("empty candidate check exhausted the budget: %v", err)
+		}
+		cancel()
+	}
+	for i := 0; i < 2; i++ {
+		ctx, cancel, err := pilot.reserve(t.Context(), cfg, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+		if !ok || !grant.adaptive || grant.author != "" {
+			t.Fatalf("unexpected authority: %+v", grant)
+		}
+		cancel()
+		if i == 0 {
+			state.Lease.ExpiresAt = now.Add(2 * time.Minute)
+			write()
+		}
+	}
+	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
+		t.Fatalf("exhausted grant authorized another cycle: %v", err)
+	}
+	// A fresh permit cannot transfer authorizations across a process restart.
+	other := &crawlPilot{path: pilot.path, process: "different"}
+	if _, _, err := other.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
+		t.Fatalf("stale permit authorized restart: %v", err)
+	}
+}
+
 type noWorkCrawlStore struct {
 	contactListCrawlStore
 }

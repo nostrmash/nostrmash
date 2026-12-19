@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -121,5 +122,41 @@ func TestGetThreadView_AncestorNotFoundStillInternalError(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("unexpected status: got %d want %d", rec.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestGetThreadViewReturnsAnAuthorizedReadThroughFocus(t *testing.T) {
+	h := mustNewHandlersWithOptions(t, fakeEventReader{
+		getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) { return nil, store.ErrNotFound },
+		getEventAncestors: func(context.Context, string, int) ([]json.RawMessage, []string, error) {
+			t.Fatal("queried local ancestry for an unpersisted focus")
+			return nil, nil, nil
+		},
+		getEventRepliesFn: func(context.Context, string, int, *store.EventOrderCursor) ([]json.RawMessage, *store.EventOrderCursor, error) {
+			t.Fatal("queried local replies for an unpersisted focus")
+			return nil, nil, nil
+		},
+	}, HandlersOptions{MaxBatchSize: 10, QueryOptions: query.ServiceOptions{ThreadAdmissionEnabled: true,
+		GuardedEventLookup: func(_ context.Context, id string) (json.RawMessage, error) {
+			if id != "old" {
+				t.Fatalf("unexpected hydration %q", id)
+			}
+			return json.RawMessage(`{"id":"old","kind":1,"tags":[["e","older","","reply"]]}`), readmodel.ErrLookupReadThrough
+		},
+	}})
+	req := httptest.NewRequest(http.MethodGet, "/primal/v1/threads/old", nil)
+	req.SetPathValue("eventId", "old")
+	rec := httptest.NewRecorder()
+	h.GetThreadView(rec, req)
+	var payload struct {
+		Event struct {
+			ID string `json:"id"`
+		} `json:"event"`
+		ReadThrough []string `json:"read_through_event_ids"`
+		Missing     []string `json:"missing_ancestor_ids"`
+		Coverage    string   `json:"coverage"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil || rec.Code != http.StatusOK || payload.Event.ID != "old" || payload.Coverage != "partial" || len(payload.ReadThrough) != 1 || payload.ReadThrough[0] != "old" || len(payload.Missing) != 1 || payload.Missing[0] != "older" {
+		t.Fatalf("response=%d payload=%+v err=%v", rec.Code, payload, err)
 	}
 }

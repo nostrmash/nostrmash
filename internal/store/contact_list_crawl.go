@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -403,7 +404,41 @@ func (s *PostgresStore) ClaimContactListCrawl(ctx context.Context, limit int, le
 // This mode never seeds or expands the queue. Subsequent acceptance
 // repeats the predecessor proof under the common author-coordinate lock.
 func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]ContactListCrawlEntry, error) {
-	if s == nil || s.pool == nil || !contactlist.ValidPubkey(author) || lease <= 0 {
+	if !contactlist.ValidPubkey(author) {
+		return nil, fmt.Errorf("first-import canary requires one valid author")
+	}
+	return s.claimContactListFirstImport(ctx, author, lease, nil, 0)
+}
+
+func (s *PostgresStore) ClaimNextContactListFirstImport(ctx context.Context, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	return s.claimContactListFirstImport(ctx, "", lease, nil, 0)
+}
+
+func (a *LiveLifecycle) ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	if !contactlist.ValidPubkey(author) {
+		return nil, fmt.Errorf("first-import canary requires one valid author")
+	}
+	return a.claimContactListFirstImport(ctx, author, lease, &a.expected, 0)
+}
+
+func (a *LiveLifecycle) ClaimNextContactListFirstImport(ctx context.Context, lease time.Duration) ([]ContactListCrawlEntry, error) {
+	return a.claimContactListFirstImport(ctx, "", lease, &a.expected, 0)
+}
+
+// ClaimOrEnrollContactListFirstImport claims existing work first, and can
+// enroll one locally active, genuinely unseeded author under active authority.
+func (a *LiveLifecycle) ClaimOrEnrollContactListFirstImport(ctx context.Context, author string, lease time.Duration, cap int) ([]ContactListCrawlEntry, error) {
+	if a.expected.Generation == 0 {
+		cap = 0
+	}
+	if author != "" && !contactlist.ValidPubkey(author) || cap < 0 {
+		return nil, errors.New("first-import enrollment requires a valid author and bounded eligible work")
+	}
+	return a.claimContactListFirstImport(ctx, author, lease, &a.expected, cap)
+}
+
+func (s *PostgresStore) claimContactListFirstImport(ctx context.Context, author string, lease time.Duration, authority *LifecycleProposalRef, cap int) ([]ContactListCrawlEntry, error) {
+	if s == nil || s.pool == nil || lease <= 0 {
 		return nil, fmt.Errorf("first-import claim is unavailable")
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -414,24 +449,83 @@ func (s *PostgresStore) ClaimContactListFirstImport(ctx context.Context, author 
 	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
 		return nil, fmt.Errorf("set first-import claim timeouts: %w", err)
 	}
-	entries, err := claimCrawlLane(ctx, tx, `
-		pubkey = $3 AND found_list IS NOT TRUE AND NOT EXISTS (
-		    SELECT 1 FROM contact_lists_latest WHERE pubkey = $3
+	if authority != nil {
+		if err := FenceContactCrawl(ctx, tx, *authority); err != nil {
+			return nil, err
+		}
+	}
+	const predicate = `
+		($3::text = '' OR pubkey = $3) AND found_list IS NOT TRUE AND NOT EXISTS (
+		    SELECT 1 FROM contact_lists_latest WHERE contact_lists_latest.pubkey = contact_list_crawl.pubkey
 		) AND NOT EXISTS (
-		    SELECT 1 FROM events WHERE events.pubkey = $3 AND events.kind = 3
+		    SELECT 1 FROM events WHERE events.pubkey = contact_list_crawl.pubkey AND events.kind = 3
 		) AND NOT EXISTS (
-		    SELECT 1 FROM replaceable_state WHERE pubkey = $3 AND kind = 3 AND d_tag = ''
+		    SELECT 1 FROM replaceable_state WHERE replaceable_state.pubkey = contact_list_crawl.pubkey AND kind = 3 AND d_tag = ''
 		) AND NOT EXISTS (
-		    SELECT 1 FROM follower_edges WHERE follower_pubkey = $3
-		)
-	`, "first_import", 1, lease, author)
+		    SELECT 1 FROM follower_edges WHERE follower_pubkey = contact_list_crawl.pubkey
+		)`
+	entries, err := claimCrawlLane(ctx, tx, predicate, "first_import", 1, lease, author)
 	if err != nil {
 		return nil, err
+	}
+	if len(entries) == 0 && cap > 0 {
+		enrolled, err := enrollContactListFirstImport(ctx, tx, author, cap)
+		if err != nil || enrolled == "" {
+			return nil, err
+		}
+		entries, err = claimCrawlLane(ctx, tx, predicate, "first_import", 1, lease, enrolled)
+		if err != nil || len(entries) == 0 {
+			// A concurrent ordinary import can establish a predecessor.
+			// Roll back the enrollment if its first-import claim no longer fits.
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
 	return entries, nil
+}
+
+func enrollContactListFirstImport(ctx context.Context, tx pgx.Tx, author string, cap int) (string, error) {
+	var candidate string
+	err := tx.QueryRow(ctx, `
+		WITH candidates AS MATERIALIZED (
+		    SELECT pubkey, recent_activity_at FROM profile_public_stats
+		    WHERE $1 <> '' AND pubkey = $1 AND recent_activity_at IS NOT NULL
+		    UNION ALL
+		    (SELECT pubkey, recent_activity_at FROM profile_public_stats
+		     WHERE $1 = '' AND recent_activity_at IS NOT NULL
+		     ORDER BY recent_activity_at DESC NULLS LAST, pubkey LIMIT 128)
+		)
+		SELECT c.pubkey FROM candidates c
+		WHERE c.pubkey ~ '^[0-9a-f]{64}$'
+		  AND NOT EXISTS (SELECT FROM contact_list_crawl q WHERE q.pubkey=c.pubkey)
+		  AND NOT EXISTS (SELECT FROM contact_lists_latest w WHERE w.pubkey=c.pubkey)
+		  AND NOT EXISTS (SELECT FROM events e WHERE e.pubkey=c.pubkey AND e.kind=3)
+		  AND NOT EXISTS (SELECT FROM replaceable_state w WHERE w.pubkey=c.pubkey AND w.kind=3 AND w.d_tag='')
+		  AND NOT EXISTS (SELECT FROM follower_edges e WHERE e.follower_pubkey=c.pubkey)
+		  AND NOT EXISTS (SELECT FROM spam_accounts a WHERE a.pubkey=c.pubkey)
+		  AND NOT EXISTS (SELECT FROM account_states a WHERE a.pubkey=c.pubkey AND a.state='blocked')
+		ORDER BY c.recent_activity_at DESC NULLS LAST, c.pubkey LIMIT 1
+	`, author).Scan(&candidate)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("select bounded first-import enrollment: %w", err)
+	}
+	resident, err := lockCrawlCapacity(ctx, tx)
+	if err != nil || resident >= cap {
+		return "", err
+	}
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)
+		ON CONFLICT (pubkey) DO NOTHING
+	`, candidate)
+	if err != nil || tag.RowsAffected() == 0 {
+		return "", err
+	}
+	return candidate, setCrawlResidentCount(ctx, tx, resident+1)
 }
 
 func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limit int, lease time.Duration, extra ...any) ([]ContactListCrawlEntry, error) {
@@ -470,10 +564,70 @@ func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limi
 
 var ErrContactCrawlLeaseLost = errors.New("contact-list crawl claim expired or was replaced")
 
+// LockContactCrawlFirstImportTx serializes a worker handoff with release of
+// the same author claim. Reconnects or newer claims cannot inherit its work.
+func LockContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry) error {
+	var pubkey string
+	err := tx.QueryRow(ctx, `SELECT pubkey FROM contact_list_crawl
+		WHERE pubkey=$1 AND lease_token=$2::uuid AND lease_until>statement_timestamp() FOR UPDATE`,
+		entry.Pubkey, entry.Token).Scan(&pubkey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrContactCrawlLeaseLost
+	}
+	return err
+}
+
+func (a *LiveLifecycle) ReleaseUnqueuedContactListFirstImport(ctx context.Context, entry ContactListCrawlEntry) error {
+	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+		if err := LockContactCrawlFirstImportTx(ctx, tx, entry); errors.Is(err, ErrContactCrawlLeaseLost) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		queued, err := jobs.HasOutstandingContactCrawlImportTx(ctx, tx, entry.Token)
+		if err != nil || queued {
+			return err
+		}
+		return releaseContactListFirstImportTx(ctx, tx, entry)
+	})
+}
+
+// SettleUnusedContactCrawlImport releases a worker's exact lease on an unused
+// terminal attempt. The original lease time remains a retry floor and the
+// process grant remains charged for the attempt.
+func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, claim jobs.Job, input jobs.ContactCrawlImportPayload) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+			return err
+		}
+		if err := FenceContactCrawl(ctx, tx, LifecycleProposalRef{input.LifecycleGeneration, input.LifecycleDigest}); err != nil {
+			return err
+		}
+		if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
+			return err
+		}
+		return releaseContactListFirstImportTx(ctx, tx, ContactListCrawlEntry{Pubkey: input.Author, Token: input.ClaimToken})
+	})
+}
+
+func releaseContactListFirstImportTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry) error {
+	_, err := tx.Exec(ctx, `UPDATE contact_list_crawl SET next_eligible_at=greatest(next_eligible_at,lease_until),
+		lease_token=NULL,lease_until=NULL,updated_at=now() WHERE pubkey=$1 AND lease_token=$2::uuid`, entry.Pubkey, entry.Token)
+	return err
+}
+
 // MarkContactListCrawlFetched records a completed scoped check and queues an
 // expansion slice for the observed candidate. It cannot acknowledge an old lease.
 func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error {
 	return markContactListCrawlFetched(ctx, s.pool, entry, winner, maxHops, cooldown)
+}
+
+func (a *LiveLifecycle) MarkContactListCrawlFetched(ctx context.Context, entry ContactListCrawlEntry, winner string, _ int, cooldown time.Duration) error {
+	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+		return MarkContactListFirstImportFetchedTx(ctx, tx, entry, winner, cooldown)
+	})
 }
 
 func MarkContactListFirstImportFetchedTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry, winner string, cooldown time.Duration) error {
@@ -518,7 +672,34 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 // MarkContactListCrawlFailed keeps previously certified evidence and records
 // the retry only for the current lease.
 func (s *PostgresStore) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
-	tag, err := s.pool.Exec(ctx, `
+	return markContactListCrawlFailed(ctx, s.pool, entry, retryAfter, cause)
+}
+
+func (a *LiveLifecycle) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
+	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+		return markContactListCrawlFailed(ctx, tx, entry, retryAfter, cause)
+	})
+}
+
+func (a *LiveLifecycle) finishContactListFirstImport(ctx context.Context, entry ContactListCrawlEntry, finish func(pgx.Tx) error) error {
+	if entry.Lane != "first_import" {
+		return errors.New("serving crawler requires a first-import claim")
+	}
+	return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+			return err
+		}
+		if err := FenceContactCrawl(ctx, tx, a.expected); err != nil {
+			return err
+		}
+		return finish(tx)
+	})
+}
+
+func markContactListCrawlFailed(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
+	tag, err := q.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_error = $3,
 		    next_eligible_at = now() + make_interval(secs =>

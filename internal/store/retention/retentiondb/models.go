@@ -967,10 +967,12 @@ type LifecyclePolicyGeneration struct {
 }
 
 type LifecyclePolicyState struct {
-	Singleton          bool
-	ActiveGeneration   int64
-	ProposedGeneration pgtype.Int8
-	ReferenceCount     int32
+	Singleton             bool
+	ActiveGeneration      int64
+	ProposedGeneration    pgtype.Int8
+	ReferenceCount        int32
+	ActiveDigest          pgtype.Text
+	CanonicalClosedBefore int64
 }
 
 type LifecycleReferenceReservation struct {

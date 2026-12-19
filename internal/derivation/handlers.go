@@ -19,11 +19,25 @@ type derivationDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+type surfaceLifecycleRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProjectSurface(context.Context, string, func(context.Context, pgx.Tx, string) error) error
+}
+
+// SurfaceLifecycleAuthority resolves a projection against the deployment
+// generation held by the writer's transaction.
+type SurfaceLifecycleAuthority interface {
+	FenceOptionalSurface(context.Context, pgx.Tx, string, lifecycle.Feature) (bool, error)
+}
+
 type Handlers struct {
 	pool             derivationDB
 	primaryPool      *pgxpool.Pool
 	meili            MeilisearchSyncer
 	lifecyclePreview lifecycle.Effective
+	surfaceAuthority SurfaceLifecycleAuthority
+	surfaceRehearsal surfaceLifecycleRehearsal
+	reportCustody    reportEvidenceRehearsal
 
 	// firstImport is scoped to an existing admission transaction. Work
 	// that leaves that transaction is forbidden in this execution mode.
@@ -58,6 +72,34 @@ type Handlers struct {
 	sweeperRefreshGap time.Duration
 }
 
+type reportEvidenceRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProtectReportSource(context.Context, pgx.Tx, string) error
+}
+
+// WithReportEvidenceRehearsal binds the real report projector to custody in
+// the same disposable database. Legacy serving roles do not install it.
+func (h *Handlers) WithReportEvidenceRehearsal(trial reportEvidenceRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("report evidence rehearsal requires the same disposable pool as the writer")
+	}
+	isolate := *h
+	isolate.reportCustody = trial
+	return &isolate, nil
+}
+
+// WithSurfaceLifecycleRehearsal isolates the optional surface policy to the
+// same disposable pool as canonical intake. Serving roles use NewHandlers.
+func (h *Handlers) WithSurfaceLifecycleRehearsal(trial surfaceLifecycleRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("surface rehearsal requires the same disposable pool as the writer")
+	}
+	isolated := *h
+	isolated.surfaceAuthority = nil
+	isolated.surfaceRehearsal = trial
+	return &isolated, nil
+}
+
 type EventJobPayload = jobs.EventJobPayload
 
 type MeilisearchSyncer interface {
@@ -69,6 +111,7 @@ type MeilisearchSyncer interface {
 type HandlersOptions struct {
 	MeiliClient      MeilisearchSyncer
 	LifecyclePreview lifecycle.Effective
+	SurfaceAuthority SurfaceLifecycleAuthority
 	// AuthorAnalyticsWindows overrides the live author-analytics sweeper's
 	// window_days list. Values outside the schema CHECK ({7, 30, 90}) are
 	// dropped; an entirely-invalid list falls back to the package default.
@@ -114,6 +157,7 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 		primaryPool:                      pool,
 		meili:                            options.MeiliClient,
 		lifecyclePreview:                 options.LifecyclePreview,
+		surfaceAuthority:                 options.SurfaceAuthority,
 		authorAnalyticsWindows:           normalizeAuthorAnalyticsWindows(options.AuthorAnalyticsWindows),
 		incrementalProfilePublicStats:    boolOptionOrDefault(options.IncrementalProfilePublicStats, true),
 		incrementalAuthorActivityDaily:   boolOptionOrDefault(options.IncrementalAuthorActivityDaily, true),

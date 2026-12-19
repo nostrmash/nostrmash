@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -80,7 +81,8 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		"build_time", strings.TrimSpace(build.Time),
 		"environment", cfg.Shared.Environment,
 	)
-	if err := store.EnsureSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot); err != nil {
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
 		return err
 	}
 
@@ -202,6 +204,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		}
 		profilePersister = client
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
+			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
 			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
 				observations, err := lookupClient.FetchObservedEventsByIDs(ctx, []string{eventID})
 				if err != nil {
@@ -233,15 +236,25 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if slices.ContainsFunc(event.Tags, func(tag []string) bool {
 					return len(tag) != 0 && tag[0] == "-"
 				}) {
+					allowed, err := queryStore.GuardedNoteReadThrough(ctx, []store.GuardedNoteSource{{
+						ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt,
+					}})
+					if err != nil {
+						return nil, err
+					}
+					if !allowed[eventID] {
+						return nil, readmodel.ErrEventWithheld
+					}
 					return observation.RawJSON, nil
 				}
-				if len(observation.RelayObservations) > 0 {
-					if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
-						if errors.Is(err, readmodel.ErrEventWithheld) {
-							return nil, err
-						}
-						log.Debug("event_lookup_admission_delayed", "error", err)
+				if len(observation.RelayObservations) == 0 {
+					return nil, readmodel.ErrEventWithheld
+				}
+				if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
+					if errors.Is(err, readmodel.ErrLookupReadThrough) {
+						return observation.RawJSON, err
 					}
+					return nil, err
 				}
 				return observation.RawJSON, nil
 			}
@@ -336,6 +349,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	if err != nil {
 		return err
 	}
+	handlers, err = handlers.WithCreatorEvidenceAuthority(queryStore)
+	if err != nil {
+		return err
+	}
 	primalHandlers, err := api_primal.NewHandlersWithOptions(queryStore, api_primal.HandlersOptions{
 		MaxBatchSize: cfg.HTTP.MaxBatchSize,
 		QueryOptions: queryOptions,
@@ -365,7 +382,6 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		defaultRelays = cfg.Relay.URLs
 	}
 	v1Options := wsOptions
-	v1Options.Dialect = api_primal.WSDialectPrimalV1
 	v1Options.ServerPubkey = cfg.PrimalWS.V1ServerPubkey
 	v1Options.DefaultRelays = defaultRelays
 	v1Options.DefaultSettings = readOptionalFile(cfg.PrimalWS.DefaultSettingsPath)
@@ -373,13 +389,12 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	v1Options.RecommendedUsers = cfg.PrimalWS.RecommendedUsers
 	v1Options.BlossomServers = cfg.PrimalWS.BlossomServers
 	v1Options.MediaFetchEnabled = cfg.PrimalWS.MediaFetchEnabled
-	v1Options.Persister = primalCanonicalPersister{store: queryStore}
-	v1Options.Publisher = relaypublish.New()
-	primalWSV1, err := api_primal.NewWSGateway(queryStore, v1Options)
+	primalWSV1, err := newPrimalV1Gateway(queryStore, v1Options)
 	if err != nil {
 		return err
 	}
 	adminService := api.NewAdminService(pool, derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		SurfaceAuthority: queryStore,
 		EngagementWeighting: derivation.EngagementWeightingOptions{
 			MaxHops:         cfg.Shared.TrustPolicy.MaxHops,
 			UntrustedWeight: cfg.DiscoveryEngagement.UntrustedWeight,
@@ -440,6 +455,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	handler = api.WithPanicRecovery(log, handler)
 
 	srv := &http.Server{
+		BaseContext:  func(net.Listener) context.Context { return ctx },
 		Addr:         cfg.HTTP.Addr,
 		Handler:      handler,
 		ReadTimeout:  15 * time.Second,
@@ -658,13 +674,24 @@ func (a personalizedTrustAdapter) GetRanking(
 	return out, nil
 }
 
+func newPrimalV1Gateway(queryStore *store.PostgresStore, options api_primal.WSGatewayOptions) (api_primal.WSGateway, error) {
+	options.Dialect = api_primal.WSDialectPrimalV1
+	options.Persister = primalCanonicalPersister{store: queryStore}
+	options.Publisher = relaypublish.New()
+	return api_primal.NewWSGateway(queryStore, options)
+}
+
 type primalCanonicalPersister struct {
-	store *store.PostgresStore
+	store interface {
+		StorePublishedEvent(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
+	}
 }
 
 func (p primalCanonicalPersister) PersistCanonical(ctx context.Context, event model.Event, tags [][]string, relayURL string) (api_primal.CanonicalPublication, error) {
-	outcome, err := p.store.InsertCanonicalEventWithResult(ctx, event, tags, relayURL, time.Now().UTC())
+	outcome, err := p.store.StorePublishedEvent(ctx, event, tags, relayURL, time.Now().UTC())
 	switch {
+	case errors.Is(err, store.ErrLifecyclePublicationOutOfScope):
+		return api_primal.CanonicalPublicationOutsidePolicy, nil
 	case err != nil:
 		return api_primal.CanonicalPublicationUnconfirmed, err
 	case outcome.ReplyBlocked:

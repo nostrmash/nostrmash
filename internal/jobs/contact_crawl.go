@@ -26,22 +26,28 @@ var (
 )
 
 type ContactCrawlImportPayload struct {
-	Event         json.RawMessage `json:"event"`
-	Relay         string          `json:"relay"`
-	ObservedAt    time.Time       `json:"observed_at"`
-	ValidUntil    time.Time       `json:"valid_until"`
-	Author        string          `json:"author"`
-	ClaimToken    string          `json:"crawl_claim_token"`
-	Cooldown      time.Duration   `json:"cooldown_ns"`
-	PermitProcess string          `json:"permit_process"`
-	MaxWALBytes   int64           `json:"max_wal_bytes"`
-	WALStartLSN   string          `json:"wal_start_lsn"`
+	LifecycleGeneration uint64          `json:"lifecycle_generation,omitempty"`
+	LifecycleDigest     string          `json:"lifecycle_digest,omitempty"`
+	Event               json.RawMessage `json:"event"`
+	Relay               string          `json:"relay"`
+	ObservedAt          time.Time       `json:"observed_at"`
+	ValidUntil          time.Time       `json:"valid_until"`
+	Author              string          `json:"author"`
+	ClaimToken          string          `json:"crawl_claim_token"`
+	Cooldown            time.Duration   `json:"cooldown_ns"`
+	PermitProcess       string          `json:"permit_process"`
+	MaxWALBytes         int64           `json:"max_wal_bytes"`
+	WALStartLSN         string          `json:"wal_start_lsn"`
 }
 
 // EnqueueContactCrawlImport reserves the existing queue's unique admission
 // slot. Using a fresh job ID for each lease prevents a recovered worker from
 // completing a different attempt through the normal queue completion path.
 func (q *Queue) EnqueueContactCrawlImport(ctx context.Context, payload ContactCrawlImportPayload) error {
+	return q.EnqueueContactCrawlImportFenced(ctx, payload, nil)
+}
+
+func (q *Queue) EnqueueContactCrawlImportFenced(ctx context.Context, payload ContactCrawlImportPayload, fence func(context.Context, pgx.Tx) error) error {
 	if q == nil || q.pool == nil {
 		return fmt.Errorf("contact crawl job queue is unavailable")
 	}
@@ -63,6 +69,11 @@ func (q *Queue) EnqueueContactCrawlImport(ctx context.Context, payload ContactCr
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
 		return fmt.Errorf("set first-import reservation timeouts: %w", err)
+	}
+	if fence != nil {
+		if err := fence(ctx, tx); err != nil {
+			return err
+		}
 	}
 	var locked bool
 	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, contactCrawlSlot).Scan(&locked); err != nil {
@@ -114,6 +125,13 @@ func validCrawlPermitProcess(process string) bool {
 	}
 	_, err := hex.DecodeString(process)
 	return err == nil
+}
+
+func HasOutstandingContactCrawlImportTx(ctx context.Context, tx pgx.Tx, token string) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM jobs WHERE idempotency_key=$1 AND status IN ('pending','running')
+		AND payload->>'crawl_claim_token'=$2)`, contactCrawlSlot, token).Scan(&active)
+	return active, err
 }
 
 // CheckContactCrawlImportSlot avoids network work while admission is busy or

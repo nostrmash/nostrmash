@@ -19,6 +19,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
@@ -69,15 +70,19 @@ func guardBackgroundLoop(log *slog.Logger, name string, fn func()) {
 }
 
 type runner struct {
-	eventStore   *store.PostgresStore
-	processor    *live.Processor
-	kinds        []int
-	trustedSet   *TrustedAuthorSet
-	observations *ObservationBuffer
-	admission    *continuousAdmission
+	eventStore    *store.PostgresStore
+	liveAuthority *store.LiveLifecycle
+	processor     *live.Processor
+	kinds         []int
+	trustedSet    *TrustedAuthorSet
+	observations  *ObservationBuffer
+	admission     *continuousAdmission
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
+	if cfg.Replay.ProposalDigest != "" {
+		return runProposedLifecycleReplay(ctx, log, cfg)
+	}
 	if cfg.Shared.EventAdmissionEnabled && (cfg.Shared.ProfileAdmissionSocket == "" || cfg.Runtime.ContinuousAdmission == "") {
 		return errors.New("guarded event admission requires the lookup socket and continuous admission")
 	}
@@ -113,13 +118,13 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	if window != nil {
 		expectedPGSystemID = window.plan.PGSystemID
 	}
-	pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, expectedPGSystemID)
+	ctx, pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, expectedPGSystemID)
 	if err != nil {
 		return err
 	}
 	defer shutdown()
 
-	runner, err := buildRunner(log, cfg, pool)
+	runner, err := buildRunner(ctx, log, cfg, pool)
 	if err != nil {
 		return err
 	}
@@ -139,20 +144,42 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	return runLifecycle(ctx, log, cfg, pool, runner, window)
 }
 
+func runProposedLifecycleReplay(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig) error {
+	if cfg.Runtime.Mode != "replay" || cfg.Shared.MigrateOnBoot || cfg.Backfill.Enabled ||
+		cfg.Runtime.BootstrapPlan != "" || cfg.Runtime.ContinuousAdmission != "" || cfg.Runtime.DatasetEpoch != "" ||
+		cfg.Shared.ProfileAdmissionSocket != "" || cfg.Shared.EventAdmissionEnabled {
+		return errors.New("lifecycle proposal replay requires an already migrated disposable database and offline replay mode")
+	}
+	// Resolve the durable proposal before normal startup could register
+	// derivations, migrate the schema, or start a serving background loop.
+	pool, err := store.OpenPool(ctx, cfg.Shared.Database.URL, cfg.Shared.Database.MaxConns, "nostrmash-lifecycle-replay")
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	trial, err := replay.NewProposedLifecycleRunner(ctx, log, pool, cfg.Replay.ProposalDigest)
+	if err != nil {
+		return fmt.Errorf("open proposal for fixture replay: %w", err)
+	}
+	_, err = trial.ReplayFixturePath(ctx, cfg.Replay.FixturePath)
+	return err
+}
+
 func BootstrapRuntime(
 	ctx context.Context,
 	log *slog.Logger,
 	cfg config.IngestorConfig,
 	build BuildInfo,
 ) (*pgxpool.Pool, func(), error) {
-	return bootstrapRuntime(ctx, log, cfg, build, "")
+	_, pool, shutdown, err := bootstrapRuntime(ctx, log, cfg, build, "")
+	return pool, shutdown, err
 }
 
-func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo, expectedPGSystemID string) (*pgxpool.Pool, func(), error) {
+func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo, expectedPGSystemID string) (context.Context, *pgxpool.Pool, func(), error) {
 	pool, err := store.OpenPool(ctx, cfg.Shared.Database.URL, cfg.Shared.Database.MaxConns, "nostrmash-"+cfg.Shared.ServiceName)
 	if err != nil {
 		log.Error("db_connect", "error", err)
-		return nil, func() {}, fmt.Errorf("db connect: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("db connect: %w", err)
 	}
 	if expectedPGSystemID != "" {
 		checkCtx, cancel := context.WithTimeout(ctx, bootstrapWriteTimeout)
@@ -161,7 +188,7 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 		cancel()
 		if err != nil || actual != expectedPGSystemID {
 			pool.Close()
-			return nil, func() {}, errors.New("bootstrap could not verify the connected PostgreSQL cluster identity")
+			return ctx, nil, func() {}, errors.New("bootstrap could not verify the connected PostgreSQL cluster identity")
 		}
 	}
 	metrics.RegisterDBPool(pool)
@@ -171,7 +198,7 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 	if err := runtimebootstrap.InitTracing(ctx, log, cfg.Shared.ServiceName, "ingestor", version, cfg.Shared.Environment); err != nil {
 		log.Error("tracing_init", "error", err)
 		pool.Close()
-		return nil, func() {}, fmt.Errorf("tracing init: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("tracing init: %w", err)
 	}
 	runtimebootstrap.RegisterBuildAndDeployment(
 		log,
@@ -182,27 +209,36 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 		build.Commit,
 		build.Time,
 	)
-	if err := store.EnsureSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot); err != nil {
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
 		log.Error("migrate", "error", err)
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
-		return nil, func() {}, fmt.Errorf("migrate: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("migrate: %w", err)
+	}
+	if serving, active := lifecycle.ServingFromContext(ctx); active && serving.Generation != 0 &&
+		(cfg.Runtime.Mode != "live" || cfg.Runtime.BootstrapPlan != "" || cfg.Backfill.Enabled ||
+			cfg.TrustFetch.Enabled || cfg.AuthorMetadataDiscovery.Enabled) {
+		runtimebootstrap.ShutdownTracing(log)
+		pool.Close()
+		return ctx, nil, func() {}, errors.New("active lifecycle requires live intake without held alternate acquisition lanes")
 	}
 	if err := derivation.EnsureRegisteredDerivations(ctx, pool); err != nil {
 		log.Error("ensure_registered_derivations", "error", err)
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
-		return nil, func() {}, fmt.Errorf("ensure registered derivations: %w", err)
+		return ctx, nil, func() {}, fmt.Errorf("ensure registered derivations: %w", err)
 	}
 	log.Info("registered_derivations_ready", "count", len(derivation.RegisteredDerivations))
 	shutdown := func() {
 		runtimebootstrap.ShutdownTracing(log)
 		pool.Close()
 	}
-	return pool, shutdown, nil
+	return ctx, pool, shutdown, nil
 }
 
 func buildRunner(
+	ctx context.Context,
 	log *slog.Logger,
 	cfg config.IngestorConfig,
 	pool *pgxpool.Pool,
@@ -214,7 +250,11 @@ func buildRunner(
 	}
 
 	eventStore := store.NewPostgresStore(pool)
-	processor, err := live.NewProcessor(log, eventStore, nostr.Options{})
+	liveAuthority, err := eventStore.OpenLiveLifecycle(ctx)
+	if err != nil {
+		return runner{}, fmt.Errorf("open serving relay authority: %w", err)
+	}
+	processor, err := live.NewProcessor(log, liveAuthority, nostr.Options{})
 	if err != nil {
 		log.Error("ingestor_processor", "error", err)
 		return runner{}, err
@@ -239,11 +279,12 @@ func buildRunner(
 	}
 
 	return runner{
-		eventStore:   eventStore,
-		processor:    processor,
-		kinds:        kinds,
-		trustedSet:   trustedSet,
-		observations: observations,
+		eventStore:    eventStore,
+		liveAuthority: liveAuthority,
+		processor:     processor,
+		kinds:         kinds,
+		trustedSet:    trustedSet,
+		observations:  observations,
 	}, nil
 }
 
@@ -257,7 +298,9 @@ func runLifecycle(
 ) error {
 	var (
 		checkpointTracker *live.CheckpointTracker
+		censusTracker     *live.CheckpointTracker
 		sinceResolver     relay.SinceResolver
+		censusResolver    relay.SinceResolver
 		err               error
 	)
 
@@ -357,12 +400,23 @@ func runLifecycle(
 	}
 
 	checkpointGroup := cfg.Relay.ActiveFilterGroup
+	censusKinds := config.CensusKinds()
+	primary, census, primaryGroup, censusGroup := runner.liveAuthority.Subscription()
+	if primaryGroup != "" {
+		if window != nil {
+			return errors.New("non-Legacy relay authority is incompatible with reset bootstrap")
+		}
+		if len(primary) == 0 || slices.ContainsFunc(primary, func(kind int) bool { return !slices.Contains(runner.kinds, kind) }) {
+			return errors.New("active lifecycle primary kinds exceed the configured relay filter")
+		}
+		runner.kinds, censusKinds, checkpointGroup = primary, census, primaryGroup
+	}
 	if window != nil {
 		checkpointGroup = window.plan.checkpointGroup()
 	}
 	checkpointTracker, err = live.NewCheckpointTracker(
 		log,
-		runner.eventStore,
+		runner.liveAuthority,
 		checkpointGroup,
 		5*time.Second,
 	)
@@ -371,8 +425,8 @@ func runLifecycle(
 		return err
 	}
 	runner.processor.SetCheckpointWriter(checkpointTracker)
-	sinceResolver, err = live.NewResumeSinceResolver(
-		runner.eventStore,
+	primaryResume, err := live.NewResumeSinceResolver(
+		runner.liveAuthority,
 		checkpointGroup,
 		cfg.Relay.LiveBootstrapLookbackSeconds,
 		cfg.Relay.LiveResumeOverlapSeconds,
@@ -380,6 +434,23 @@ func runLifecycle(
 	if err != nil {
 		log.Error("live_since_resolver", "error", err)
 		return err
+	}
+	sinceResolver = primaryResume
+	if censusGroup != "" && len(censusKinds) != 0 {
+		censusTracker, err = live.NewCheckpointTracker(log, runner.liveAuthority, censusGroup, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		censusResume, err := live.NewResumeSinceResolver(runner.liveAuthority, censusGroup,
+			cfg.Relay.LiveBootstrapLookbackSeconds, cfg.Relay.LiveResumeOverlapSeconds)
+		if err != nil {
+			return err
+		}
+		runner.processor.SetCensusCheckpointWriter(censusTracker)
+		checkpointTracker.SetCensusTracker(censusTracker)
+		primaryResume.ReconcileFirstSubscription(checkpointTracker)
+		censusResume.ReconcileFirstSubscription(censusTracker)
+		censusResolver = censusResume
 	}
 	log.Info(
 		"ingestor_live_startup",
@@ -429,7 +500,10 @@ func runLifecycle(
 				ConnectTimeout: cfg.Backfill.ConnectTimeout,
 				IdleTimeout:    cfg.Backfill.IdleTimeout,
 			},
-			handlerWithPool(runner.processor.Handle, jobs.WorkerPoolBackfill),
+			func(ctx context.Context, relayURL string, payload []byte, page backfill.PageRequest) (*int64, error) {
+				return runner.processor.HandleBackfillPageEvent(jobs.WithWorkerPool(ctx, jobs.WorkerPoolBackfill),
+					relayURL, payload, page.Kinds, page.Since, page.Until)
+			},
 		)
 		if backfillErr != nil {
 			log.Error("backfill_runner_config", "error", backfillErr)
@@ -473,11 +547,19 @@ func runLifecycle(
 	}
 
 	if cfg.ContactCrawl.Enabled {
+		binding := runner.liveAuthority.ContactCrawlBinding()
+		if runner.admission != nil && binding.Generation == 0 {
+			return errors.New("guarded contact-list crawl requires a positive serving generation")
+		}
+		crawlAdmission := newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool), binding)
+		if runner.admission != nil {
+			crawlAdmission.checkPressure = runner.admission.check
+		}
 		spawn("contact_list_crawl", func(c context.Context) {
 			runContactListCrawlLoop(
 				c,
 				log,
-				runner.eventStore,
+				runner.liveAuthority,
 				cfg.ContactCrawl,
 				prioritizedRelays,
 				cfg.Relay.Allowlist,
@@ -487,8 +569,9 @@ func runLifecycle(
 					Log:            log,
 					ConnectTimeout: cfg.Backfill.ConnectTimeout,
 					IdleTimeout:    cfg.Backfill.IdleTimeout,
+					PublicOnly:     runner.admission != nil,
 				},
-				newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool)),
+				crawlAdmission,
 			)
 		})
 		log.Info(
@@ -525,8 +608,8 @@ func runLifecycle(
 	if window == nil && (cfg.RelayRegistry.Enabled || runner.admission != nil) {
 		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
 		connector := relay.NostrConnector{
-			Log: log, Kinds: runner.kinds, CensusKinds: config.CensusKinds(),
-			FilterGroup: checkpointGroup, SinceResolver: sinceResolver,
+			Log: log, Kinds: runner.kinds, CensusKinds: censusKinds,
+			FilterGroup: checkpointGroup, SinceResolver: sinceResolver, CensusSinceResolver: censusResolver,
 		}
 		reconcileCfg := relay.ReconcilerConfig{
 			PollInterval: cfg.RelayRegistry.Reconcile.PollInterval,
@@ -564,7 +647,6 @@ func runLifecycle(
 			"attempts_per_second", cfg.Runtime.ContinuousRate, "max_writes", cfg.Runtime.ContinuousWrites)
 	} else {
 		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
-		censusKinds := config.CensusKinds()
 		var readLimit int64
 		if window != nil {
 			readLimit = 256 << 10
@@ -583,12 +665,13 @@ func runLifecycle(
 				StatusSink:     checkpointTracker,
 			},
 			relay.NostrConnector{
-				Log:           log,
-				Kinds:         runner.kinds,
-				CensusKinds:   censusKinds,
-				ReadLimit:     readLimit,
-				FilterGroup:   checkpointGroup,
-				SinceResolver: sinceResolver,
+				Log:                 log,
+				Kinds:               runner.kinds,
+				CensusKinds:         censusKinds,
+				ReadLimit:           readLimit,
+				FilterGroup:         checkpointGroup,
+				SinceResolver:       sinceResolver,
+				CensusSinceResolver: censusResolver,
 			},
 			handler,
 			log,
@@ -631,6 +714,14 @@ func runLifecycle(
 			if window != nil {
 				return fmt.Errorf("bootstrap checkpoint flush: %w", flushErr)
 			}
+		}
+	}
+	if censusTracker != nil {
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		flushErr := censusTracker.FlushAll(flushCtx)
+		cancel()
+		if flushErr != nil {
+			return flushErr
 		}
 	}
 

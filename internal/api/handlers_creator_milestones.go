@@ -96,6 +96,11 @@ func (h Handlers) creatorMilestones(ctx context.Context, pubkey, selected string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if h.creatorEvidenceAuthority != nil {
+		if err := h.creatorEvidenceAuthority.FenceCreatorEvidence(ctx, tx); err != nil {
+			return nil, err
+		}
+	}
 	args := []any{pubkey, selected, now.Add(-90 * 24 * time.Hour).Unix(), kind}
 	capture := append(append([]any{}, args...), retainedSince, now, coveredSince, verifiedRanges(windows))
 	if _, err := tx.Exec(ctx, creatorMilestoneCandidates+creatorMilestoneCapture, capture...); err != nil {

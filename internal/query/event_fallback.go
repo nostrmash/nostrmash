@@ -48,6 +48,9 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 		var fallbackErr error
 		if s.guardedLookup != nil {
 			raw, fallbackErr = s.guardedLookup(budgetCtx, eventID)
+			if len(raw) != 0 && errors.Is(fallbackErr, readmodel.ErrLookupReadThrough) {
+				fallbackErr = nil
+			}
 		} else {
 			var foundByID map[string]json.RawMessage
 			foundByID, fallbackErr = s.fallback.FetchEventsByIDs(budgetCtx, []string{eventID})
