@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -496,6 +497,60 @@ func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limi
 }
 
 var ErrContactCrawlLeaseLost = errors.New("contact-list crawl claim expired or was replaced")
+
+// LockContactCrawlFirstImportTx serializes a worker handoff with release of
+// the same author claim. Reconnects or newer claims cannot inherit its work.
+func LockContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry) error {
+	var pubkey string
+	err := tx.QueryRow(ctx, `SELECT pubkey FROM contact_list_crawl
+		WHERE pubkey=$1 AND lease_token=$2::uuid AND lease_until>statement_timestamp() FOR UPDATE`,
+		entry.Pubkey, entry.Token).Scan(&pubkey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrContactCrawlLeaseLost
+	}
+	return err
+}
+
+func (a *LiveLifecycle) ReleaseUnqueuedContactListFirstImport(ctx context.Context, entry ContactListCrawlEntry) error {
+	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+		if err := LockContactCrawlFirstImportTx(ctx, tx, entry); errors.Is(err, ErrContactCrawlLeaseLost) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		queued, err := jobs.HasOutstandingContactCrawlImportTx(ctx, tx, entry.Token)
+		if err != nil || queued {
+			return err
+		}
+		return releaseContactListFirstImportTx(ctx, tx, entry)
+	})
+}
+
+// SettleUnusedContactCrawlImport releases a worker's exact lease on an unused
+// terminal attempt. The original lease time remains a retry floor and the
+// process grant remains charged for the attempt.
+func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, claim jobs.Job, input jobs.ContactCrawlImportPayload) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+			return err
+		}
+		if err := FenceContactCrawl(ctx, tx, LifecycleProposalRef{input.LifecycleGeneration, input.LifecycleDigest}); err != nil {
+			return err
+		}
+		if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
+			return err
+		}
+		return releaseContactListFirstImportTx(ctx, tx, ContactListCrawlEntry{Pubkey: input.Author, Token: input.ClaimToken})
+	})
+}
+
+func releaseContactListFirstImportTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry) error {
+	_, err := tx.Exec(ctx, `UPDATE contact_list_crawl SET next_eligible_at=greatest(next_eligible_at,lease_until),
+		lease_token=NULL,lease_until=NULL,updated_at=now() WHERE pubkey=$1 AND lease_token=$2::uuid`, entry.Pubkey, entry.Token)
+	return err
+}
 
 // MarkContactListCrawlFetched records a completed scoped check and queues an
 // expansion slice for the observed candidate. It cannot acknowledge an old lease.

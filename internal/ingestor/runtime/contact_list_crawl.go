@@ -80,10 +80,25 @@ func runContactListCrawlLoop(
 		fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState),
 	}
 	monitorStarted := false
+	defer func() {
+		if pilot.guard != nil {
+			pilot.guard.Close()
+		}
+	}()
 	run := func() {
-		cycleCtx, cancel, err := pilot.reserve(ctx, cfg, admission.maxEdgeWritesPerAuthor)
+		cycleCtx, cancel, err := pilot.reserveAfterSlotCheck(ctx, cfg, admission.maxEdgeWritesPerAuthor, func(check context.Context, process string) error {
+			err := admission.checkSlot(check, process)
+			if err != nil && !errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				pilot.guard.Close()
+			}
+			return err
+		})
 		if err != nil {
 			metrics.SetContactListCrawlRunning(false)
+			if errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				metrics.IncContactListCrawlCycle("pilot_admission_busy")
+				return
+			}
 			metrics.IncContactListCrawlCycle("pilot_hold")
 			log.Info("contact_list_crawl_pilot_held", "error", err)
 			return
@@ -98,17 +113,6 @@ func runContactListCrawlLoop(
 				metrics.SetContactListCrawlRunning(false)
 			}()
 			monitorStarted = true
-		}
-		if err := admission.checkSlot(cycleCtx, pilot.process); err != nil {
-			if errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
-				metrics.IncContactListCrawlCycle("pilot_admission_busy")
-			} else {
-				pilot.guard.Close()
-				metrics.SetContactListCrawlRunning(false)
-				metrics.IncContactListCrawlCycle("pilot_admission_stop")
-				log.Warn("contact_list_crawl_pilot_admission_stop", "error", err)
-			}
-			return
 		}
 		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, nil, admission)
 		metrics.RecordContactListCrawlCycle()
@@ -200,6 +204,21 @@ func runContactListCrawlCycle(
 		}
 		return
 	}
+	var claimSettled bool
+	if renew, ok := st.(interface {
+		ReleaseUnqueuedContactListFirstImport(context.Context, store.ContactListCrawlEntry) error
+	}); firstImport != nil && ok {
+		defer func() {
+			if claimSettled {
+				return
+			}
+			release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			if err := renew.ReleaseUnqueuedContactListFirstImport(release, claimed[0]); err != nil {
+				log.Warn("contact_list_crawl_claim_release_failed", "error", err)
+			}
+		}()
+	}
 
 	allow := relayAllowlist
 	if len(cfg.RelayAllowlist) > 0 {
@@ -233,12 +252,15 @@ func runContactListCrawlCycle(
 			if result.complete && result.best.event != nil {
 				err = firstImport.handle(ctx, entry, result.best, cfg.RefetchInterval)
 				if err == nil {
+					claimSettled = true
 					queued++
 					metrics.IncContactListCrawlPubkey("admission_queued")
 					continue
 				}
 				if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
 					log.Warn("contact_list_crawl_mark_failed", "error", markErr)
+				} else {
+					claimSettled = true
 				}
 				failures++
 				metrics.IncContactListCrawlPubkey("admission_not_queued")
@@ -260,6 +282,8 @@ func runContactListCrawlCycle(
 		if err != nil {
 			if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
 				log.Warn("contact_list_crawl_mark_failed", "error", markErr)
+			} else {
+				claimSettled = true
 			}
 			failures++
 			metrics.IncContactListCrawlPubkey("error")
@@ -268,6 +292,7 @@ func runContactListCrawlCycle(
 			}
 			continue
 		}
+		claimSettled = true
 		metrics.RecordContactListCrawlCheck()
 		if outcome == "current" {
 			found++

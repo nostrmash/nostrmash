@@ -121,6 +121,11 @@ func TestAdaptiveCrawlPermitConsumesItsFiniteGrantAndStopsOnPressure(t *testing.
 		}
 	}
 	write()
+	if _, _, err := pilot.reserveAfterSlotCheck(t.Context(), cfg, 20, func(context.Context, string) error {
+		return errors.New("occupied slot")
+	}); err == nil {
+		t.Fatal("an occupied slot reached dispatch")
+	}
 	for i := 0; i < 2; i++ {
 		ctx, cancel, err := pilot.reserve(t.Context(), cfg, 20)
 		if err != nil {
@@ -131,6 +136,10 @@ func TestAdaptiveCrawlPermitConsumesItsFiniteGrantAndStopsOnPressure(t *testing.
 			t.Fatalf("unexpected authority: %+v", grant)
 		}
 		cancel()
+		if i == 0 {
+			state.Lease.ExpiresAt = now.Add(2 * time.Minute)
+			write()
+		}
 	}
 	if _, _, err := pilot.reserve(t.Context(), cfg, 20); !errors.Is(err, crawlbudget.ErrStopped) {
 		t.Fatalf("exhausted grant authorized another cycle: %v", err)
