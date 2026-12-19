@@ -294,6 +294,34 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             state.observe(sample)
 
+    def test_author_resume_discounts_only_verified_cooldown(self):
+        limits = deepcopy(REVIEWED_QUEUES)
+        limit = limits["author-analytics"]
+        limit.update(high=20, low=10, cooldown_aware_resume=True)
+        with self.assertRaisesRegex(ValueError, "ordinary author queue"):
+            validate_budget(dict(self.budget, queue_budgets=limits))
+        observer["validate_queues"](limits, allow_cooldown=True)
+        state = WorkloadQueues(limits)
+        counts = dict(derivation=0, search=0, author_analytics=20, profile_statistics=0)
+        ages = dict(derivation=0, search=0, author_analytics=185, profile_statistics=0)
+        resume = dict(author_analytics=2)
+        sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages, resume_depths=resume)
+        self.assertEqual(state.observe(sample), (["queue-author-analytics-depth"], True))
+        counts["author_analytics"] = 16
+        resume["author_analytics"] = 12
+        self.assertEqual(state.observe(sample), (["queue-author-analytics-drain"], False))
+        resume["author_analytics"] = 3
+        self.assertEqual(state.observe(sample), ([], True))
+        ages["author_analytics"] = limit["max_age_seconds"]
+        self.assertEqual(state.observe(sample), (["queue-author-analytics-age"], True))
+        resume["author_analytics"] = 17
+        with self.assertRaises(ValueError):
+            state.observe(sample)
+        query = observer["queue_query"](dict(self.budget, queue_budgets=limits))
+        self.assertIn("FROM pending_author_analytics_recomputes ORDER BY marked_at,pubkey LIMIT 20", query)
+        self.assertIn("q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS NULL", query)
+
+
     def test_explicit_search_budget_keeps_search_and_derivation_independent(self):
         limits = dict(REVIEWED_QUEUES, search=dict(low=5, high=20, max_age_seconds=20))
         budget = dict(self.budget, queue_budgets=limits)

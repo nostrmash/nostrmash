@@ -27,6 +27,8 @@ CONFIG_LIMIT = 2 * 1024 * 1024
 # labels because they may control routing, policy or monitoring.
 RELEASE_LABELS = {"coolify.applicationId", "coolify.pullRequestId", "coolify.version", "coolify.name"}
 RELEASE_ENV = {"COOLIFY_CONTAINER_NAME", "SOURCE_COMMIT", "BUILD_TIME"}
+ARCHIVE_FIELDS = {"version", "source", "schema", "images", "archive_bytes", "archive_sha256", "compose_sha256"}
+ARCHIVE_CAPACITY_FIELDS = {"cold_image_logical_bytes", "funded_bytes", "existing_archive_bytes", "archive_pool_limit_bytes"}
 ARTIFACTS = ("images.tar.gz", "compose.json", "release.json")
 METADATA_RESERVATION = CONFIG_LIMIT + 32 * 1024
 BLOCK = 1024 * 1024
@@ -62,7 +64,8 @@ def inspect_image(image):
     if not IMAGE_ID.fullmatch(image):
         raise ValueError("capture requires full immutable image IDs")
     output = subprocess.check_output(
-        ["docker", "image", "inspect", "--format", "{{.Id}} {{.Size}}", image], text=True, timeout=15
+        ["docker", "image", "inspect", "--format", "{{.Id}} {{.Size}}", image],
+        text=True, timeout=15, stderr=subprocess.DEVNULL,
     )
     identity, size = output.strip().split()
     if identity != image or int(size) <= 0:
@@ -88,7 +91,7 @@ class CappedOutput:
 
 
 def save_images(destination, images, limit, reserve):
-    with subprocess.Popen(["docker", "image", "save", *images], stdout=subprocess.PIPE) as saved:
+    with subprocess.Popen(["docker", "image", "save", *images], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as saved:
         try:
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
             with os.fdopen(os.open(destination, flags, 0o600), "wb") as target:
@@ -104,8 +107,23 @@ def save_images(destination, images, limit, reserve):
                 saved.kill()
 
 
-def restore_config(raw, images):
+def application_config(raw):
     compose = json.loads(raw)
+    removed = False
+    for service in compose["services"].values():
+        environment = service.get("environment", {})
+        if not isinstance(environment, dict):
+            raise ValueError("expected a resolved Compose environment mapping")
+        for key in tuple(environment):
+            if not key.startswith("ALERTMANAGER_"):
+                continue
+            del environment[key]
+            removed = True
+    return compose, removed
+
+
+def restore_config(raw, images):
+    compose, _ = application_config(raw)
     services = compose["services"]
     for role, image in [(role, images["app"]) for role in APP_ROLES] + [("edge", images["edge"])]:
         service = services[role]
@@ -199,6 +217,10 @@ def write_private(filename, value):
 def archive_metadata(directory, expected_source=None, expected_schema=None):
     private_directory(directory)
     manifest = json.loads(read_bounded(directory / "release.json"))
+    if not ARCHIVE_FIELDS <= manifest.keys() <= ARCHIVE_FIELDS | ARCHIVE_CAPACITY_FIELDS:
+        raise ValueError("invalid rollback receipt fields")
+    if any(type(manifest[key]) is not int or manifest[key] < 0 for key in ARCHIVE_CAPACITY_FIELDS & manifest.keys()):
+        raise ValueError("invalid rollback receipt allocation")
     if (manifest["version"] != 1 or not COMMIT.fullmatch(manifest["source"])
             or not MIGRATION.fullmatch(manifest["schema"])):
         raise ValueError("invalid archive identity")
@@ -390,7 +412,8 @@ def retire_locked(args, approved):
             raise ValueError("retained image archive hash differs")
     # The operator's adapter checks runtime roles, previous compatible recovery
     # and schema against the locked inventory before any destructive operation.
-    subprocess.run([args.verify_live, args.deployed, args.previous, args.schema], check=True, timeout=15)
+    subprocess.run([args.verify_live, args.deployed, args.previous, args.schema], check=True, timeout=15,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     receipt["permitting_lease"] = require_retirement_lease(args)
     if not journal.exists():
         write_private(journal, json.dumps(receipt, sort_keys=True).encode())
@@ -441,6 +464,11 @@ def capture_locked(args):
     if shutil.disk_usage(args.directory).free < args.reserve + args.funding:
         raise ValueError("available space does not cover the reserve and funded recovery")
     config = read_bounded(args.compose)
+    scoped_config, removed = application_config(config)
+    if removed:
+        # Keep the canonical Compose escaping and every application setting.
+        # The alert receiver has its own recovery ownership.
+        config = json.dumps(scoped_config, separators=(",", ":")).encode()
     restore_config(config, images)
     published = args.directory / args.source
     if published.exists():
@@ -516,8 +544,8 @@ def main():
                 # The canonical Compose export already encodes dollar signs
                 # for replay. Only image selection changes in restore_config.
                 write_private(args.restore_compose, json.dumps(compose).encode())
-    except (OSError, EOFError, KeyError, TypeError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"Rollback archive failed: {error}\n")
+    except (OSError, EOFError, KeyError, TypeError, ValueError, AttributeError, tarfile.TarError, subprocess.SubprocessError):
+        parser.exit(1, "Rollback archive failed. Reconcile the selected custody and funding inputs privately.\n")
     print(json.dumps(result, indent=2, sort_keys=True))
 
 

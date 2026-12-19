@@ -39,7 +39,7 @@ func TestCreatorCaptureCustodySharesExpiryFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := (Handlers{pool: pool}).WithCreatorEvidenceRehearsal(trial)
+	h, err := (Handlers{pool: pool}).WithCreatorEvidenceAuthority(trial)
 	if err != nil {
 		t.Fatal(err)
 	}

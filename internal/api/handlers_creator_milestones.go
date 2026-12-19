@@ -96,8 +96,8 @@ func (h Handlers) creatorMilestones(ctx context.Context, pubkey, selected string
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if h.creatorEvidenceRehearsal != nil {
-		if err := h.creatorEvidenceRehearsal.FenceCreatorEvidence(ctx, tx); err != nil {
+	if h.creatorEvidenceAuthority != nil {
+		if err := h.creatorEvidenceAuthority.FenceCreatorEvidence(ctx, tx); err != nil {
 			return nil, err
 		}
 	}

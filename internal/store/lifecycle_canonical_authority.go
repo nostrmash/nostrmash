@@ -1,0 +1,59 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+)
+
+// claimCanonicalLifecycle locks deployment authority until the caller's write
+// commits. A nil policy denotes a confirmed Legacy generation, never a missing
+// row or an unreadable active manifest.
+func claimCanonicalLifecycle(ctx context.Context, tx pgx.Tx) (*lifecycle.Effective, int64, error) {
+	var generation uint64
+	var digest *string
+	var raw []byte
+	var closedBefore int64
+	if err := tx.QueryRow(ctx, `SELECT generation,digest,manifest,closed_before
+		FROM lifecycle_claim_canonical_write()`).Scan(&generation, &digest, &raw, &closedBefore); err != nil {
+		return nil, 0, fmt.Errorf("claim canonical lifecycle authority: %w", err)
+	}
+	if generation == 0 {
+		return nil, closedBefore, nil
+	}
+	var snapshot lifecycle.Effective
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		return nil, 0, fmt.Errorf("decode active lifecycle manifest: %w", err)
+	}
+	if digest == nil || snapshot.Generation != generation || snapshot.Digest != *digest || snapshot.Application != "preview" {
+		return nil, 0, errors.New("active lifecycle identity disagrees with the stored manifest")
+	}
+	policy, err := snapshot.VerifiedCopy()
+	if err != nil {
+		return nil, 0, err
+	}
+	return &policy, closedBefore, nil
+}
+
+// OwnsPool identifies the pool used by this authority's serving entry point.
+func (s *PostgresStore) OwnsPool(pool *pgxpool.Pool) bool {
+	return s != nil && s.pool != nil && s.pool == pool
+}
+
+// FenceCreatorEvidence protects the capture transaction between candidate
+// selection and creation of its existing correction-window replay targets.
+func (s *PostgresStore) FenceCreatorEvidence(ctx context.Context, tx pgx.Tx) error {
+	policy, _, err := claimCanonicalLifecycle(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if policy != nil && !policy.Features[lifecycle.Analytics] {
+		return errors.New("creator capture is outside the active lifecycle policy")
+	}
+	return nil
+}

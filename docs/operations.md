@@ -325,6 +325,14 @@ queues. The corresponding `*_BATCH_SIZE` overrides keep their ten-row defaults.
 Change one measured bottleneck per stage and compare queue age, completed
 repairs, lock contention, search synchronisation and database connections.
 
+For the ordinary author-analytics queue, `cooldown_aware_resume` optionally
+uses the measured work ready for another attempt when releasing a depth hold.
+It uses the serving sweeper's five-minute claim lease and three-minute refresh
+gap. Active claims and missing freshness still count. The raw high-water mark,
+oldest age and independent search and foreground guards retain their limits.
+Qualify the pinned queue policy against a matched read-only work sample before
+turning on the option. A missing measurement holds intake.
+
 For a standalone installation using the unguarded mode:
 
 1. Deploy with `INGESTOR_TRUST_GATE_MODE=open`.
