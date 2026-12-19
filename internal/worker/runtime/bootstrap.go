@@ -120,6 +120,7 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 	handlers := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
 		MeiliClient:      meiliClient,
 		LifecyclePreview: cfg.Shared.Lifecycle,
+		SurfaceAuthority: postgresStore,
 		// The author-analytics sweeper (spawned below when enabled) reads its
 		// window list from the handlers instance; invalid/empty values fall back
 		// to the derivation package default.

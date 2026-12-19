@@ -47,7 +47,7 @@ func NewRunner(log *slog.Logger, pool *pgxpool.Pool, validateOpts nostr.Options)
 		log:       log,
 		processor: processor,
 		queue:     jobs.NewQueue(pool),
-		handlers:  derivation.NewHandlers(pool),
+		handlers:  derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{SurfaceAuthority: eventStore}),
 		workerID:  "replay-runner",
 	}, nil
 }

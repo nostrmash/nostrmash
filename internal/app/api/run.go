@@ -406,6 +406,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		return err
 	}
 	adminService := api.NewAdminService(pool, derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		SurfaceAuthority: queryStore,
 		EngagementWeighting: derivation.EngagementWeightingOptions{
 			MaxHops:         cfg.Shared.TrustPolicy.MaxHops,
 			UntrustedWeight: cfg.DiscoveryEngagement.UntrustedWeight,
