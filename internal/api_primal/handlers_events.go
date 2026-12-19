@@ -128,7 +128,7 @@ func (h Handlers) GetThreadView(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, buildThreadViewResponse(
+	response := buildThreadViewResponse(
 		eventID,
 		thread.Event,
 		thread.Ancestors,
@@ -136,7 +136,12 @@ func (h Handlers) GetThreadView(w http.ResponseWriter, r *http.Request) {
 		thread.Replies,
 		nextCursor,
 		thread.Consistency,
-	))
+	)
+	if len(thread.ReadThroughEventIDs) != 0 {
+		response["read_through_event_ids"] = thread.ReadThroughEventIDs
+		response["coverage"] = "partial"
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h Handlers) GetAuthorEvents(w http.ResponseWriter, r *http.Request) {

@@ -241,7 +241,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 						case errors.Is(err, readmodel.ErrEventWithheld):
 							return nil, err
 						case errors.Is(err, readmodel.ErrLookupReadThrough):
-							return observation.RawJSON, nil
+							return observation.RawJSON, readmodel.ErrLookupReadThrough
 						default:
 							log.Debug("event_lookup_admission_delayed", "error", err)
 						}
