@@ -192,6 +192,13 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 		policy.Generation, policy.Digest); err != nil {
 		t.Fatal(err)
 	}
+	serving, err := store.ReadLifecycleAuthority(ctx, pool)
+	if err != nil || serving.ActiveDigest != policy.Digest || serving.AppliedPolicy != "balanced" {
+		t.Fatalf("operator did not verify active authority: %+v %v", serving, err)
+	}
+	if _, err := store.ImportLifecycleEvidence(ctx, pool, inventory("creator", ids, 84, now, 3)); err != nil {
+		t.Fatalf("active producer could not renew its signed inventory: %v", err)
+	}
 	page, err = trial.ExpireActiveKind1Trial(ctx, now, 16)
 	frontier := now.AddDate(0, 0, -90).Unix()
 	if err != nil || page.Expired != 1 || page.ProtectedByReason["explicit"] != 1 || page.ClosedBefore != frontier {

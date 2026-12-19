@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -50,7 +52,7 @@ func (h *Handlers) projectZapReceiptsWithVersion(ctx context.Context, eventID st
 	}
 	amountSats := zapReceiptAmountSats(tags)
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
