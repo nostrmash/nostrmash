@@ -25,6 +25,20 @@ func bindServingLifecycle(ctx context.Context, pool *pgxpool.Pool, requested lif
 	if err := pool.QueryRow(check, `SELECT active_generation FROM lifecycle_policy_state WHERE singleton`).Scan(&generation); err != nil {
 		return ctx, fmt.Errorf("read serving lifecycle authority: %w", err)
 	}
+	var hasHistoricalScope bool
+	if err := pool.QueryRow(check, `SELECT to_regclass('historical_effect_scope') IS NOT NULL`).Scan(&hasHistoricalScope); err != nil {
+		return ctx, fmt.Errorf("read historical serving scope: %w", err)
+	}
+	if hasHistoricalScope {
+		var cutPending bool
+		if err := pool.QueryRow(check, `SELECT EXISTS (SELECT FROM historical_effect_scope
+			WHERE authority_from > (clock_timestamp() AT TIME ZONE 'UTC')::date)`).Scan(&cutPending); err != nil {
+			return ctx, fmt.Errorf("verify historical serving cutoff: %w", err)
+		}
+		if cutPending {
+			return ctx, errors.New("historical authority has been elected and the UTC serving cutoff is still pending")
+		}
+	}
 	if generation == 0 {
 		return lifecycle.WithServingGeneration(ctx, lifecycle.Effective{Preset: lifecycle.Legacy}), nil
 	}

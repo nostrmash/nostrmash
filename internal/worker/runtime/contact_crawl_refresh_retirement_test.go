@@ -39,6 +39,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 	}{
 		{name: "small"},
 		{name: "balanced"},
+		{name: "balanced_large_verified_profile"},
 		{name: "historical_bridged_predecessor", bridged: true},
 		{name: "legacy", relays: 128, legacyTags: 128},
 		{name: "late_sighting_crosses_budget", relays: 511, wantError: retention.ErrCrawlRetirementDeferred},
@@ -92,6 +93,17 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if err := queue.CompleteJob(ctx, bundle[0].ID, worker); err != nil {
 				t.Fatal(err)
 			}
+			if fixture.name == "balanced_large_verified_profile" {
+				if _, err := pool.Exec(ctx, `INSERT INTO follower_edges
+					(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+					SELECT $1,lpad(to_hex(n),64,'0'),$2,$3,1 FROM generate_series(1,300) n`, gained, previous.ID, previous.CreatedAt); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `INSERT INTO profile_public_stats(pubkey,follower_count,derivation_version)
+					VALUES ($1,300,$2) ON CONFLICT(pubkey) DO UPDATE SET follower_count=300,derivation_version=$2`, gained, derivation.ProfilePublicStatsVersion); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Materialize pre-existing legacy rows from the signed predecessor.
 			// Current kind-3 ingestion does not persist these duplicate values.
 			_, err = pool.Exec(ctx, `
@@ -118,7 +130,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			refreshStore := interface {
 				ClaimContactListRefresh(context.Context, string, string, time.Duration) ([]store.ContactListCrawlEntry, error)
 			}(st)
-			if fixture.name == "balanced" {
+			if fixture.name == "balanced" || fixture.name == "balanced_large_verified_profile" {
 				raw, err := os.ReadFile("../../../docs/design/lifecycle/balanced-minimum-review.json")
 				if err != nil {
 					t.Fatal(err)
@@ -250,7 +262,13 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if err := queue.CompleteJob(ctx, work[0].ID, worker); err != nil {
 				t.Fatal(err)
 			}
-			if fixture.name == "balanced" {
+			if fixture.name == "balanced_large_verified_profile" {
+				var counters int
+				if err := pool.QueryRow(ctx, `SELECT follower_count FROM profile_public_stats WHERE pubkey=$1`, gained).Scan(&counters); err != nil || counters != 301 {
+					t.Fatalf("refresh failed to apply a single genuine gain to the existing profile: %d %v", counters, err)
+				}
+			}
+			if fixture.name == "balanced" || fixture.name == "balanced_large_verified_profile" {
 				var winner string
 				var edges, gains, losses int
 				err := pool.QueryRow(ctx, `SELECT

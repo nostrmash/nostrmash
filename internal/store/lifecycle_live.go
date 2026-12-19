@@ -150,8 +150,10 @@ func (a *LiveLifecycle) InsertEventRelayProvenance(ctx context.Context, id, rela
 
 func (a *LiveLifecycle) RecordKindCensus(ctx context.Context, id, pubkey string, kind int, createdAt int64) (bool, error) {
 	var inserted bool
-	err := a.transaction(ctx, func(tx pgx.Tx, policy *lifecycle.Effective, closed int64) error {
-		if createdAt < closed || policy != nil && policy.AcquisitionIntent(lifecycle.Background, kind) != lifecycle.CensusOnly {
+	err := a.transaction(ctx, func(tx pgx.Tx, policy *lifecycle.Effective, _ int64) error {
+		// Canonical note retirement does not close independent census coverage.
+		// Authored-day lateness and deduplication are owned by the census writer.
+		if policy != nil && policy.AcquisitionIntent(lifecycle.Background, kind) != lifecycle.CensusOnly {
 			return readmodel.ErrEventWithheld
 		}
 		var err error

@@ -107,6 +107,13 @@ func TestLifecycleLiveReceiptAndCheckpointFence(t *testing.T) {
 	if inserted, err := writer.RecordKindCensus(ctx, counted.ID, counted.Pubkey, counted.Kind, counted.CreatedAt); err != nil || !inserted {
 		t.Fatalf("census receipt %t: %v", inserted, err)
 	}
+	olderCensus, _ := parse(1244, now.Add(-2*time.Hour), "count-only event before the kind-1 frontier")
+	if inserted, err := writer.RecordKindCensus(ctx, olderCensus.ID, olderCensus.Pubkey, olderCensus.Kind, olderCensus.CreatedAt); err != nil || !inserted {
+		t.Fatalf("the canonical kind-1 frontier changed independent census coverage: %t %v", inserted, err)
+	}
+	if inserted, err := writer.RecordKindCensus(ctx, olderCensus.ID, olderCensus.Pubkey, olderCensus.Kind, olderCensus.CreatedAt); err != nil || inserted {
+		t.Fatalf("late signed census receipt duplicated an effect: %t %v", inserted, err)
+	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.FenceContactCrawl(ctx, tx, writer.ContactCrawlBinding()) }); err != nil {
 		t.Fatalf("current crawler reservation: %v", err)
 	}

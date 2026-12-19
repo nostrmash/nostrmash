@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/nostrmash/nostrmash/internal/config"
@@ -51,6 +52,17 @@ func TestLifecycleServingStartupRequiresExactManifestAndWriterBarriers(t *testin
 	active, err := start(policy.Digest)
 	if serving, ok := lifecycle.ServingFromContext(active); err != nil || !ok || serving.Generation != 1 || serving.Digest != policy.Digest {
 		t.Fatalf("positive startup: %+v, %v, %v", serving, ok, err)
+	}
+	if _, err := pool.Exec(ctx, `WITH boundary AS (SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date AS today)
+		INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,authority_from,closed_through)
+		SELECT 'early-start-fixture',today+1,'fixture',1,today+1,today FROM boundary`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(policy.Digest); err == nil || !strings.Contains(err.Error(), "cutoff is still pending") {
+		t.Fatalf("a future historical election admitted serving before UTC midnight: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM historical_effect_scope WHERE epoch='early-start-fixture'`); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := store.NewPostgresStore(pool).OpenLiveLifecycle(legacy); !errors.Is(err, store.ErrLifecycleGeneration) {
 		t.Fatalf("a Legacy process acquired newer authority: %v", err)

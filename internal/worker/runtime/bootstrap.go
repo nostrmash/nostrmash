@@ -139,6 +139,13 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 		// Hot authors otherwise get a full engagement scan on every reaction.
 		SweeperRefreshGap: 3 * time.Minute,
 	})
+	if cfg.DurableReportCustody {
+		if err := handlers.EnableDurableReportCustody(ctx); err != nil {
+			runtimebootstrap.ShutdownTracing(log)
+			pool.Close()
+			return Bootstrap{}, func() {}, err
+		}
+	}
 	// Retention purges that hard-delete events (expired engagement,
 	// untrusted-author) must reverse whatever incremental author-stat
 	// deltas those events previously contributed, or profile_public_stats /
@@ -154,6 +161,13 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 		pool.Close()
 		return Bootstrap{}, func() {}, fmt.Errorf("init hydration service: %w", err)
 	}
+	historicalMaintenance, err := openHistoricalMaintenance(ctx, pool, cfg.HistoricalMaintenanceURL)
+	if err != nil {
+		runtimebootstrap.ShutdownTracing(log)
+		pool.Close()
+		return Bootstrap{}, func() {}, err
+	}
+	handlers.SetHistoricalMaintenancePool(historicalMaintenance)
 
 	bootstrap := Bootstrap{
 		servingContext:         ctx,
@@ -191,9 +205,52 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 	}
 	shutdown := func() {
 		runtimebootstrap.ShutdownTracing(log)
+		if historicalMaintenance != nil {
+			historicalMaintenance.Close()
+		}
 		pool.Close()
 	}
 	return bootstrap, shutdown, nil
+}
+
+func openHistoricalMaintenance(ctx context.Context, serving *pgxpool.Pool, databaseURL string) (*pgxpool.Pool, error) {
+	var elected bool
+	if err := serving.QueryRow(ctx, "SELECT historical_owns_totals()").Scan(&elected); err != nil {
+		return nil, fmt.Errorf("read historical writer authority: %w", err)
+	}
+	if databaseURL == "" {
+		if elected {
+			return nil, fmt.Errorf("elected historical authority requires a separate maintenance database login")
+		}
+		return nil, nil
+	}
+	maintenance, err := store.OpenPool(ctx, databaseURL, 1, "nostrmash-historical-maintenance")
+	if err != nil {
+		return nil, fmt.Errorf("connect historical maintenance database: %w", err)
+	}
+	const identity = `concat_ws('|', current_database(), current_schema(), inet_server_addr(), inet_server_port(), pg_postmaster_start_time())`
+	var servingStore, servingUser string
+	if err := serving.QueryRow(ctx, "SELECT "+identity+", current_user").Scan(&servingStore, &servingUser); err != nil {
+		maintenance.Close()
+		return nil, fmt.Errorf("identify historical serving database: %w", err)
+	}
+	var maintenanceStore, maintenanceUser string
+	var restricted bool
+	if err := maintenance.QueryRow(ctx, `SELECT `+identity+`, current_user,
+		(SELECT setting::bigint BETWEEN 0 AND 32768 FROM pg_settings WHERE name='temp_file_limit')
+		AND has_function_privilege(current_user,'historical_maintain_generation(bigint,text,text)','EXECUTE')
+		AND NOT has_function_privilege(current_user,'historical_open_day(date)','EXECUTE')
+		AND NOT has_function_privilege(current_user,'historical_seal_next()','EXECUTE')
+		AND NOT has_function_privilege(current_user,'historical_prune_sealed(date,integer)','EXECUTE')
+		AND NOT has_table_privilege(current_user,'events','INSERT,UPDATE,DELETE,TRUNCATE')`).Scan(&maintenanceStore, &maintenanceUser, &restricted); err != nil {
+		maintenance.Close()
+		return nil, fmt.Errorf("verify historical maintenance database permissions: %w", err)
+	}
+	if !restricted || maintenanceStore != servingStore || maintenanceUser == servingUser {
+		maintenance.Close()
+		return nil, fmt.Errorf("historical maintenance requires a separate restricted login to the serving database")
+	}
+	return maintenance, nil
 }
 
 // logPoolCapacityBudget reports — and warns when violated — the worker

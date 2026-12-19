@@ -141,8 +141,8 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 			// A crawler import repairs only the baselines reserved for a
 			// bounded rebuild. Existing incremental profiles retain their
 			// normal discovery and analytics rescore cadence.
-			if h.firstImport {
-				return markFollowerStatsForRepair(ctx, tx, h.firstImportRebuild)
+			if h.crawlAdmission {
+				return markFollowerStatsForRepair(ctx, tx, h.crawlRebuild)
 			}
 			if previousID == "" && len(contacts) == 0 && h.incrementalProfilePublicStats {
 				if err := markFollowerStatsForRepair(ctx, tx, []string{pubkey}); err != nil {

@@ -119,6 +119,25 @@ class PilotObserverTest(unittest.TestCase):
         ):
             self.assertEqual(check_pressure(previous, current, limits), expected)
 
+    def test_recoverable_wal_pause_requires_thirty_consecutive_seconds_below_hysteresis(self):
+        state = observer["recoverable_wal_state"]
+        limits = {"max_generated_wal_bytes_per_second": 80}
+        previous = (100, 1200, 1000, 400)
+        current = (102, 1200, 1161, 400)
+        paused, quiet = state(previous, current, limits, ["generated_wal"], False, None)
+        self.assertEqual((paused, quiet), (True, None))
+        for n in range(1, 15):
+            previous, current = current, (102 + n * 2, 1200, current[2] + 120, 400)
+            paused, quiet = state(previous, current, limits, [], paused, quiet)
+            self.assertEqual((paused, quiet), (True, 102))
+        previous, current = current, (132, 1200, current[2] + 121, 400)
+        self.assertEqual(state(previous, current, limits, [], paused, quiet), (True, None))
+        quiet = None
+        for n in range(1, 16):
+            previous, current = current, (132 + n * 2, 1200, current[2] + 120, 400)
+            paused, quiet = state(previous, current, limits, [], paused, quiet)
+        self.assertEqual((paused, quiet), (False, None))
+
     def test_one_shot_revokes_without_renewal_on_lost_host_telemetry(self):
         import argparse
 
