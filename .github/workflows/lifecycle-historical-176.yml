@@ -115,6 +115,13 @@ jobs:
           fi
           "${psql[@]}" -c "SELECT NOT historical_owns_totals(),has_table_privilege('nostrmash_runtime','client_daily','INSERT')" | grep -Fx 't|t'
           "${psql[@]}" -c 'DELETE FROM kind_activity_daily'
+          "${psql[@]}" -c 'CREATE ROLE unexpected_legacy_writer LOGIN; GRANT INSERT ON client_daily TO unexpected_legacy_writer'
+          "${psql[@]}" -v first_day="$first_day" < scripts/ops/observe-historical-cutoff.sql | grep -F 'unexpected_legacy_writer|t|f|0|client_daily'
+          if "${cut[@]}" < scripts/ops/elect-historical-authority.sql; then
+            echo 'election unexpectedly accepted an additional compatibility writer' >&2
+            exit 1
+          fi
+          "${psql[@]}" -c 'REVOKE INSERT ON client_daily FROM unexpected_legacy_writer; DROP ROLE unexpected_legacy_writer'
           "${cut[@]}" < scripts/ops/elect-historical-authority.sql
           "${psql[@]}" -c "SELECT historical_owns_totals(),has_table_privilege('nostrmash_runtime','client_daily','SELECT'),NOT has_table_privilege('nostrmash_runtime','client_daily','INSERT'),has_table_privilege('historical_new_fixture','client_daily','INSERT')" | grep -Fx 't|t|t|t'
           maintenance=(docker exec -e PGPASSWORD=ephemeral-fixture-role -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1

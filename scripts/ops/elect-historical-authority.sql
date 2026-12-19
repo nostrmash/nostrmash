@@ -76,7 +76,7 @@ BEGIN
         RAISE EXCEPTION 'the proposed UTC cohort already contains sources or historical state';
     END IF;
 
-    IF EXISTS (SELECT FROM pg_stat_activity WHERE usename IN (old_login, writer_login) AND datname=current_database()) THEN
+    IF EXISTS (SELECT FROM pg_stat_activity WHERE usename IN (old_login, writer_login)) THEN
         RAISE EXCEPTION 'serving writer sessions must be disconnected before election';
     END IF;
     FOREACH relation_name IN ARRAY relations LOOP
@@ -86,6 +86,11 @@ BEGIN
             RAISE EXCEPTION 'the proposed UTC cohort overlaps existing rows in %', relation_name;
         END IF;
         EXECUTE format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.%I FROM %I', relation_name, old_login);
+        IF EXISTS (SELECT FROM pg_roles p WHERE p.rolcanlogin AND NOT p.rolsuper
+            AND p.rolname <> writer_login AND p.rolname <> session_user
+            AND has_table_privilege(p.oid, 'public.' || relation_name, 'INSERT,UPDATE,DELETE,TRUNCATE')) THEN
+            RAISE EXCEPTION 'an additional login can write historical compatibility relation %', relation_name;
+        END IF;
         FOREACH privilege_name IN ARRAY ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] LOOP
             IF has_table_privilege(old_login, 'public.' || relation_name, privilege_name) THEN
                 RAISE EXCEPTION 'the old principal retains % on %', privilege_name, relation_name;
