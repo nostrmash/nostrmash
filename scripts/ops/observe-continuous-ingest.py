@@ -128,10 +128,13 @@ def validate_budget(budget):
         validate_queues(budget["queue_budgets"])
 
 
-def validate_queues(limits):
+def validate_queues(limits, *, allow_cooldown=False):
     if not isinstance(limits, dict) or limits.keys() != queue_groups(limits).keys():
         raise ValueError("the queue review must cover all workloads")
-    for limit in limits.values():
+    for group, limit in limits.items():
+        if "cooldown_aware_resume" in limit and (not allow_cooldown or group != "author-analytics"
+                                                  or type(limit["cooldown_aware_resume"]) is not bool):
+            raise ValueError("cooldown-aware resume is limited to the ordinary author queue")
         high = byte_value(limit, "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
         byte_value(limit, "low", maximum=high - 1)
         byte_value(limit, "max_age_seconds", minimum=1)
@@ -159,7 +162,7 @@ def validate_operating_budget(budget):
     if max(WORK_BYTES, durable_commitment(budget)) >= ceiling:
         raise ValueError("outstanding work consumes the operating ceiling")
     limits = budget["queue_budgets"]
-    validate_queues(limits)
+    validate_queues(limits, allow_cooldown=True)
     if limits.keys() != QUEUE_GROUPS_WITH_SEPARATE_SEARCH.keys():
         raise ValueError("the operating policy requires independent search pressure checks")
 
@@ -223,12 +226,15 @@ class WorkloadQueues:
             age = max(ages[queue] for queue in queues)
             if not math.isfinite(age) or age < 0:
                 raise ValueError("invalid queue age")
-            below_low = below_low and depth <= limit["low"]
+            resume_depth = depth
+            if limit.get("cooldown_aware_resume"):
+                resume_depth = byte_value(sample["resume_depths"], "author_analytics", maximum=depth)
+            below_low = below_low and resume_depth <= limit["low"]
             if age >= limit["max_age_seconds"]:
                 reason = "age"
             elif depth >= limit["high"]:
                 reason = "depth"
-            elif group in self.paused and depth > limit["low"]:
+            elif group in self.paused and resume_depth > limit["low"]:
                 reason = "drain"
             else:
                 continue
@@ -330,6 +336,17 @@ def queue_query(budget):
         cap = byte_value(limits[group], "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
         for queue in queues:
             table, stamp, predicate = QUEUE_SOURCES[queue]
+            if queue == "author_analytics" and limits[group].get("cooldown_aware_resume"):
+                # Match the serving sweeper's claim lease and refresh gap.
+                # Active claims still count as work. A missing fresh projection
+                # never earns a cooldown discount. The raw sample stays capped.
+                entries.append(f"""'{queue}',(SELECT json_build_array(count(*),
+                    GREATEST(0,extract(epoch FROM now()-min(q.marked_at))),
+                    count(*) FILTER (WHERE q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS NULL))
+                    FROM (SELECT pubkey,marked_at,claimed_at FROM {table} ORDER BY marked_at,pubkey LIMIT {cap}) q
+                    LEFT JOIN LATERAL (SELECT true AS present FROM author_engagement_stats e
+                        WHERE e.pubkey=q.pubkey AND e.updated_at >= now()-interval '3 minutes' LIMIT 1) fresh ON true)""")
+                continue
             entries.append(
                 f"'{queue}',(SELECT json_build_array(count(*), GREATEST(0, "
                 f"extract(epoch FROM now()-min({stamp})))) "
@@ -373,6 +390,8 @@ def capture(budget, directory):
         queue_samples = sample.pop("queue_samples")
         sample["outstanding_queues"] = {name: counts[0] for name, counts in queue_samples.items()}
         sample["oldest_queue_seconds"] = {name: counts[1] for name, counts in queue_samples.items()}
+        if budget["queue_budgets"]["author-analytics"].get("cooldown_aware_resume"):
+            sample["resume_depths"] = {"author_analytics": queue_samples["author_analytics"][2]}
     sample["pending"] = sum(sample["outstanding_queues"].values())
     return dict(sample, mount_id=mount, free=fs.f_bavail * fs.f_frsize,
                 meili_bytes=int(blocks.stdout.split()[0]), monotonic=mono, observed_at=at)
@@ -436,6 +455,8 @@ def resource_report(budget, sample):
                       durable_commitment_bytes=durable_commitment(budget),
                       other_reserved_bytes=budget["other_reserved_bytes"],
                       outstanding_queues=sample["outstanding_queues"], oldest_queue_seconds=sample["oldest_queue_seconds"])
+        if "resume_depths" in sample:
+            report["resume_depths"] = sample["resume_depths"]
     else:
         report["meili_baseline_bytes"] = budget["meili_baseline_bytes"]
     return report
