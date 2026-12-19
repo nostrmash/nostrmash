@@ -91,6 +91,7 @@ type LifecycleIntake struct {
 	RequestedPubkey    string
 	RequestedCreatedAt int64
 	SeenAt             time.Time
+	LiveObservation    bool
 }
 
 type LifecycleIntakeResult struct {
@@ -100,6 +101,7 @@ type LifecycleIntakeResult struct {
 	MissingAncestors  bool
 	VerifiedID        string
 	VerifiedCreatedAt int64
+	Activity          *lifecycle.StateActivity
 }
 
 // Ingest handles bounded signed background, exact note, and profile receipts.
@@ -244,6 +246,11 @@ func (r *LifecycleRehearsal) IngestValidated(ctx context.Context, req LifecycleI
 			if req.Path == lifecycle.EventLookup {
 				return markMissingLifecycleLookupAncestors(ctx, tx, e, now, &result)
 			}
+			if r.policy.State != nil && req.LiveObservation && saved.EventInserted && !saved.SkipRelaySightings {
+				if err := r.previewNoteActivity(ctx, tx, req, e, &result); err != nil {
+					return err
+				}
+			}
 			return markMissingLifecycleAncestors(ctx, tx, e.Tags, &result)
 		}
 		return nil
@@ -258,6 +265,25 @@ func (r *LifecycleRehearsal) IngestValidated(ctx context.Context, req LifecycleI
 		result.VerifiedID, result.VerifiedCreatedAt = e.ID, e.CreatedAt
 	}
 	return result, nil
+}
+
+func (r *LifecycleRehearsal) previewNoteActivity(ctx context.Context, tx pgx.Tx, req LifecycleIntake, event *nostr.Event, result *LifecycleIntakeResult) error {
+	for _, tag := range event.Tags {
+		if len(tag) != 0 && tag[0] == "-" {
+			return nil
+		}
+	}
+	activity, qualifies := r.policy.State.ClassifyActivity(lifecycle.StateReceipt{Kind: event.Kind, Path: req.Path,
+		FirstCommit: true, Public: true, LiveObservation: true,
+		AuthoredAt: time.Unix(event.CreatedAt, 0), AcceptedAt: req.SeenAt})
+	if !qualifies {
+		return nil
+	}
+	pending, complete, err := lifecycleDeletionEvidence(ctx, tx, event)
+	if err == nil && complete && !pending {
+		result.Activity = &activity
+	}
+	return err
 }
 
 func lifecycleDeletionEvidence(ctx context.Context, tx pgx.Tx, e *nostr.Event) (pending, complete bool, err error) {

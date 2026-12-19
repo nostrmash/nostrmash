@@ -27,6 +27,9 @@ func retentionPolicy(m Manifest) (map[Family]Horizon, error) {
 		}
 		if m.Preset == Archive {
 			h[Canonical] = Horizon{Mode: Unlimited}
+			if m.Version == StateConfigVersion {
+				h[Superseded] = Horizon{Mode: Unlimited}
+			}
 		}
 	}
 	for family, horizon := range m.Retention {
