@@ -188,6 +188,7 @@ func (m *Manager) monitorConnection(ctx context.Context, relayURL string, conn C
 	}
 
 	messagesCh := conn.Messages()
+	done := monitorDone(conn)
 
 	coverage := relayCoverage{sink: m.statusSink, log: m.log, url: relayURL}
 
@@ -198,11 +199,14 @@ func (m *Manager) monitorConnection(ctx context.Context, relayURL string, conn C
 		case message, ok := <-messagesCh:
 			if !ok {
 				messagesCh = nil
+				done = conn.Done()
 				continue
 			}
 			if message.StoredEvents != nil {
 				recordStoredEvents(ctx, m.statusSink, m.log, relayURL, *message.StoredEvents)
-				coverage.start(*message.StoredEvents)
+				if !message.StoredEvents.Census {
+					coverage.start(*message.StoredEvents)
+				}
 				continue
 			}
 			m.MarkProgress(relayURL)
@@ -217,7 +221,7 @@ func (m *Manager) monitorConnection(ctx context.Context, relayURL string, conn C
 				}
 			}
 			coverage.progress(ctx, message.PrimaryAt)
-		case err, ok := <-conn.Done():
+		case err, ok := <-done:
 			if !ok {
 				err = errors.New("connection closed")
 			}

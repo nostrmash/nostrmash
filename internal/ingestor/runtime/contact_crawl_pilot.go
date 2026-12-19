@@ -46,6 +46,7 @@ type crawlPilotFile struct {
 }
 
 type crawlPilot struct {
+	continuousPressure    func(time.Time) error
 	mu                    sync.Mutex
 	path, process, author string
 	mode                  string
@@ -177,7 +178,15 @@ func (p *crawlPilot) reserveAfterSlotCheck(parent context.Context, cfg config.In
 			if err := checkCtx.Err(); err != nil {
 				return err
 			}
-			_, cancel, err := p.guard.Reserve(pressure, maximum, time.Now())
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			now := time.Now()
+			current, err := readCrawlPilot(p.path)
+			if err != nil {
+				p.guard.Observe(crawlbudget.Pressure{}, now)
+				return err
+			}
+			_, cancel, err := p.guard.Reserve(p.checkPressure(current, now), maximum, now)
 			if cancel != nil {
 				cancel()
 			}
@@ -202,6 +211,9 @@ func (p *crawlPilot) matches(state crawlPilotFile) bool {
 }
 
 func (p *crawlPilot) checkPressure(state crawlPilotFile, now time.Time) crawlbudget.Pressure {
+	if p.continuousPressure != nil && p.continuousPressure(now) != nil {
+		return crawlbudget.Pressure{}
+	}
 	if !p.matches(state) || state.Pressure.HealthyUntil.After(now.Add(45*time.Second)) ||
 		state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) {
 		return crawlbudget.Pressure{}

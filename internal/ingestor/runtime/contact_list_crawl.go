@@ -34,6 +34,7 @@ var _ contactListCrawlStore = (*store.PostgresStore)(nil)
 // crawlRecoveryAdmission must enforce the writer bound through canonical
 // persistence and asynchronous derivation, including predecessor edge writes.
 type crawlRecoveryAdmission struct {
+	checkPressure          func(time.Time) error
 	checkSlot              func(context.Context, string) error
 	handle                 func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error
 	maxEdgeWritesPerAuthor int64
@@ -68,6 +69,7 @@ func runContactListCrawlLoop(
 		log.Warn("contact_list_crawl_pilot_held", "error", err)
 		return
 	}
+	pilot.continuousPressure = admission.checkPressure
 	if len(cfg.RelayAllowlist) == 0 {
 		metrics.IncContactListCrawlCycle("pilot_hold")
 		log.Warn("contact_list_crawl_pilot_requires_relay_allowlist")

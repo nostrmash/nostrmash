@@ -237,17 +237,14 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				}) {
 					return observation.RawJSON, nil
 				}
-				if len(observation.RelayObservations) > 0 {
-					if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
-						switch {
-						case errors.Is(err, readmodel.ErrEventWithheld):
-							return nil, err
-						case errors.Is(err, readmodel.ErrLookupReadThrough):
-							return observation.RawJSON, readmodel.ErrLookupReadThrough
-						default:
-							log.Debug("event_lookup_admission_delayed", "error", err)
-						}
+				if len(observation.RelayObservations) == 0 {
+					return nil, readmodel.ErrEventWithheld
+				}
+				if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
+					if errors.Is(err, readmodel.ErrLookupReadThrough) {
+						return observation.RawJSON, err
 					}
+					return nil, err
 				}
 				return observation.RawJSON, nil
 			}

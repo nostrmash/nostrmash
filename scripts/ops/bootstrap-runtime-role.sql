@@ -31,7 +31,27 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO nostrmash
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO nostrmash_runtime;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO nostrmash_runtime;
 REVOKE INSERT, UPDATE, DELETE ON TABLE public.schema_migrations_audit FROM nostrmash_runtime;
-DO $$ BEGIN
+DO $$
+DECLARE relation_name text;
+BEGIN
+    FOREACH relation_name IN ARRAY ARRAY[
+        'lifecycle_policy_state', 'lifecycle_policy_generations', 'lifecycle_evidence_owners',
+        'lifecycle_evidence_receipts', 'lifecycle_evidence_pins', 'lifecycle_evidence_current_pins',
+        'lifecycle_reference_reservations'
+    ] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NOT NULL THEN
+            EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON public.%I FROM nostrmash_runtime', relation_name);
+        END IF;
+    END LOOP;
+    FOREACH relation_name IN ARRAY ARRAY['lifecycle_evidence_receipts_id_seq', 'lifecycle_reference_reservations_id_seq'] LOOP
+        IF to_regclass(format('public.%I', relation_name)) IS NOT NULL THEN
+            EXECUTE format('REVOKE ALL ON SEQUENCE public.%I FROM nostrmash_runtime', relation_name);
+        END IF;
+    END LOOP;
+    IF to_regprocedure('public.lifecycle_bind_active_writer(bigint,text)') IS NOT NULL THEN
+        REVOKE ALL ON FUNCTION public.lifecycle_bind_active_writer(bigint,text),
+            public.require_active_lifecycle_writer() FROM nostrmash_runtime;
+    END IF;
     IF to_regclass('public.confirmed_reply_patterns') IS NOT NULL THEN
         REVOKE ALL ON public.confirmed_reply_patterns FROM nostrmash_runtime;
         GRANT SELECT ON public.confirmed_reply_patterns TO nostrmash_runtime;

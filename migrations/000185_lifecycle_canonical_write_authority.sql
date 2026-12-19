@@ -28,11 +28,16 @@ BEGIN ATOMIC
     ) binding;
 END;
 
-REVOKE ALL ON FUNCTION lifecycle_claim_canonical_write() FROM PUBLIC;
+REVOKE ALL ON FUNCTION lifecycle_claim_canonical_write(), lifecycle_bind_active_writer(bigint,text) FROM PUBLIC;
 DO $$
 BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='nostrmash_runtime') THEN
         GRANT EXECUTE ON FUNCTION lifecycle_claim_canonical_write() TO nostrmash_runtime;
+        REVOKE ALL ON FUNCTION lifecycle_bind_active_writer(bigint,text), require_active_lifecycle_writer() FROM nostrmash_runtime;
+        REVOKE INSERT, UPDATE, DELETE ON lifecycle_policy_state, lifecycle_policy_generations,
+            lifecycle_evidence_owners, lifecycle_evidence_receipts, lifecycle_evidence_pins,
+            lifecycle_evidence_current_pins, lifecycle_reference_reservations FROM nostrmash_runtime;
+        REVOKE ALL ON SEQUENCE lifecycle_evidence_receipts_id_seq, lifecycle_reference_reservations_id_seq FROM nostrmash_runtime;
     END IF;
 END;
 $$;

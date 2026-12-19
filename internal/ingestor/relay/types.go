@@ -61,6 +61,7 @@ type Message struct {
 
 // StoredEventsBoundary records the bounds from one acknowledged live REQ.
 type StoredEventsBoundary struct {
+	Census bool
 	Since  int64
 	SeenAt time.Time
 }

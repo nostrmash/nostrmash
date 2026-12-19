@@ -425,7 +425,7 @@ func runLifecycle(
 		return err
 	}
 	runner.processor.SetCheckpointWriter(checkpointTracker)
-	sinceResolver, err = live.NewResumeSinceResolver(
+	primaryResume, err := live.NewResumeSinceResolver(
 		runner.liveAuthority,
 		checkpointGroup,
 		cfg.Relay.LiveBootstrapLookbackSeconds,
@@ -435,17 +435,22 @@ func runLifecycle(
 		log.Error("live_since_resolver", "error", err)
 		return err
 	}
+	sinceResolver = primaryResume
 	if censusGroup != "" && len(censusKinds) != 0 {
 		censusTracker, err = live.NewCheckpointTracker(log, runner.liveAuthority, censusGroup, 5*time.Second)
 		if err != nil {
 			return err
 		}
-		censusResolver, err = live.NewResumeSinceResolver(runner.liveAuthority, censusGroup,
+		censusResume, err := live.NewResumeSinceResolver(runner.liveAuthority, censusGroup,
 			cfg.Relay.LiveBootstrapLookbackSeconds, cfg.Relay.LiveResumeOverlapSeconds)
 		if err != nil {
 			return err
 		}
 		runner.processor.SetCensusCheckpointWriter(censusTracker)
+		checkpointTracker.SetCensusTracker(censusTracker)
+		primaryResume.ReconcileFirstSubscription(checkpointTracker)
+		censusResume.ReconcileFirstSubscription(censusTracker)
+		censusResolver = censusResume
 	}
 	log.Info(
 		"ingestor_live_startup",
@@ -542,6 +547,14 @@ func runLifecycle(
 	}
 
 	if cfg.ContactCrawl.Enabled {
+		binding := runner.liveAuthority.ContactCrawlBinding()
+		if runner.admission != nil && binding.Generation == 0 {
+			return errors.New("guarded contact-list crawl requires a positive serving generation")
+		}
+		crawlAdmission := newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool), binding)
+		if runner.admission != nil {
+			crawlAdmission.checkPressure = runner.admission.check
+		}
 		spawn("contact_list_crawl", func(c context.Context) {
 			runContactListCrawlLoop(
 				c,
@@ -556,8 +569,9 @@ func runLifecycle(
 					Log:            log,
 					ConnectTimeout: cfg.Backfill.ConnectTimeout,
 					IdleTimeout:    cfg.Backfill.IdleTimeout,
+					PublicOnly:     runner.admission != nil,
 				},
-				newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool), runner.liveAuthority.ContactCrawlBinding()),
+				crawlAdmission,
 			)
 		})
 		log.Info(

@@ -65,6 +65,7 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 		bootstrapLookbackSeconds = resolution.BootstrapLookbackSeconds
 	}
 	censusSince := since
+	censusStrategy := ""
 	if len(c.CensusKinds) > 0 && c.CensusSinceResolver != nil {
 		resolution, err := c.CensusSinceResolver.ResolveSince(ctx, relayURL)
 		if err != nil {
@@ -72,6 +73,7 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 			return nil, fmt.Errorf("resolve census since: %w", err)
 		}
 		censusSince = resolution.Since
+		censusStrategy = resolution.Strategy
 	}
 	req := []any{
 		"REQ",
@@ -111,7 +113,7 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 	}
 	_ = conn.SetWriteDeadline(time.Time{})
 	wsConn := newWSRelayConnection(conn, c.MessageBuffer)
-	go wsConn.readLoop(subID, since, c.Kinds, c.CensusKinds)
+	go wsConn.readLoop(subID, since, censusSince, c.CensusSinceResolver != nil, c.Kinds, c.CensusKinds)
 
 	if c.Log != nil {
 		c.Log.Info(
@@ -125,6 +127,8 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 			"resume_overlap_seconds", overlapSeconds,
 			"bootstrap_lookback_seconds", bootstrapLookbackSeconds,
 			"subscription_id", subID,
+			"census_since", censusSince,
+			"census_resume_strategy", censusStrategy,
 		)
 	}
 	return wsConn, nil
@@ -168,14 +172,22 @@ func (c *wsRelayConnection) Messages() <-chan Message {
 	return c.msgs
 }
 
+// monitorDone leaves websocket termination to the ordered message stream.
+func monitorDone(conn Connection) <-chan error {
+	if _, ok := conn.(*wsRelayConnection); ok {
+		return nil
+	}
+	return conn.Done()
+}
+
 func (c *wsRelayConnection) Close() error {
 	c.closeWith(nil)
 	return nil
 }
 
-func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primaryKinds, censusKinds []int) {
+func (c *wsRelayConnection) readLoop(subscriptionID string, since, censusSince int64, split bool, primaryKinds, censusKinds []int) {
 	defer close(c.msgs)
-	acknowledged := false
+	acknowledged, censusAcknowledged := false, false
 	primary := &subscriptionEvidence{name: "primary", kinds: primaryKinds}
 	livePrimary := &subscriptionEvidence{name: "primary", kinds: primaryKinds, afterEOSE: true}
 	census := &subscriptionEvidence{name: "census", kinds: censusKinds}
@@ -195,12 +207,20 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primary
 			c.closeWith(fmt.Errorf("primary relay subscription closed"))
 			return
 		}
-		if message.StoredEvents != nil {
-			if acknowledged {
-				continue
+		if boundary := message.StoredEvents; boundary != nil {
+			if boundary.Census {
+				if !split || censusAcknowledged {
+					continue
+				}
+				censusAcknowledged = true
+				boundary.Since = censusSince
+			} else {
+				if acknowledged {
+					continue
+				}
+				acknowledged = true
+				primary = livePrimary
 			}
-			acknowledged = true
-			primary = livePrimary
 		}
 		select {
 		case c.msgs <- message:
@@ -279,8 +299,13 @@ func decodeRelayMessage(frame []byte, subscriptionID string, since int64, primar
 		}
 	case "EOSE":
 		var id string
-		if len(envelope) == 2 && subscriptionID != "" && json.Unmarshal(envelope[1], &id) == nil && id == subscriptionID {
-			return Message{StoredEvents: &StoredEventsBoundary{Since: since, SeenAt: time.Now().UTC()}}, true
+		if len(envelope) == 2 && subscriptionID != "" && json.Unmarshal(envelope[1], &id) == nil {
+			switch {
+			case id == subscriptionID:
+				return Message{StoredEvents: &StoredEventsBoundary{Since: since, SeenAt: time.Now().UTC()}}, true
+			case id == subscriptionID+"-census" && census != nil && len(census.kinds) != 0:
+				return Message{StoredEvents: &StoredEventsBoundary{Census: true, SeenAt: time.Now().UTC()}}, true
+			}
 		}
 	}
 	return Message{}, false

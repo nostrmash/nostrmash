@@ -22,13 +22,13 @@ BEGIN
 END $$;
 
 CREATE FUNCTION require_active_lifecycle_writer() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     observed_generation bigint;
     observed_digest text;
 BEGIN
-    SELECT s.active_generation,s.active_digest INTO STRICT observed_generation,observed_digest
-        FROM lifecycle_policy_state s WHERE s.singleton FOR SHARE;
+    EXECUTE format('SELECT active_generation,active_digest FROM %I.lifecycle_policy_state WHERE singleton FOR SHARE', TG_TABLE_SCHEMA)
+        INTO STRICT observed_generation,observed_digest;
     IF observed_generation>0 AND (
         current_setting('nostrmash.lifecycle_generation',true) IS DISTINCT FROM observed_generation::text OR
         current_setting('nostrmash.lifecycle_digest',true) IS DISTINCT FROM observed_digest
@@ -37,6 +37,8 @@ BEGIN
     END IF;
     RETURN NULL;
 END $$;
+
+REVOKE ALL ON FUNCTION require_active_lifecycle_writer() FROM PUBLIC;
 
 DO $$
 DECLARE
