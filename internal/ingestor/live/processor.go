@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
@@ -133,6 +134,20 @@ func (p *Processor) SetCheckpointWriter(writer CheckpointWriter) {
 	p.checkpointWriter = writer
 }
 
+func (p *Processor) SetCensusCheckpointWriter(writer CheckpointWriter) {
+	p.lifecycleCensusCheckpoint = writer
+}
+
+func (p *Processor) servingIntake(kind int) (lifecycle.Intent, bool) {
+	resolver, ok := p.store.(interface {
+		IntakeIntent(int) (lifecycle.Intent, bool)
+	})
+	if !ok {
+		return "", false
+	}
+	return resolver.IntakeIntent(kind)
+}
+
 // SetTrustGate enables the trust-bounded ingest gate. mode is "open" (shadow:
 // record metrics, never reject) or "trusted_only" (enforce). When this is never
 // called the gate stays disabled and all valid events pass.
@@ -233,11 +248,19 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 		observeIngestEvidence(ctx, -1, "cached_header_mismatch")
 		return false, nil
 	}
+	if intent, active := p.servingIntake(entry.kind); active &&
+		(relay.VerifiedSubscriptionLane(ctx, entry.kind) != "primary" ||
+			intent != lifecycle.CanonicalCandidate && intent != lifecycle.CurrentCandidate) {
+		return false, nil
+	}
 	if entry.expiresAt != nil && *entry.expiresAt <= seenAt.Unix() ||
 		p.blockedAuthors != nil && p.blockedAuthors.Blocked(entry.pubkey) {
 		return false, nil
 	}
 	if err := p.store.InsertEventRelayProvenance(ctx, entry.id, relayURL, seenAt, entry.pubkey); err != nil {
+		if errors.Is(err, readmodel.ErrEventWithheld) {
+			return true, nil
+		}
 		if errors.Is(err, store.ErrCachedSourceMissing) {
 			p.dedup.Remove(entry.id)
 			return false, nil
@@ -360,6 +383,25 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 	if result.Valid() {
 		observeSubscriptionMatch(ctx, result.Event.Kind, false)
 		p.observeLifecyclePreview(ctx, result.Event.Kind, lookup)
+		censusKind := config.IsCensusKind(result.Event.Kind)
+		if intent, active := p.servingIntake(result.Event.Kind); active && lookup == nil && page == nil {
+			lane := relay.VerifiedSubscriptionLane(ctx, result.Event.Kind)
+			switch intent {
+			case lifecycle.CensusOnly:
+				if lane != "census" {
+					return nil
+				}
+				censusKind = true
+				checkpoint = p.lifecycleCensusCheckpoint
+			case lifecycle.CanonicalCandidate, lifecycle.CurrentCandidate:
+				if lane != "primary" {
+					return nil
+				}
+				censusKind = false
+			default:
+				return nil
+			}
+		}
 		if p.lifecycleRehearsal != nil {
 			path := lifecycleReceiptPath(ctx, lookup)
 			if path == lifecycle.Background {
@@ -437,7 +479,7 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			}
 			return nil
 		}
-		if config.IsCensusKind(result.Event.Kind) {
+		if censusKind {
 			if p.lifecycleRehearsal != nil {
 				return p.applyLifecycleRehearsal(ctx, relayURL, seenAt, result, checkpoint, lookup)
 			}
@@ -449,6 +491,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 				ctx, result.Event.ID, result.Event.Pubkey, result.Event.Kind, result.Event.CreatedAt,
 			)
 			if err != nil {
+				if errors.Is(err, readmodel.ErrEventWithheld) && lookup == nil && page == nil {
+					return nil
+				}
 				return fmt.Errorf("record kind census: %w", err)
 			}
 			metrics.IncIngestOutcome("census")
@@ -558,6 +603,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 		outcome, err := insert(ctx, event, result.Event.Tags, relayURL, seenAt)
 		if err != nil {
+			if errors.Is(err, readmodel.ErrEventWithheld) && lookup == nil && page == nil {
+				return nil
+			}
 			return fmt.Errorf("store canonical event: %w", err)
 		}
 		switch {

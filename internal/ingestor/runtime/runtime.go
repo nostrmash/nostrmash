@@ -69,12 +69,13 @@ func guardBackgroundLoop(log *slog.Logger, name string, fn func()) {
 }
 
 type runner struct {
-	eventStore   *store.PostgresStore
-	processor    *live.Processor
-	kinds        []int
-	trustedSet   *TrustedAuthorSet
-	observations *ObservationBuffer
-	admission    *continuousAdmission
+	eventStore    *store.PostgresStore
+	liveAuthority *store.LiveLifecycle
+	processor     *live.Processor
+	kinds         []int
+	trustedSet    *TrustedAuthorSet
+	observations  *ObservationBuffer
+	admission     *continuousAdmission
 }
 
 func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build BuildInfo) error {
@@ -122,7 +123,7 @@ func Run(ctx context.Context, log *slog.Logger, cfg config.IngestorConfig, build
 	}
 	defer shutdown()
 
-	runner, err := buildRunner(log, cfg, pool)
+	runner, err := buildRunner(ctx, log, cfg, pool)
 	if err != nil {
 		return err
 	}
@@ -227,6 +228,7 @@ func bootstrapRuntime(ctx context.Context, log *slog.Logger, cfg config.Ingestor
 }
 
 func buildRunner(
+	ctx context.Context,
 	log *slog.Logger,
 	cfg config.IngestorConfig,
 	pool *pgxpool.Pool,
@@ -238,7 +240,11 @@ func buildRunner(
 	}
 
 	eventStore := store.NewPostgresStore(pool)
-	processor, err := live.NewProcessor(log, eventStore, nostr.Options{})
+	liveAuthority, err := eventStore.OpenLiveLifecycle(ctx)
+	if err != nil {
+		return runner{}, fmt.Errorf("open serving relay authority: %w", err)
+	}
+	processor, err := live.NewProcessor(log, liveAuthority, nostr.Options{})
 	if err != nil {
 		log.Error("ingestor_processor", "error", err)
 		return runner{}, err
@@ -263,11 +269,12 @@ func buildRunner(
 	}
 
 	return runner{
-		eventStore:   eventStore,
-		processor:    processor,
-		kinds:        kinds,
-		trustedSet:   trustedSet,
-		observations: observations,
+		eventStore:    eventStore,
+		liveAuthority: liveAuthority,
+		processor:     processor,
+		kinds:         kinds,
+		trustedSet:    trustedSet,
+		observations:  observations,
 	}, nil
 }
 
@@ -281,7 +288,9 @@ func runLifecycle(
 ) error {
 	var (
 		checkpointTracker *live.CheckpointTracker
+		censusTracker     *live.CheckpointTracker
 		sinceResolver     relay.SinceResolver
+		censusResolver    relay.SinceResolver
 		err               error
 	)
 
@@ -381,12 +390,20 @@ func runLifecycle(
 	}
 
 	checkpointGroup := cfg.Relay.ActiveFilterGroup
+	censusKinds := config.CensusKinds()
+	primary, census, primaryGroup, censusGroup := runner.liveAuthority.Subscription()
+	if primaryGroup != "" {
+		if window != nil {
+			return errors.New("non-Legacy relay authority is incompatible with reset bootstrap")
+		}
+		runner.kinds, censusKinds, checkpointGroup = primary, census, primaryGroup
+	}
 	if window != nil {
 		checkpointGroup = window.plan.checkpointGroup()
 	}
 	checkpointTracker, err = live.NewCheckpointTracker(
 		log,
-		runner.eventStore,
+		runner.liveAuthority,
 		checkpointGroup,
 		5*time.Second,
 	)
@@ -396,7 +413,7 @@ func runLifecycle(
 	}
 	runner.processor.SetCheckpointWriter(checkpointTracker)
 	sinceResolver, err = live.NewResumeSinceResolver(
-		runner.eventStore,
+		runner.liveAuthority,
 		checkpointGroup,
 		cfg.Relay.LiveBootstrapLookbackSeconds,
 		cfg.Relay.LiveResumeOverlapSeconds,
@@ -404,6 +421,18 @@ func runLifecycle(
 	if err != nil {
 		log.Error("live_since_resolver", "error", err)
 		return err
+	}
+	if censusGroup != "" && len(censusKinds) != 0 {
+		censusTracker, err = live.NewCheckpointTracker(log, runner.liveAuthority, censusGroup, 5*time.Second)
+		if err != nil {
+			return err
+		}
+		censusResolver, err = live.NewResumeSinceResolver(runner.liveAuthority, censusGroup,
+			cfg.Relay.LiveBootstrapLookbackSeconds, cfg.Relay.LiveResumeOverlapSeconds)
+		if err != nil {
+			return err
+		}
+		runner.processor.SetCensusCheckpointWriter(censusTracker)
 	}
 	log.Info(
 		"ingestor_live_startup",
@@ -515,7 +544,7 @@ func runLifecycle(
 					ConnectTimeout: cfg.Backfill.ConnectTimeout,
 					IdleTimeout:    cfg.Backfill.IdleTimeout,
 				},
-				newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool)),
+				newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool), runner.liveAuthority.ContactCrawlBinding()),
 			)
 		})
 		log.Info(
@@ -552,8 +581,8 @@ func runLifecycle(
 	if window == nil && (cfg.RelayRegistry.Enabled || runner.admission != nil) {
 		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
 		connector := relay.NostrConnector{
-			Log: log, Kinds: runner.kinds, CensusKinds: config.CensusKinds(),
-			FilterGroup: checkpointGroup, SinceResolver: sinceResolver,
+			Log: log, Kinds: runner.kinds, CensusKinds: censusKinds,
+			FilterGroup: checkpointGroup, SinceResolver: sinceResolver, CensusSinceResolver: censusResolver,
 		}
 		reconcileCfg := relay.ReconcilerConfig{
 			PollInterval: cfg.RelayRegistry.Reconcile.PollInterval,
@@ -591,7 +620,6 @@ func runLifecycle(
 			"attempts_per_second", cfg.Runtime.ContinuousRate, "max_writes", cfg.Runtime.ContinuousWrites)
 	} else {
 		handler := handlerWithPool(runner.processor.Handle, jobs.WorkerPoolLive)
-		censusKinds := config.CensusKinds()
 		var readLimit int64
 		if window != nil {
 			readLimit = 256 << 10
@@ -610,12 +638,13 @@ func runLifecycle(
 				StatusSink:     checkpointTracker,
 			},
 			relay.NostrConnector{
-				Log:           log,
-				Kinds:         runner.kinds,
-				CensusKinds:   censusKinds,
-				ReadLimit:     readLimit,
-				FilterGroup:   checkpointGroup,
-				SinceResolver: sinceResolver,
+				Log:                 log,
+				Kinds:               runner.kinds,
+				CensusKinds:         censusKinds,
+				ReadLimit:           readLimit,
+				FilterGroup:         checkpointGroup,
+				SinceResolver:       sinceResolver,
+				CensusSinceResolver: censusResolver,
 			},
 			handler,
 			log,
@@ -658,6 +687,14 @@ func runLifecycle(
 			if window != nil {
 				return fmt.Errorf("bootstrap checkpoint flush: %w", flushErr)
 			}
+		}
+	}
+	if censusTracker != nil {
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		flushErr := censusTracker.FlushAll(flushCtx)
+		cancel()
+		if flushErr != nil {
+			return flushErr
 		}
 	}
 

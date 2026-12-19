@@ -131,7 +131,7 @@ func (g WSGateway) buildThreadViewStream(ctx context.Context, thread query.Threa
 	appendUnique(anyToRawMessages(g.buildMetadataEvents(ctx, collectThreadPubkeys(thread))))
 	// Range marker is emitted before parent-chain expansion in stream mode.
 	since, until, hasRange := rangeFromEvents(thread.Replies)
-	out = append(out, buildThreadRangeEvent(since, until, hasRange, nextCursor))
+	out = append(out, buildThreadRangeEvent(since, until, hasRange, nextCursor, thread))
 	// Parent chain and focal event follow.
 	appendUnique(thread.Ancestors)
 	appendUnique([]json.RawMessage{thread.Event})
@@ -192,7 +192,7 @@ func eventOrderFromRaw(raw json.RawMessage) (string, int64, bool) {
 	return payload.ID, payload.CreatedAt, true
 }
 
-func buildThreadRangeEvent(since int64, until int64, ok bool, nextCursor string) map[string]any {
+func buildThreadRangeEvent(since int64, until int64, ok bool, nextCursor string, thread query.ThreadView) map[string]any {
 	payload := map[string]any{
 		"order_by": "created_at",
 	}
@@ -201,6 +201,11 @@ func buildThreadRangeEvent(since int64, until int64, ok bool, nextCursor string)
 		payload["until"] = until
 	}
 	payload["next_cursor"] = nextCursor
+	if len(thread.ReadThroughEventIDs) != 0 {
+		payload["read_through_event_ids"] = thread.ReadThroughEventIDs
+		payload["missing_ancestor_ids"] = thread.MissingAncestorIDs
+		payload["coverage"] = "partial"
+	}
 	contentRaw, _ := json.Marshal(payload)
 	return map[string]any{
 		"kind":    primalKindRange,

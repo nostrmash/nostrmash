@@ -15,7 +15,7 @@ import (
 
 type threadService struct {
 	reader  ThreadReader
-	hydrate func(context.Context, string)
+	hydrate func(context.Context, string) (json.RawMessage, error)
 }
 
 type descendingThreadWindowReader interface {
@@ -37,37 +37,88 @@ func (s Service) threadReader(hydrate bool) threadService {
 		policy := s.fallbackPolicy()
 		if allowed, strict := policy.eventAdmission(fallbackLookupThreadCompletion); allowed {
 			_, budget := policy.executionBounds(strict)
-			thread.hydrate = func(ctx context.Context, id string) {
+			thread.hydrate = func(ctx context.Context, id string) (json.RawMessage, error) {
 				ctx, cancel := withFallbackTimeBudget(ctx, budget)
 				defer cancel()
-				_, _ = s.guardedEventLookup(ctx, id)
+				return s.guardedEventLookup(ctx, id)
 			}
 		}
 	}
 	return thread
 }
 
-func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (json.RawMessage, []json.RawMessage, []string, error) {
+func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (ThreadView, error) {
+	view := ThreadView{Consistency: "eventual"}
 	raw, err := s.reader.GetEventRawByID(ctx, id)
 	focusMiss := errors.Is(err, readmodel.ErrNotFound)
 	if focusMiss && s.hydrate != nil {
-		s.hydrate(ctx, id)
+		observed, observationErr := s.hydrate(ctx, id)
 		raw, err = s.reader.GetEventRawByID(ctx, id)
-	}
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	ancestors, missing, err := s.reader.GetEventAncestors(ctx, id, maxDepth)
-	if err == nil && !focusMiss && s.hydrate != nil && len(missing) > 0 {
-		if parent := nearestMissingThreadParent(raw, ancestors, missing); parent != "" {
-			s.hydrate(ctx, parent)
-			ancestors, missing, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
+		if errors.Is(err, readmodel.ErrNotFound) && threadReadThrough(id, observed, observationErr) {
+			view.Event = observed
+			view.ReadThroughEventIDs = []string{id}
+			if _, parent := threadEventReference(observed); parent != "" && parent != id {
+				view.MissingAncestorIDs = []string{parent}
+			}
+			return view, nil
 		}
 	}
-	return raw, ancestors, missing, err
+	if err != nil {
+		return view, err
+	}
+	view.Event = raw
+	view.Ancestors, view.MissingAncestorIDs, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
+	if err != nil || focusMiss || s.hydrate == nil || len(view.MissingAncestorIDs) == 0 {
+		return view, err
+	}
+	parent, _ := nearestMissingThreadParent(raw, view.Ancestors, view.MissingAncestorIDs)
+	if parent == "" {
+		return view, nil
+	}
+	observed, observationErr := s.hydrate(ctx, parent)
+	view.Ancestors, view.MissingAncestorIDs, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
+	if err != nil || !threadReadThrough(parent, observed, observationErr) {
+		return view, err
+	}
+	if refreshed, position := nearestMissingThreadParent(raw, view.Ancestors, view.MissingAncestorIDs); refreshed == parent {
+		view.Ancestors = slices.Insert(slices.Clone(view.Ancestors), position, observed)
+		view.ReadThroughEventIDs = []string{parent}
+		view.MissingAncestorIDs = slices.DeleteFunc(slices.Clone(view.MissingAncestorIDs), func(id string) bool { return id == parent })
+		if _, farther := threadEventReference(observed); farther != "" && farther != parent && farther != id &&
+			!slices.Contains(view.MissingAncestorIDs, farther) && !slices.ContainsFunc(view.Ancestors, func(raw json.RawMessage) bool {
+			ancestorID, _ := threadEventReference(raw)
+			return ancestorID == farther
+		}) {
+			view.MissingAncestorIDs = append(view.MissingAncestorIDs, farther)
+			slices.Sort(view.MissingAncestorIDs)
+		}
+	}
+	return view, nil
 }
 
-func nearestMissingThreadParent(focus json.RawMessage, ancestors []json.RawMessage, missing []string) string {
+func threadReadThrough(id string, raw json.RawMessage, err error) bool {
+	observedID, _ := threadEventReference(raw)
+	return errors.Is(err, readmodel.ErrLookupReadThrough) && observedID == id
+}
+
+func threadEventReference(raw json.RawMessage) (id, parent string) {
+	var event struct {
+		ID   string     `json:"id"`
+		Kind int        `json:"kind"`
+		Tags [][]string `json:"tags"`
+	}
+	if json.Unmarshal(raw, &event) != nil || event.Kind != 1 {
+		return "", ""
+	}
+	refs := nostr.DeriveETagReferences(event.Tags)
+	parent = nostr.FirstETagByRelation(refs, "reply")
+	if parent == "" {
+		parent = nostr.FirstETagByRelation(refs, "root")
+	}
+	return event.ID, parent
+}
+
+func nearestMissingThreadParent(focus json.RawMessage, ancestors []json.RawMessage, missing []string) (string, int) {
 	// Available ancestors arrive in root-to-parent order. Check the focus,
 	// then work back from the nearest available ancestor. Only request an
 	// ID corroborated by the local reader's missing-edge result.
@@ -76,23 +127,12 @@ func nearestMissingThreadParent(focus json.RawMessage, ancestors []json.RawMessa
 		if i < len(ancestors) {
 			raw = ancestors[i]
 		}
-		var event struct {
-			Kind int        `json:"kind"`
-			Tags [][]string `json:"tags"`
-		}
-		if json.Unmarshal(raw, &event) != nil || event.Kind != 1 {
-			continue
-		}
-		refs := nostr.DeriveETagReferences(event.Tags)
-		parent := nostr.FirstETagByRelation(refs, "reply")
-		if parent == "" {
-			parent = nostr.FirstETagByRelation(refs, "root")
-		}
+		_, parent := threadEventReference(raw)
 		if parent != "" && slices.Contains(missing, parent) {
-			return parent
+			return parent, i
 		}
 	}
-	return ""
+	return "", 0
 }
 
 func (s threadService) GetThread(ctx context.Context, req ThreadRequest) (out ThreadView, err error) {
@@ -103,12 +143,15 @@ func (s threadService) GetThread(ctx context.Context, req ThreadRequest) (out Th
 	if eventID == "" {
 		return out, fmt.Errorf("event id is required")
 	}
-	raw, ancestors, missing, err := s.loadHead(ctx, eventID, req.MaxDepth)
+	out, err = s.loadHead(ctx, eventID, req.MaxDepth)
 	if err != nil {
-		if len(raw) == 0 && errors.Is(err, readmodel.ErrNotFound) {
+		if len(out.Event) == 0 && errors.Is(err, readmodel.ErrNotFound) {
 			return out, ErrThreadEventNotFound
 		}
 		return out, err
+	}
+	if slices.Contains(out.ReadThroughEventIDs, eventID) {
+		return out, nil
 	}
 	replies, next, err := s.reader.GetEventReplies(ctx, eventID, req.Limit, req.Cursor)
 	if err != nil {
@@ -120,9 +163,6 @@ func (s threadService) GetThread(ctx context.Context, req ThreadRequest) (out Th
 			return out, err
 		}
 	}
-	out.Event = raw
-	out.Ancestors = ancestors
-	out.MissingAncestorIDs = missing
 	out.Replies = replies
 	out.NextCursor = next
 	return out, nil
@@ -158,19 +198,16 @@ func (s threadService) GetThreadWindow(ctx context.Context, req ThreadWindowRequ
 	if eventID == "" {
 		return ThreadView{}, fmt.Errorf("event id is required")
 	}
-	raw, ancestors, missing, err := s.loadHead(ctx, eventID, req.MaxDepth)
+	out, err = s.loadHead(ctx, eventID, req.MaxDepth)
 	if err != nil {
-		if len(raw) == 0 && errors.Is(err, readmodel.ErrNotFound) {
+		if len(out.Event) == 0 && errors.Is(err, readmodel.ErrNotFound) {
 			return ThreadView{}, ErrThreadEventNotFound
 		}
 		return ThreadView{}, err
 	}
 
-	out = ThreadView{
-		Event:              raw,
-		Ancestors:          ancestors,
-		MissingAncestorIDs: missing,
-		Consistency:        "eventual",
+	if slices.Contains(out.ReadThroughEventIDs, eventID) {
+		return out, nil
 	}
 
 	if descendingReader, ok := s.reader.(descendingThreadWindowReader); ok {
@@ -350,9 +387,12 @@ func (s Service) getThreadView(
 	if eventID == "" {
 		return out, fmt.Errorf("event id is required")
 	}
-	raw, ancestors, missing, err := s.threadReader(hydrate).loadHead(ctx, eventID, maxDepth)
+	out, err = s.threadReader(hydrate).loadHead(ctx, eventID, maxDepth)
 	if err != nil {
 		return out, err
+	}
+	if slices.Contains(out.ReadThroughEventIDs, eventID) {
+		return out, nil
 	}
 	replies, next, err := s.reader.GetEventReplies(ctx, eventID, limit, cursor)
 	if err != nil {
@@ -364,9 +404,6 @@ func (s Service) getThreadView(
 			return out, err
 		}
 	}
-	out.Event = raw
-	out.Ancestors = ancestors
-	out.MissingAncestorIDs = missing
 	out.Replies = replies
 	out.NextCursor = next
 	return out, nil

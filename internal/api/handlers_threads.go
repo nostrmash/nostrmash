@@ -191,7 +191,7 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"event_id":             eventID,
 		"event":                thread.Event,
 		"ancestors":            thread.Ancestors,
@@ -199,7 +199,12 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 		"replies":              thread.Replies,
 		"next_cursor":          nextCursor,
 		"consistency":          thread.Consistency,
-	})
+	}
+	if len(thread.ReadThroughEventIDs) != 0 {
+		response["read_through_event_ids"] = thread.ReadThroughEventIDs
+		response["coverage"] = "partial"
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 // GetThreadSummary returns projection-backed thread summary primitives for one root event.

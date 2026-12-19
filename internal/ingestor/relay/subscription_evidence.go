@@ -36,6 +36,21 @@ func SubscriptionMismatch(ctx context.Context, kind int) string {
 	}
 }
 
+// VerifiedSubscriptionLane identifies the local subscription that carried a
+// verified kind. Frames outside the declared filters cannot advance a lane.
+func VerifiedSubscriptionLane(ctx context.Context, kind int) string {
+	source, ok := ctx.Value(subscriptionEvidenceKey{}).(*subscriptionEvidence)
+	if !ok || !slices.Contains(source.kinds, kind) {
+		return ""
+	}
+	switch source.name {
+	case "primary", "census":
+		return source.name
+	default:
+		return ""
+	}
+}
+
 // PrimaryLiveReceipt identifies a frame delivered after the primary stored
 // boundary. A fixture replay or hydrate path does not carry this evidence.
 func PrimaryLiveReceipt(ctx context.Context, kind int) bool {
