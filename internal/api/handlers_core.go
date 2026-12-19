@@ -72,6 +72,7 @@ type Handlers struct {
 
 	relationshipWitnessToken string
 	creatorAnalyticsToken    string
+	creatorEvidenceRehearsal creatorEvidenceRehearsal
 }
 
 var apiErrLog = logging.New("api")
