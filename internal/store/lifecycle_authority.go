@@ -31,6 +31,7 @@ type LifecycleProposal struct {
 
 type LifecycleAuthority struct {
 	ActiveGeneration uint64             `json:"active_generation"`
+	ActiveDigest     string             `json:"active_digest,omitempty"`
 	AppliedPolicy    string             `json:"applied_policy"`
 	Proposed         *LifecycleProposal `json:"proposed,omitempty"`
 }
@@ -40,9 +41,13 @@ type lifecycleAuthorityReader interface {
 }
 
 func readLifecycleAuthority(ctx context.Context, db lifecycleAuthorityReader, lock bool) (LifecycleAuthority, error) {
-	statement := `SELECT s.active_generation,
+	// The inactive foundation has no active_digest column. A legacy read
+	// must keep working on that additive schema as well as on staged heads.
+	statement := `SELECT s.active_generation, a.digest, a.effective_policy,
 	                  g.generation, g.digest, g.effective_policy, g.prepared_at, g.prepared_by::text
 	              FROM lifecycle_policy_state s
+	              LEFT JOIN lifecycle_policy_generations a
+	                ON a.generation=s.active_generation AND a.digest=to_jsonb(s)->>'active_digest'
 	              LEFT JOIN lifecycle_policy_generations g ON g.generation = s.proposed_generation
 	              WHERE s.singleton`
 	if lock {
@@ -50,32 +55,41 @@ func readLifecycleAuthority(ctx context.Context, db lifecycleAuthorityReader, lo
 	}
 	var state LifecycleAuthority
 	var generation *uint64
-	var digest, actor *string
+	var digest, actor, activeDigest *string
 	var prepared *time.Time
-	var raw []byte
-	if err := db.QueryRow(ctx, statement).Scan(&state.ActiveGeneration, &generation, &digest, &raw, &prepared, &actor); err != nil {
+	var raw, activeRaw []byte
+	if err := db.QueryRow(ctx, statement).Scan(&state.ActiveGeneration, &activeDigest, &activeRaw,
+		&generation, &digest, &raw, &prepared, &actor); err != nil {
 		return state, fmt.Errorf("read lifecycle authority: %w", err)
 	}
-	if err := checkActiveLifecycleGeneration(state.ActiveGeneration); err != nil {
-		return state, err
-	}
 	state.AppliedPolicy = string(lifecycle.Legacy)
+	if state.ActiveGeneration != 0 {
+		policy, err := verifyStoredLifecycleManifest(state.ActiveGeneration, activeDigest, activeRaw)
+		if err != nil {
+			return state, fmt.Errorf("read active lifecycle manifest: %w", err)
+		}
+		state.ActiveDigest, state.AppliedPolicy = policy.Digest, string(policy.Preset)
+	}
 	if generation == nil {
 		return state, nil
 	}
-	var proposed lifecycle.Effective
-	if err := json.Unmarshal(raw, &proposed); err != nil {
-		return state, fmt.Errorf("decode lifecycle proposal: %w", err)
-	}
-	if proposed.Generation != *generation || proposed.Digest != *digest || proposed.Application != "preview" {
-		return state, errors.New("stored lifecycle proposal identity disagrees with its policy")
-	}
-	snapshot, err := proposed.VerifiedCopy()
+	snapshot, err := verifyStoredLifecycleManifest(*generation, digest, raw)
 	if err != nil {
-		return state, err
+		return state, fmt.Errorf("read proposed lifecycle manifest: %w", err)
 	}
 	state.Proposed = &LifecycleProposal{LifecycleProposalRef{*generation, *digest}, snapshot, *prepared, *actor}
 	return state, nil
+}
+
+func verifyStoredLifecycleManifest(generation uint64, digest *string, raw []byte) (lifecycle.Effective, error) {
+	var manifest lifecycle.Effective
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return manifest, err
+	}
+	if digest == nil || manifest.Generation != generation || manifest.Digest != *digest || manifest.Application != "preview" {
+		return manifest, errors.New("stored lifecycle identity disagrees with its manifest")
+	}
+	return manifest.VerifiedCopy()
 }
 
 func checkActiveLifecycleGeneration(generation uint64) error {
@@ -117,6 +131,9 @@ func ProposeLifecyclePolicy(ctx context.Context, pool *pgxpool.Pool, policy life
 		state, err := readLifecycleAuthority(ctx, tx, true)
 		if err != nil {
 			return err
+		}
+		if state.ActiveGeneration != 0 {
+			return errors.New("replacing the lifecycle proposal requires Legacy authority")
 		}
 		var existing LifecycleProposalRef
 		if state.Proposed != nil {

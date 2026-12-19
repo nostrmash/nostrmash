@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -31,14 +30,7 @@ func claimCanonicalLifecycle(ctx context.Context, tx pgx.Tx) (*lifecycle.Effecti
 	if generation == 0 {
 		return nil, closedBefore, nil
 	}
-	var snapshot lifecycle.Effective
-	if err := json.Unmarshal(raw, &snapshot); err != nil {
-		return nil, 0, fmt.Errorf("decode active lifecycle manifest: %w", err)
-	}
-	if digest == nil || snapshot.Generation != generation || snapshot.Digest != *digest || snapshot.Application != "preview" {
-		return nil, 0, errors.New("active lifecycle identity disagrees with the stored manifest")
-	}
-	policy, err := snapshot.VerifiedCopy()
+	policy, err := verifyStoredLifecycleManifest(generation, digest, raw)
 	if err != nil {
 		return nil, 0, err
 	}

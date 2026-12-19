@@ -191,7 +191,7 @@ func (s *PostgresStore) rehearsalProposal(ctx context.Context, ref LifecycleProp
 	if err != nil {
 		return lifecycle.Effective{}, err
 	}
-	if state.Proposed == nil || state.Proposed.LifecycleProposalRef != ref {
+	if state.ActiveGeneration != 0 || state.Proposed == nil || state.Proposed.LifecycleProposalRef != ref {
 		return lifecycle.Effective{}, ErrLifecycleGeneration
 	}
 	return state.Proposed.Policy, nil
