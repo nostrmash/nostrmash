@@ -13,10 +13,16 @@ COPY (WITH obligations AS NOT MATERIALIZED (
     WHERE coalesce(c."plannedPayoutSats",0)>0 OR c."finalizationFeeStatus" IS NOT NULL
         OR EXISTS (SELECT FROM "ContestWinner" w WHERE w."contestId"=c.id AND (w."rewardSats">0 OR w."payoutStatus" IS NOT NULL))
         OR EXISTS (SELECT FROM "ContestFinalizationPayment" p WHERE p."contestId"=c.id)
+        OR EXISTS (SELECT FROM "PayoutRun" r WHERE r."contestId"=c.id)
+        OR EXISTS (SELECT FROM "Payment" p WHERE p."contestPayoutForId"=c.id)
+), posts_with_obligation AS NOT MATERIALIZED (
+    SELECT p.* FROM "Post" p
+    WHERE NOT (p."currentState"='CANCELLED' AND p."publishedAt" IS NULL AND p."nostrEventId" IS NULL
+        AND (p."signedEvent" IS NULL OR p."signedEvent"='null'::jsonb))
 ),
 direct(owner, source, event_id) AS (
-    SELECT 'user_references','post.reply',"replyToEventId" FROM "Post"
-    UNION ALL SELECT 'user_references','post.parent',"expectedParentEventId" FROM "Post"
+    SELECT 'user_references','post.reply',"replyToEventId" FROM posts_with_obligation
+    UNION ALL SELECT 'user_references','post.parent',"expectedParentEventId" FROM posts_with_obligation
     UNION ALL SELECT 'user_references','engagement',"eventId" FROM "EngagementItemState"
     UNION ALL SELECT 'creator','post.publication',"nostrEventId" FROM "Post"
     UNION ALL SELECT 'creator','article.publication',"nostrEventId" FROM "LongFormPost"
@@ -40,7 +46,7 @@ signed_posts(source, payload, published_id, requires_id) AS NOT MATERIALIZED (
         WHERE "signedEvent" IS NOT NULL AND "signedEvent"<>'null'::jsonb
     UNION ALL SELECT 'post.event',"nostrEvent",CASE WHEN "nostrEventId" ~ '^[0-9a-f]{64}$' THEN "nostrEventId"
         WHEN "signedEvent"->>'id' ~ '^[0-9a-f]{64}$' AND "signedEvent"->>'sig' ~ '^[0-9a-f]{128}$'
-            THEN "signedEvent"->>'id' END,"currentState"='PUBLISHED' FROM "Post"
+            THEN "signedEvent"->>'id' END,"currentState"='PUBLISHED' FROM posts_with_obligation
         WHERE "nostrEvent" IS NOT NULL AND "nostrEvent"<>'null'::jsonb
     UNION ALL SELECT 'article.signed',"signedEvent","nostrEventId",true FROM "LongFormPost"
         WHERE "signedEvent" IS NOT NULL AND "signedEvent"<>'null'::jsonb
