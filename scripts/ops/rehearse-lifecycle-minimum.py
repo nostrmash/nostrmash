@@ -315,7 +315,7 @@ def verify_positive_serving(dirs, commits, root):
         wait_for(fixture_path.exists, "isolated Nostr relay", timeout=6)
         fixture = json.loads(fixture_path.read_text())
         configured, dynamic, lookup = (fixture["relay"] + "/" + lane for lane in ("configured", "dynamic", "lookup"))
-        private = "wss://127.0.0.1:19078/forbidden"
+        private = "wss://lifecycle-private.invalid:19078/forbidden"
         seed = fixture["note"]["pubkey"]
         subprocess.run(psql, input=Path("scripts/ops/bootstrap-runtime-role.sql").read_text(), text=True, check=True, timeout=8)
         sql("ALTER ROLE nostrmash_runtime PASSWORD 'fixture-only-serving-role'; "

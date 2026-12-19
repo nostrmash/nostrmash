@@ -140,6 +140,7 @@ func serve(path string) error {
 	var firstStoredPrimary atomic.Bool
 	mux.HandleFunc("/configured", relay([]event{f.Legacy}, []event{f.Note, f.Overlap, f.Reply}, f.Crawl, cut, &firstStoredPrimary))
 	mux.HandleFunc("/dynamic", relay(nil, []event{f.Contact, f.Census, f.CensusOlder}, nil, cut, nil))
+	mux.HandleFunc("/publish", publicationRelay)
 	mux.HandleFunc("/lookup", relay([]event{f.Profile, f.Exact, f.Ancestor, f.Rejected}, nil, []event{f.Profile}, "", nil))
 	server := http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, IdleTimeout: 5 * time.Second}
 	return server.ServeTLS(listener, os.Getenv("LIFECYCLE_FIXTURE_CERT"), os.Getenv("LIFECYCLE_FIXTURE_KEY"))
@@ -204,6 +205,32 @@ func relay(legacy, active, authors []event, cut string, disconnect *atomic.Bool)
 	}
 }
 
+func publicationRelay(w http.ResponseWriter, r *http.Request) {
+	var upgrader websocket.Upgrader
+	ws, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.Close()
+	ws.SetReadLimit(64 << 10)
+	_, payload, err := ws.ReadMessage()
+	if err != nil {
+		return
+	}
+	var request []json.RawMessage
+	var signedEvent event
+	if json.Unmarshal(payload, &request) != nil || len(request) != 2 || string(request[0]) != `"EVENT"` ||
+		json.Unmarshal(request[1], &signedEvent) != nil {
+		return
+	}
+	for _, ack := range [][]any{{"OK", "", true, "no ID"}, {"OK", "wrong", true, "different ID"},
+		{"OK", signedEvent.ID, true, "exact remote receipt"}} {
+		if err := ws.WriteJSON(ack); err != nil {
+			return
+		}
+	}
+}
+
 func broadcast(path, url string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -214,14 +241,18 @@ func broadcast(path, url string) error {
 		return err
 	}
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
-	ws, _, err := dialer.Dial(url, nil)
+	ws, resp, err := dialer.Dial(url, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return err
 	}
 	defer ws.Close()
 	_ = ws.SetReadDeadline(time.Now().Add(8 * time.Second))
+	target := f.Relay + "/publish"
 	if err := ws.WriteJSON([]any{"REQ", "publication", map[string]any{"cache": []any{
-		"broadcast_events", map[string]any{"event": f.Publication},
+		"broadcast_events", map[string]any{"event": f.Publication, "relays": []string{target}},
 	}}}); err != nil {
 		return err
 	}
@@ -238,13 +269,21 @@ func broadcast(path, url string) error {
 		Responses [][]json.RawMessage `json:"responses"`
 	}
 	if err := json.Unmarshal([]byte(frame.Content), &replies); err != nil || len(replies) != 1 ||
-		replies[0].EventID != f.Publication.ID || len(replies[0].Responses) != 1 || len(replies[0].Responses[0]) != 2 {
+		replies[0].EventID != f.Publication.ID || len(replies[0].Responses) != 2 || len(replies[0].Responses[0]) != 2 || len(replies[0].Responses[1]) != 2 {
 		return fmt.Errorf("invalid local acknowledgement: %s", frame.Content)
 	}
 	var ack []any
 	if err := json.Unmarshal(replies[0].Responses[0][1], &ack); err != nil || len(ack) != 4 || ack[0] != "OK" ||
-		ack[1] != f.Publication.ID || ack[2] != true {
+		ack[1] != f.Publication.ID || ack[2] != true || string(replies[0].Responses[0][0]) != `"wss://local.nostrmash"` {
 		return fmt.Errorf("local publication did not commit: %s", frame.Content)
+	}
+	var relayURL string
+	if err := json.Unmarshal(replies[0].Responses[1][0], &relayURL); err != nil || relayURL != target {
+		return fmt.Errorf("unexpected publication relay: %s", frame.Content)
+	}
+	if err := json.Unmarshal(replies[0].Responses[1][1], &ack); err != nil || len(ack) != 4 || ack[0] != "OK" ||
+		ack[1] != f.Publication.ID || ack[2] != true || ack[3] != "exact remote receipt" {
+		return fmt.Errorf("remote publication receipt did not match: %s", frame.Content)
 	}
 	return nil
 }

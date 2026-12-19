@@ -105,6 +105,7 @@ jobs:
         timeout-minutes: 4
       - name: Qualify mixed Legacy and active serving on the exact text-graph release
         run: |
+          printf '127.0.0.1 lifecycle-private.invalid\n' | sudo tee -a /etc/hosts >/dev/null
           policy=docs/design/lifecycle/balanced-minimum-review.json
           go run ./cmd/lifecycle-policy -propose-store "$policy" | jq -e '
             .active_generation == 0 and .applied_policy == "legacy" and
