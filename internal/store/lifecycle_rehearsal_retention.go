@@ -28,6 +28,20 @@ type LifecycleExpiryTrial struct {
 // ExpireKind1 exercises bounded deletion and replay fencing on a disposable
 // generation. Cursor and totals advance in the same commit as the deletion.
 func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, limit int) (LifecycleExpiryTrial, error) {
+	return r.expireKind1(ctx, asOf, limit, false)
+}
+
+// ExpireActiveKind1Trial exercises the serving frontier and writer barrier
+// with the same bounded selector and exact signed custody. It requires the
+// installed disposable rehearsal; serving roles cannot construct this path.
+func (r *LifecycleRehearsal) ExpireActiveKind1Trial(ctx context.Context, asOf time.Time, limit int) (LifecycleExpiryTrial, error) {
+	if r == nil || !r.proposalBound || r.schema == "" {
+		return LifecycleExpiryTrial{}, errors.New("active expiry trial requires a disposable signed custody rehearsal")
+	}
+	return r.expireKind1(ctx, asOf, limit, true)
+}
+
+func (r *LifecycleRehearsal) expireKind1(ctx context.Context, asOf time.Time, limit int, active bool) (LifecycleExpiryTrial, error) {
 	var result LifecycleExpiryTrial
 	asOf = asOf.UTC().Truncate(time.Second)
 	if !asOf.After(time.Unix(0, 0)) || asOf.After(time.Now()) || limit < 1 || limit > 32 {
@@ -39,7 +53,7 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 		if err := retention.GuardLifecycleTransaction(ctx, tx); err != nil {
 			return err
 		}
-		closedBefore, err := r.readGeneration(ctx, tx, true)
+		closedBefore, err := r.lockExpiryGeneration(ctx, tx, active)
 		if err != nil {
 			return err
 		}
@@ -72,6 +86,7 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 			// The shared authority lock held by readGeneration also fences
 			// inventory replacement, key rotation and new reference reservations.
 			req.EvidenceDigest = r.policy.Digest
+			req.ActiveEvidence = active
 		} else {
 			var evidence []LifecycleCustodyEvidence
 			if err := json.Unmarshal(custody, &evidence); err != nil {
@@ -126,6 +141,11 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 				return errors.New("lifecycle expiry candidates changed inside the guarded page")
 			}
 			result.ClosedBefore = max(cutoff.Unix(), closedBefore)
+			if active {
+				if _, err := tx.Exec(ctx, `UPDATE lifecycle_policy_state SET canonical_closed_before=$1 WHERE singleton`, result.ClosedBefore); err != nil {
+					return err
+				}
+			}
 		}
 		if cursor.FirstSeenAt.IsZero() {
 			cursor.FirstSeenAt = time.Unix(0, 0)
@@ -141,6 +161,27 @@ func (r *LifecycleRehearsal) ExpireKind1(ctx context.Context, asOf time.Time, li
 		return LifecycleExpiryTrial{}, err
 	}
 	return result, nil
+}
+
+func (r *LifecycleRehearsal) lockExpiryGeneration(ctx context.Context, tx pgx.Tx, active bool) (int64, error) {
+	if !active {
+		return r.readGeneration(ctx, tx, true)
+	}
+	// Lock active authority before taking the rehearsal cursor lock. The
+	// exclusive lock serializes both custody updates and serving writers.
+	var closedBefore int64
+	if err := tx.QueryRow(ctx, `SELECT canonical_closed_before FROM lifecycle_policy_state
+		WHERE singleton AND current_schema()=$1 AND active_generation=$2 AND active_digest=$3 FOR UPDATE`,
+		r.schema, r.policy.Generation, r.policy.Digest).Scan(&closedBefore); err != nil {
+		return 0, err
+	}
+	if _, _, err := claimExpectedLifecycle(ctx, tx, LifecycleProposalRef{r.policy.Generation, r.policy.Digest}); err != nil {
+		return 0, err
+	}
+	if _, err := r.readInstalledGeneration(ctx, tx, true); err != nil {
+		return 0, err
+	}
+	return closedBefore, nil
 }
 
 // ExpireSecondaryProvenance uses the existing first-sighting ownership and

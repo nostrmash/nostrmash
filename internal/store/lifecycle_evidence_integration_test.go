@@ -4,11 +4,15 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
@@ -161,7 +165,7 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 		unreferenced, created.Unix(), created, unreferencedRaw); err != nil {
 		t.Fatal(err)
 	}
-	page, err := trial.ExpireKind1(ctx, now, 16)
+	page, err := trial.ExpireKind1(ctx, now.Add(-time.Second), 16)
 	if err != nil || page.Expired != 1 || page.ProtectedByReason["explicit"] != 1 {
 		t.Fatalf("expiry did not enforce signed custody: %+v %v", page, err)
 	}
@@ -171,4 +175,55 @@ func TestSignedLifecycleEvidenceCoversIndexedReadOnlyAudit(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events WHERE id=$1", note).Scan(&retained); err != nil || retained != 1 {
 		t.Fatalf("auditing altered canonical custody: %d %v", retained, err)
 	}
+	activeID, activeRaw := lifecycleSigned(t, 1, created, "eligible under serving authority")
+	if _, err := pool.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,first_seen_at,kind,sig,content,raw_json)
+		SELECT $1,v->>'pubkey',$2,$3,1,v->>'sig',v->>'content',v FROM (SELECT $4::jsonb v) s`,
+		activeID, created.Unix(), created, activeRaw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trial.ExpireActiveKind1Trial(ctx, now, 16); err == nil {
+		t.Fatal("inactive proposal moved the serving frontier")
+	}
+	if _, err := pool.Exec(ctx, `ALTER TABLE lifecycle_policy_state DROP CONSTRAINT lifecycle_active_legacy_only;
+		ALTER TABLE events ENABLE TRIGGER lifecycle_write_barrier;`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_state SET active_generation=$1,active_digest=$2 WHERE singleton`,
+		policy.Generation, policy.Digest); err != nil {
+		t.Fatal(err)
+	}
+	page, err = trial.ExpireActiveKind1Trial(ctx, now, 16)
+	frontier := now.AddDate(0, 0, -90).Unix()
+	if err != nil || page.Expired != 1 || page.ProtectedByReason["explicit"] != 1 || page.ClosedBefore != frontier {
+		t.Fatalf("active expiry did not atomically apply the signed custody page: %+v %v", page, err)
+	}
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", activeID)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM events WHERE id=$1", note)
+	assertLifecycleCount(t, pool, 1, "SELECT count(*) FROM lifecycle_policy_state WHERE canonical_closed_before=$1", frontier)
+	parsed := nostr.ParseAndValidate(activeRaw, nostr.Options{})
+	if !parsed.Valid() {
+		t.Fatal(parsed.Err)
+	}
+	e := parsed.Event
+	signed := model.Event{ID: e.ID, Pubkey: e.Pubkey, Kind: e.Kind, CreatedAt: e.CreatedAt, Content: e.Content, Sig: e.Sig, RawJSON: activeRaw}
+	postgres := store.NewPostgresStore(pool)
+	assertHeld := func() {
+		t.Helper()
+		writer, err := postgres.OpenLiveLifecycle(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.InsertCanonicalEventWithResult(ctx, signed, e.Tags, "wss://relay.example.com", now); !errors.Is(err, readmodel.ErrEventWithheld) {
+			t.Fatalf("expired source re-entered live storage: %v", err)
+		}
+		if _, err := postgres.StorePublishedEvent(ctx, signed, e.Tags, "wss://relay.example.com", now); !errors.Is(err, store.ErrLifecyclePublicationOutOfScope) {
+			t.Fatalf("expired source re-entered through publication: %v", err)
+		}
+	}
+	assertHeld()
+	if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL WHERE singleton`); err != nil {
+		t.Fatal(err)
+	}
+	assertHeld()
+	assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", activeID)
 }
