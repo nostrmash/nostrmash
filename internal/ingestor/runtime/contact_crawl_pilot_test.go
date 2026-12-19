@@ -126,6 +126,13 @@ func TestAdaptiveCrawlPermitConsumesItsFiniteGrantAndStopsOnPressure(t *testing.
 	}); err == nil {
 		t.Fatal("an occupied slot reached dispatch")
 	}
+	for i := 0; i < 3; i++ {
+		ctx, cancel, err := pilot.reserveAfterSlotCheck(t.Context(), cfg, 20, func(context.Context, string) error { return nil })
+		if err != nil || ctx.Err() != nil {
+			t.Fatalf("empty candidate check exhausted the budget: %v", err)
+		}
+		cancel()
+	}
 	for i := 0; i < 2; i++ {
 		ctx, cancel, err := pilot.reserve(t.Context(), cfg, 20)
 		if err != nil {

@@ -32,6 +32,7 @@ type crawlPermitGrant struct {
 	process, author string
 	maxWALBytes     int64
 	adaptive        bool
+	charge          func() error
 }
 
 type crawlPilotFile struct {
@@ -161,21 +162,34 @@ func (p *crawlPilot) reserveAfterSlotCheck(parent context.Context, cfg config.In
 	if p.mode == adaptiveFirstImportPermitMode {
 		p.guard.Renew(state.Lease, pressure, now)
 	}
+	maximum := worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.maxWALBytes)
+	grant := crawlPermitGrant{process: p.process, author: p.author, maxWALBytes: p.maxWALBytes, adaptive: p.mode == adaptiveFirstImportPermitMode}
 	if checkSlot != nil {
-		checkCtx, done, err := p.guard.Reserve(pressure, crawlbudget.Resources{}, now)
+		checkCtx, done, err := p.guard.Check(pressure, maximum, now)
 		if err != nil {
 			return nil, nil, err
 		}
-		defer done()
 		if err := checkSlot(checkCtx, p.process); err != nil {
+			done()
 			return nil, nil, err
 		}
+		grant.charge = func() error {
+			if err := checkCtx.Err(); err != nil {
+				return err
+			}
+			_, cancel, err := p.guard.Reserve(pressure, maximum, time.Now())
+			if cancel != nil {
+				cancel()
+			}
+			return err
+		}
+		return context.WithValue(checkCtx, crawlPermitGrantKey{}, grant), done, nil
 	}
-	ctx, cancel, err := p.guard.Reserve(pressure, worstCrawlCycle(cfg, maxEdgeWritesPerAuthor, p.maxWALBytes), time.Now())
+	ctx, cancel, err := p.guard.Reserve(pressure, maximum, time.Now())
 	if err != nil {
 		return nil, nil, err
 	}
-	return context.WithValue(ctx, crawlPermitGrantKey{}, crawlPermitGrant{process: p.process, author: p.author, maxWALBytes: p.maxWALBytes, adaptive: p.mode == adaptiveFirstImportPermitMode}), cancel, nil
+	return context.WithValue(ctx, crawlPermitGrantKey{}, grant), cancel, nil
 }
 
 func (p *crawlPilot) matches(state crawlPilotFile) bool {

@@ -156,10 +156,12 @@ func runContactListCrawlCycle(
 	}
 	var enqueued, seeded int
 	var claimed []store.ContactListCrawlEntry
+	var grant crawlPermitGrant
 	claimLease := max(cfg.RetryDelay, time.Minute)
 	var err error
 	if firstImport != nil {
-		grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+		var ok bool
+		grant, ok = ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
 		if !ok || (!grant.adaptive && !contactlist.ValidPubkey(grant.author)) {
 			return
 		}
@@ -218,6 +220,13 @@ func runContactListCrawlCycle(
 				log.Warn("contact_list_crawl_claim_release_failed", "error", err)
 			}
 		}()
+	}
+	if grant.charge != nil {
+		if err := grant.charge(); err != nil {
+			metrics.IncContactListCrawlCycle("pilot_hold")
+			log.Info("contact_list_crawl_dispatch_held", "error", err)
+			return
+		}
 	}
 
 	allow := relayAllowlist
