@@ -19,8 +19,12 @@ import (
 
 func signedHistoryEvent(t *testing.T, key *btcec.PrivateKey, kind int, authored, seen time.Time, content string) model.Event {
 	t.Helper()
+	return signedHistoryEventWithTags(t, key, kind, authored, seen, content, [][]string{{"client", "history-fixture"}})
+}
+
+func signedHistoryEventWithTags(t *testing.T, key *btcec.PrivateKey, kind int, authored, seen time.Time, content string, tags [][]string) model.Event {
+	t.Helper()
 	pubkey := hex.EncodeToString(schnorr.SerializePubKey(key.PubKey()))
-	tags := [][]string{{"client", "history-fixture"}}
 	unsigned, err := json.Marshal([]any{0, pubkey, authored.Unix(), kind, tags, content})
 	if err != nil {
 		t.Fatal(err)
