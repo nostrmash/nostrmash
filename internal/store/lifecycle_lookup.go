@@ -76,3 +76,42 @@ func (s *PostgresStore) hydrateVerifiedLifecycleEvent(ctx context.Context, tx pg
 	}
 	return insertCanonicalEventTx(ctx, tx, event, tags, relayURL, seenAt, s.jobPublisher)
 }
+
+// GuardedNoteSource is the identity of a note already verified by the relay
+// reader. Visibility and signed deletion evidence are checked against local data.
+type GuardedNoteSource struct {
+	ID        string `json:"id"`
+	Pubkey    string `json:"pubkey"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (s *PostgresStore) GuardedNoteReadThrough(ctx context.Context, notes []GuardedNoteSource) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT n.id
+		FROM jsonb_to_recordset($1::jsonb) AS n(id text,pubkey text,created_at bigint)
+		CROSS JOIN LATERAL (
+		    SELECT count(*) < 33 AS complete,
+		           coalesce(bool_or(r.value_index=0 AND d.kind=5 AND d.pubkey=n.pubkey),false) AS pending
+		    FROM (SELECT event_id,value_index FROM event_tags
+		          WHERE tag_name='e' AND value=n.id LIMIT 33) r
+		    LEFT JOIN events d ON d.id=r.event_id
+		) AS evidence
+		WHERE evidence.complete AND NOT evidence.pending
+		  AND NOT relay_intel_deleted(n.pubkey,1,'',n.id,n.created_at)
+		  AND NOT EXISTS (SELECT FROM account_states a WHERE a.pubkey=n.pubkey AND a.state='blocked')
+		  AND NOT EXISTS (SELECT FROM spam_accounts a WHERE a.pubkey=n.pubkey)
+	`, notes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := make(map[string]bool, len(notes))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		visible[id] = true
+	}
+	return visible, rows.Err()
+}
