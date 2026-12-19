@@ -15,6 +15,8 @@ from lifecycle_windows import rolling_stock, STATE
 base = profiles.base
 DAYS = (30, 90, 180, 365, 730, 1095)
 RATES = (110679 / base.c.RATE, 1., 1.5, 2.)
+OPERATING_CEILINGS = (330, 380, 400, 420, 450)
+ORDINARY_DURABLE_COMMITMENT = 1.68
 # Counterfactuals, never measured shares. 95% x 40 + 5% x 1240 = 100.
 DEGREE = ((.95, 40, .12), (.05, 1240, .35))
 
@@ -52,7 +54,8 @@ SCOPED = Policy(profile=365, graph=180, tier=True, versions=True, graph_admit=.6
 BUDGET = replace(SCOPED, budget=60)
 COMBINED = replace(BUDGET, binary=True)
 CASES = {
-    'broad': Policy(), 'ordinary30': Policy('compact'), 'ordinary180': Policy('custom_180'),
+    'legacy': Policy('legacy'), 'broad': Policy(), 'ordinary30': Policy('compact'),
+    'ordinary180': Policy('custom_180'),
     'archive': Policy('archive'), 'binary': Policy(binary=True), 'versions': Policy(versions=True),
     **{'both'+str(h): Policy(profile=h, graph=h) for h in (30, 90, 180, 365, 730)},
     'profile365': Policy(profile=365), 'source180': Policy(graph=180),
@@ -80,6 +83,8 @@ STRESSES = {
 @lru_cache(maxsize=256)
 def original(day, label, rate, history):
     mix = base.MIXES[label]
+    if history == 'legacy':
+        return base.policy(day, mix, rate, 'broad')
     stock = rolling_stock(day, mix, rate, profiles.PROFILES[history], structural=False)
     if history == 'archive':
         stock['archive_addon'] = profiles.estimate(day, mix, rate, history)['archive_addon']
@@ -124,7 +129,8 @@ def measure(day, label, rate, policy, stress):
     # Degree sensitivity is on edge and normalized-list bytes. Extra signed
     # tag size is unpriced, hence high-degree demand is a lower screen.
     weights = [x*y for x, y in zip(mix[:3], base.c.WEIGHTS)]
-    share3 = weights[2]/sum(weights)
+    replaceable_weight = sum(weights)
+    share3 = weights[2]/replaceable_weight if replaceable_weight else 0.
     winner = daily['winners']*(1-s.versions)
     # Destination-only auxiliary state, not another copy of edge endpoints.
     identity = daily['identity']
@@ -234,16 +240,16 @@ def crossing(at, field, limit):
     return lo
 
 
-def scenario(label, rate, name, stress):
+def scenario(label, rate, name, stress, durable_ceiling=base.c.LIMIT):
     @lru_cache(maxsize=None)
     def at(day):
         return measure(day, label, rate, CASES[name], STRESSES[stress])
 
     row = dict(mix=label, rate=rate, case=name, stress=stress)
     row.update({'d'+str(d): at(d)['total'] for d in DAYS})
-    row['ceiling_day'] = crossing(at, 'total', base.c.LIMIT)
-    row['live_ceiling_day'] = crossing(at, 'live_durable', base.c.LIMIT)
-    row['funded_live_ceiling_day'] = crossing(at, 'live_durable', base.c.LIMIT-1.68)
+    row['ceiling_day'] = crossing(at, 'total', durable_ceiling)
+    row['live_ceiling_day'] = crossing(at, 'live_durable', durable_ceiling)
+    row['funded_live_ceiling_day'] = crossing(at, 'live_durable', durable_ceiling-ORDINARY_DURABLE_COMMITMENT)
     row['restore_failure_day'] = crossing(lambda d: {'gap': -at(d)['restore']}, 'gap', 0)
     for field in ('total', 'live_durable', 'state', 'protected_GB', 'unmet', 'task_growth', 'recovery'):
         row['late_'+field] = at(3650)[field]-at(3285)[field]
@@ -252,6 +258,28 @@ def scenario(label, rate, name, stress):
         row['y3_'+k] = at(1095)[k]
     row['plateau'] = 'unproved'
     return row
+
+
+def operating_frontier(free, postgres_durable, search_durable):
+    """Price mature work against one filesystem cut, in decimal GB.
+
+    Free space already reflects today's allocated WAL, OS, logs and images.
+    Put back only stock governed by the durable ceiling, then spend the
+    whole candidate envelope once, including its ordinary commitment.
+    """
+    usable = free + postgres_durable + search_durable
+    recovery_pg_share = 403.07 / (403.07 + 34.97)  # Original audit, a stress shape.
+    reserve = 100 + 5  # Physical operating reserve and existing host commitments.
+    # One maintenance operation at a time. This screens a full output copy,
+    # new WAL, control/scratch and one adverse day's intake from the old week.
+    work_overhead = 8 + 5 + 26.37 / 7
+    for ceiling in OPERATING_CEILINGS:
+        headroom = usable - reserve - ceiling
+        yield dict(durable_ceiling=ceiling, physical_work_headroom=headroom,
+                   audited_index_replacement_margin=headroom - (1.10 * 27.24 + work_overhead),
+                   audited_graph_rewrite_margin=headroom - (1.10 * 55.83 + work_overhead),
+                   concurrent_pg_restore_lower_bound=ceiling * recovery_pg_share,
+                   concurrent_pg_restore_margin=headroom - ceiling * recovery_pg_share)
 
 
 def checks():
@@ -267,6 +295,17 @@ def checks():
                         assert isclose(ref[key], trial[key])
                     assert isclose(ref['pg_restore_stress'], trial['restore'])
     assert scenario('sample', 1., 'broad', 'central')['ceiling_day'] == 659
+    for day in (30, 90, 365, 1095):
+        legacy = measure(day, 'sample', 1., CASES['legacy'], Stress())
+        expected = base.metrics(day, base.MIXES['sample'], 1., 'broad')
+        assert isclose(legacy['live_durable'], expected['pg'] + expected['engine'])
+        assert isclose(legacy['total'], expected['total'])
+    assert scenario('sample', 1., 'broad', 'central', 400)['funded_live_ceiling_day'] > scenario(
+        'sample', 1., 'broad', 'central')['funded_live_ceiling_day']
+    rows = list(operating_frontier(555, 4, 8))
+    assert rows[0]['physical_work_headroom'] == 132
+    assert rows[2]['audited_index_replacement_margin'] > 0
+    assert all(r['concurrent_pg_restore_margin'] < 0 for r in rows)
     for t in (30, 240, 241, 400, 900, 3650):
         assert isclose(sum(occupancy(t, 0, .15, .35)[:2]), t)
     for name, p in CASES.items():
@@ -293,6 +332,12 @@ def main():
     parser.add_argument('--mix', choices=base.MIXES, default='sample')
     parser.add_argument('--case', choices=CASES)
     parser.add_argument('--stress', choices=STRESSES, default='central')
+    parser.add_argument('--durable-ceiling', type=int, choices=OPERATING_CEILINGS, default=base.c.LIMIT)
+    parser.add_argument('--physical-cut', type=float, nargs=3, metavar=('FREE', 'POSTGRES', 'SEARCH'),
+                        help='compare all ceiling candidates using one physical cut in decimal GB')
+    parser.add_argument('--observed-kind-counts', type=float, nargs=6,
+                        metavar=('PROFILE', 'RELAY_LIST', 'CONTACTS', 'NOTE', 'ENGAGEMENT', 'OTHER'),
+                        help='use the measured mix of useful inserts in the named groups')
     throughput = parser.add_mutually_exclusive_group()
     throughput.add_argument('--rate', type=float, choices=RATES, default=1.)
     throughput.add_argument('--observed-valid-per-second', type=float,
@@ -309,16 +354,33 @@ def main():
         rates = RATES if args.all else (args.rate,)
     checks()
     writer = csv.writer(sys.stdout, lineterminator='\n')
+    if args.physical_cut is not None:
+        if not all(isfinite(value) and value >= 0 for value in args.physical_cut):
+            parser.error('physical-cut allocations must be nonnegative and finite')
+        for i, row in enumerate(operating_frontier(*args.physical_cut)):
+            if i == 0:
+                writer.writerow(row)
+            writer.writerow(round(value, 3) for value in row.values())
+        return
+    if args.observed_kind_counts is not None:
+        counts = args.observed_kind_counts
+        total = sum(counts)
+        if not isfinite(total) or total <= 0 or not all(isfinite(value) and value >= 0 for value in counts):
+            parser.error('observed counts must be nonnegative and finite with a positive finite sum')
+        base.MIXES['observed'] = [value / total for value in counts]
+        args.mix = 'observed'
     first = True
     for mix in (base.MIXES if args.all else [args.mix]):
         for rate in rates:
             for name in ([args.case] if args.case else CASES):
                 for stress in (STRESSES if args.all else [args.stress]):
-                    row = scenario(mix, rate, name, stress) if args.detail is None else dict(
+                    row = scenario(mix, rate, name, stress, args.durable_ceiling) if args.detail is None else dict(
                         mix=mix, rate=rate, case=name, stress=stress, day=args.detail,
                         **measure(args.detail, mix, rate, CASES[name], STRESSES[stress]))
                     if args.observed_valid_per_second is not None:
                         row['observed_valid_per_second'] = args.observed_valid_per_second
+                    if args.durable_ceiling != base.c.LIMIT:
+                        row['modeled_durable_ceiling'] = args.durable_ceiling
                     if first:
                         writer.writerow(row)
                         first = False

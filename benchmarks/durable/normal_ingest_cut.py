@@ -14,10 +14,14 @@ def measurements(window):
     def peak(metric):
         return f"max(max_over_time({metric}[{window}]))"
 
+    assignments = "nostrmash_ingest_live_relay_slot_assignment"
+    stable_slot = (f"and on(slot) (max by(slot) (changes({assignments}[{window}])) == 0) "
+                   f"and on(slot) (max by(slot) ({assignments}) > 0)")
     return {
         "valid_per_second": rate('nostrmash_ingest_events_total{outcome="valid"}'),
         "outcomes_per_second": f"sum by(outcome)(rate(nostrmash_ingest_events_total[{window}]))",
         "frames_per_second": f"sum by(lane,stage)(rate(nostrmash_ingest_continuous_frames_total[{window}]))",
+        "guarded_outcomes_by_lane": f"sum by(lane,outcome)(rate(nostrmash_ingest_class_outcomes_total[{window}]))",
         "accepted_by_lane_and_kind": f'sum by(lane,kind)(rate(nostrmash_ingest_class_outcomes_total{{outcome="inserted"}}[{window}]))',
         "intake_held": f"max(avg_over_time(nostrmash_ingest_continuous_held[{window}]))",
         "intake_phase_p95_seconds": f"histogram_quantile(.95,sum by(phase,le)(rate(nostrmash_ingest_continuous_phase_seconds_bucket[{window}])))",
@@ -32,10 +36,12 @@ def measurements(window):
         "search_peak_age_seconds": peak("nostrmash_pending_meilisearch_sync_oldest_age_seconds"),
         "search_processed_per_second": rate("nostrmash_worker_meilisearch_sweeper_processed_total"),
         "jobs_peak_age_seconds": peak("nostrmash_worker_queue_backlog_oldest_pending_age_seconds"),
-        "active_relay_slots": "count(nostrmash_ingest_live_relay_slot_assignment > 0)",
+        "active_relay_slots": f"count({assignments} > 0)",
+        "stable_slot_attempts_per_second": (
+            f"sum by(slot)(rate(nostrmash_ingest_live_relay_slot_attempts_total[{window}])) {stable_slot}"
+        ),
         "stable_slot_inserts_per_second": (
-            f'sum by(slot)(rate(nostrmash_ingest_live_relay_slot_outcomes_total{{outcome="inserted"}}[{window}])) '
-            f"and on(slot) (changes(nostrmash_ingest_live_relay_slot_assignment[{window}]) == 0)"
+            f'sum by(slot)(rate(nostrmash_ingest_live_relay_slot_outcomes_total{{outcome="inserted"}}[{window}])) {stable_slot}'
         ),
         "cpu_cores": f"sum by(job)(rate(process_cpu_seconds_total[{window}]))",
         "rss_peak_bytes": f"max by(job)(max_over_time(process_resident_memory_bytes[{window}]))",

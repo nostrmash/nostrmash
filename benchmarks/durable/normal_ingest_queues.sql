@@ -20,6 +20,7 @@ WITH author AS MATERIALIZED (
 ), exposure AS (
     SELECT 'author' AS queue, 101 AS sample_limit, a.marked_at,
            coalesce(a.claimed_at >= now() - interval '5 minutes', false) AS claimed,
+           coalesce(a.claimed_at < now() - interval '5 minutes', false) AS expired_claim,
            fresh.present IS NOT NULL AS cooling
     FROM author AS a
     LEFT JOIN LATERAL (
@@ -31,11 +32,12 @@ WITH author AS MATERIALIZED (
     UNION ALL
     SELECT 'profile', 301, p.marked_at,
            coalesce(p.claimed_at >= now() - interval '5 minutes', false),
+           coalesce(p.claimed_at < now() - interval '5 minutes', false),
            coalesce(NOT p.requires_public_stats AND s.projected_at >= now() - interval '3 minutes', false)
     FROM profile AS p
     LEFT JOIN profile_discovery_stats AS s USING (pubkey)
 ), cohorts AS (
-    SELECT queue, marked_at, sample_limit,
+    SELECT queue, marked_at, sample_limit, expired_claim,
            CASE WHEN claimed THEN 'claimed' WHEN cooling THEN 'cooling' ELSE 'eligible' END AS state
     FROM exposure
 )
@@ -44,6 +46,7 @@ SELECT now() AS observed_at, expected.queue,
        count(*) FILTER (WHERE state = 'claimed') AS claimed,
        count(*) FILTER (WHERE state = 'cooling') AS cooling,
        count(*) FILTER (WHERE state = 'eligible') AS eligible,
+       count(*) FILTER (WHERE expired_claim) AS expired_claims,
        greatest(0, extract(epoch FROM now() - min(marked_at)))::integer AS oldest_seconds,
        greatest(0, extract(epoch FROM now() - min(marked_at) FILTER (WHERE state = 'eligible')))::integer AS oldest_eligible_seconds
 FROM (VALUES ('author'), ('profile')) AS expected(queue)
