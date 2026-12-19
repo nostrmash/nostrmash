@@ -26,3 +26,26 @@ func TestUnexpectedSubscriptionPayloadsStillReachHandler(t *testing.T) {
 		}
 	}
 }
+
+func TestPrimaryLiveReceiptRequiresDeclaredKindAfterEOSE(t *testing.T) {
+	stored := &subscriptionEvidence{name: "primary", kinds: []int{1}}
+	live := &subscriptionEvidence{name: "primary", kinds: []int{1}, afterEOSE: true}
+	census := &subscriptionEvidence{name: "census", kinds: []int{1}, afterEOSE: true}
+	tests := []struct {
+		evidence *subscriptionEvidence
+		kind     int
+		want     bool
+	}{
+		{nil, 1, false},
+		{stored, 1, false},
+		{live, 1, true},
+		{live, 3, false},
+		{census, 1, false},
+	}
+	for _, test := range tests {
+		message := Message{subscription: test.evidence}
+		if got := PrimaryLiveReceipt(message.withSubscriptionEvidence(t.Context()), test.kind); got != test.want {
+			t.Errorf("evidence %+v, kind %d: got %t, want %t", test.evidence, test.kind, got, test.want)
+		}
+	}
+}

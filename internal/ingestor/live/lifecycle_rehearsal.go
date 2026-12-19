@@ -46,6 +46,7 @@ func lifecycleReceiptPath(ctx context.Context, lookup *requestedObservation) lif
 
 func (p *Processor) applyLifecycleRehearsal(ctx context.Context, relayURL string, seenAt time.Time, signed nostr.ValidationResult, checkpoint CheckpointWriter, lookup *requestedObservation) error {
 	input := store.LifecycleIntake{Path: lifecycleReceiptPath(ctx, lookup), RelayURL: relayURL, SeenAt: seenAt}
+	input.LiveObservation = input.Path == lifecycle.Background && relay.PrimaryLiveReceipt(ctx, signed.Event.Kind)
 	if lookup != nil {
 		input.RequestedID = lookup.eventID
 		if lookup.profile != nil {
