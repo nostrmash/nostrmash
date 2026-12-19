@@ -100,6 +100,20 @@ func (r *LifecycleRehearsal) ProtectReportSource(ctx context.Context, tx pgx.Tx,
 	return err
 }
 
+// FenceCreatorEvidence keeps the generation stable across selection and
+// enrollment. Expiry takes the conflicting lock before its dependency scan.
+// The existing replay-target row owns the event through its correction clock.
+func (r *LifecycleRehearsal) FenceCreatorEvidence(ctx context.Context, tx pgx.Tx) error {
+	if !r.proposalBound {
+		return errors.New("creator evidence requires a durable lifecycle proposal")
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout='500ms'; SET LOCAL statement_timeout='2s'"); err != nil {
+		return err
+	}
+	_, err := r.readGeneration(ctx, tx, false)
+	return err
+}
+
 // ReleaseLifecycleReference releases the exact previous receipt after its
 // owner establishes that the downstream reference has been removed. Repeated
 // releases of an absent receipt cannot remove a newer reservation.

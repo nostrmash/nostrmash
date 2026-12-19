@@ -177,6 +177,7 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primary
 	defer close(c.msgs)
 	acknowledged := false
 	primary := &subscriptionEvidence{name: "primary", kinds: primaryKinds}
+	livePrimary := &subscriptionEvidence{name: "primary", kinds: primaryKinds, afterEOSE: true}
 	census := &subscriptionEvidence{name: "census", kinds: censusKinds}
 	unknown := &subscriptionEvidence{name: "unknown"}
 
@@ -199,6 +200,7 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primary
 				continue
 			}
 			acknowledged = true
+			primary = livePrimary
 		}
 		select {
 		case c.msgs <- message:

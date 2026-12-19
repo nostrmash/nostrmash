@@ -1,6 +1,9 @@
 package lifecycle
 
-import "errors"
+import (
+	"errors"
+	"reflect"
+)
 
 type Transition struct {
 	ReviewAge          []Family  `json:"age_review,omitempty"`
@@ -9,6 +12,7 @@ type Transition struct {
 	CoverageUnknown    bool      `json:"coverage_unknown"`
 	HistoricalBackfill bool      `json:"historical_backfill"`
 	AllowExpiry        bool      `json:"allow_expiry"`
+	StateReview        bool      `json:"current_state_review,omitempty"`
 }
 
 // Compare records where a transition needs evidence. Coverage is unknown
@@ -19,10 +23,11 @@ func Compare(old, next Effective) (Transition, error) {
 	if old.Digest == next.Digest {
 		return result, nil
 	}
-	if next.Version != ConfigVersion || next.Generation <= old.Generation {
+	if next.Version != ConfigVersion && next.Version != StateConfigVersion || next.Generation <= old.Generation {
 		return result, errors.New("a changed lifecycle policy needs a newer generation")
 	}
 	result.CoverageUnknown = true
+	result.StateReview = !reflect.DeepEqual(old.State, next.State)
 	for _, family := range families {
 		a, b := old.Retention[family], next.Retention[family]
 		if b.Mode == Finite && (a.Mode != Finite || *b.Days < *a.Days) ||

@@ -117,6 +117,49 @@ func assertLifecycleCount(t *testing.T, pool *pgxpool.Pool, expected int, query 
 	}
 }
 
+func TestLifecycleRehearsalActivityRequiresFreshPublicLiveCommit(t *testing.T) {
+	pool := lifecycleFixture(t)
+	asOf := time.Now().UTC().Truncate(time.Second)
+	policy, err := config.ResolveLifecyclePolicy([]byte(`{"version":2,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":12000000000,"search_bytes":5000000000,"free_reserve_bytes":1000000000}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial, err := store.NewPostgresStore(pool).InstallLifecycleRehearsal(t.Context(), nil, policy, lifecycleFixtureCustody())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, raw := lifecycleSigned(t, 1, asOf.Add(-time.Minute), "new live note")
+	_, stored := lifecycleSigned(t, 1, asOf, "stored subscription payload")
+	_, delayed := lifecycleSigned(t, 1, asOf.Add(-72*time.Hour), "delayed live note")
+	_, protected := lifecycleSigned(t, 1, asOf, "not a public signal", []string{"-"})
+	for _, tc := range []struct {
+		name        string
+		raw         []byte
+		live        bool
+		wantsSignal bool
+	}{
+		{"first live note", raw, true, true},
+		{"verified duplicate", raw, true, false},
+		{"subscription replay", stored, false, false},
+		{"delayed delivery", delayed, true, false},
+		{"protected event", protected, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := trial.Ingest(t.Context(), store.LifecycleIntake{Path: lifecycle.Background,
+				RelayURL: "wss://relay.example.com", Payload: tc.raw, SeenAt: asOf, LiveObservation: tc.live})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (result.Activity != nil) != tc.wantsSignal {
+				t.Fatalf("unexpected activity signal %+v for %s", result.Activity, result.Disposition)
+			}
+			if result.Activity != nil && (!result.Inserted || !result.Activity.At.Equal(asOf.Add(-time.Minute))) {
+				t.Fatalf("activity drifted from signed timestamp or commit: %+v", result)
+			}
+		})
+	}
+}
+
 func TestLifecycleRehearsalIntakeAndDerivation(t *testing.T) {
 	ctx := t.Context()
 	pool := lifecycleFixture(t)
