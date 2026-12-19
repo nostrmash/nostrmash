@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import runpy
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 
@@ -60,6 +61,16 @@ class ProductionReadbackTest(unittest.TestCase):
             self.assertEqual({"reviewed": 1, "published": 1, "unpublished": 1, "no_longer_reviewed": 1}, result["account_reviews"])
             for identity in (a, b, fingerprint):
                 self.assertNotIn(identity, json.dumps(result))
+
+    def test_receiver_filters_both_streams_and_preserves_service_exit(self):
+        wrapper = HERE.parent.parent / "observability/alertmanager/telegram-log-filter.sh"
+        result = subprocess.run(["sh", str(wrapper), "sh", "-c",
+                                 'printf "%s\\n" "$1"; printf "transport error %s\\n" "$1" >&2; exit 7',
+                                 "fixture", FIXTURE], text=True, capture_output=True, timeout=5)
+        self.assertEqual(7, result.returncode)
+        self.assertNotIn(FIXTURE, result.stdout + result.stderr)
+        self.assertIn("transport error [telegram-token-redacted]", result.stdout)
+        self.assertEqual(2, result.stdout.count("[telegram-token-redacted]"))
 
 
 if __name__ == "__main__":
