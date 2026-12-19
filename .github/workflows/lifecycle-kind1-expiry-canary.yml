@@ -30,6 +30,7 @@ jobs:
       DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_EXPIRY_ACTOR_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_EXPIRY_ACTOR_LOGIN_URL: postgres://nostrmash_lifecycle_expirer:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_SERVING_LOGIN_URL: postgres://nostrmash_runtime:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
     steps:
       - uses: actions/checkout@v7
         with:
@@ -53,8 +54,8 @@ jobs:
           digest=97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62
           "${psql[@]}" -v activate=true -v generation=1 -v digest="$digest" < minimum-source/scripts/ops/change-lifecycle-authority.sql
           go run ./cmd/migrate
-          "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'"
+          "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
           go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql > "$RUNNER_TEMP/expiry-actor.sql"
-          "${psql[@]}" < "$RUNNER_TEMP/expiry-actor.sql"
+          "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor.sql"
       - name: Qualify the exact actor, live signed custody and closed-frontier controls
         run: go test ./internal/store -run '^TestLifecycleExactKind1ExpiryActor$' -v -count=1 -timeout=3m

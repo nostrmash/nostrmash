@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -80,6 +81,28 @@ func (h *Handlers) ProjectReportTargets(ctx context.Context, eventID string) err
 	return h.projectReportTargetsWithVersion(ctx, eventID, nil)
 }
 
+func (h *Handlers) beginDurableReportProjection(ctx context.Context, id string) (pgx.Tx, error) {
+	authority, ok := lifecycle.ServingFromContext(ctx)
+	if !ok || authority.Generation == 0 {
+		return nil, fmt.Errorf("report custody requires a bound serving generation")
+	}
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout='125ms'; SET LOCAL statement_timeout='2s'`); err == nil {
+		_, err = tx.Exec(ctx, `SELECT lifecycle_expiry.reserve_report_source($1,$2,$3)`, authority.Generation, authority.Digest, id)
+	}
+	if err == nil {
+		err = lifecycle.BindServingTransaction(ctx, tx)
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
+}
+
 func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID string, versionOverride *int) error {
 	if h == nil || h.pool == nil {
 		return fmt.Errorf("handlers are not initialized")
@@ -126,7 +149,12 @@ func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID 
 		}
 	}
 
-	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
+	var tx pgx.Tx
+	if h.durableReportCustody && len(targets) != 0 {
+		tx, err = h.beginDurableReportProjection(ctx, eventID)
+	} else {
+		tx, err = lifecycle.BeginServingTx(ctx, h.pool)
+	}
 	if err != nil {
 		return fmt.Errorf("begin report targets tx: %w", err)
 	}

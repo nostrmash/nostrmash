@@ -37,6 +37,45 @@ CREATE TABLE lifecycle_expiry.kind1_tickets (
     CHECK ((consumed_at IS NULL) = (deleted IS NULL))
 );
 
+-- The production report projector reserves the signed source before writing
+-- its targets. This obtains the exclusive authority lock before the usual
+-- shared serving bind. Both the reservation and projection commit together.
+CREATE FUNCTION lifecycle_expiry.reserve_report_source(expected_generation bigint, expected_digest text, report_id text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    reference_key bytea;
+    total_references integer;
+    owner_limit integer;
+    owner_used integer;
+    signed_pins integer;
+BEGIN
+    IF expected_generation <= 0 OR report_id !~ '^[0-9a-f]{64}$' THEN
+        RAISE EXCEPTION 'report custody requires an exact signed source and generation';
+    END IF;
+    SELECT s.reference_count INTO STRICT total_references FROM public.lifecycle_policy_state s
+        WHERE s.singleton AND s.active_generation=expected_generation AND s.active_digest=expected_digest FOR UPDATE NOWAIT;
+    IF NOT EXISTS (SELECT FROM public.events e WHERE e.id=report_id AND e.kind=1984 AND length(e.sig)=128) THEN
+        RAISE EXCEPTION 'report custody requires a canonical signed report';
+    END IF;
+    reference_key := sha256(convert_to('nostrmash/report-proof/v1/' || report_id,'UTF8'));
+    IF EXISTS (SELECT FROM public.lifecycle_reference_reservations r WHERE r.owner='enforcement'
+        AND r.reference_key=reserve_report_source.reference_key AND r.event_id=report_id) THEN
+        RETURN;
+    END IF;
+    SELECT o.pin_limit,o.reference_count+coalesce(r.pin_count,0) INTO STRICT owner_limit,owner_used
+        FROM public.lifecycle_evidence_owners o LEFT JOIN public.lifecycle_evidence_receipts r ON r.id=o.current_receipt_id
+        WHERE o.owner='enforcement' FOR UPDATE OF o;
+    SELECT coalesce(sum(r.pin_count),0) INTO signed_pins
+        FROM public.lifecycle_evidence_owners o JOIN public.lifecycle_evidence_receipts r ON r.id=o.current_receipt_id;
+    IF owner_used>=owner_limit OR total_references+signed_pins>=120000 THEN
+        RAISE EXCEPTION 'report custody reservation is full';
+    END IF;
+    INSERT INTO public.lifecycle_reference_reservations(owner,reference_key,event_id)
+        VALUES ('enforcement', reference_key, report_id);
+    UPDATE public.lifecycle_evidence_owners SET reference_count=reference_count+1 WHERE owner='enforcement';
+    UPDATE public.lifecycle_policy_state SET reference_count=reference_count+1 WHERE singleton;
+END $$;
+
 -- The same dependency selector powers the read-only preview and this write.
 CREATE FUNCTION lifecycle_expiry.apply_kind1_ticket(ticket_id uuid)
 RETURNS TABLE (deleted bigint, frontier bigint, wal_bytes bigint)
@@ -98,12 +137,13 @@ BEGIN
     -- path. Keep their affected tables stable for the bounded final recheck.
     LOCK TABLE public.thread_edges, public.unresolved_thread_references, public.event_references,
         public.comment_edges, public.event_tags, public.creator_age_replay_targets,
-        public.creator_age_archived_contributions, public.report_targets, public.deletion_events,
+        public.creator_age_archived_contributions, public.creator_event_milestones, public.creator_post_age_series,
+        public.reply_count_contributions, public.profile_public_stats, public.report_targets, public.deletion_events,
         public.event_labels, public.zap_receipts, public.jobs, public.pending_meilisearch_syncs,
         public.applied_stat_deltas IN SHARE MODE NOWAIT;
     PERFORM e.id FROM public.events e WHERE e.id=ANY(exact_ids) FOR UPDATE NOWAIT;
     WITH cohort AS MATERIALIZED (
-        SELECT e.id, e.created_at, e.first_seen_at, e.compact_reply, pg_column_size(e.raw_json) AS bytes,
+        SELECT e.id, e.pubkey, e.created_at, e.first_seen_at, e.compact_reply, pg_column_size(e.raw_json) AS bytes,
             (e.raw_json->'tags') IS DISTINCT FROM '[]'::jsonb AS has_tags,
             coalesce((e.raw_json->'tags') @> '[["-"]]'::jsonb,false) AS protected_event
         FROM public.events e
@@ -140,9 +180,14 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION lifecycle_expiry.apply_kind1_ticket(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lifecycle_expiry.reserve_report_source(bigint,text,text) FROM PUBLIC;
 GRANT USAGE ON SCHEMA lifecycle_expiry TO nostrmash_lifecycle_expirer;
 GRANT EXECUTE ON FUNCTION lifecycle_expiry.apply_kind1_ticket(uuid) TO nostrmash_lifecycle_expirer;
+GRANT USAGE ON SCHEMA lifecycle_expiry TO :"report_writer";
+GRANT EXECUTE ON FUNCTION lifecycle_expiry.reserve_report_source(bigint,text,text) TO :"report_writer";
 ALTER ROLE nostrmash_lifecycle_expirer SET temp_file_limit = 0;
 ALTER ROLE nostrmash_lifecycle_expirer SET statement_timeout = '2s';
 ALTER ROLE nostrmash_lifecycle_expirer SET lock_timeout = '150ms';
+ALTER ROLE nostrmash_lifecycle_expirer SET idle_in_transaction_session_timeout = '3s';
+ALTER ROLE nostrmash_lifecycle_expirer CONNECTION LIMIT 1;
 COMMIT;

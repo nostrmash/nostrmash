@@ -139,6 +139,13 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 		// Hot authors otherwise get a full engagement scan on every reaction.
 		SweeperRefreshGap: 3 * time.Minute,
 	})
+	if cfg.DurableReportCustody {
+		if err := handlers.EnableDurableReportCustody(ctx); err != nil {
+			runtimebootstrap.ShutdownTracing(log)
+			pool.Close()
+			return Bootstrap{}, func() {}, err
+		}
+	}
 	// Retention purges that hard-delete events (expired engagement,
 	// untrusted-author) must reverse whatever incremental author-stat
 	// deltas those events previously contributed, or profile_public_stats /

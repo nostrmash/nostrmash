@@ -5,19 +5,26 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nostrmash/nostrmash/internal/derivation"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
 func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	ownerURL := os.Getenv("TEST_EXPIRY_ACTOR_DATABASE_URL")
 	expiryURL := os.Getenv("TEST_EXPIRY_ACTOR_LOGIN_URL")
-	if ownerURL == "" || expiryURL == "" {
+	servingURL := os.Getenv("TEST_EXPIRY_SERVING_LOGIN_URL")
+	if ownerURL == "" || expiryURL == "" || servingURL == "" {
 		t.Skip("requires an isolated public-schema database with the separately installed expiry actor")
 	}
 	ctx := t.Context()
@@ -31,6 +38,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(actor.Close)
+	serving, err := pgxpool.New(ctx, servingURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(serving.Close)
 	var digest string
 	if err := owner.QueryRow(ctx, `SELECT active_digest FROM lifecycle_policy_state WHERE active_generation=1`).Scan(&digest); err != nil {
 		t.Fatal(err)
@@ -48,7 +60,7 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		VALUES ('expiry-fixture',current_date,'fixture',1,current_date-1,current_date)`); err != nil {
 		t.Fatal(err)
 	}
-	seed := func(label string, firstSeen time.Time) string {
+	seed := func(label string, firstSeen time.Time) (string, []byte) {
 		t.Helper()
 		id, raw := lifecycleSigned(t, 1, old, label)
 		tx, err := owner.Begin(ctx)
@@ -66,11 +78,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		return id
+		return id, raw
 	}
-	eligible := seed("ordinary aged signed source", old)
-	protected := seed("a reserved signed source", old)
-	late := seed("an old but recently first observed source", now.Add(-time.Hour))
+	eligible, eligibleRaw := seed("ordinary aged signed source", old)
+	protected, _ := seed("a reserved signed source", old)
+	late, _ := seed("an old but recently first observed source", now.Add(-time.Hour))
 	stage := func(source string, receipts []int64, frontier int64) string {
 		t.Helper()
 		var ticket string
@@ -121,6 +133,51 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	if _, err := store.ReserveLifecycleReference(ctx, owner, "creator", strings.Repeat("c", 64), protected); err != nil {
 		t.Fatal(err)
 	}
+	servingCtx := lifecycle.WithServingGeneration(ctx, lifecycle.Effective{Generation: 1, Digest: digest, Preset: lifecycle.Balanced})
+	defaultStore := store.NewPostgresStore(serving)
+	intake, err := defaultStore.OpenLiveLifecycle(servingCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(raw []byte) (model.Event, [][]string) {
+		t.Helper()
+		parsed := nostr.ParseAndValidate(raw, nostr.Options{})
+		if !parsed.Valid() {
+			t.Fatalf("fixture source signature did not validate: %v", parsed.Err)
+		}
+		event := parsed.Event
+		return model.Event{ID: event.ID, Pubkey: event.Pubkey, Kind: event.Kind, CreatedAt: event.CreatedAt,
+			Sig: event.Sig, Content: event.Content, RawJSON: parsed.RawJSON}, event.Tags
+	}
+	report, reportRaw := lifecycleSigned(t, 1984, now, "a scoped report", []string{"e", late, "spam"})
+	reportEvent, reportTags := parse(reportRaw)
+	if inserted, err := intake.InsertCanonicalEventWithResult(servingCtx, reportEvent, reportTags, "wss://relay.example.com", now); err != nil || !inserted.EventInserted {
+		t.Fatalf("could not ingest the signed production report: %+v %v", inserted, err)
+	}
+	if err := derivation.EnsureRegisteredDerivations(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	worker := derivation.NewHandlers(serving)
+	if err := worker.EnableDurableReportCustody(servingCtx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `ALTER TABLE report_targets ADD CHECK (false)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.ProjectReportTargets(servingCtx, report); err == nil {
+		t.Fatal("a broken report projection unexpectedly completed")
+	}
+	assertLifecycleCount(t, owner, 0, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1", report)
+	if _, err := owner.Exec(ctx, `ALTER TABLE report_targets DROP CONSTRAINT report_targets_check`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := worker.ProjectReportTargets(servingCtx, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertLifecycleCount(t, owner, 1, "SELECT count(*) FROM lifecycle_reference_reservations WHERE event_id=$1 AND owner='enforcement'", report)
+	assertLifecycleCount(t, owner, 1, "SELECT count(*) FROM report_targets WHERE report_event_id=$1 AND target_value=$2", report, late)
 	for _, ticket := range []string{protectedTicket, stage(late, receipts, 0)} {
 		if _, _, err := call(ticket); err == nil || !strings.Contains(err.Error(), "protection") {
 			t.Fatalf("a new reference or late first observation did not refuse expiry: %v", err)
@@ -133,6 +190,13 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	}
 	if _, _, err := call(validTicket); err == nil {
 		t.Fatal("the same grant could be reused")
+	}
+	archived, tags := parse(eligibleRaw)
+	if outcome, err := defaultStore.InsertGuardedNote(servingCtx, archived, tags, "wss://relay.example.com", now); !errors.Is(err, readmodel.ErrLookupReadThrough) || outcome.EventInserted {
+		t.Fatalf("the exact signed archive could not read through its closed frontier: %+v %v", outcome, err)
+	}
+	if outcome, err := intake.InsertCanonicalEventWithResult(servingCtx, archived, tags, "wss://relay.example.com", now); !errors.Is(err, readmodel.ErrEventWithheld) || outcome.EventInserted {
+		t.Fatalf("ordinary re-entry recreated deleted canonical data: %+v %v", outcome, err)
 	}
 	var survivors, expired int
 	if err := owner.QueryRow(ctx, "SELECT count(*) FILTER(WHERE id IN ($1,$2)),count(*) FILTER(WHERE id=$3) FROM events",
