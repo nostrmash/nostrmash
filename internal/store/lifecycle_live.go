@@ -189,10 +189,24 @@ func (a *LiveLifecycle) UpsertIngestCheckpoint(ctx context.Context, checkpoint m
 
 func (a *LiveLifecycle) SaveAnalyticsRelayCoverage(ctx context.Context, relay, group string, start, end time.Time) error {
 	return a.transaction(ctx, func(tx pgx.Tx, policy *lifecycle.Effective, _ int64) error {
-		// Existing aggregate coverage is a Legacy primary-lane contract.
-		if policy != nil {
-			return ErrLifecycleGeneration
+		const analyticsGroup = "default_v1"
+		if policy == nil {
+			if group != analyticsGroup {
+				return ErrLifecycleGeneration
+			}
+		} else {
+			if group != a.primary {
+				return ErrLifecycleGeneration
+			}
+			// The weekly analytics reader's original coverage namespace
+			// describes these canonical kinds. The split primary lane keeps
+			// their acquisition scope and starts a fresh interval after EOSE.
+			for _, kind := range []int{1, 5, 6, 7, 16, 1111, 9735} {
+				if policy.AcquisitionIntent(lifecycle.Background, kind) != lifecycle.CanonicalCandidate {
+					return ErrLifecycleGeneration
+				}
+			}
 		}
-		return saveAnalyticsRelayCoverage(ctx, tx, relay, group, start, end)
+		return saveAnalyticsRelayCoverage(ctx, tx, relay, analyticsGroup, start, end)
 	})
 }

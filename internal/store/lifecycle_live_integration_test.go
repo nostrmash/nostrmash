@@ -72,6 +72,15 @@ func TestLifecycleLiveReceiptAndCheckpointFence(t *testing.T) {
 		}
 	}
 	assertLifecycleCount(t, pool, 2, "SELECT count(*) FROM ingest_checkpoints WHERE relay_url=$1", relay)
+	coverageStart := now.Truncate(time.Second)
+	if err := writer.SaveAnalyticsRelayCoverage(ctx, relay, primary, coverageStart, coverageStart.Add(time.Minute)); err != nil {
+		t.Fatalf("active analytics coverage failed: %v", err)
+	}
+	if err := writer.SaveAnalyticsRelayCoverage(ctx, relay, census, coverageStart, coverageStart.Add(time.Minute)); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("census reported canonical coverage: %v", err)
+	}
+	assertLifecycleCount(t, pool, 1, `SELECT count(*) FROM analytics_relay_coverage
+		WHERE relay_url=$1 AND filter_group='default_v1' AND started_at=$2 AND observed_through=$2::timestamptz+interval '1 minute'`, relay, coverageStart)
 	parse := func(kind int, authored time.Time, content string) (model.Event, [][]string) {
 		t.Helper()
 		_, raw := lifecycleSigned(t, kind, authored, content)
