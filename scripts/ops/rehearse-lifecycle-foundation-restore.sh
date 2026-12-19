@@ -44,7 +44,9 @@ docker run --rm --name "$capture" --network "container:$source" "${mounted[@]}" 
     -e PGPASSWORD=hosted-fixture-only --entrypoint sh "$image" -ec '
     install -d -m 0700 -o postgres -g postgres /backup/data
     chown postgres:postgres /backup
-    exec su-exec postgres pg_basebackup -h 127.0.0.1 -U lifecycle_backup_ci -D /backup/data \
+    runner=gosu
+    if command -v su-exec >/dev/null; then runner=su-exec; fi
+    exec "$runner" postgres pg_basebackup -h 127.0.0.1 -U lifecycle_backup_ci -D /backup/data \
         --no-password --format=plain --wal-method=stream --no-slot --checkpoint=fast --manifest-checksums=SHA256'
 printf 'SELECT count(*) FROM pg_replication_slots;\n' | sql "$source" | grep -Fx 0
 docker run --rm --network none "${mounted[@]}" --entrypoint pg_verifybackup "$image" /backup/data
