@@ -44,9 +44,9 @@ type Handlers struct {
 	// Scoped crawl admission forbids work that leaves the transaction.
 	// First import also suppresses notifications and rebuilds only the
 	// profiles whose baselines require the bounded repair path.
-	crawlAdmission     bool
-	firstImport        bool
-	firstImportRebuild []string
+	crawlAdmission bool
+	firstImport    bool
+	crawlRebuild   []string
 	// authorAnalyticsWindows is the per-instance window_days list the live
 	// author-analytics sweeper rebuilds. Empty means use the package default.
 	authorAnalyticsWindows []int

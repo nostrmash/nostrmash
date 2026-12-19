@@ -5,6 +5,7 @@ on:
     branches:
       - ops/lifecycle-kind1-expiry-canary
       - ops/rolling-kind1-serving
+      - ops/lifecycle-operating-136
 
 permissions:
   contents: read

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - ops/lifecycle-operating-136
   pull_request:
 
 jobs:

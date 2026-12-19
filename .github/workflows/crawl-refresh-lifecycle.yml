@@ -5,6 +5,8 @@ on:
     branches:
       - ops/crawl-refresh-lifecycle-qualification
       - ops/crawl-pressure-recovery
+      - ops/crawl-refresh-baseline
+      - ops/lifecycle-operating-136
   pull_request:
     paths:
       - 'internal/**/*crawl*'

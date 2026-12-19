@@ -46,7 +46,7 @@ func (h *Handlers) deriveBoundedCrawlContactListTx(
 		return fmt.Errorf("contact crawl derivation is unavailable")
 	}
 	importer := *h
-	importer.pool, importer.crawlAdmission, importer.firstImport, importer.firstImportRebuild = tx, true, firstImport, plan.rebuild
+	importer.pool, importer.crawlAdmission, importer.firstImport, importer.crawlRebuild = tx, true, firstImport, plan.rebuild
 	targets := contactlist.Targets(event.Pubkey, tags)
 
 	if err := importer.DeriveEventBundle(ctx, event.ID); err != nil {
