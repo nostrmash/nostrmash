@@ -53,6 +53,7 @@ func (s *Retention) PreviewKind1ExpiryPage(ctx context.Context, req LifecyclePre
 			  AND g.effective_policy->>'preset'='balanced'
 			  AND g.effective_policy->'retention'->'canonical_background'->>'mode'='finite'
 			  AND g.effective_policy->'retention'->'canonical_background'->>'days'='90'
+			  AND to_regclass('lifecycle_expiry.unobserved_references') IS NOT NULL
 			  AND EXISTS (SELECT FROM historical_effect_scope WHERE authority_from IS NOT NULL AND NOT prune_sealed)`,
 			req.Generation, req.EvidenceDigest).Scan(&page.ExpectedFrontier); err != nil {
 			return err

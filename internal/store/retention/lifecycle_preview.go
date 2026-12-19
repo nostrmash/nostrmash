@@ -201,7 +201,13 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 		}
 		args = append(args, receipts)
 		if req.ActiveEvidence {
-			pinned += ` OR EXISTS (SELECT FROM lifecycle_expiry.unobserved_references p WHERE p.event_id=s.id OFFSET 0)`
+			var producerCustodyInstalled bool
+			if err := tx.QueryRow(ctx, `SELECT to_regclass('lifecycle_expiry.unobserved_references') IS NOT NULL`).Scan(&producerCustodyInstalled); err != nil {
+				return nil, time.Time{}, err
+			}
+			if producerCustodyInstalled {
+				pinned += ` OR EXISTS (SELECT FROM lifecycle_expiry.unobserved_references p WHERE p.event_id=s.id OFFSET 0)`
+			}
 		}
 		pinned += ` OR CASE WHEN s.id ~ '^[0-9a-f]{64}$' THEN EXISTS (
 			SELECT FROM lifecycle_evidence_pins p WHERE p.receipt_id=ANY($6) AND p.event_key=decode(s.id,'hex')
