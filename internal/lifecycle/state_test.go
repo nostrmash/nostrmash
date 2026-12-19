@@ -101,13 +101,18 @@ func TestStateValidationAndIndependentScopes(t *testing.T) {
 		t.Fatal("profile, graph and canonical history overrides are not independent")
 	}
 	capacity := lifecycle.OptionalCapacity{Generation: p.Generation, PolicyDigest: p.Digest, Permitting: true,
-		Allocated: 900, Outstanding: 50, DurableMargin: 100, HostMargin: 100, RecoveryMargin: 45, TransitionMargin: 100}
+		Allocated: 900, Outstanding: 50, DurableMargin: 100, HostMargin: 100, RecoveryMargin: 45}
 	if got := p.PreviewOptionalState(lifecycle.OptionalGraph, 46, capacity); got.Status != "unfunded" || got.UnmetBytes != 1 {
 		t.Fatalf("recovery should bind first: %+v", got)
 	}
 	if got := p.PreviewOptionalState(lifecycle.OptionalGraph, 45, capacity); got.Status != "fits_preview" {
 		t.Fatalf("boundary should fit: %+v", got)
 	}
+	capacity.HostMargin = 0
+	if got := p.PreviewOptionalState(lifecycle.OptionalGraph, 1, capacity); got.Status != "unfunded" || got.UnmetBytes != 1 {
+		t.Fatalf("outstanding work and reserve can consume host headroom: %+v", got)
+	}
+	capacity.HostMargin = 100
 	capacity.Allocated = math.MaxInt64
 	if got := p.PreviewOptionalState(lifecycle.OptionalGraph, 1, capacity); got.UnmetBytes != 1 {
 		t.Fatalf("overflow can never make a budget fit: %+v", got)
