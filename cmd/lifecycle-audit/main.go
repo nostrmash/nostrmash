@@ -61,7 +61,15 @@ func run() error {
 	pinFile := flag.String("pins", "", "optional local manifest of additive protected references")
 	custody := flag.Bool("registered-custody", false, "require four current signed inventories for this proposed generation")
 	activeCustody := flag.Bool("active-custody", false, "require four current signed inventories for this elected generation")
+	expirySQL := flag.Bool("print-kind1-expiry-install-sql", false, "print the separate DBA installation SQL without connecting to a database")
 	flag.Parse()
+	if *expirySQL {
+		if flag.NFlag() != 1 || flag.NArg() != 0 {
+			return fmt.Errorf("render the expiry installation SQL as a standalone operation")
+		}
+		_, err := io.WriteString(os.Stdout, retention.Kind1ExpiryInstallSQL())
+		return err
+	}
 	boundary, err := time.Parse(time.RFC3339, *at)
 	if err != nil || boundary.After(time.Now()) || flag.NArg() != 0 ||
 		*pages < 1 || *pages > 4 || *size < 1 || *size > 128 {
