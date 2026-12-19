@@ -6,7 +6,7 @@ import argparse
 import csv
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from math import isclose
+from math import isclose, isfinite
 import sys
 
 import lifecycle_profiles as profiles
@@ -217,7 +217,7 @@ def measure(day, label, rate, policy, stress):
                 active_equiv=active_n*scale, dormant_equiv=dormant_n*scale, protected_equiv=protected_n,
                 new_authors_day=new_authors, new_sources_day=new_sources, returns_day=reentries,
                 requests_day=requests, cache=cache, host_stress=host, restore=host-max(0, pg-35),
-                transition=55-total-1.68-base.WEEK, **state, **nonstate)
+                bootstrap_transition=55-total-1.68-base.WEEK, **state, **nonstate)
 
 
 def crossing(at, field, limit):
@@ -243,11 +243,12 @@ def scenario(label, rate, name, stress):
     row.update({'d'+str(d): at(d)['total'] for d in DAYS})
     row['ceiling_day'] = crossing(at, 'total', base.c.LIMIT)
     row['live_ceiling_day'] = crossing(at, 'live_durable', base.c.LIMIT)
+    row['funded_live_ceiling_day'] = crossing(at, 'live_durable', base.c.LIMIT-1.68)
     row['restore_failure_day'] = crossing(lambda d: {'gap': -at(d)['restore']}, 'gap', 0)
     for field in ('total', 'live_durable', 'state', 'protected_GB', 'unmet', 'task_growth', 'recovery'):
         row['late_'+field] = at(3650)[field]-at(3285)[field]
     row['late_nonstate_without_recovery'] = row['late_live_durable']-row['late_state']
-    for k in ('state', 'live_durable', 'host_stress', 'restore', 'transition', 'unmet', 'debt', 'unreused', 'requests_day'):
+    for k in ('state', 'live_durable', 'host_stress', 'restore', 'bootstrap_transition', 'unmet', 'debt', 'unreused', 'requests_day'):
         row['y3_'+k] = at(1095)[k]
     row['plateau'] = 'unproved'
     return row
@@ -292,21 +293,32 @@ def main():
     parser.add_argument('--mix', choices=base.MIXES, default='sample')
     parser.add_argument('--case', choices=CASES)
     parser.add_argument('--stress', choices=STRESSES, default='central')
-    parser.add_argument('--rate', type=float, choices=RATES, default=1.)
+    throughput = parser.add_mutually_exclusive_group()
+    throughput.add_argument('--rate', type=float, choices=RATES, default=1.)
+    throughput.add_argument('--observed-valid-per-second', type=float,
+                            help='substitute a matched useful-intake measurement for the fixture rate')
     parser.add_argument('--detail', type=int, help='stock partition at model day, one case or all')
     args = parser.parse_args()
     if args.detail is not None and args.detail < 0:
         parser.error('day must be nonnegative')
+    if args.observed_valid_per_second is not None:
+        if not isfinite(args.observed_valid_per_second) or args.observed_valid_per_second <= 0:
+            parser.error('observed useful throughput must be positive and finite')
+        rates = (args.observed_valid_per_second*86400/base.c.RATE,)
+    else:
+        rates = RATES if args.all else (args.rate,)
     checks()
     writer = csv.writer(sys.stdout, lineterminator='\n')
     first = True
     for mix in (base.MIXES if args.all else [args.mix]):
-        for rate in (RATES if args.all else [args.rate]):
+        for rate in rates:
             for name in ([args.case] if args.case else CASES):
                 for stress in (STRESSES if args.all else [args.stress]):
                     row = scenario(mix, rate, name, stress) if args.detail is None else dict(
                         mix=mix, rate=rate, case=name, stress=stress, day=args.detail,
                         **measure(args.detail, mix, rate, CASES[name], STRESSES[stress]))
+                    if args.observed_valid_per_second is not None:
+                        row['observed_valid_per_second'] = args.observed_valid_per_second
                     if first:
                         writer.writerow(row)
                         first = False
