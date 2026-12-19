@@ -1,15 +1,20 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -33,6 +38,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 		expiringCandidate    bool
 	}{
 		{name: "small"},
+		{name: "balanced"},
 		{name: "historical_bridged_predecessor", bridged: true},
 		{name: "legacy", relays: 128, legacyTags: 128},
 		{name: "late_sighting_crosses_budget", relays: 511, wantError: retention.ErrCrawlRetirementDeferred},
@@ -108,7 +114,41 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)`, current.Pubkey); err != nil {
 				t.Fatal(err)
 			}
-			authors, err := st.ClaimContactListRefresh(ctx, current.Pubkey, previous.ID, time.Minute)
+			authority := store.LifecycleProposalRef{}
+			refreshStore := interface {
+				ClaimContactListRefresh(context.Context, string, string, time.Duration) ([]store.ContactListCrawlEntry, error)
+			}(st)
+			if fixture.name == "balanced" {
+				raw, err := os.ReadFile("../../../docs/design/lifecycle/balanced-minimum-review.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy, err := config.ResolveLifecyclePolicy(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.ProposeLifecyclePolicy(ctx, pool, policy, authority); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `ALTER TABLE lifecycle_policy_state DROP CONSTRAINT lifecycle_active_legacy_only;
+				    ALTER TABLE events ENABLE TRIGGER lifecycle_write_barrier;
+				    ALTER TABLE event_relays ENABLE TRIGGER lifecycle_write_barrier;
+				    ALTER TABLE contact_lists_latest ENABLE TRIGGER lifecycle_write_barrier;
+				    ALTER TABLE follower_edges ENABLE TRIGGER lifecycle_write_barrier`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_state SET active_generation=$1,active_digest=$2 WHERE singleton`, policy.Generation, policy.Digest); err != nil {
+					t.Fatal(err)
+				}
+				active, err := st.OpenLiveLifecycle(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refreshStore = active
+				authority = store.LifecycleProposalRef{Generation: policy.Generation, Digest: policy.Digest}
+				ctx = lifecycle.WithServingGeneration(ctx, policy)
+			}
+			authors, err := refreshStore.ClaimContactListRefresh(ctx, current.Pubkey, previous.ID, time.Minute)
 			if err != nil || len(authors) != 1 {
 				t.Fatalf("claim refresh author: %+v, %v", authors, err)
 			}
@@ -116,6 +156,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			// WAL brake behavior is covered in the dedicated admission tests.
 			observedAt := time.Now().UTC()
 			payload := jobs.ContactCrawlImportPayload{
+				LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
 				Event: current.RawJSON, Relay: "wss://sample.example", ObservedAt: observedAt,
 				ValidUntil: observedAt.Add(10 * time.Second), Author: current.Pubkey,
 				ClaimToken: authors[0].Token, Cooldown: time.Hour,
@@ -138,7 +179,12 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if fixture.wrongPredecessor {
 				grant.PredecessorEventID = strings.Repeat("e", 64)
 			}
-			if err := queue.EnqueueContactCrawlRefresh(ctx, payload, grant); err != nil {
+			if err := queue.EnqueueContactCrawlRefreshFenced(ctx, payload, grant, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.FenceContactCrawl(ctx, tx, authority); err != nil {
+					return err
+				}
+				return store.LockContactCrawlFirstImportTx(ctx, tx, authors[0])
+			}); err != nil {
 				t.Fatal(err)
 			}
 			work, err := queue.ClaimAvailableForPool(ctx, worker, jobs.WorkerPoolBackfill, 1)
@@ -158,6 +204,25 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				}
 				if err := processContactCrawlImport(ctx, st, handlers, unapproved); !errors.Is(err, jobs.ErrContactCrawlRefreshGrant) {
 					t.Fatalf("worker accepted a legacy refresh payload without a grant: %v", err)
+				}
+			}
+			if fixture.name == "balanced" {
+				var reserved jobs.ContactCrawlImportPayload
+				if err := json.Unmarshal(work[0].Payload, &reserved); err != nil {
+					t.Fatal(err)
+				}
+				reserved.LifecycleGeneration, reserved.LifecycleDigest = 0, ""
+				stale := work[0]
+				stale.Payload, err = json.Marshal(reserved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := processContactCrawlImport(ctx, st, handlers, stale); err != nil {
+					t.Fatal(err)
+				}
+				var exists bool
+				if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT FROM events WHERE id=$1)", current.ID).Scan(&exists); err != nil || exists {
+					t.Fatalf("stale completion changed the canonical event: %t %v", exists, err)
 				}
 			}
 			walPosition := func() string {
@@ -184,6 +249,20 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			}
 			if err := queue.CompleteJob(ctx, work[0].ID, worker); err != nil {
 				t.Fatal(err)
+			}
+			if fixture.name == "balanced" {
+				var winner string
+				var edges, gains, losses int
+				err := pool.QueryRow(ctx, `SELECT
+				    (SELECT event_id FROM contact_lists_latest WHERE pubkey=$1),
+				    (SELECT count(*) FROM follower_edges WHERE follower_pubkey=$1 AND source_event_id=$2),
+				    (SELECT count(*) FROM follower_gain_events WHERE source_event_id=$2),
+				    (SELECT count(*) FROM follower_loss_events WHERE follower_pubkey=$1 AND followed_pubkey=$3)`,
+					current.Pubkey, current.ID, removed).Scan(&winner, &edges, &gains, &losses)
+				if err != nil || winner != current.ID || edges != 2 || gains != 1 || losses != 1 {
+					t.Fatalf("Balanced refresh settlement: winner=%s edges=%d gains=%d losses=%d error=%v", winner, edges, gains, losses, err)
+				}
+				return
 			}
 			if fixture.wrongPredecessor || fixture.expiringPredecessor || fixture.expiringCandidate {
 				var winner string

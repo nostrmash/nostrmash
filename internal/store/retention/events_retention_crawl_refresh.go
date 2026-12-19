@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
@@ -96,7 +97,11 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	// Spend the existing reservation once before any cascade can generate
 	// WAL, even if the maintenance process disappears after its attempt.
 	// An expired worker or automatic retry cannot reuse the same reserve.
-	err = s.pool.QueryRow(claimCtx, `
+	err = pgx.BeginFunc(claimCtx, s.pool, func(tx pgx.Tx) error {
+		if err := lifecycle.BindServingTransaction(claimCtx, tx); err != nil {
+			return err
+		}
+		return tx.QueryRow(claimCtx, `
 		UPDATE replaceable_event_purge p
 		SET crawl_retire_spent_at=statement_timestamp(),
 		    crawl_retire_attempts=p.crawl_retire_attempts+1,
@@ -111,7 +116,8 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 		      AND (status IN ('pending','running') OR (status='dead' AND updated_at>$3))
 		  )
 		RETURNING p.crawl_retire_spent_at,p.crawl_retire_wal_bytes
-	`, eventID, supersededBefore, deadGraceBefore, permit.ExpectedSpentAt, permit.MaxWALBytes, permit.TrimOversized).Scan(&spentAt, &reservedBytes)
+		`, eventID, supersededBefore, deadGraceBefore, permit.ExpectedSpentAt, permit.MaxWALBytes, permit.TrimOversized).Scan(&spentAt, &reservedBytes)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, fmt.Errorf("%w: no matching due retirement reservation", ErrCrawlRetirementDeferred)
 	}
@@ -127,8 +133,14 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 		}
 		markCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
 		defer stop()
-		_, markErr := s.pool.Exec(markCtx, `UPDATE replaceable_event_purge SET crawl_retire_oversized=true
-			WHERE event_id=$1 AND crawl_retire_spent_at=$2`, eventID, spentAt)
+		markErr := pgx.BeginFunc(markCtx, s.pool, func(tx pgx.Tx) error {
+			if err := lifecycle.BindServingTransaction(markCtx, tx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(markCtx, `UPDATE replaceable_event_purge SET crawl_retire_oversized=true
+				WHERE event_id=$1 AND crawl_retire_spent_at=$2`, eventID, spentAt)
+			return err
+		})
 		if markErr != nil {
 			err = errors.Join(err, fmt.Errorf("record oversized retirement: %w", markErr))
 		}
@@ -145,6 +157,9 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 		_ = tx.Rollback(rollbackCtx)
 	}()
 	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='2s'; SET LOCAL lock_timeout='125ms'; SET LOCAL transaction_timeout='4s'; SET LOCAL enable_seqscan=off"); err != nil {
+		return result, err
+	}
+	if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
 		return result, err
 	}
 	if err := lockCrawlRetirementPredecessor(ctx, tx, eventID, spentAt, supersededBefore, deadGraceBefore); err != nil {

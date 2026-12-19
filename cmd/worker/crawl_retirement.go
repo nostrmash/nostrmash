@@ -79,6 +79,10 @@ func runCrawlRetirement(ctx context.Context, log *slog.Logger, args []string) er
 		return err
 	}
 	defer pool.Close()
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, "scoped-crawl-retirement", false, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
+		return fmt.Errorf("verify scoped crawl retirement authority: %w", err)
+	}
 	result, err := retention.New(pool).PurgeCrawlRefreshPredecessor(
 		ctx, now.Add(-policy.MinAge), now.Add(-policy.DeadGrace), permit,
 	)
