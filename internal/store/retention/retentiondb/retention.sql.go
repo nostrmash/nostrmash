@@ -12,8 +12,12 @@ import (
 )
 
 const deleteEventsByID = `-- name: DeleteEventsByID :execrows
-DELETE FROM events
-WHERE id = ANY($1::text[])
+DELETE FROM events e
+WHERE e.id = ANY($1::text[])
+  AND (e.kind <> 3 OR NOT EXISTS (
+      SELECT 1 FROM replaceable_event_purge p
+      WHERE p.event_id = e.id AND p.crawl_retire_wal_bytes IS NOT NULL
+  ))
 `
 
 // Deletes an explicit, already-decided set of event ids. Used after
@@ -563,6 +567,7 @@ candidates AS (
     FROM replaceable_event_purge p
     JOIN events e ON e.id = p.event_id
     WHERE e.kind = ANY($2::int[])
+      AND p.crawl_retire_wal_bytes IS NULL
       AND e.first_seen_at < $3
       AND NOT EXISTS (
         SELECT 1 FROM replaceable_state rs
@@ -967,6 +972,10 @@ const selectUntrustedAuthorEventCandidates = `-- name: SelectUntrustedAuthorEven
 SELECT c.event_id
 FROM untrusted_purge_candidates c
 WHERE c.created_at < $1::bigint
+  AND (c.kind <> 3 OR NOT EXISTS (
+      SELECT 1 FROM replaceable_event_purge p
+      WHERE p.event_id = c.event_id AND p.crawl_retire_wal_bytes IS NOT NULL
+  ))
   AND c.first_seen_at < $2
   AND NOT EXISTS (
     SELECT 1 FROM lifecycle_reference_reservations r WHERE r.event_id = c.event_id

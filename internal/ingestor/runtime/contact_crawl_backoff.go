@@ -45,6 +45,12 @@ func (b *crawlBackoff) FetchBoundedPage(ctx context.Context, relay string, reque
 		b.mu.Unlock()
 		return backfill.PageResult{}, errCrawlRelayCoolingDown
 	}
+	if grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant); ok && grant.charge != nil {
+		if err := grant.charge(); err != nil {
+			b.mu.Unlock()
+			return backfill.PageResult{}, err
+		}
+	}
 	state.requests++
 	state.inFlight = true
 	b.relays[relay] = state

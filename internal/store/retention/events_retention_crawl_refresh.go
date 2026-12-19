@@ -1,0 +1,297 @@
+package retention
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/nostr"
+)
+
+const (
+	crawlRetireMaxChildren   = 512
+	crawlRetireMaxChildBytes = 512 << 10
+	crawlRetireMaxRawBytes   = 24 << 10
+	crawlRetireMaxPermit     = 15 * time.Second
+)
+
+var (
+	ErrCrawlRetirementDeferred  = errors.New("scoped crawl retirement deferred")
+	ErrCrawlRetirementOversized = errors.New("scoped crawl retirement exceeds its child allowance")
+	ErrCrawlRetirementWAL       = errors.New("scoped crawl retirement WAL brake tripped")
+)
+
+// CrawlRetirementPermit is a separate, short-lived maintenance approval. The
+// write reservation from the refresh is only a ceiling. It cannot authorize
+// a later delete or stand in for observed pressure at retirement.
+type CrawlRetirementPermit struct {
+	EventID              string    `json:"event_id"`
+	ValidUntil           time.Time `json:"valid_until"`
+	PressureHealthyUntil time.Time `json:"pressure_healthy_until"`
+	PressureSafe         bool      `json:"pressure_safe"`
+	MaxWALBytes          int64     `json:"max_wal_bytes"`
+	// ExpectedSpentAt makes a new operator grant compare-and-set against the
+	// previous attempt. A nil token authorizes only the original reserve.
+	ExpectedSpentAt *time.Time `json:"expected_spent_at,omitempty"`
+	TrimOversized   bool       `json:"trim_oversized,omitempty"`
+}
+
+type CrawlRetirementResult struct {
+	Deleted    bool
+	Trimmed    int64
+	ChildRows  int64
+	ChildBytes int64
+	WALBytes   int64
+}
+
+// PurgeCrawlRefreshPredecessor makes one explicitly permitted attempt against
+// one named predecessor. Ordinary sweeps skip this queue row. No scheduler
+// invokes this method until a scoped maintenance permit is available.
+func (s *Retention) PurgeCrawlRefreshPredecessor(
+	ctx context.Context,
+	supersededBefore, deadGraceBefore time.Time,
+	permit CrawlRetirementPermit,
+) (result CrawlRetirementResult, err error) {
+	if s == nil || s.pool == nil || supersededBefore.IsZero() || deadGraceBefore.IsZero() {
+		return result, fmt.Errorf("invalid crawl retirement target or retention grace")
+	}
+	now := time.Now()
+	eventID := permit.EventID
+	if !contactlist.ValidPubkey(eventID) || !permit.PressureSafe || !permit.PressureHealthyUntil.After(now) ||
+		!permit.ValidUntil.After(now) || permit.ValidUntil.After(now.Add(crawlRetireMaxPermit)) ||
+		permit.MaxWALBytes <= 0 || (permit.TrimOversized && permit.ExpectedSpentAt == nil) {
+		return result, fmt.Errorf("%w: missing, unhealthy or expired maintenance permit", ErrCrawlRetirementDeferred)
+	}
+	end := permit.ValidUntil
+	if permit.PressureHealthyUntil.Before(end) {
+		end = permit.PressureHealthyUntil
+	}
+	ctx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+
+	claimCtx, stopClaim := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer stopClaim()
+	var start string
+	if err := s.pool.QueryRow(claimCtx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&start); err != nil {
+		return result, fmt.Errorf("%w: cannot observe starting WAL: %v", ErrCrawlRetirementWAL, err)
+	}
+	walCap := permit.MaxWALBytes
+	defer func() {
+		observeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
+		defer stop()
+		var walErr error
+		result.WALBytes, walErr = crawlRetirementWAL(observeCtx, s.pool, start)
+		if walErr != nil || result.WALBytes > walCap {
+			err = errors.Join(err, fmt.Errorf("%w at settlement: observed=%d limit=%d observation_error=%v", ErrCrawlRetirementWAL, result.WALBytes, walCap, walErr))
+		}
+	}()
+
+	var spentAt time.Time
+	var reservedBytes int64
+	// Spend the existing reservation once before any cascade can generate
+	// WAL, even if the maintenance process disappears after its attempt.
+	// An expired worker or automatic retry cannot reuse the same reserve.
+	err = pgx.BeginFunc(claimCtx, s.pool, func(tx pgx.Tx) error {
+		if err := lifecycle.BindServingTransaction(claimCtx, tx); err != nil {
+			return err
+		}
+		return tx.QueryRow(claimCtx, `
+		UPDATE replaceable_event_purge p
+		SET crawl_retire_spent_at=statement_timestamp(),
+		    crawl_retire_attempts=p.crawl_retire_attempts+1,
+		    crawl_retire_wal_bytes=CASE WHEN $4::timestamptz IS NULL THEN p.crawl_retire_wal_bytes ELSE $5 END
+		FROM events e
+		WHERE p.event_id=$1 AND e.id=p.event_id AND e.kind=3 AND e.first_seen_at<$2
+		  AND p.crawl_retire_wal_bytes IS NOT NULL
+		  AND p.crawl_retire_spent_at IS NOT DISTINCT FROM $4::timestamptz
+		  AND (NOT $6::boolean OR p.crawl_retire_oversized)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM jobs WHERE idempotency_key='derive_event_bundle:' || e.id
+		      AND (status IN ('pending','running') OR (status='dead' AND updated_at>$3))
+		  )
+		RETURNING p.crawl_retire_spent_at,p.crawl_retire_wal_bytes
+		`, eventID, supersededBefore, deadGraceBefore, permit.ExpectedSpentAt, permit.MaxWALBytes, permit.TrimOversized).Scan(&spentAt, &reservedBytes)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, fmt.Errorf("%w: no matching due retirement reservation", ErrCrawlRetirementDeferred)
+	}
+	if err != nil {
+		return result, fmt.Errorf("spend crawl retirement reserve: %w", err)
+	}
+	stopClaim()
+	walCap = min(permit.MaxWALBytes, reservedBytes)
+
+	defer func() {
+		if !errors.Is(err, ErrCrawlRetirementOversized) {
+			return
+		}
+		markCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
+		defer stop()
+		markErr := pgx.BeginFunc(markCtx, s.pool, func(tx pgx.Tx) error {
+			if err := lifecycle.BindServingTransaction(markCtx, tx); err != nil {
+				return err
+			}
+			_, err := tx.Exec(markCtx, `UPDATE replaceable_event_purge SET crawl_retire_oversized=true
+				WHERE event_id=$1 AND crawl_retire_spent_at=$2`, eventID, spentAt)
+			return err
+		})
+		if markErr != nil {
+			err = errors.Join(err, fmt.Errorf("record oversized retirement: %w", markErr))
+		}
+		metrics.IncContactListCrawlPubkey("retirement_oversized")
+	}()
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return result, err
+	}
+	defer func() {
+		rollbackCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='2s'; SET LOCAL lock_timeout='125ms'; SET LOCAL transaction_timeout='4s'; SET LOCAL enable_seqscan=off"); err != nil {
+		return result, err
+	}
+	if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
+		return result, err
+	}
+	if err := lockCrawlRetirementPredecessor(ctx, tx, eventID, spentAt, supersededBefore, deadGraceBefore); err != nil {
+		return result, err
+	}
+	if err := checkCrawlRetirementWAL(ctx, tx, start, walCap); err != nil {
+		return result, err
+	}
+
+	var trimmed int64
+	if permit.TrimOversized {
+		trimmed, result.ChildBytes, err = trimCrawlRetirementChildren(ctx, tx, eventID)
+	} else {
+		result.ChildRows, result.ChildBytes, err = checkCrawlRetirementChildren(ctx, tx, eventID)
+		if err == nil {
+			err = checkCrawlRetirementWAL(ctx, tx, start, walCap)
+		}
+		if err == nil {
+			err = deleteCrawlRetirementPredecessor(ctx, tx, eventID, spentAt)
+		}
+	}
+	if err != nil {
+		return result, err
+	}
+	if err := checkCrawlRetirementWAL(ctx, tx, start, walCap); err != nil {
+		return result, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return result, err
+	}
+	result.Deleted = !permit.TrimOversized
+	result.Trimmed = trimmed
+	if result.Deleted {
+		metrics.IncContactListCrawlPubkey("retirement_completed")
+	} else {
+		metrics.IncContactListCrawlPubkey("retirement_trimmed")
+	}
+	return result, nil
+}
+
+func deleteCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID string, spentAt time.Time) error {
+	tag, err := tx.Exec(ctx, "DELETE FROM events WHERE id=$1", eventID)
+	if err != nil {
+		return fmt.Errorf("delete verified crawl predecessor: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%w: predecessor changed", ErrCrawlRetirementDeferred)
+	}
+	tag, err = tx.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id=$1 AND crawl_retire_spent_at=$2", eventID, spentAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("%w: lost retirement queue ownership", ErrCrawlRetirementDeferred)
+	}
+	return nil
+}
+
+func lockCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID string, spentAt, age, deadGrace time.Time) error {
+	var author string
+	err := tx.QueryRow(ctx, "SELECT pubkey FROM events WHERE id=$1 AND kind=3", eventID).Scan(&author)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: predecessor no longer exists", ErrCrawlRetirementDeferred)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT relay_intel_lock_coordinate($1, 3, '')", author); err != nil {
+		return err
+	}
+	var ok bool
+	// FOR UPDATE on the parent conflicts with FK KEY SHARE from ordinary
+	// sightings and related inserts. A later READ COMMITTED statement sees
+	// children committed before the lock was acquired.
+	err = tx.QueryRow(ctx, `
+		SELECT true FROM events e JOIN replaceable_event_purge p ON p.event_id=e.id
+		WHERE e.id=$1 AND e.pubkey=$2 AND e.kind=3 AND e.first_seen_at<$3
+		  AND p.crawl_retire_spent_at=$4 AND pg_column_size(e.raw_json)<=$5
+		FOR UPDATE OF e,p
+	`, eventID, author, age, spentAt, crawlRetireMaxRawBytes).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: predecessor or reserved claim no longer valid", ErrCrawlRetirementDeferred)
+	}
+	if err != nil {
+		return err
+	}
+
+	err = tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		    SELECT 1 FROM (VALUES ($2::text)) AS source(pubkey)
+	`+nostr.NewestAcceptedContactListSQL+`
+		    JOIN replaceable_state r ON r.pubkey=source.pubkey AND r.kind=3 AND r.d_tag=''
+		    JOIN contact_lists_latest c ON c.pubkey=source.pubkey AND c.event_id=r.event_id
+		    JOIN events old ON old.id=$1
+		    WHERE NOT winner.verification_over_budget AND winner.id=r.event_id
+		      AND (old.created_at<r.created_at OR (old.created_at=r.created_at AND old.id>r.event_id))
+		)
+		AND NOT EXISTS (
+		    SELECT 1 FROM jobs WHERE idempotency_key='derive_event_bundle:' || $1
+		    AND (status IN ('pending','running') OR (status='dead' AND updated_at>$3))
+		)
+		AND NOT EXISTS (
+		    SELECT 1 FROM relay_intel_repairs WHERE winner_event_id=$1
+		    AND status IN ('pending','queued','running')
+		)
+	`, eventID, author, deadGrace).Scan(&ok)
+	if err != nil {
+		return fmt.Errorf("verify scoped retirement authority: %w", err)
+	}
+	if !ok {
+		return fmt.Errorf("%w: current graph or derivation still needs the predecessor", ErrCrawlRetirementDeferred)
+	}
+	return nil
+}
+
+type crawlRetireQueryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func crawlRetirementWAL(ctx context.Context, db crawlRetireQueryRower, start string) (int64, error) {
+	var wal int64
+	err := db.QueryRow(ctx, "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::bigint", start).Scan(&wal)
+	if err == nil && wal < 0 {
+		err = fmt.Errorf("WAL insert location regressed")
+	}
+	return wal, err
+}
+
+func checkCrawlRetirementWAL(ctx context.Context, db crawlRetireQueryRower, start string, cap int64) error {
+	wal, err := crawlRetirementWAL(ctx, db, start)
+	if err != nil || wal > cap {
+		return fmt.Errorf("%w: observed=%d limit=%d observation_error=%v", ErrCrawlRetirementWAL, wal, cap, err)
+	}
+	return nil
+}
