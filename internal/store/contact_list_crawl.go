@@ -503,6 +503,12 @@ func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry C
 	return markContactListCrawlFetched(ctx, s.pool, entry, winner, maxHops, cooldown)
 }
 
+func (a *LiveLifecycle) MarkContactListCrawlFetched(ctx context.Context, entry ContactListCrawlEntry, winner string, _ int, cooldown time.Duration) error {
+	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+		return MarkContactListFirstImportFetchedTx(ctx, tx, entry, winner, cooldown)
+	})
+}
+
 func MarkContactListFirstImportFetchedTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry, winner string, cooldown time.Duration) error {
 	// No new neighbors are processed in this mode. A later separately
 	// authorized normal cycle can reopen expansion at its approved hop cap.
@@ -545,7 +551,34 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 // MarkContactListCrawlFailed keeps previously certified evidence and records
 // the retry only for the current lease.
 func (s *PostgresStore) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
-	tag, err := s.pool.Exec(ctx, `
+	return markContactListCrawlFailed(ctx, s.pool, entry, retryAfter, cause)
+}
+
+func (a *LiveLifecycle) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
+	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+		return markContactListCrawlFailed(ctx, tx, entry, retryAfter, cause)
+	})
+}
+
+func (a *LiveLifecycle) finishContactListFirstImport(ctx context.Context, entry ContactListCrawlEntry, finish func(pgx.Tx) error) error {
+	if entry.Lane != "first_import" {
+		return errors.New("serving crawler requires a first-import claim")
+	}
+	return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {
+			return err
+		}
+		if err := FenceContactCrawl(ctx, tx, a.expected); err != nil {
+			return err
+		}
+		return finish(tx)
+	})
+}
+
+func markContactListCrawlFailed(ctx context.Context, q interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
+	tag, err := q.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_error = $3,
 		    next_eligible_at = now() + make_interval(secs =>

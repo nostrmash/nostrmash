@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,14 @@ func TestLifecycleLiveReceiptAndCheckpointFence(t *testing.T) {
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.FenceContactCrawl(ctx, tx, writer.ContactCrawlBinding()) }); err != nil {
 		t.Fatalf("current crawler reservation: %v", err)
 	}
+	author := strings.Repeat("a", 64)
+	if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl (pubkey, hop) VALUES ($1, 0)`, author); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := writer.ClaimNextContactListFirstImport(ctx, time.Minute)
+	if err != nil || len(claimed) != 1 || claimed[0].Pubkey != author {
+		t.Fatalf("first-import claim: %+v, %v", claimed, err)
+	}
 	activate(next)
 	reopened := open()
 	_, _, samePrimary, sameCensus := reopened.Subscription()
@@ -115,6 +124,29 @@ func TestLifecycleLiveReceiptAndCheckpointFence(t *testing.T) {
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.FenceContactCrawl(ctx, tx, writer.ContactCrawlBinding()) }); !errors.Is(err, store.ErrLifecycleGeneration) {
 		t.Fatalf("stale crawler reservation: %v", err)
 	}
+	if err := writer.MarkContactListCrawlFetched(ctx, claimed[0], "", 3, time.Hour); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("stale crawler completion: %v", err)
+	}
+	if err := writer.MarkContactListCrawlFailed(ctx, claimed[0], time.Hour, errors.New("old observation")); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("stale crawler failure: %v", err)
+	}
+	assertLifecycleCount(t, pool, 1, `SELECT count(*) FROM contact_list_crawl
+		WHERE pubkey=$1 AND lease_token::text=$2 AND consecutive_failures=0 AND last_complete_at IS NULL`, author, claimed[0].Token)
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl SET lease_until=now() WHERE pubkey=$1`, author); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed, err := reopened.ClaimNextContactListFirstImport(ctx, time.Minute)
+	if err != nil || len(reclaimed) != 1 || reclaimed[0].Token == claimed[0].Token {
+		t.Fatalf("reopened crawl claim: %+v, %v", reclaimed, err)
+	}
+	if err := reopened.MarkContactListCrawlFetched(ctx, claimed[0], "", 3, time.Hour); !errors.Is(err, store.ErrContactCrawlLeaseLost) {
+		t.Fatalf("replaced crawler lease: %v", err)
+	}
+	if err := reopened.MarkContactListCrawlFetched(ctx, reclaimed[0], "", 3, time.Hour); err != nil {
+		t.Fatalf("restarted crawler completion: %v", err)
+	}
+	assertLifecycleCount(t, pool, 1, `SELECT count(*) FROM contact_list_crawl
+		WHERE pubkey=$1 AND lease_token IS NULL AND found_list=FALSE AND last_complete_at IS NOT NULL`, author)
 	for _, group := range []string{samePrimary, sameCensus} {
 		if cp, err := reopened.GetIngestCheckpoint(ctx, relay, model.ModeLive, group); err != nil || cp == nil {
 			t.Fatalf("restart cursor %+v: %v", cp, err)
