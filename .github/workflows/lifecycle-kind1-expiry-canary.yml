@@ -28,10 +28,12 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_EXPIRY_ACTOR_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_EXPIRY_ACTOR_LOGIN_URL: postgres://nostrmash_lifecycle_expirer:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_EXPIRY_SERVING_LOGIN_URL: postgres://nostrmash_runtime:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
       TEST_EXPIRY_PRODUCER_LOGIN_URL: postgres://kind1_creator_fixture:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_AUDIT_LOGIN_URL: postgres://kind1_audit_fixture:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,5 +62,7 @@ jobs:
           "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor.sql"
           "${psql[@]}" -c "CREATE ROLE kind1_creator_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ('creator',sha256('fixture-key-placeholder'::bytea),8)"
           "${psql[@]}" -v producer_login=kind1_creator_fixture -v evidence_owner=creator < scripts/ops/bind-lifecycle-reference-producer.sql
+          "${psql[@]}" -c "CREATE ROLE kind1_audit_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'"
+          "${psql[@]}" -v audit_role=kind1_audit_fixture < scripts/ops/provision-lifecycle-audit-role.sql
       - name: Qualify the exact actor, live signed custody and closed-frontier controls
-        run: go test ./internal/store -run '^TestLifecycleExactKind1ExpiryActor$' -v -count=1 -timeout=3m
+        run: go test ./internal/store ./internal/store/retention -run 'LifecycleExactKind1ExpiryActor|LifecycleAudit|PreviewLifecycle' -v -count=1 -timeout=3m

@@ -18,6 +18,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
 
 func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
@@ -25,7 +26,8 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	expiryURL := os.Getenv("TEST_EXPIRY_ACTOR_LOGIN_URL")
 	servingURL := os.Getenv("TEST_EXPIRY_SERVING_LOGIN_URL")
 	producerURL := os.Getenv("TEST_EXPIRY_PRODUCER_LOGIN_URL")
-	if ownerURL == "" || expiryURL == "" || servingURL == "" || producerURL == "" {
+	auditURL := os.Getenv("TEST_EXPIRY_AUDIT_LOGIN_URL")
+	if ownerURL == "" || expiryURL == "" || servingURL == "" || producerURL == "" || auditURL == "" {
 		t.Skip("requires an isolated public-schema database with the separately installed expiry actor")
 	}
 	ctx := t.Context()
@@ -49,6 +51,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(producerPool.Close)
+	auditor, err := pgxpool.New(ctx, auditURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(auditor.Close)
 	var digest string
 	if err := owner.QueryRow(ctx, `SELECT active_digest FROM lifecycle_policy_state WHERE active_generation=1`).Scan(&digest); err != nil {
 		t.Fatal(err)
@@ -110,6 +117,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	}
 	if _, _, err := call(stage(eligible, []int64{1, 2, 3, 4}, 0)); err == nil || !strings.Contains(err.Error(), "authenticated evidence") {
 		t.Fatalf("expiry did not require authenticated inventories: %v", err)
+	}
+	previewRequest := retention.LifecyclePreviewRequest{Generation: 1, EvidenceDigest: digest,
+		AsOf: now, Days: 90, Limit: 16, ActiveEvidence: true}
+	if _, err := retention.New(auditor).PreviewKind1ExpiryPage(ctx, previewRequest); err == nil || !strings.Contains(err.Error(), "signed custody") {
+		t.Fatal("an absent producer inventory allowed exact candidate export")
 	}
 	var receipts []int64
 	for _, producer := range []string{"creator", "enforcement", "financial", "user_references"} {
@@ -210,6 +222,10 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		if _, _, err := call(ticket); err == nil || !strings.Contains(err.Error(), "protection") {
 			t.Fatalf("a new reference or late first observation did not refuse expiry: %v", err)
 		}
+	}
+	preview, err := retention.New(auditor).PreviewKind1ExpiryPage(ctx, previewRequest)
+	if err != nil || len(preview.PayloadByID) != 1 || len(preview.PayloadByID[eligible]) != 64 || len(preview.EvidenceReceipts) != 4 {
+		t.Fatalf("exact read-only review selected unexpected sources: %+v %v", preview, err)
 	}
 	validTicket := stage(eligible, receipts, 0)
 	deleted, frontier, err := call(validTicket)

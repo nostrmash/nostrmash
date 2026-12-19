@@ -61,6 +61,7 @@ func run() error {
 	pinFile := flag.String("pins", "", "optional local manifest of additive protected references")
 	custody := flag.Bool("registered-custody", false, "require four current signed inventories for this proposed generation")
 	activeCustody := flag.Bool("active-custody", false, "require four current signed inventories for this elected generation")
+	exactKind1 := flag.Bool("exact-kind1-candidates", false, "output at most 32 exact candidate hashes from one active-custody page")
 	expirySQL := flag.Bool("print-kind1-expiry-install-sql", false, "print the separate DBA installation SQL without connecting to a database")
 	flag.Parse()
 	if *expirySQL {
@@ -77,6 +78,9 @@ func run() error {
 	}
 	if *custody && *activeCustody {
 		return fmt.Errorf("select either staged or active custody evidence")
+	}
+	if *exactKind1 && (!*activeCustody || *pages != 1 || *family != "canonical_background" || *pinFile != "") {
+		return fmt.Errorf("exact kind-1 candidates require one page of canonical background with active custody")
 	}
 	effective, err := config.LoadLifecyclePolicy()
 	if err != nil {
@@ -146,6 +150,13 @@ func run() error {
 	if *custody || *activeCustody {
 		request.EvidenceDigest = effective.Digest
 		request.ActiveEvidence = *activeCustody
+	}
+	if *exactKind1 {
+		page, err := reader.PreviewKind1ExpiryPage(ctx, request)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(page)
 	}
 	results := make([]retention.LifecyclePreviewReport, 0, *pages)
 	for i := 0; i < *pages; i++ {
