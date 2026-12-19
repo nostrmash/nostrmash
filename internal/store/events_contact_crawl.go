@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
 )
@@ -24,10 +25,30 @@ const (
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
 type ContactCrawlImportWork struct {
+	Authority   LifecycleProposalRef
 	MaxWALBytes int64
 	WALStartLSN string
 	Preflight   func(context.Context, pgx.Tx) error
 	Project     func(context.Context, pgx.Tx, string) error
+}
+
+// FenceContactCrawl keeps queued crawl work and canonical projection under
+// the same graph policy. An old reservation cannot cross a generation cut.
+func FenceContactCrawl(ctx context.Context, tx pgx.Tx, authority LifecycleProposalRef) error {
+	policy, _, err := claimExpectedLifecycle(ctx, tx, authority)
+	if err != nil || policy == nil {
+		return err
+	}
+	intent := policy.AcquisitionIntent(lifecycle.Background, 3)
+	if !policy.Features[lifecycle.Graph] || (intent != lifecycle.CanonicalCandidate && intent != lifecycle.CurrentCandidate) {
+		return ErrLifecycleGeneration
+	}
+	if policy.State != nil && (policy.State.Graph.AcquireScope != lifecycle.BroadScope ||
+		policy.State.Graph.ProjectionScope != lifecycle.BroadScope ||
+		policy.State.Budget != nil && policy.State.Budget.GraphBytes != nil) {
+		return ErrLifecycleGeneration
+	}
+	return nil
 }
 
 type crawlProjection func(context.Context, pgx.Tx, string) error
@@ -85,6 +106,9 @@ func (s *PostgresStore) InsertCrawledContactList(
 	}()
 	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '2s'; SET LOCAL lock_timeout = '125ms'; SET LOCAL transaction_timeout = '4s'`); err != nil {
 		return false, fmt.Errorf("set crawl admission timeouts: %w", err)
+	}
+	if err := FenceContactCrawl(ctx, tx, work.Authority); err != nil {
+		return false, err
 	}
 	if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
 		return false, err

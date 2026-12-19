@@ -50,6 +50,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	var plan derivation.ContactCrawlProfileStatsPlan
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
 		store.ContactCrawlImportWork{
+			Authority:   store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
 			MaxWALBytes: input.MaxWALBytes,
 			WALStartLSN: input.WALStartLSN,
 			Preflight: func(ctx context.Context, tx pgx.Tx) error {
@@ -80,7 +81,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.IncContactListCrawlPubkey("admission_history_over_budget")
 		return nil
 	}
-	if errors.Is(err, derivation.ErrContactCrawlImportDeferred) || errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrContactCrawlLeaseLost) {
+	if errors.Is(err, derivation.ErrContactCrawlImportDeferred) || errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrContactCrawlLeaseLost) || errors.Is(err, store.ErrLifecycleGeneration) {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
 		return nil
 	}

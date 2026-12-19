@@ -96,7 +96,7 @@ func TestDisposableBootstrapRehearsal(t *testing.T) {
 			FilterGroups: map[string]config.FilterGroup{"default_v1": {Kinds: []int{1}}}},
 		TrustGate: config.IngestorTrustGateConfig{Mode: "trusted_only"},
 	}
-	r, err := buildRunner(slog.Default(), cfg, pool)
+	r, err := buildRunner(t.Context(), slog.Default(), cfg, pool)
 	if err != nil {
 		t.Fatal(err)
 	}

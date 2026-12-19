@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
-func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue) *crawlRecoveryAdmission {
+func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, authority store.LifecycleProposalRef) *crawlRecoveryAdmission {
 	if processor == nil || queue == nil {
 		return nil
 	}
@@ -38,11 +39,12 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue) *cr
 			if drain := observedAt.Add(jobs.ContactCrawlImportDrain); deadline.After(drain) {
 				deadline = drain
 			}
-			return queue.EnqueueContactCrawlImport(ctx, jobs.ContactCrawlImportPayload{
+			return queue.EnqueueContactCrawlImportFenced(ctx, jobs.ContactCrawlImportPayload{
+				LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
 				Event: verified.RawJSON, Relay: candidate.relay, ObservedAt: observedAt,
 				ValidUntil: deadline, Author: entry.Pubkey, ClaimToken: entry.Token, Cooldown: cooldown,
 				PermitProcess: grant.process, MaxWALBytes: grant.maxWALBytes,
-			})
+			}, func(ctx context.Context, tx pgx.Tx) error { return store.FenceContactCrawl(ctx, tx, authority) })
 		},
 	}
 }

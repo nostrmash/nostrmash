@@ -156,7 +156,13 @@ func upsertIngestCheckpoint(ctx context.Context, db interface {
 
 // SaveAnalyticsRelayCoverage records progress of one uninterrupted live subscription.
 func (s *PostgresStore) SaveAnalyticsRelayCoverage(ctx context.Context, url, group string, start, end time.Time) error {
-	_, err := s.pool.Exec(ctx, `
+	return saveAnalyticsRelayCoverage(ctx, s.pool, url, group, start, end)
+}
+
+func saveAnalyticsRelayCoverage(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, url, group string, start, end time.Time) error {
+	_, err := db.Exec(ctx, `
 		INSERT INTO analytics_relay_coverage (relay_url, filter_group, started_at, observed_through)
 		VALUES ($1,$2,$3,$4)
 		ON CONFLICT (relay_url,filter_group,started_at) DO UPDATE

@@ -40,6 +40,21 @@ func claimCanonicalLifecycle(ctx context.Context, tx pgx.Tx) (*lifecycle.Effecti
 	return &policy, closedBefore, nil
 }
 
+func claimExpectedLifecycle(ctx context.Context, tx pgx.Tx, expected LifecycleProposalRef) (*lifecycle.Effective, int64, error) {
+	policy, closed, err := claimCanonicalLifecycle(ctx, tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var observed LifecycleProposalRef
+	if policy != nil {
+		observed = LifecycleProposalRef{Generation: policy.Generation, Digest: policy.Digest}
+	}
+	if observed != expected {
+		return nil, 0, ErrLifecycleGeneration
+	}
+	return policy, closed, nil
+}
+
 // requireLegacyBackfill reserves the original authority for historical writes.
 // A return to Legacy cannot re-open a previously closed canonical interval.
 func requireLegacyBackfill(ctx context.Context, tx pgx.Tx) error {
