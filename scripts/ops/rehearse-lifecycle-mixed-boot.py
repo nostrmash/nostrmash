@@ -116,11 +116,13 @@ def verify_activation_hold(dirs):
     try:
         for version in ("foundation", "staged"):
             for role in ROLES:
-                env = dict(environment(role), INGESTOR_MODE="live", INGESTOR_RELAY_URLS="wss://127.0.0.1:9")
+                relay = "wss://127.0.0.1:9"
+                env = dict(environment(role), INGESTOR_MODE="live", INGESTOR_RELAY_URLS=relay,
+                           INGESTOR_RELAY_ALLOWLIST=relay)
                 result = subprocess.run([dirs[version] / role], env=env, capture_output=True, text=True, timeout=10)
                 assert result.returncode != 0, f"{version}/{role} booted under an unsupported generation"
                 assert "binary does not support the active lifecycle generation" in result.stdout + result.stderr, (
-                    f"{version}/{role} did not refuse the active generation")
+                    f"{version}/{role} did not refuse the active generation: {(result.stdout + result.stderr)[-1500:]}")
                 print(json.dumps({"phase": "activation_hold", "role": role, "revision": version,
                                   "generation": 1, "refused": True}, sort_keys=True))
     finally:
