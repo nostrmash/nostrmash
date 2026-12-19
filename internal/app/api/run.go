@@ -365,7 +365,6 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		defaultRelays = cfg.Relay.URLs
 	}
 	v1Options := wsOptions
-	v1Options.Dialect = api_primal.WSDialectPrimalV1
 	v1Options.ServerPubkey = cfg.PrimalWS.V1ServerPubkey
 	v1Options.DefaultRelays = defaultRelays
 	v1Options.DefaultSettings = readOptionalFile(cfg.PrimalWS.DefaultSettingsPath)
@@ -373,9 +372,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	v1Options.RecommendedUsers = cfg.PrimalWS.RecommendedUsers
 	v1Options.BlossomServers = cfg.PrimalWS.BlossomServers
 	v1Options.MediaFetchEnabled = cfg.PrimalWS.MediaFetchEnabled
-	v1Options.Persister = primalCanonicalPersister{store: queryStore}
-	v1Options.Publisher = relaypublish.New()
-	primalWSV1, err := api_primal.NewWSGateway(queryStore, v1Options)
+	primalWSV1, err := newPrimalV1Gateway(queryStore, v1Options)
 	if err != nil {
 		return err
 	}
@@ -656,6 +653,13 @@ func (a personalizedTrustAdapter) GetRanking(
 		})
 	}
 	return out, nil
+}
+
+func newPrimalV1Gateway(queryStore *store.PostgresStore, options api_primal.WSGatewayOptions) (api_primal.WSGateway, error) {
+	options.Dialect = api_primal.WSDialectPrimalV1
+	options.Persister = primalCanonicalPersister{store: queryStore}
+	options.Publisher = relaypublish.New()
+	return api_primal.NewWSGateway(queryStore, options)
 }
 
 type primalCanonicalPersister struct {

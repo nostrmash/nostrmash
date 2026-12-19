@@ -18,6 +18,14 @@ import (
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
+type canonicalWritePath uint8
+
+const (
+	canonicalDirect canonicalWritePath = iota
+	canonicalGuardedNote
+	canonicalPublication
+)
+
 // InsertCanonicalEvent stores a canonical event, its expanded tags, and relay provenance.
 // Event + tags + provenance are written in one transaction.
 func (s *PostgresStore) InsertCanonicalEvent(
@@ -39,7 +47,7 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	relayURL string,
 	relaySeenAt time.Time,
 ) (outcome CanonicalInsertResult, err error) {
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, false)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, canonicalDirect)
 }
 
 // GuardedNoteVisible checks current local visibility for a signed kind-1 miss.
@@ -67,11 +75,11 @@ func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event
 	if event.Kind != 1 {
 		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
 	}
-	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, true)
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalGuardedNote)
 }
 
 func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Event, tags [][]string,
-	relayURL string, relaySeenAt time.Time, guardedNote bool) (outcome CanonicalInsertResult, err error) {
+	relayURL string, relaySeenAt time.Time, path canonicalWritePath) (outcome CanonicalInsertResult, err error) {
 	started := time.Now()
 	ctx, span := traceutil.StartSpan(ctx, "store.insert_canonical_event")
 	defer func() {
@@ -93,7 +101,8 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if guardedNote {
+	switch path {
+	case canonicalGuardedNote:
 		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
 		if err != nil {
 			return outcome, err
@@ -101,8 +110,16 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		if !visible {
 			return outcome, readmodel.ErrEventWithheld
 		}
+		outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
+	case canonicalPublication:
+		policy, closedBefore, claimErr := claimCanonicalLifecycle(ctx, tx)
+		if claimErr != nil {
+			return outcome, claimErr
+		}
+		outcome, err = s.publishCanonicalWithPolicy(ctx, tx, policy, closedBefore, event, tags, relayURL, relaySeenAt)
+	default:
+		outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
 	}
-	outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
 	if err != nil {
 		return outcome, err
 	}

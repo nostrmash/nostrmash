@@ -1,7 +1,11 @@
 package store_test
 
 import (
+	"context"
 	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"testing"
 	"time"
 
@@ -49,5 +53,60 @@ func TestLifecyclePublicationReportsCommittedAndRemoteOnlyCases(t *testing.T) {
 			t.Fatalf("an uncommitted revision was reported as stored: %+v %v", denied, err)
 		}
 		assertLifecycleCount(t, pool, 0, "SELECT count(*) FROM events WHERE id=$1", id)
+	}
+}
+
+func TestLifecycleCanonicalClaimUsesFunctionPrivilegeAlone(t *testing.T) {
+	ctx := t.Context()
+	pool := lifecycleFixture(t)
+	var schema string
+	if err := pool.QueryRow(ctx, "SELECT current_schema").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	operator := pgx.Identifier{schema + "_writer"}.Sanitize()
+	if _, err := pool.Exec(ctx, "CREATE ROLE "+operator+" NOLOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		if _, err := pool.Exec(cleanup, "DROP OWNED BY "+operator+"; DROP ROLE "+operator); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := pool.Exec(ctx, "GRANT USAGE ON SCHEMA "+pgx.Identifier{schema}.Sanitize()+" TO "+operator); err != nil {
+		t.Fatal(err)
+	}
+	claim := func(granted bool) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SET LOCAL ROLE "+operator); err != nil {
+				return err
+			}
+			var generation int64
+			if err := tx.QueryRow(ctx, "SELECT generation FROM lifecycle_claim_canonical_write()").Scan(&generation); err != nil {
+				return err
+			}
+			if generation != 0 || !granted {
+				t.Fatalf("unexpected canonical policy returned to the writer: %d", generation)
+			}
+			var update bool
+			if err := tx.QueryRow(ctx, `SELECT has_table_privilege('lifecycle_policy_state','UPDATE')`).Scan(&update); err != nil {
+				return err
+			}
+			if update {
+				t.Fatal("claim required mutation authority on policy state")
+			}
+			return nil
+		})
+	}
+	var denied *pgconn.PgError
+	if err := claim(false); !errors.As(err, &denied) || denied.Code != "42501" {
+		t.Fatalf("unscoped role could claim an authority: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "GRANT EXECUTE ON FUNCTION lifecycle_claim_canonical_write() TO "+operator); err != nil {
+		t.Fatal(err)
+	}
+	if err := claim(true); err != nil {
+		t.Fatal(err)
 	}
 }
