@@ -64,7 +64,7 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 			return
 		}
 		requests.Add(1)
-		if err := conn.WriteJSON([]any{"EVENT", message[1], json.RawMessage(fixture.Synthetic.Later)}); err != nil {
+		if err := conn.WriteJSON([]any{"EVENT", message[1], fixture.Synthetic.Later}); err != nil {
 			t.Error(err)
 			return
 		}
