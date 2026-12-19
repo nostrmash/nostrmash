@@ -18,8 +18,8 @@ permissions:
 
 jobs:
   legacy-upgrade:
-    # The lifecycle rehearsal includes the separately tested writer-barrier
-    # migrations. This job qualifies only the five-migration foundation cut.
+    # Qualify the exact additive set for the selected release while authority
+    # remains Legacy. Specialized jobs qualify each later election separately.
     if: github.event_name == 'workflow_dispatch' || github.head_ref != 'resource-efficiency-v2/enforced-lifecycle-rehearsal'
     runs-on: ubuntu-latest
     timeout-minutes: 14
@@ -76,17 +76,28 @@ jobs:
           base = dict(line.split('|') for line in (tmp/'schema175').read_text().splitlines())
           current = dict(line.split('|') for line in (tmp/'foundation').read_text().splitlines())
           added = sorted(set(current)-set(base))
-          assert [int(name.split('/')[1].split('_')[0]) for name in added] == [179,180,181,182,184], added
+          expected = {179, 180, 181, 182, 184}
+          if Path('migrations/000185_lifecycle_canonical_write_authority.sql').is_file():
+              expected.update({183, 185})
+          if Path('migrations/000176_historical_effects_shadow.sql').is_file():
+              expected.add(176)
+          assert {int(name.split('/')[1].split('_')[0]) for name in added} == expected, added
           assert all(current[name] == digest for name,digest in base.items())
           for name in added:
               assert sha256(Path(name).read_bytes()).hexdigest() == current[name]
               print(name, current[name])
           PY
+          barriers=0
+          if [[ -f migrations/000185_lifecycle_canonical_write_authority.sql ]]; then barriers=10; fi
           "${psql[@]}" -c "SELECT s.active_generation=0, s.proposed_generation IS NULL,
             to_regclass('binary_graph_control') IS NULL,
-            NOT EXISTS (SELECT FROM pg_trigger WHERE tgname='lifecycle_write_barrier'),
+            (SELECT count(*)=$barriers AND coalesce(bool_and(tgenabled='D'),true)
+               FROM pg_trigger WHERE tgname='lifecycle_write_barrier'),
             (SELECT phase='disabled' AND generation=0 FROM qualified_audience_publication)
             FROM lifecycle_policy_state s WHERE s.singleton" | grep -Fx 't|t|t|t|t'
+          if [[ -f migrations/000176_historical_effects_shadow.sql ]]; then
+            "${psql[@]}" -c 'SELECT NOT historical_owns_totals() AND NOT EXISTS (SELECT FROM historical_effect_scope)' | grep -Fx t
+          fi
       - name: Propose Balanced and confirm Legacy across old and new processes
         run: |
           set -euo pipefail
