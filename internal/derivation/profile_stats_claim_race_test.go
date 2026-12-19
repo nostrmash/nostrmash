@@ -18,6 +18,14 @@ func TestProfileStatsContentionAfterClaimPreservesPromotedRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `
+		-- Advisory locks span the database, including the other test
+		-- schemas used concurrently by the race suite. Keep this fixture's
+		-- stripe outside the production range while exercising the same
+		-- conflict between its writer and its sweeper.
+		CREATE OR REPLACE FUNCTION profile_follower_lock_stripe(p_pubkey text)
+		RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $$
+		    SELECT 1024 + (hashtext(p_pubkey) & 1023)
+		$$;
 		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES
 		    ('test-note', 'oldest', extract(epoch from now())::bigint, 1, 'sig', 'note', '{"tags":[]}');
 		INSERT INTO pending_profile_stats_recomputes (pubkey, marked_at) VALUES
