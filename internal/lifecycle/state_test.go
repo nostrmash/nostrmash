@@ -61,7 +61,19 @@ func TestCurrentStateVersionAndPresets(t *testing.T) {
 			if test.preset == "archive" && p.Retention[lifecycle.Superseded].Mode != lifecycle.Unlimited {
 				t.Fatal("version 2 Archive must explicitly retain eligible superseded proof")
 			}
+			if test.preset == "archive" && p.State.Graph.Quiet.Mode != lifecycle.NotApplicable {
+				t.Fatal("Archive should report quiet dematerialisation as inapplicable")
+			}
 		})
+	}
+}
+
+func TestCurrentStatePartialOverridePreservesOtherPresetChoices(t *testing.T) {
+	p := resolveStateFixture(t, 2, 3, "balanced", `,"state":{"profile":{"inactivity":{"mode":"finite","days":180}},"graph":{"quiet":{"mode":"inherit"}}}`)
+	if *p.State.Profile.Inactivity.Days != 180 || *p.State.Profile.Quiet.Days != 90 ||
+		p.State.Profile.Dormant != lifecycle.ReducedDormant || p.State.Profile.AcquireScope != lifecycle.BroadScope ||
+		*p.State.Graph.Inactivity.Days != 365 || p.State.Graph.Quiet.Mode != lifecycle.Inherited {
+		t.Fatalf("independent state overrides changed other decisions: %+v", p.State)
 	}
 }
 

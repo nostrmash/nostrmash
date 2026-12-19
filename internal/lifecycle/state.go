@@ -70,7 +70,7 @@ func resolveState(m *StateManifest, p Effective) (*StatePolicy, error) {
 		trial.Inactivity, trial.Quiet = days(180), days(60)
 	case Archive:
 		trial.Inactivity = Horizon{Mode: Unlimited}
-		trial.Quiet = Horizon{Mode: Inherited}
+		trial.Quiet = Horizon{Mode: NotApplicable}
 		trial.Dormant = FullDormant
 	}
 	s := &StatePolicy{Activity: ActivityPolicy{SignalVersion: 1, FreshDeliveryMinutes: 48 * 60, FutureSkewSeconds: 60, MinimumResidenceDays: 7},
@@ -82,12 +82,8 @@ func resolveState(m *StateManifest, p Effective) (*StatePolicy, error) {
 		if m.Activity != nil {
 			s.Activity = *m.Activity
 		}
-		if m.Profile != nil {
-			s.Profile = *m.Profile
-		}
-		if m.Graph != nil {
-			s.Graph = *m.Graph
-		}
+		s.Profile = overrideStateFamily(s.Profile, m.Profile)
+		s.Graph = overrideStateFamily(s.Graph, m.Graph)
 		if m.Budget != nil {
 			s.Budget = m.Budget
 		}
@@ -143,6 +139,28 @@ func copyHorizon(h Horizon) Horizon {
 	return h
 }
 
+func overrideStateFamily(defaults StateFamilyPolicy, override *StateFamilyPolicy) StateFamilyPolicy {
+	if override == nil {
+		return defaults
+	}
+	if override.Inactivity.Mode != "" || override.Inactivity.Days != nil {
+		defaults.Inactivity = override.Inactivity
+	}
+	if override.Quiet.Mode != "" || override.Quiet.Days != nil {
+		defaults.Quiet = override.Quiet
+	}
+	if override.Dormant != "" {
+		defaults.Dormant = override.Dormant
+	}
+	if override.AcquireScope != "" {
+		defaults.AcquireScope = override.AcquireScope
+	}
+	if override.ProjectionScope != "" {
+		defaults.ProjectionScope = override.ProjectionScope
+	}
+	return defaults
+}
+
 func validateStateFamily(p StateFamilyPolicy, budgeted bool) error {
 	for _, h := range []Horizon{p.Inactivity, p.Quiet} {
 		switch h.Mode {
@@ -150,12 +168,12 @@ func validateStateFamily(p StateFamilyPolicy, budgeted bool) error {
 			if h.Days == nil || *h.Days < 1 || *h.Days > 36525 {
 				return errors.New("finite state horizons require 1–36525 days")
 			}
-		case Unlimited, Inherited:
+		case Unlimited, Inherited, NotApplicable:
 			if h.Days != nil {
 				return errors.New("days only applies to finite state horizons")
 			}
 		default:
-			return errors.New("state horizons must be finite, unlimited or inherited")
+			return errors.New("state horizons must be finite, unlimited, inherited or inapplicable")
 		}
 	}
 	if p.Inactivity.Mode == Finite && p.Quiet.Mode == Finite && *p.Quiet.Days > *p.Inactivity.Days {
