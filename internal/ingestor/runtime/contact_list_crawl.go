@@ -167,7 +167,11 @@ func runContactListCrawlCycle(
 		if !ok || (!grant.adaptive && !contactlist.ValidPubkey(grant.author)) {
 			return
 		}
-		if grant.adaptive {
+		if frontier, supported := st.(interface {
+			ClaimOrEnrollContactListFirstImport(context.Context, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
+		}); supported {
+			claimed, err = frontier.ClaimOrEnrollContactListFirstImport(ctx, grant.author, claimLease, cfg.MaxPending)
+		} else if grant.adaptive {
 			picker, supported := st.(interface {
 				ClaimNextContactListFirstImport(context.Context, time.Duration) ([]store.ContactListCrawlEntry, error)
 			})

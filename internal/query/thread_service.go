@@ -68,8 +68,12 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 	}
 	view.Event = raw
 	view.Ancestors, view.MissingAncestorIDs, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
-	if err != nil || focusMiss || s.hydrate == nil || len(view.MissingAncestorIDs) == 0 {
+	if err != nil || s.hydrate == nil {
 		return view, err
+	}
+	view.reconcileSignedAncestors(maxDepth)
+	if focusMiss || len(view.MissingAncestorIDs) == 0 {
+		return view, nil
 	}
 	parent, _ := nearestMissingThreadParent(raw, view.Ancestors, view.MissingAncestorIDs)
 	if parent == "" {
@@ -77,23 +81,46 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 	}
 	observed, observationErr := s.hydrate(ctx, parent)
 	view.Ancestors, view.MissingAncestorIDs, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
-	if err != nil || !threadReadThrough(parent, observed, observationErr) {
+	if err != nil {
 		return view, err
 	}
-	if refreshed, position := nearestMissingThreadParent(raw, view.Ancestors, view.MissingAncestorIDs); refreshed == parent {
+	if refreshed, position := nearestMissingThreadParent(raw, view.Ancestors, view.MissingAncestorIDs); refreshed == parent && threadReadThrough(parent, observed, observationErr) {
 		view.Ancestors = slices.Insert(slices.Clone(view.Ancestors), position, observed)
 		view.ReadThroughEventIDs = []string{parent}
 		view.MissingAncestorIDs = slices.DeleteFunc(slices.Clone(view.MissingAncestorIDs), func(id string) bool { return id == parent })
-		if _, farther := threadEventReference(observed); farther != "" && farther != parent && farther != id &&
-			!slices.Contains(view.MissingAncestorIDs, farther) && !slices.ContainsFunc(view.Ancestors, func(raw json.RawMessage) bool {
-			ancestorID, _ := threadEventReference(raw)
-			return ancestorID == farther
-		}) {
-			view.MissingAncestorIDs = append(view.MissingAncestorIDs, farther)
-			slices.Sort(view.MissingAncestorIDs)
+	}
+	view.reconcileSignedAncestors(maxDepth)
+	return view, nil
+}
+
+// An admitted source may become readable before its thread projection.
+// Carry its signed parent reference as an explicit gap without another fetch.
+func (view *ThreadView) reconcileSignedAncestors(maxDepth int) {
+	if maxDepth > 0 && len(view.Ancestors) >= maxDepth {
+		return
+	}
+	visible := make(map[string]bool, len(view.Ancestors)+1)
+	farther := make([]string, 0, len(view.Ancestors)+1)
+	record := func(raw json.RawMessage) {
+		id, parent := threadEventReference(raw)
+		if id == "" {
+			return
+		}
+		visible[id] = true
+		if parent != "" {
+			farther = append(farther, parent)
 		}
 	}
-	return view, nil
+	record(view.Event)
+	for _, raw := range view.Ancestors {
+		record(raw)
+	}
+	for _, parent := range farther {
+		if !visible[parent] && !slices.Contains(view.MissingAncestorIDs, parent) {
+			view.MissingAncestorIDs = append(view.MissingAncestorIDs, parent)
+		}
+	}
+	slices.Sort(view.MissingAncestorIDs)
 }
 
 func threadReadThrough(id string, raw json.RawMessage, err error) bool {

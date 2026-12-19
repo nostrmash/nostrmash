@@ -202,6 +202,8 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(thread.ReadThroughEventIDs) != 0 {
 		response["read_through_event_ids"] = thread.ReadThroughEventIDs
+	}
+	if len(thread.ReadThroughEventIDs) != 0 || len(thread.MissingAncestorIDs) != 0 {
 		response["coverage"] = "partial"
 	}
 	writeJSON(w, http.StatusOK, response)

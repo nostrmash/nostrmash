@@ -219,7 +219,8 @@ def verify_live_crawler(sql, fixture, configured, directory, commit, common, roo
         return found[0]
 
     def seed_crawler(event):
-        sql(f"INSERT INTO contact_list_crawl(pubkey,hop) VALUES ({quote(event['pubkey'])},0)")
+        sql(f"INSERT INTO profile_public_stats(pubkey,recent_activity_at,derivation_version) "
+            f"VALUES ({quote(event['pubkey'])},{event['created_at']},1)")
 
     def applied(event):
         owner, target, event_id = map(quote, (event["pubkey"], event["tags"][0][1], event["id"]))
