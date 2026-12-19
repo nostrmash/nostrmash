@@ -44,7 +44,12 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 				Event: verified.RawJSON, Relay: candidate.relay, ObservedAt: observedAt,
 				ValidUntil: deadline, Author: entry.Pubkey, ClaimToken: entry.Token, Cooldown: cooldown,
 				PermitProcess: grant.process, MaxWALBytes: grant.maxWALBytes,
-			}, func(ctx context.Context, tx pgx.Tx) error { return store.FenceContactCrawl(ctx, tx, authority) })
+			}, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.FenceContactCrawl(ctx, tx, authority); err != nil {
+					return err
+				}
+				return store.LockContactCrawlFirstImportTx(ctx, tx, entry)
+			})
 		},
 	}
 }

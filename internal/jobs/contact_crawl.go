@@ -127,6 +127,13 @@ func validCrawlPermitProcess(process string) bool {
 	return err == nil
 }
 
+func HasOutstandingContactCrawlImportTx(ctx context.Context, tx pgx.Tx, token string) (bool, error) {
+	var active bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM jobs WHERE idempotency_key=$1 AND status IN ('pending','running')
+		AND payload->>'crawl_claim_token'=$2)`, contactCrawlSlot, token).Scan(&active)
+	return active, err
+}
+
 // CheckContactCrawlImportSlot avoids network work while admission is busy or
 // after a hard failure. A new process still needs its own valid pilot permit
 // before it may retire a terminal failure from the previous grant.

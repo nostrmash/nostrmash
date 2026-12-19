@@ -21,18 +21,25 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	if err := json.Unmarshal(claim.Payload, &input); err != nil {
 		return fmt.Errorf("decode first-import reservation: %w", err)
 	}
+	settleUnused := func() error {
+		err := events.SettleUnusedContactCrawlImport(ctx, claim, input)
+		if errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrLifecycleGeneration) {
+			return nil
+		}
+		return err
+	}
 	// The lifetime is fixed at dispatch, even if the worker restarts or the
 	// ingestor issues another lease. Expiration settles unused work.
 	if !input.ValidUntil.After(time.Now()) {
 		metrics.IncContactListCrawlPubkey("admission_expired")
-		return nil
+		return settleUnused()
 	}
 	ctx, cancel := context.WithDeadline(ctx, input.ValidUntil)
 	defer cancel()
 
 	if len(input.Event) > jobs.ContactCrawlImportMaxBytes {
 		metrics.IncContactListCrawlPubkey("admission_over_budget")
-		return nil
+		return settleUnused()
 	}
 	result := nostr.ParseAndValidate(input.Event, nostr.Options{})
 	if !result.Valid() || result.Event.Kind != 3 || input.Author != result.Event.Pubkey || input.ClaimToken == "" || input.Cooldown <= 0 {
@@ -40,7 +47,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	}
 	if nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags).Expired(time.Now().Unix()) {
 		metrics.IncContactListCrawlPubkey("admission_expired")
-		return nil
+		return settleUnused()
 	}
 	event := model.Event{
 		ID: result.Event.ID, Pubkey: result.Event.Pubkey, Kind: result.Event.Kind,
@@ -79,11 +86,11 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	}
 	if errors.Is(err, derivation.ErrContactCrawlHistoryBudget) {
 		metrics.IncContactListCrawlPubkey("admission_history_over_budget")
-		return nil
+		return settleUnused()
 	}
 	if errors.Is(err, derivation.ErrContactCrawlImportDeferred) || errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrContactCrawlLeaseLost) || errors.Is(err, store.ErrLifecycleGeneration) {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
-		return nil
+		return settleUnused()
 	}
 	if err != nil {
 		metrics.IncContactListCrawlPubkey("admission_failed")
@@ -91,6 +98,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	}
 	if !persisted {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
+		return settleUnused()
 	}
 	return nil
 }
