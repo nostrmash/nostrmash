@@ -327,8 +327,12 @@ def verify_positive_serving(directory, commit, root):
                         f"AND relay_url IN ({quote(configured)},{quote(dynamic)}) AND last_event_id IS NOT NULL) c")
             before = json.loads(sql(progress))
             assert {row["last_event_id"] for row in before} >= {fixture[k]["id"] for k in ("note", "contact", "census")}
+            stopped_at = quote(sql("SELECT clock_timestamp()::text"))
             with live_roles(directory, commit, common, root, "balanced-reconnect"):
-                wait_for(lambda: all(row["since"] is not None for row in json.loads(sql(progress))), "resumed checkpoints")
+                wait_for(lambda: sql("SELECT count(*) FROM ingest_checkpoints WHERE mode='live' AND "
+                                     f"relay_url IN ({quote(configured)},{quote(dynamic)}) "
+                                     f"AND status='healthy' AND last_connected_at>{stopped_at}::timestamptz") == "2",
+                         "new connections on both configured and dynamic relays")
                 assert json.loads(sql(progress)) == before
                 exact_note("publication")
             print(json.dumps({"phase": "positive_serving", "generation": 1, "roles": list(ROLES),
