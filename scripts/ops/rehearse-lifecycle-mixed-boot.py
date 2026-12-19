@@ -220,6 +220,7 @@ def verify_positive_serving(directory, commit, root):
         common = dict(DATABASE_URL="postgres://nostrmash_runtime:fixture-only-serving-role@127.0.0.1:5432/nostrmash?sslmode=disable",
                       NOSTRMASH_LIFECYCLE_POLICY=manifest, NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST=pin,
                       INGESTOR_MODE="live", INGESTOR_TRUST_GATE_MODE="trusted_only", TRUST_ENABLE_COMPACT_RANKING="true",
+                      INGESTOR_TRUST_FETCH_ENABLED="false", INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED="false",
                       TRUST_SEED_PUBKEYS=seed, RELAY_REGISTRY_ENABLED="true", RELAY_REGISTRY_ALLOW_PRIVATE_NETWORK="true",
                       RELAY_REGISTRY_RECONCILE_POLL_INTERVAL="1s", INGESTOR_RELAY_URLS=configured,
                       INGESTOR_RELAY_ALLOWLIST=",".join((configured, dynamic)), INGESTOR_RELAY_REQUIRE_TLS="false")
