@@ -13,6 +13,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // profileSummaryEnrichmentTimeout bounds optional summary extras (related/rising)
@@ -71,6 +72,7 @@ type profilePublicSummaryResponse struct {
 	MetadataCreatedAt int64                       `json:"metadata_created_at"`
 	Profile           json.RawMessage             `json:"profile"`
 	Stats             profileSummaryStatsResponse `json:"stats"`
+	GraphCoverage     *readmodel.GraphCoverage    `json:"graph_coverage,omitempty"`
 	Hero              profileHeroResponse         `json:"hero"`
 	*ProfileRecentNotesSection
 	RelatedDiscovery profileRelatedDiscovery `json:"related_discovery"`
@@ -325,6 +327,7 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		MetadataCreatedAt: summary.Profile.MetadataCreatedAt,
 		Profile:           summary.Profile.ProfileJSON,
 		Stats:             profileSummaryStatsFrom(summary.Stats),
+		GraphCoverage:     summary.Stats.GraphCoverage,
 		Hero: profileHeroResponse{
 			Avatar:      identity.Picture,
 			DisplayName: chooseProfileDisplayName(identity),

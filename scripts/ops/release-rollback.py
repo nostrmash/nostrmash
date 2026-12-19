@@ -276,6 +276,12 @@ def runtime_contract(compose):
     for name, service in compose["services"].items():
         if name in (*APP_ROLES, "edge"):
             service.pop("image", None)
+            build = service.get("build")
+            labels = build.get("labels") if isinstance(build, dict) else None
+            if isinstance(labels, dict):
+                # The exact archive still includes this value. The pinned
+                # recovery definition drops the build block altogether.
+                labels.pop("coolify.build-fingerprint", None)
         service.pop("container_name", None)
         for field in RELEASE_ENV:
             service.get("environment", {}).pop(field, None)

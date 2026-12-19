@@ -134,6 +134,7 @@ class ReleaseRollbackTest(unittest.TestCase):
                 archive = folder / "images.tar.gz"
                 app, edge = image_archive(archive)
                 services = {role: {"image": "mutable", "container_name": f"{role}-{i}",
+                                   "build": {"context": ".", "labels": {"coolify.build-fingerprint": sha}},
                                    "environment": {"SOURCE_COMMIT": sha, "LIFECYCLE": str(i >= 3)},
                                    "labels": {"coolify.name": f"{role}-{i}", "stable": "route"}}
                             for role in (*rollback.APP_ROLES, "edge")}
