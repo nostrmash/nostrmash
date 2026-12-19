@@ -199,6 +199,11 @@ func (f *fakeStore) InsertGuardedNote(ctx context.Context, event model.Event, ta
 	return f.InsertCanonicalEventWithResult(ctx, event, tags, relayURL, seenAt)
 }
 
+func (f *fakeStore) InsertGuardedProfile(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (store.CanonicalInsertResult, error) {
+	return f.InsertCanonicalEventWithResult(ctx, event, tags, relayURL, seenAt)
+}
+
 func (f *fakeStore) InsertInvalidEvent(ctx context.Context, invalid model.InvalidEvent) error {
 	f.invalidWrites = append(f.invalidWrites, invalid)
 	return nil

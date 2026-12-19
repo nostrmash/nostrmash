@@ -1,6 +1,6 @@
 -- A zero frontier means canonical expiry has not closed any authored interval.
--- Only the lifecycle owner may move the frontier, after completing a signed
--- enclosure scan. The constraint on active_generation still requires Legacy.
+-- Only the lifecycle owner may move the frontier, after completing a
+-- dependency-checked expiry scan. The constraint on active_generation still requires Legacy.
 LOCK TABLE lifecycle_policy_state IN ACCESS EXCLUSIVE MODE NOWAIT;
 ALTER TABLE lifecycle_policy_state
     ADD COLUMN canonical_closed_before bigint NOT NULL DEFAULT 0 CHECK (canonical_closed_before >= 0);

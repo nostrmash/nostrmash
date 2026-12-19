@@ -23,6 +23,8 @@ type canonicalWritePath uint8
 const (
 	canonicalDirect canonicalWritePath = iota
 	canonicalGuardedNote
+	canonicalProfileLookup
+	canonicalRelayLookup
 	canonicalPublication
 )
 
@@ -78,6 +80,16 @@ func (s *PostgresStore) InsertGuardedNote(ctx context.Context, event model.Event
 	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalGuardedNote)
 }
 
+// InsertGuardedProfile accepts an exact signed profile receipt after the
+// transport has verified its requested identity and observation.
+func (s *PostgresStore) InsertGuardedProfile(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (CanonicalInsertResult, error) {
+	if event.Kind != 0 {
+		return CanonicalInsertResult{}, readmodel.ErrEventWithheld
+	}
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalProfileLookup)
+}
+
 func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Event, tags [][]string,
 	relayURL string, relaySeenAt time.Time, path canonicalWritePath) (outcome CanonicalInsertResult, err error) {
 	started := time.Now()
@@ -101,24 +113,18 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	switch path {
-	case canonicalGuardedNote:
-		visible, err := guardedNoteVisible(ctx, tx, event.ID, event.Pubkey, event.CreatedAt)
-		if err != nil {
-			return outcome, err
-		}
-		if !visible {
-			return outcome, readmodel.ErrEventWithheld
-		}
+	if path == canonicalDirect {
 		outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
-	case canonicalPublication:
+	} else {
 		policy, closedBefore, claimErr := claimCanonicalLifecycle(ctx, tx)
 		if claimErr != nil {
 			return outcome, claimErr
 		}
-		outcome, err = s.publishCanonicalWithPolicy(ctx, tx, policy, closedBefore, event, tags, relayURL, relaySeenAt)
-	default:
-		outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
+		if path == canonicalPublication {
+			outcome, err = s.publishCanonicalWithPolicy(ctx, tx, policy, closedBefore, event, tags, relayURL, relaySeenAt)
+		} else {
+			outcome, err = s.hydrateCanonicalWithPolicy(ctx, tx, policy, closedBefore, path, event, tags, relayURL, relaySeenAt)
+		}
 	}
 	if err != nil {
 		return outcome, err

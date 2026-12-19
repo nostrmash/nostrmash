@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
@@ -37,4 +38,22 @@ func claimCanonicalLifecycle(ctx context.Context, tx pgx.Tx) (*lifecycle.Effecti
 		return nil, 0, err
 	}
 	return &policy, closedBefore, nil
+}
+
+// OwnsPool identifies the pool used by this authority's serving entry point.
+func (s *PostgresStore) OwnsPool(pool *pgxpool.Pool) bool {
+	return s != nil && s.pool != nil && s.pool == pool
+}
+
+// FenceCreatorEvidence protects the capture transaction between candidate
+// selection and creation of its existing correction-window replay targets.
+func (s *PostgresStore) FenceCreatorEvidence(ctx context.Context, tx pgx.Tx) error {
+	policy, _, err := claimCanonicalLifecycle(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if policy != nil && !policy.Features[lifecycle.Analytics] {
+		return errors.New("creator capture is outside the active lifecycle policy")
+	}
+	return nil
 }

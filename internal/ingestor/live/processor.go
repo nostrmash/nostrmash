@@ -530,14 +530,18 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 
 		insert := p.store.InsertCanonicalEventWithResult
-		if lookup != nil && lookup.profile == nil {
-			store, ok := p.store.(interface {
+		if lookup != nil {
+			guarded, ok := p.store.(interface {
 				InsertGuardedNote(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
+				InsertGuardedProfile(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
 			})
 			if !ok {
-				return errors.New("canonical store does not support guarded note admission")
+				return errors.New("canonical store does not support guarded lookup admission")
 			}
-			insert = store.InsertGuardedNote
+			insert = guarded.InsertGuardedNote
+			if lookup.profile != nil {
+				insert = guarded.InsertGuardedProfile
+			}
 		}
 		outcome, err := insert(ctx, event, result.Event.Tags, relayURL, seenAt)
 		if err != nil {

@@ -237,10 +237,14 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				}
 				if len(observation.RelayObservations) > 0 {
 					if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
-						if errors.Is(err, readmodel.ErrEventWithheld) {
+						switch {
+						case errors.Is(err, readmodel.ErrEventWithheld):
 							return nil, err
+						case errors.Is(err, readmodel.ErrLookupReadThrough):
+							return observation.RawJSON, nil
+						default:
+							log.Debug("event_lookup_admission_delayed", "error", err)
 						}
-						log.Debug("event_lookup_admission_delayed", "error", err)
 					}
 				}
 				return observation.RawJSON, nil
@@ -333,6 +337,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			PersonalizedTTL: cfg.Personalized.CacheTTL,
 		},
 	})
+	if err != nil {
+		return err
+	}
+	handlers, err = handlers.WithCreatorEvidenceAuthority(queryStore)
 	if err != nil {
 		return err
 	}
