@@ -32,13 +32,16 @@ func binaryFollowersPageQuery(target string, count int, cursor *readmodel.Follow
 		return "", nil, false
 	}
 
-	// Separate the equality branch so PostgreSQL can seek on all four
-	// index keys. The strict pair branch skips the entire tied source.
-	// Each branch caps its candidates at one page.
+	// Each strict prefix follows the preceding one in cursor order. Fetch
+	// only the remaining page from each prefix so a hot equal-timestamp
+	// page never pulls older index pages into a cold cache.
 	const innerFields = "SELECT follower,source,contact_list_created_at FROM follower_edges_binary WHERE followed=$1"
-	query := output + " FROM ((" +
-		innerFields + " AND contact_list_created_at=$2 AND source=$3 AND follower>$4" + order + " LIMIT $5) UNION ALL (" +
-		innerFields + " AND (contact_list_created_at, source)<($2,$3)" + order + " LIMIT $5)) candidates" +
-		order + " LIMIT $5"
+	query := "WITH same_source AS MATERIALIZED (" + innerFields +
+		" AND contact_list_created_at=$2 AND source=$3 AND follower>$4" + order + " LIMIT $5), " +
+		"same_time AS MATERIALIZED (" + innerFields +
+		" AND contact_list_created_at=$2 AND source<$3" + order + " LIMIT ($5-(SELECT count(*) FROM same_source))), " +
+		"older_time AS MATERIALIZED (" + innerFields + " AND contact_list_created_at<$2" + order +
+		" LIMIT ($5-(SELECT count(*) FROM same_source)-(SELECT count(*) FROM same_time))) " +
+		output + " FROM (SELECT * FROM same_source UNION ALL SELECT * FROM same_time UNION ALL SELECT * FROM older_time) candidates" + order
 	return query, []any{targetKey, cursor.ContactListCreatedAt, source, follower, count}, true
 }

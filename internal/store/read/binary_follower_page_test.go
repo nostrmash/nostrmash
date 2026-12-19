@@ -1,6 +1,7 @@
 package read
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
@@ -17,12 +18,13 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 	// Every source has a distinct signer and the same authored timestamp.
 	// Use a hub large enough to put the initial cursor inside the tie group.
 	const size = 8192
+	const older = 32
 	target := fmt.Sprintf("%064x", size+1)
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO binary_graph_control(mirror_enabled) VALUES(true);
 		INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
-		SELECT lpad(to_hex(i),64,'0'),lpad(to_hex(i),64,'0'),10,3,'','','{}'::jsonb
-		FROM generate_series(1,8192) ids(i);
+		SELECT lpad(to_hex(i),64,'0'),lpad(to_hex(i),64,'0'),CASE WHEN i<=8192 THEN 10 ELSE 5 END,3,'','','{}'::jsonb
+		FROM generate_series(1,8224) ids(i);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +54,31 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 		}
 		cursor = legacyNext
 	}
+	sql, args, ok := binaryFollowersPageQuery(target, 65, cursor)
+	if !ok {
+		t.Fatal("binary cursor unexpectedly unsupported")
+	}
+	var raw []byte
+	if err := pool.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, args...).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var explanation []struct{ Plan inspectedGraphPlan }
+	if err := json.Unmarshal(raw, &explanation); err != nil || len(explanation) != 1 {
+		t.Fatalf("decode binary page plan: %v", err)
+	}
+	if olderSeek := findGraphSubplan(explanation[0].Plan, "CTE older_time"); olderSeek == nil || olderSeek.Rows != 0 || !graphSubplanSkipped(olderSeek.Plans) {
+		t.Fatalf("a filled timestamp page ran the older-index seek: %s", raw)
+	}
+	first := fmt.Sprintf("%064x", 1)
+	boundary := &readmodel.FollowerCursor{ContactListCreatedAt: 10, SourceEventID: first, FollowerPubkey: first}
+	legacy, legacyNext, err := s.GetFollowersByPubkeyPage(ctx, target, 64, boundary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, candidateNext, err := s.getFollowersByPubkeyPage(ctx, target, 64, boundary, true)
+	if err != nil || len(candidate) != older || !reflect.DeepEqual(legacyNext, candidateNext) || !reflect.DeepEqual(legacy, candidate) {
+		t.Fatalf("older timestamp boundary: legacy=%d candidate=%d err=%v", len(legacy), len(candidate), err)
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -61,13 +88,13 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wide, binary int
-	if err := tx.QueryRow(ctx, "SELECT (SELECT count(*) FROM follower_edges),(SELECT count(*) FROM follower_edges_binary)").Scan(&wide, &binary); err != nil || wide != size-1 || binary != wide {
+	if err := tx.QueryRow(ctx, "SELECT (SELECT count(*) FROM follower_edges),(SELECT count(*) FROM follower_edges_binary)").Scan(&wide, &binary); err != nil || wide != size+older-1 || binary != wide {
 		t.Fatalf("cascade: legacy=%d binary=%d err=%v", wide, binary, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, "SELECT count(*) FROM follower_edges_binary").Scan(&binary); err != nil || binary != size {
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM follower_edges_binary").Scan(&binary); err != nil || binary != size+older {
 		t.Fatalf("after rollback: binary=%d err=%v", binary, err)
 	}
 	var legacyBytes, binaryBytes, proofBytes int64
@@ -77,4 +104,34 @@ func TestBinaryFollowersPageDeepTimestampTie(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("8200-scale fixture bytes: legacy=%d binary=%d proofs=%d", legacyBytes, binaryBytes, proofBytes)
+}
+
+type inspectedGraphPlan struct {
+	Name  string `json:"Subplan Name"`
+	Rows  int    `json:"Actual Rows"`
+	Loops int    `json:"Actual Loops"`
+	Plans []inspectedGraphPlan
+}
+
+func findGraphSubplan(node inspectedGraphPlan, name string) *inspectedGraphPlan {
+	if node.Name == name {
+		return &node
+	}
+	for _, child := range node.Plans {
+		if plan := findGraphSubplan(child, name); plan != nil {
+			return plan
+		}
+	}
+	return nil
+}
+
+func graphSubplanSkipped(plans []inspectedGraphPlan) bool {
+	// The Limit may run InitPlans to compute the remaining count. The
+	// relation read is the child with no subplan name.
+	for _, child := range plans {
+		if child.Name == "" {
+			return child.Loops == 0
+		}
+	}
+	return false
 }
