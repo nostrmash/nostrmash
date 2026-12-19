@@ -19,6 +19,12 @@ COPY (WITH obligations AS NOT MATERIALIZED (
     SELECT p.* FROM "Post" p
     WHERE NOT (p."currentState"='CANCELLED' AND p."publishedAt" IS NULL AND p."nostrEventId" IS NULL
         AND (p."signedEvent" IS NULL OR p."signedEvent"='null'::jsonb))
+), giveaway_obligations AS NOT MATERIALIZED (
+    SELECT g.id,g."userId",g."scopeType",g."scopeReference",g."winnerSnapshot" FROM "Giveaway" g
+    WHERE g."lockedAt" IS NOT NULL AND (coalesce(g."plannedPayoutSats",0)>0
+        OR g."finalizationFeeStatus" IS NOT NULL
+        OR EXISTS (SELECT FROM "GiveawayFinalizationPayment" p WHERE p."giveawayId"=g.id)
+        OR EXISTS (SELECT FROM "PayoutRun" r WHERE r."giveawayId"=g.id))
 ),
 direct(owner, source, event_id) AS (
     SELECT 'user_references','post.reply',"replyToEventId" FROM posts_with_obligation
@@ -40,6 +46,17 @@ direct(owner, source, event_id) AS (
     UNION ALL SELECT 'user_references','contest.launch',"publishedSourceEventId" FROM "ContestLaunchOrchestration"
     UNION ALL SELECT 'financial','contract.source',"sourceNoteId" FROM obligations
     UNION ALL SELECT 'financial','contract.entry',e."entryEventId" FROM obligations c JOIN "ContestEntry" e ON e."contestId"=c.id
+    UNION ALL SELECT 'financial','giveaway.source',CASE WHEN p."nostrEventId"~'^[0-9a-f]{64}$' THEN p."nostrEventId"
+        WHEN p."signedEvent"->>'id'~'^[0-9a-f]{64}$' AND p."signedEvent"->>'sig'~'^[0-9a-f]{128}$' THEN p."signedEvent"->>'id'
+        WHEN g."scopeReference"->>'postId'~'^[0-9a-f]{64}$' THEN g."scopeReference"->>'postId' ELSE '' END
+        FROM giveaway_obligations g LEFT JOIN "Post" p ON p.id=g."scopeReference"->>'postId' AND p."userId"=g."userId"
+        WHERE g."scopeType"='SINGLE_POST'
+    UNION ALL SELECT 'financial','giveaway.qualifying_note',coalesce(a->>'eventId','') FROM giveaway_obligations g
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g."winnerSnapshot")='array'
+            AND pg_column_size(g."winnerSnapshot")<=262144 THEN g."winnerSnapshot" ELSE '[]'::jsonb END) w
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(w->'qualifyingActions')='array'
+            THEN w->'qualifyingActions' ELSE '[]'::jsonb END) a
+        WHERE a->>'kind'='1'
 ),
 signed_posts(source, payload, published_id, requires_id) AS NOT MATERIALIZED (
     SELECT 'post.signed',"signedEvent","nostrEventId",true FROM "Post"
