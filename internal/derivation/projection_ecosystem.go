@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/nip05"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
@@ -42,11 +43,21 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 	attrs := nostr.ParseEventAttributes(eventID, tags)
 	day := time.Unix(createdAt, 0).UTC().Format("2006-01-02")
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin event attributes tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if serving, ok := lifecycle.ServingFromContext(ctx); ok && serving.Generation != 0 {
+		var present bool
+		err := tx.QueryRow(ctx, `SELECT true FROM events WHERE id=$1 FOR KEY SHARE`, eventID).Scan(&present)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock source for event attributes: %w", err)
+		}
+	}
 	writeVersion, err := resolveDerivationWriteVersion(ctx, tx, DerivationEventAttributes, EventAttributesVersion,
 		"Project client, expiration, content-warning, proxy, proof-of-work, and target kind", versionOverride)
 	if err != nil {
