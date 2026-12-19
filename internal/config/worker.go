@@ -3,11 +3,13 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 )
 
 type WorkerConfig struct {
 	Shared                     SharedConfig
+	HistoricalMaintenanceURL   string
 	Concurrency                int
 	LiveConcurrency            int
 	BackfillConcurrency        int
@@ -480,6 +482,7 @@ func LoadWorker() (WorkerConfig, error) {
 	}
 	cfg := WorkerConfig{
 		Shared:                     shared,
+		HistoricalMaintenanceURL:   strings.TrimSpace(getEnv("WORKER_HISTORICAL_MAINTENANCE_DATABASE_URL", "")),
 		Concurrency:                concurrency.Concurrency,
 		LiveConcurrency:            concurrency.LiveConcurrency,
 		BackfillConcurrency:        concurrency.BackfillConcurrency,

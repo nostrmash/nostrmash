@@ -101,7 +101,9 @@ const lifecyclePreviewChecksSQL = ` AS pinned,
                     AND j.status IN ('pending','running','dead') OFFSET 0)
         OR EXISTS(SELECT FROM pending_meilisearch_syncs m WHERE m.event_id=s.id OFFSET 0)
         AS pending,
-       EXISTS(SELECT FROM applied_stat_deltas h WHERE h.event_id=s.id OFFSET 0) AS historical
+       EXISTS(SELECT FROM applied_stat_deltas h WHERE h.event_id=s.id OFFSET 0)
+        OR EXISTS(SELECT FROM historical_effects h WHERE h.event_key=historical_exact_key(s.id)
+                    AND h.stored_at IS NOT NULL OFFSET 0) AS historical
 FROM cohort s ORDER BY s.first_seen_at,s.id`
 
 // PreviewLifecycle scans one bounded kind-1 page in a read-only transaction.

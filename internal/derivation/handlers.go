@@ -31,13 +31,14 @@ type SurfaceLifecycleAuthority interface {
 }
 
 type Handlers struct {
-	pool             derivationDB
-	primaryPool      *pgxpool.Pool
-	meili            MeilisearchSyncer
-	lifecyclePreview lifecycle.Effective
-	surfaceAuthority SurfaceLifecycleAuthority
-	surfaceRehearsal surfaceLifecycleRehearsal
-	reportCustody    reportEvidenceRehearsal
+	pool                      derivationDB
+	primaryPool               *pgxpool.Pool
+	historicalMaintenancePool *pgxpool.Pool
+	meili                     MeilisearchSyncer
+	lifecyclePreview          lifecycle.Effective
+	surfaceAuthority          SurfaceLifecycleAuthority
+	surfaceRehearsal          surfaceLifecycleRehearsal
+	reportCustody             reportEvidenceRehearsal
 
 	// Scoped crawl admission forbids work that leaves the transaction.
 	// First import also suppresses notifications and rebuilds only the
@@ -145,6 +146,10 @@ type HandlersOptions struct {
 
 func NewHandlers(pool *pgxpool.Pool) *Handlers {
 	return NewHandlersWithOptions(pool, HandlersOptions{})
+}
+
+func (h *Handlers) SetHistoricalMaintenancePool(pool *pgxpool.Pool) {
+	h.historicalMaintenancePool = pool
 }
 
 func boolOptionOrDefault(v *bool, def bool) bool {

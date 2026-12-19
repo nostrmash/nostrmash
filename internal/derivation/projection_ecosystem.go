@@ -63,6 +63,15 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 	if err != nil {
 		return err
 	}
+	var authoritative bool
+	if err := tx.QueryRow(ctx, `
+		SELECT historical_apply_kind($1,$2::date,'stored'),
+		       historical_apply_attributes($1,$2::date,$3,$4,$5,$6,$7),
+		       historical_owns_totals()
+	`, eventID, day, writeVersion, attrs.Client, attrs.ProxyProtocol, attrs.ContentWarning,
+		attrs.PowTarget > 0 && attrs.PowBits >= attrs.PowTarget).Scan(new(bool), new(bool), &authoritative); err != nil {
+		return fmt.Errorf("apply historical stored effects: %w", err)
+	}
 	var targetKind any
 	if attrs.TargetKind != nil {
 		targetKind = *attrs.TargetKind
@@ -106,9 +115,12 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 	if err := projectTagEnrichmentTx(ctx, tx, eventID, author, kind, createdAt, tags); err != nil {
 		return fmt.Errorf("project tag enrichment: %w", err)
 	}
-	claimed, err := claimStatDeltaTx(ctx, tx, eventID, "event_attribute_daily")
-	if err != nil {
-		return err
+	var claimed bool
+	if !authoritative {
+		claimed, err = claimStatDeltaTx(ctx, tx, eventID, "event_attribute_daily")
+		if err != nil {
+			return err
+		}
 	}
 	if claimed {
 		client := attrs.Client
@@ -165,8 +177,10 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 			return fmt.Errorf("upsert content flags daily: %w", err)
 		}
 	}
-	if err := bumpStoredKindActivityTx(ctx, tx, eventID, author, kind, createdAt); err != nil {
-		return err
+	if !authoritative {
+		if err := bumpStoredKindActivityTx(ctx, tx, eventID, author, kind, createdAt); err != nil {
+			return err
+		}
 	}
 	if err := recordContentFingerprintTx(ctx, tx, eventID, author, content, kind, createdAt); err != nil {
 		return err

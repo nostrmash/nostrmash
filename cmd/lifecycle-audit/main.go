@@ -60,11 +60,15 @@ func run() error {
 	family := flag.String("family", "canonical_background", "inspect canonical_background or superseded_versions")
 	pinFile := flag.String("pins", "", "optional local manifest of additive protected references")
 	custody := flag.Bool("registered-custody", false, "require four current signed inventories for this proposed generation")
+	activeCustody := flag.Bool("active-custody", false, "require four current signed inventories for this elected generation")
 	flag.Parse()
 	boundary, err := time.Parse(time.RFC3339, *at)
 	if err != nil || boundary.After(time.Now()) || flag.NArg() != 0 ||
 		*pages < 1 || *pages > 4 || *size < 1 || *size > 128 {
 		return fmt.Errorf("provide a past -at observation boundary and at most 4 pages of 128 rows")
+	}
+	if *custody && *activeCustody {
+		return fmt.Errorf("select either staged or active custody evidence")
 	}
 	effective, err := config.LoadLifecyclePolicy()
 	if err != nil {
@@ -78,7 +82,7 @@ func run() error {
 	if selected == lifecycle.Canonical && horizon.Mode != lifecycle.Finite {
 		return fmt.Errorf("canonical background audit requires a finite horizon")
 	}
-	if selected == lifecycle.Superseded && (*pinFile != "" || *custody) {
+	if selected == lifecycle.Superseded && (*pinFile != "" || *custody || *activeCustody) {
 		return fmt.Errorf("the superseded-versions audit measures local references only")
 	}
 	var pins pinManifest
@@ -131,8 +135,9 @@ func run() error {
 		Generation: effective.Generation, AsOf: boundary, Days: *horizon.Days, Limit: *size,
 		ProtectedIDs: pins.EventIDs,
 	}
-	if *custody {
+	if *custody || *activeCustody {
 		request.EvidenceDigest = effective.Digest
+		request.ActiveEvidence = *activeCustody
 	}
 	results := make([]retention.LifecyclePreviewReport, 0, *pages)
 	for i := 0; i < *pages; i++ {

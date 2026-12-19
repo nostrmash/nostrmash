@@ -1,0 +1,128 @@
+name: Historical authority migration 176
+
+on:
+  push:
+    branches:
+      - ops/lifecycle-historical-176
+
+permissions:
+  contents: read
+
+jobs:
+  historical-176:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 33e24c2cb6f03d3ea1ecc49958392b6aa0f61cff
+          path: minimum-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - name: Identify the isolated PostgreSQL service
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: printf 'FIXTURE_POSTGRES=%s\n' "$FIXTURE_POSTGRES" >> "$GITHUB_ENV"
+      - name: Install only historical migration 176 over the text-graph release
+        run: |
+          set -euo pipefail
+          (cd minimum-source && go run ./cmd/migrate)
+          psql=(docker exec -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+          audit='SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id'
+          "${psql[@]}" -c "$audit" > "$RUNNER_TEMP/minimum"
+          go run ./cmd/migrate
+          "${psql[@]}" -c "$audit" > "$RUNNER_TEMP/historical"
+          python3 - <<'PY'
+          import os
+          from hashlib import sha256
+          from pathlib import Path
+          scratch = Path(os.environ["RUNNER_TEMP"])
+          before, after = (dict(line.split("|") for line in (scratch / name).read_text().splitlines())
+                           for name in ("minimum", "historical"))
+          added = set(after) - set(before)
+          migration = "migrations/000176_historical_effects_shadow.sql"
+          assert added == {migration}, added
+          assert all(after[name] == checksum for name, checksum in before.items())
+          assert sha256(Path(migration).read_bytes()).hexdigest() == after[migration]
+          print(migration, after[migration])
+          PY
+          "${psql[@]}" -c "SELECT NOT historical_owns_totals(),to_regclass('binary_graph_control') IS NULL" | grep -Fx 't|t'
+      - name: Qualify signed writers, late effects, corrections, closure and fence
+        run: go test -race ./internal/derivation ./internal/store ./internal/store/retention -run 'Historical|Lifecycle' -v -count=1 -timeout=8m
+      - name: Restore exact receipts with both logical and slot-free physical backups
+        run: |
+          go run ./cmd/lifecycle-policy -propose-store docs/design/lifecycle/balanced-minimum-review.json
+          INGESTOR_MODE=replay INGESTOR_REPLAY_FIXTURE_PATH=internal/replay/testdata/relay_payloads/basic_flow.ndjson MIGRATE_ON_BOOT=false go run ./cmd/ingestor
+          bash scripts/ops/rehearse-historical-logical-restore.sh "$FIXTURE_POSTGRES"
+      - name: Exercise the exact owner election against a restricted old and new login
+        run: |
+          set -euo pipefail
+          db='historical_election'
+          owner=(docker exec -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash)
+          "${owner[@]}" -d nostrmash -c "CREATE DATABASE $db"
+          export DATABASE_URL="postgres://nostrmash:nostrmash@127.0.0.1:5432/$db?sslmode=disable"
+          (cd minimum-source && go run ./cmd/migrate && go run ./cmd/lifecycle-policy -propose-store docs/design/lifecycle/balanced-minimum-review.json)
+          psql=("${owner[@]}" -d "$db")
+          "${psql[@]}" < minimum-source/scripts/ops/bootstrap-runtime-role.sql
+          digest=97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62
+          "${psql[@]}" -v activate=true -v generation=1 -v digest="$digest" < minimum-source/scripts/ops/change-lifecycle-authority.sql
+          go run ./cmd/migrate
+          first_day=$("${psql[@]}" -c "SELECT (now() AT TIME ZONE 'UTC')::date+1")
+          "${psql[@]}" <<'SQL'
+          CREATE ROLE historical_new_fixture NOLOGIN NOINHERIT CONNECTION LIMIT 80;
+          CREATE ROLE nostrmash_history_operations NOLOGIN NOINHERIT;
+          CREATE ROLE nostrmash_history_maintenance LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role';
+          SQL
+          "${psql[@]}" -v old_login=nostrmash_runtime -v writer_login=historical_new_fixture < scripts/ops/prepare-historical-runtime.sql
+          "${psql[@]}" -v writer_login=historical_new_fixture < scripts/ops/prepare-historical-maintenance.sql
+          "${psql[@]}" -c 'ALTER ROLE historical_new_fixture LOGIN'
+          cut=("${psql[@]}" -v generation=1 -v digest="$digest" -v first_day="$first_day"
+            -v epoch=historical-election-fixture -v filter_version=fixture -v derivation_version=1
+            -v old_login=nostrmash_runtime -v writer_login=historical_new_fixture)
+          if "${cut[@]}" < scripts/ops/elect-historical-authority.sql; then
+            echo 'election unexpectedly accepted a sign-in capable old login' >&2
+            exit 1
+          fi
+          "${psql[@]}" -v first_day="$first_day" <<'SQL'
+          ALTER ROLE nostrmash_runtime NOLOGIN;
+          INSERT INTO kind_activity_daily(day,kind,event_count,unique_authors) VALUES (:'first_day',1,1,1);
+          SQL
+          if "${cut[@]}" < scripts/ops/elect-historical-authority.sql; then
+            echo 'election unexpectedly accepted overlapping legacy totals' >&2
+            exit 1
+          fi
+          "${psql[@]}" -c "SELECT NOT historical_owns_totals(),has_table_privilege('nostrmash_runtime','client_daily','INSERT')" | grep -Fx 't|t'
+          "${psql[@]}" -c 'DELETE FROM kind_activity_daily'
+          "${cut[@]}" < scripts/ops/elect-historical-authority.sql
+          "${psql[@]}" -c "SELECT historical_owns_totals(),has_table_privilege('nostrmash_runtime','client_daily','SELECT'),NOT has_table_privilege('nostrmash_runtime','client_daily','INSERT'),has_table_privilege('historical_new_fixture','client_daily','INSERT')" | grep -Fx 't|t|t|t'
+          maintenance=(docker exec -e PGPASSWORD=ephemeral-fixture-role -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1
+            -h 127.0.0.1 -U nostrmash_history_maintenance -d "$db")
+          "${maintenance[@]}" -c "SELECT current_setting('temp_file_limit'),NOT has_table_privilege(current_user,'events','DELETE'),NOT has_function_privilege(current_user,'historical_prune_sealed(date,integer)','EXECUTE')" | grep -Fx '32MB|t|t'
+          if "${maintenance[@]}" -c "SELECT historical_maintain_generation(2,'$digest','seal')"; then
+            echo 'stale generation could operate on the calendar' >&2
+            exit 1
+          fi
+          "${maintenance[@]}" -c "SELECT historical_maintain_generation(1,'$digest','open')" | grep -Fx 'opened'
+          "${maintenance[@]}" -c "SELECT historical_maintain_generation(1,'$digest','seal')" | grep -Fx 'open'
