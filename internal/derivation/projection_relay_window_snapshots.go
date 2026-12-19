@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"time"
@@ -154,6 +155,9 @@ func (h *Handlers) RefreshRelayWindowSnapshots(ctx context.Context) error {
 	// fit the per-statement timeout.
 	window30dErr := h.refreshDiscovery30dSnapshots(ctx)
 	ecosystemErr := h.RefreshEcosystemDailyRollup(ctx)
+	if err := h.advanceHistoricalEffects(ctx); err != nil {
+		slog.Warn("historical_effect_maintenance_deferred", "error", err)
+	}
 	return errors.Join(rollupErr, coreErr, trendingErr, window30dErr, ecosystemErr)
 }
 
