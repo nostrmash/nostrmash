@@ -23,11 +23,14 @@ func (s *Trust) RunQualifiedAudienceShadow(ctx context.Context, record func(Qual
 	ctx, cancel := context.WithTimeout(ctx, qualificationBudget)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	progress, err := s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (_ QualifiedAudienceProgress, runErr error) {
+	var generation int64
+	var withholdErr error
+	progress, err := s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
 		p.shadowDeadline = deadline
 		defer func() {
-			if p.shadowGeneration != 0 {
-				runErr = errors.Join(runErr, p.withholdShadow())
+			generation = p.shadowGeneration
+			if generation != 0 {
+				withholdErr = p.withholdShadow(context.Background())
 			}
 		}()
 		var result QualifiedAudienceProgress
@@ -59,6 +62,20 @@ func (s *Trust) RunQualifiedAudienceShadow(ctx context.Context, record func(Qual
 			}
 		}
 	})
+	if withholdErr != nil {
+		// Canceling an aggregate can close pgx's original connection. Try
+		// withholding the same generation through a fresh fenced session.
+		// The original expiry still applies if this cleanup cannot connect.
+		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancelCleanup()
+		recovered, cleanupErr := s.withQualificationPublisher(cleanup, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
+			p.shadowGeneration = generation
+			return QualifiedAudienceProgress{Generation: generation}, p.withholdShadow(cleanup)
+		})
+		if cleanupErr != nil || recovered.Generation != generation {
+			err = errors.Join(err, withholdErr, fmt.Errorf("qualification shadow recovery failed for generation %d", generation), cleanupErr)
+		}
+	}
 	if err == nil && progress.Phase != "ready" {
 		return progress, fmt.Errorf("another qualification publisher holds the session lock")
 	}
@@ -92,8 +109,8 @@ func configureQualificationShadowTransaction(ctx context.Context, tx pgx.Tx) err
 	return nil
 }
 
-func (p *qualificationPublisher) withholdShadow() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func (p *qualificationPublisher) withholdShadow(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	// Hold the publisher session lock through this compare-and-set. If the
 	// process is killed or loses its session, expires_at limits capture and
