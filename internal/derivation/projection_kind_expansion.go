@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -41,7 +43,7 @@ func (h *Handlers) projectCommentEdgesWithVersion(ctx context.Context, eventID s
 		parentAddr = nostr.FirstAddress(tags, "a")
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin comment edges tx: %w", err)
 	}
@@ -124,7 +126,7 @@ func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID 
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin report targets tx: %w", err)
 	}
@@ -229,7 +231,7 @@ func (h *Handlers) projectAddressRepostContributions(ctx context.Context, eventI
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin address repost tx: %w", err)
 	}
