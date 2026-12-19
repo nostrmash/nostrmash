@@ -156,10 +156,20 @@ func runContactListCrawlCycle(
 	var err error
 	if firstImport != nil {
 		grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
-		if !ok || !contactlist.ValidPubkey(grant.author) {
+		if !ok || (!grant.adaptive && !contactlist.ValidPubkey(grant.author)) {
 			return
 		}
-		claimed, err = st.ClaimContactListFirstImport(ctx, grant.author, claimLease)
+		if grant.adaptive {
+			picker, supported := st.(interface {
+				ClaimNextContactListFirstImport(context.Context, time.Duration) ([]store.ContactListCrawlEntry, error)
+			})
+			if !supported {
+				return
+			}
+			claimed, err = picker.ClaimNextContactListFirstImport(ctx, claimLease)
+		} else {
+			claimed, err = st.ClaimContactListFirstImport(ctx, grant.author, claimLease)
+		}
 	} else {
 		enqueued, err = st.AdvanceContactListExpansion(ctx, cfg.MaxHops, cfg.MaxPending)
 		if err != nil {

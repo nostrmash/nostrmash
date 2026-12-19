@@ -968,6 +968,9 @@ SELECT c.event_id
 FROM untrusted_purge_candidates c
 WHERE c.created_at < $1::bigint
   AND c.first_seen_at < $2
+  AND NOT EXISTS (
+    SELECT 1 FROM lifecycle_reference_reservations r WHERE r.event_id = c.event_id
+  )
   AND EXISTS (SELECT 1 FROM trust_graph_snapshot)
   AND NOT EXISTS (
     SELECT 1 FROM trust_graph_snapshot s

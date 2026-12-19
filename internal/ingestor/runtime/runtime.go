@@ -396,6 +396,9 @@ func runLifecycle(
 		if window != nil {
 			return errors.New("non-Legacy relay authority is incompatible with reset bootstrap")
 		}
+		if len(primary) == 0 || slices.ContainsFunc(primary, func(kind int) bool { return !slices.Contains(runner.kinds, kind) }) {
+			return errors.New("active lifecycle primary kinds exceed the configured relay filter")
+		}
 		runner.kinds, censusKinds, checkpointGroup = primary, census, primaryGroup
 	}
 	if window != nil {
@@ -533,7 +536,7 @@ func runLifecycle(
 			runContactListCrawlLoop(
 				c,
 				log,
-				runner.eventStore,
+				runner.liveAuthority,
 				cfg.ContactCrawl,
 				prioritizedRelays,
 				cfg.Relay.Allowlist,
