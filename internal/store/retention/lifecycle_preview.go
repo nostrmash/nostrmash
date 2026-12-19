@@ -31,6 +31,9 @@ type LifecyclePreviewRequest struct {
 	// EvidenceDigest requires all four current, signed inventories for this
 	// exact proposal. It is an audit input, never a permission to expire.
 	EvidenceDigest string
+	// ActiveEvidence selects the elected generation instead of the pending
+	// proposal. It still requires the complete signed inventories.
+	ActiveEvidence bool
 }
 
 type LifecyclePreviewReport struct {
@@ -167,7 +170,8 @@ func GuardLifecycleTransaction(ctx context.Context, tx pgx.Tx) error {
 // bounded transaction. It neither locks writers out nor authorizes expiry.
 func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePreviewRequest) ([]LifecycleCandidate, time.Time, error) {
 	if req.Generation == 0 || req.AsOf.IsZero() || req.Days < 1 || req.Days > 36525 ||
-		req.Limit < 1 || req.Limit > lifecyclePreviewMaxPage || len(req.ProtectedIDs) > lifecyclePreviewMaxPins {
+		req.Limit < 1 || req.Limit > lifecyclePreviewMaxPage || len(req.ProtectedIDs) > lifecyclePreviewMaxPins ||
+		req.ActiveEvidence && req.EvidenceDigest == "" {
 		return nil, time.Time{}, fmt.Errorf("lifecycle preview requires generation, cutoff, finite horizon and bounded inputs")
 	}
 	if req.After.FirstSeenAt.IsZero() {
@@ -187,7 +191,7 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 	args := []any{cutoff, req.After.FirstSeenAt, req.After.ID, req.Limit, append([]string{}, req.ProtectedIDs...)}
 	pinned := `s.id=ANY($5) OR EXISTS (SELECT FROM lifecycle_reference_reservations p WHERE p.event_id=s.id OFFSET 0)`
 	if req.EvidenceDigest != "" {
-		receipts, err := readCustodyReceipts(ctx, tx, req.Generation, req.EvidenceDigest, cutoff)
+		receipts, err := readCustodyReceipts(ctx, tx, req.Generation, req.EvidenceDigest, cutoff, req.ActiveEvidence)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -236,16 +240,17 @@ func previewEventID(id string) bool {
 // Read the newest receipt for each registered owner. A later receipt with
 // insufficient scope or a superseded key blocks the cut instead of falling
 // back to an older attestation. Indexed point reads then test each candidate.
-func readCustodyReceipts(ctx context.Context, tx pgx.Tx, generation uint64, digest string, cutoff time.Time) ([]int64, error) {
+func readCustodyReceipts(ctx context.Context, tx pgx.Tx, generation uint64, digest string, cutoff time.Time, active bool) ([]int64, error) {
 	rows, err := tx.Query(ctx, `SELECT r.id
 		FROM lifecycle_policy_state s
-		JOIN lifecycle_policy_generations g ON g.generation=s.proposed_generation
+		JOIN lifecycle_policy_generations g ON g.generation=CASE WHEN $4 THEN s.active_generation ELSE s.proposed_generation END
 		CROSS JOIN lifecycle_evidence_owners o
 		JOIN lifecycle_evidence_receipts r ON r.owner=o.owner AND r.id=o.current_receipt_id
-		WHERE s.singleton AND s.active_generation=0 AND g.generation=$1 AND g.digest=$2
+		WHERE s.singleton AND g.generation=$1 AND g.digest=$2
+		  AND (NOT $4 AND s.active_generation=0 OR $4 AND s.active_digest=g.digest)
 		  AND r.generation=g.generation AND r.revision=o.revision_floor AND r.key_epoch=o.key_epoch
 		  AND r.cutoff >= $3 AND r.valid_until > statement_timestamp()+interval '2 seconds'
-		  AND r.public_key=o.public_key`, generation, digest, cutoff)
+		  AND r.public_key=o.public_key`, generation, digest, cutoff, active)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +259,7 @@ func readCustodyReceipts(ctx context.Context, tx pgx.Tx, generation uint64, dige
 		return nil, err
 	}
 	if len(receipts) != 4 {
-		return nil, fmt.Errorf("lifecycle audit requires four current signed custody inventories for the exact proposed policy")
+		return nil, fmt.Errorf("lifecycle audit requires four current signed custody inventories for the exact policy")
 	}
 	return receipts, nil
 }
