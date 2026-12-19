@@ -78,6 +78,39 @@ jobs:
           DATABASE_URL=postgres://lifecycle_audit_ci:fixture-only-audit-login@127.0.0.1:5432/nostrmash?sslmode=disable \
             NOSTRMASH_LIFECYCLE_POLICY='{"version":1,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":330000000000,"search_bytes":10000000000,"free_reserve_bytes":100000000000}}' \
             go run ./cmd/lifecycle-audit -at "$(date -u +%FT%TZ)" -pages 1 -size 1 | jq -e '.pages[0].coverage=="partial"'
+      - name: Refuse the dormant foundation while a writer holds its live source relation
+        working-directory: foundation-source
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          go build -o "$RUNNER_TEMP/lifecycle-foundation-migrate" ./cmd/migrate
+          python3 - <<'PY'
+          import os
+          import select
+          import subprocess
+          from pathlib import Path
+
+          temp = Path(os.environ['RUNNER_TEMP'])
+          psql = ['docker', 'exec', '-i', os.environ['FIXTURE_POSTGRES'],
+                  'psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-U', 'nostrmash', '-d', 'nostrmash']
+          holder = subprocess.Popen(psql, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+          try:
+              holder.stdin.write("BEGIN; SET LOCAL idle_in_transaction_session_timeout='15s'; "
+                                 "LOCK TABLE events IN ROW EXCLUSIVE MODE; SELECT 'events writer lock held';\n")
+              holder.stdin.flush()
+              ready, _, _ = select.select([holder.stdout], [], [], 5)
+              assert ready and holder.stdout.readline().strip() == 'events writer lock held'
+              env = {**os.environ, 'DATABASE_URL': os.environ['DATABASE_URL'] + '&lock_timeout=1000&statement_timeout=10000'}
+              cut = subprocess.run([temp/'lifecycle-foundation-migrate'], env=env, capture_output=True, text=True, timeout=7)
+              assert cut.returncode == 1 and '55P03' in cut.stdout + cut.stderr, cut.stdout + cut.stderr
+              state = subprocess.check_output(psql + ['-c', "SELECT to_regclass('lifecycle_policy_state') IS NULL"], text=True)
+              assert state.strip() == 't', 'a failed foundation cut left lifecycle tables behind'
+              after = subprocess.check_output(psql + ['-c', 'SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id'])
+              assert after == (temp/'schema175').read_bytes(), 'a failed foundation cut changed the migration audit'
+              print('Contended foundation aborted with the original 176 migration checksums intact.')
+          finally:
+              holder.communicate('ROLLBACK;\n', timeout=5)
+          PY
       - name: Apply the independently releasable Legacy foundation first
         working-directory: foundation-source
         run: DATABASE_URL="$DATABASE_URL&lock_timeout=1000&statement_timeout=10000" go run ./cmd/migrate
