@@ -82,7 +82,9 @@ func TestBroadcastRemoteSuccessSurvivesLocalFailure(t *testing.T) {
 	for _, fixture := range []broadcastPersister{
 		{err: errors.New("fixture commit failed")}, {outcome: CanonicalPublicationOutsidePolicy},
 	} {
-		g := WSGateway{opts: WSGatewayOptions{Persister: fixture, Publisher: relaypublish.New()}}
+		publisher := relaypublish.New()
+		publisher.Dialer = websocket.DefaultDialer
+		g := WSGateway{opts: WSGatewayOptions{Persister: fixture, Publisher: publisher}}
 		event := buildSignedAuthEvent(t)
 		frames, err := g.primalV1Broadcast(t.Context(), map[string]any{"event": event, "relays": []any{relayURL}})
 		if err != nil {
