@@ -28,6 +28,9 @@ type LifecyclePreviewRequest struct {
 	// local custody. External custody is partial until its producer attests
 	// a complete generation. Absence of a pin is never permission to expire.
 	ProtectedIDs []string
+	// EvidenceDigest requires all four current, signed inventories for this
+	// exact proposal. It is an audit input, never a permission to expire.
+	EvidenceDigest string
 }
 
 type LifecyclePreviewReport struct {
@@ -41,6 +44,7 @@ type LifecyclePreviewReport struct {
 	Protected        map[string]int   `json:"protected_by_reason"`
 	ProtectedBytes   map[string]int64 `json:"protected_json_bytes_by_reason"`
 	Coverage         string           `json:"coverage"`
+	Custody          string           `json:"custody,omitempty"`
 	PageFull         bool             `json:"page_full"`
 	Next             LifecycleCursor  `json:"-"`
 }
@@ -65,8 +69,9 @@ WITH cohort AS MATERIALIZED (
  ORDER BY first_seen_at,id
  LIMIT $4
 )
-SELECT s.id,s.first_seen_at,s.created_at,s.bytes,s.has_tags,
-       s.id=ANY($5) AS pinned,
+SELECT s.id,s.first_seen_at,s.created_at,s.bytes,s.has_tags, `
+
+const lifecyclePreviewChecksSQL = ` AS pinned,
        EXISTS(SELECT FROM replaceable_state w WHERE w.event_id=s.id OFFSET 0) AS current_winner,
        -- Every visible edge protects its direct ancestor. Applying this
        -- rule to each row also protects indirect ancestors without walking
@@ -105,7 +110,7 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return LifecyclePreviewReport{}, err
 	}
@@ -120,6 +125,9 @@ func (s *Retention) PreviewLifecycle(ctx context.Context, req LifecyclePreviewRe
 	result := LifecyclePreviewReport{Generation: req.Generation, Cutoff: cutoff, Scanned: len(candidates),
 		Coverage: "partial", Protected: make(map[string]int), ProtectedBytes: make(map[string]int64),
 		PageFull: len(candidates) == req.Limit}
+	if req.EvidenceDigest != "" {
+		result.Custody = "signed_inventories_checked"
+	}
 	for _, row := range candidates {
 		result.Next = row.Cursor
 		result.ScannedJSONBytes += row.JSONBytes
@@ -174,8 +182,19 @@ func ScanLifecycleCandidates(ctx context.Context, tx pgx.Tx, req LifecyclePrevie
 		}
 	}
 	cutoff := req.AsOf.UTC().AddDate(0, 0, -req.Days)
-	rows, err := tx.Query(ctx, lifecyclePreviewSQL, cutoff, req.After.FirstSeenAt, req.After.ID,
-		req.Limit, append([]string{}, req.ProtectedIDs...))
+	args := []any{cutoff, req.After.FirstSeenAt, req.After.ID, req.Limit, append([]string{}, req.ProtectedIDs...)}
+	pinned := `s.id=ANY($5) OR EXISTS (SELECT FROM lifecycle_reference_reservations p WHERE p.event_id=s.id OFFSET 0)`
+	if req.EvidenceDigest != "" {
+		receipts, err := readCustodyReceipts(ctx, tx, req.Generation, req.EvidenceDigest, cutoff)
+		if err != nil {
+			return nil, time.Time{}, err
+		}
+		args = append(args, receipts)
+		pinned += ` OR CASE WHEN s.id ~ '^[0-9a-f]{64}$' THEN EXISTS (
+			SELECT FROM lifecycle_evidence_pins p WHERE p.receipt_id=ANY($6) AND p.event_key=decode(s.id,'hex')
+		) ELSE true END`
+	}
+	rows, err := tx.Query(ctx, lifecyclePreviewSQL+pinned+lifecyclePreviewChecksSQL, args...)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -210,4 +229,30 @@ func previewEventID(id string) bool {
 	return len(id) == 64 && strings.IndexFunc(id, func(r rune) bool {
 		return (r < '0' || r > '9') && (r < 'a' || r > 'f')
 	}) < 0
+}
+
+// Read the newest receipt for each registered owner. A later receipt with
+// insufficient scope or a superseded key blocks the cut instead of falling
+// back to an older attestation. Indexed point reads then test each candidate.
+func readCustodyReceipts(ctx context.Context, tx pgx.Tx, generation uint64, digest string, cutoff time.Time) ([]int64, error) {
+	rows, err := tx.Query(ctx, `SELECT r.id
+		FROM lifecycle_policy_state s
+		JOIN lifecycle_policy_generations g ON g.generation=s.proposed_generation
+		CROSS JOIN lifecycle_evidence_owners o
+		JOIN lifecycle_evidence_receipts r ON r.owner=o.owner AND r.id=o.current_receipt_id
+		WHERE s.singleton AND s.active_generation=0 AND g.generation=$1 AND g.digest=$2
+		  AND r.generation=g.generation AND r.revision=o.revision_floor AND r.key_epoch=o.key_epoch
+		  AND r.cutoff >= $3 AND r.valid_until > statement_timestamp()+interval '2 seconds'
+		  AND r.public_key=o.public_key`, generation, digest, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	receipts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	if len(receipts) != 4 {
+		return nil, fmt.Errorf("lifecycle audit requires four current signed custody inventories for the exact proposed policy")
+	}
+	return receipts, nil
 }

@@ -659,12 +659,16 @@ func (a personalizedTrustAdapter) GetRanking(
 }
 
 type primalCanonicalPersister struct {
-	store *store.PostgresStore
+	store interface {
+		StorePublishedEvent(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
+	}
 }
 
 func (p primalCanonicalPersister) PersistCanonical(ctx context.Context, event model.Event, tags [][]string, relayURL string) (api_primal.CanonicalPublication, error) {
-	outcome, err := p.store.InsertCanonicalEventWithResult(ctx, event, tags, relayURL, time.Now().UTC())
+	outcome, err := p.store.StorePublishedEvent(ctx, event, tags, relayURL, time.Now().UTC())
 	switch {
+	case errors.Is(err, store.ErrLifecyclePublicationOutOfScope):
+		return api_primal.CanonicalPublicationOutsidePolicy, nil
 	case err != nil:
 		return api_primal.CanonicalPublicationUnconfirmed, err
 	case outcome.ReplyBlocked:

@@ -28,20 +28,8 @@ func (s *Retention) scanCursorPage(ctx context.Context, target, operation string
 	var page cursorPage
 	var more bool
 	err := s.guardedWithTx(ctx, func(tx pgx.Tx, q *retentiondb.Queries) error {
-		var id, subkey string
-		if err := tx.QueryRow(ctx, `SELECT last_id,last_subkey FROM retention_scan_cursor WHERE target=$1 FOR UPDATE`, target).Scan(&id, &subkey); err != nil {
-			return err
-		}
 		var err error
-		page, err = scan(q, id, subkey)
-		if err != nil {
-			return err
-		}
-		more = page.scanned == int64(limit)
-		if !more {
-			page.lastID, page.subkey = "", ""
-		}
-		_, err = tx.Exec(ctx, `UPDATE retention_scan_cursor SET last_id=$2,last_subkey=$3 WHERE target=$1`, target, page.lastID, page.subkey)
+		page, more, err = scanCursorPageTx(ctx, tx, q, target, limit, scan)
 		return err
 	})
 	metrics.ObserveDBOperation(operation, dbResultFromErr(err), time.Since(start))
@@ -50,6 +38,23 @@ func (s *Retention) scanCursorPage(ctx context.Context, target, operation string
 	}
 	metrics.ObserveCommittedRetentionScan(target, page.scanned, page.changed, !more)
 	return page.changed, more, nil
+}
+
+func scanCursorPageTx(ctx context.Context, tx pgx.Tx, q *retentiondb.Queries, target string, limit int, scan func(*retentiondb.Queries, string, string) (cursorPage, error)) (cursorPage, bool, error) {
+	var id, subkey string
+	if err := tx.QueryRow(ctx, `SELECT last_id,last_subkey FROM retention_scan_cursor WHERE target=$1 FOR UPDATE`, target).Scan(&id, &subkey); err != nil {
+		return cursorPage{}, false, err
+	}
+	page, err := scan(q, id, subkey)
+	if err != nil {
+		return cursorPage{}, false, err
+	}
+	more := page.scanned == int64(limit)
+	if !more {
+		page.lastID, page.subkey = "", ""
+	}
+	_, err = tx.Exec(ctx, `UPDATE retention_scan_cursor SET last_id=$2,last_subkey=$3 WHERE target=$1`, target, page.lastID, page.subkey)
+	return page, more, err
 }
 
 func (s *Retention) PruneOrphanedSearchDocuments(ctx context.Context, limit int) (int64, bool, error) {

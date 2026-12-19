@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nostrmash/nostrmash/internal/model"
 )
@@ -21,6 +22,12 @@ func (s *PostgresStore) GetIngestCheckpoint(
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("store is not initialized")
 	}
+	return getIngestCheckpoint(ctx, s.pool, relayURL, mode, filterGroup)
+}
+
+func getIngestCheckpoint(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, relayURL, mode, filterGroup string) (*model.IngestCheckpoint, error) {
 	relayURL = strings.TrimSpace(relayURL)
 	mode = strings.TrimSpace(mode)
 	filterGroup = strings.TrimSpace(filterGroup)
@@ -29,7 +36,7 @@ func (s *PostgresStore) GetIngestCheckpoint(
 	}
 
 	var checkpoint model.IngestCheckpoint
-	err := s.pool.QueryRow(ctx, `
+	err := db.QueryRow(ctx, `
 		SELECT relay_url, mode, filter_group, since, "until", cursor, last_event_id, last_progress_at,
 		       last_connected_at, last_disconnected_at, eose_seen_at, eose_since, status, last_error, last_error_at, reconnect_count, updated_at
 		FROM ingest_checkpoints
@@ -69,6 +76,12 @@ func (s *PostgresStore) UpsertIngestCheckpoint(ctx context.Context, checkpoint m
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("store is not initialized")
 	}
+	return upsertIngestCheckpoint(ctx, s.pool, checkpoint)
+}
+
+func upsertIngestCheckpoint(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, checkpoint model.IngestCheckpoint) error {
 	checkpoint.RelayURL = strings.TrimSpace(checkpoint.RelayURL)
 	checkpoint.Mode = strings.TrimSpace(checkpoint.Mode)
 	checkpoint.FilterGroup = strings.TrimSpace(checkpoint.FilterGroup)
@@ -84,7 +97,7 @@ func (s *PostgresStore) UpsertIngestCheckpoint(ctx context.Context, checkpoint m
 		updatedAt = time.Now().UTC()
 	}
 
-	_, err := s.pool.Exec(ctx, `
+	_, err := db.Exec(ctx, `
 		INSERT INTO ingest_checkpoints (
 			relay_url, mode, filter_group, since, "until", cursor, last_event_id, last_progress_at,
 			last_connected_at, last_disconnected_at, eose_seen_at, eose_since, status, last_error, last_error_at, reconnect_count, updated_at

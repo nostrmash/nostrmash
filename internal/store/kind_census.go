@@ -17,22 +17,27 @@ func (s *PostgresStore) RecordKindCensus(ctx context.Context, eventID, pubkey st
 	}
 	inserted := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		day := time.Unix(createdAt, 0).UTC().Format("2006-01-02")
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO kind_census_events (event_id, kind, pubkey, created_at, seen_day)
-			VALUES ($1, $2, $3, $4, $5::date)
-			ON CONFLICT (event_id) DO NOTHING
-		`, eventID, kind, pubkey, createdAt, day)
-		if err != nil {
-			return fmt.Errorf("insert kind census event: %w", err)
-		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		inserted = true
-		return bumpKindActivityTx(ctx, tx, pubkey, kind, day)
+		var err error
+		inserted, err = recordKindCensusTx(ctx, tx, eventID, pubkey, kind, createdAt)
+		return err
 	})
 	return inserted, err
+}
+
+func recordKindCensusTx(ctx context.Context, tx pgx.Tx, eventID, pubkey string, kind int, createdAt int64) (bool, error) {
+	day := time.Unix(createdAt, 0).UTC().Format("2006-01-02")
+	tag, err := tx.Exec(ctx, `
+		INSERT INTO kind_census_events (event_id, kind, pubkey, created_at, seen_day)
+		VALUES ($1, $2, $3, $4, $5::date)
+		ON CONFLICT (event_id) DO NOTHING
+	`, eventID, kind, pubkey, createdAt, day)
+	if err != nil {
+		return false, fmt.Errorf("insert kind census event: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	return true, bumpKindActivityTx(ctx, tx, pubkey, kind, day)
 }
 
 func bumpKindActivityTx(ctx context.Context, tx pgx.Tx, pubkey string, kind int, day string) error {

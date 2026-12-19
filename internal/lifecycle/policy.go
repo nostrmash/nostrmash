@@ -14,6 +14,7 @@ import (
 )
 
 const ConfigVersion = 1
+const StateConfigVersion = 2
 
 type Preset string
 
@@ -87,6 +88,7 @@ type Manifest struct {
 	Features    map[Feature]bool        `json:"features,omitempty"`
 	Acquisition map[int]AcquisitionMode `json:"acquisition,omitempty"`
 	Capacity    Capacity                `json:"capacity"`
+	State       *StateManifest          `json:"state,omitempty"`
 }
 
 type Catalog struct {
@@ -104,6 +106,7 @@ type Effective struct {
 	Features    map[Feature]bool        `json:"features"`
 	Acquisition map[int]AcquisitionMode `json:"acquisition"`
 	Capacity    Capacity                `json:"capacity"`
+	State       *StatePolicy            `json:"state,omitempty"`
 }
 
 func Load(raw []byte, catalog Catalog) (Effective, error) {
@@ -183,8 +186,11 @@ func checkJSON(raw []byte) error {
 }
 
 func resolve(m Manifest, catalog Catalog, legacy bool) (Effective, error) {
-	if m.Version != ConfigVersion {
-		return Effective{}, errors.New("lifecycle manifest requires version 1")
+	if m.Version != ConfigVersion && m.Version != StateConfigVersion {
+		return Effective{}, errors.New("lifecycle manifest requires version 1 or 2")
+	}
+	if m.Version == ConfigVersion && m.State != nil {
+		return Effective{}, errors.New("current-state policy requires lifecycle manifest version 2")
 	}
 	if !legacy {
 		if m.Generation == 0 || !slices.Contains([]Preset{Balanced, Compact, Archive}, m.Preset) {
@@ -209,13 +215,49 @@ func resolve(m Manifest, catalog Catalog, legacy bool) (Effective, error) {
 	if err != nil {
 		return Effective{}, err
 	}
+	if m.Version == StateConfigVersion {
+		p.State, err = resolveState(m.State, p)
+		if err != nil {
+			return Effective{}, err
+		}
+	}
+	sum, err := p.digest()
+	if err != nil {
+		return Effective{}, err
+	}
+	p.Digest = sum
+	return p, nil
+}
+
+func (p Effective) digest() (string, error) {
+	p.Digest = ""
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(payload)
+	return hex.EncodeToString(hash[:]), nil
+}
+
+// VerifiedCopy checks the resolved digest and takes ownership of an independent
+// configuration snapshot. Subsequent caller edits cannot change the contents
+// governed by a persistent generation.
+func (p Effective) VerifiedCopy() (Effective, error) {
+	if p.Version == ConfigVersion && p.State != nil || p.Version == StateConfigVersion && (p.State == nil || p.Application != "preview") ||
+		p.Version != ConfigVersion && p.Version != StateConfigVersion {
+		return Effective{}, errors.New("effective lifecycle policy has an unsupported state version or authority")
+	}
+	sum, err := p.digest()
+	if err != nil || sum != p.Digest {
+		return Effective{}, errors.New("effective lifecycle policy digest differs from its contents")
+	}
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return Effective{}, err
 	}
-	hash := sha256.Sum256(payload)
-	p.Digest = hex.EncodeToString(hash[:])
-	return p, nil
+	var copy Effective
+	err = json.Unmarshal(payload, &copy)
+	return copy, err
 }
 
 func (p Effective) PrimaryKinds() []int {

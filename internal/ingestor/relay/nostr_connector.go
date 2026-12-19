@@ -16,14 +16,15 @@ import (
 
 // NostrConnector dials a relay, sends one live REQ, and streams EVENT payloads.
 type NostrConnector struct {
-	Log           *slog.Logger
-	Kinds         []int
-	CensusKinds   []int
-	ReadLimit     int64
-	PublicOnly    bool
-	MessageBuffer int
-	FilterGroup   string
-	SinceResolver SinceResolver
+	Log                 *slog.Logger
+	Kinds               []int
+	CensusKinds         []int
+	ReadLimit           int64
+	PublicOnly          bool
+	MessageBuffer       int
+	FilterGroup         string
+	SinceResolver       SinceResolver
+	CensusSinceResolver SinceResolver
 }
 
 func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connection, error) {
@@ -63,6 +64,15 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 		overlapSeconds = resolution.OverlapSeconds
 		bootstrapLookbackSeconds = resolution.BootstrapLookbackSeconds
 	}
+	censusSince := since
+	if len(c.CensusKinds) > 0 && c.CensusSinceResolver != nil {
+		resolution, err := c.CensusSinceResolver.ResolveSince(ctx, relayURL)
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("resolve census since: %w", err)
+		}
+		censusSince = resolution.Since
+	}
 	req := []any{
 		"REQ",
 		subID,
@@ -84,7 +94,7 @@ func (c NostrConnector) Connect(ctx context.Context, relayURL string) (Connectio
 		censusReq, err := json.Marshal([]any{
 			"REQ",
 			subID + "-census",
-			map[string]any{"kinds": c.CensusKinds, "since": since},
+			map[string]any{"kinds": c.CensusKinds, "since": censusSince},
 		})
 		if err != nil {
 			_ = conn.Close()
@@ -167,6 +177,7 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primary
 	defer close(c.msgs)
 	acknowledged := false
 	primary := &subscriptionEvidence{name: "primary", kinds: primaryKinds}
+	livePrimary := &subscriptionEvidence{name: "primary", kinds: primaryKinds, afterEOSE: true}
 	census := &subscriptionEvidence{name: "census", kinds: censusKinds}
 	unknown := &subscriptionEvidence{name: "unknown"}
 
@@ -189,6 +200,7 @@ func (c *wsRelayConnection) readLoop(subscriptionID string, since int64, primary
 				continue
 			}
 			acknowledged = true
+			primary = livePrimary
 		}
 		select {
 		case c.msgs <- message:

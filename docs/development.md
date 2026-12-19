@@ -115,6 +115,8 @@ go run ./cmd/ingestor
 
 Replay is useful when changing derivations or compatibility behavior because it exercises the canonical ingest path and then drains jobs in deterministic order.
 
+For lifecycle qualification, set `MIGRATE_ON_BOOT=false` and `INGESTOR_REPLAY_LIFECYCLE_PROPOSAL` to the exact digest already proposed and installed in a disposable `test_lifecycle_trial_*` schema. The ingestor uses that stored proposal for intake, optional surface projection and report-source custody. Restarting with a superseded digest fails before fixture processing. This mode connects to the disposable database and runs without relay subscriptions, serving listeners or automatic migrations.
+
 ## Migrations
 
 Schema files live under `migrations/` and are embedded into the binaries.

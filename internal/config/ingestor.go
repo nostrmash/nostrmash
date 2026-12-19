@@ -206,7 +206,8 @@ func LoadIngestor() (IngestorConfig, error) {
 			ConnectTimeout: getEnvDuration("INGESTOR_BACKFILL_CONNECT_TIMEOUT", 10*time.Second),
 		},
 		Replay: ReplayConfig{
-			FixturePath: strings.TrimSpace(os.Getenv("INGESTOR_REPLAY_FIXTURE_PATH")),
+			FixturePath:    strings.TrimSpace(os.Getenv("INGESTOR_REPLAY_FIXTURE_PATH")),
+			ProposalDigest: strings.TrimSpace(os.Getenv("INGESTOR_REPLAY_LIFECYCLE_PROPOSAL")),
 		},
 		TrustPrioritization: IngestorTrustPrioritizationConfig{
 			Enabled:    getEnvBool("INGESTOR_TRUST_PRIORITIZATION_ENABLED", true),

@@ -41,8 +41,20 @@ func TestLifecycleAuditUsesDatabaseEnforcedTempLimit(t *testing.T) {
 	if _, err := pool.Exec(ctx, "GRANT USAGE ON SCHEMA "+pgx.Identifier{schema}.Sanitize()+" TO "+role+`;
 		GRANT SELECT ON events, replaceable_state, thread_edges, unresolved_thread_references, event_references,
 		comment_edges, event_tags, creator_age_replay_targets, creator_age_archived_contributions, report_targets,
-		deletion_events, event_labels, zap_receipts, jobs, pending_meilisearch_syncs, applied_stat_deltas TO `+role); err != nil {
+		deletion_events, event_labels, zap_receipts, jobs, pending_meilisearch_syncs, applied_stat_deltas,
+		lifecycle_reference_reservations TO `+role); err != nil {
 		t.Fatal(err)
+	}
+	// The independently staged historical migration can be installed before
+	// the lifecycle package. Its read-only protection probe needs one grant.
+	var historicalEffects bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('historical_effects') IS NOT NULL").Scan(&historicalEffects); err != nil {
+		t.Fatal(err)
+	}
+	if historicalEffects {
+		if _, err := pool.Exec(ctx, "GRANT SELECT ON historical_effects TO "+role); err != nil {
+			t.Fatal(err)
+		}
 	}
 	connect := func() *pgxpool.Pool {
 		t.Helper()

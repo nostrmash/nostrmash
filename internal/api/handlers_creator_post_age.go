@@ -74,7 +74,7 @@ func (h Handlers) creatorPostAge(ctx context.Context, pubkey, selected string, n
 	out := postAgeResponse{
 		Pubkey: pubkey, RetainedSince: retainedSince, Peers: []postAgeSeries{},
 	}
-	result, err := h.pool.Exec(ctx, creatorPostAgeCapture, pubkey, selected, retainedSince, now, coveredSince, kind, verifiedRanges(windows))
+	result, err := h.capturePostAge(ctx, pubkey, selected, retainedSince, now, coveredSince, kind, verifiedRanges(windows))
 	if err != nil {
 		return out, err
 	}

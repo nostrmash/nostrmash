@@ -919,6 +919,69 @@ type LanguageLabelAgreementDaily struct {
 	Disagree int64
 }
 
+type LifecycleEvidenceCurrentPin struct {
+	Owner    string
+	EventKey []byte
+}
+
+type LifecycleEvidenceOwner struct {
+	Owner             string
+	PublicKey         []byte
+	PinLimit          int32
+	CurrentReceiptID  pgtype.Int8
+	RevisionFloor     int64
+	KeyEpoch          int64
+	KeyRotatedAt      pgtype.Timestamptz
+	PreviousPublicKey []byte
+	ReferenceCount    int32
+}
+
+type LifecycleEvidencePin struct {
+	ReceiptID pgtype.Int8
+	EventKey  []byte
+}
+
+type LifecycleEvidenceReceipt struct {
+	ID           int64
+	Owner        string
+	Generation   int64
+	PolicyDigest string
+	Revision     int64
+	Cutoff       pgtype.Timestamptz
+	ValidUntil   pgtype.Timestamptz
+	PinCount     int32
+	PinDigest    []byte
+	PublicKey    []byte
+	Signature    []byte
+	RecordedAt   pgtype.Timestamptz
+	KeyEpoch     int64
+}
+
+type LifecyclePolicyGeneration struct {
+	Generation         int64
+	Digest             string
+	EffectivePolicy    []byte
+	PreparedAt         pgtype.Timestamptz
+	PreparedBy         string
+	PreviousGeneration pgtype.Int8
+}
+
+type LifecyclePolicyState struct {
+	Singleton          bool
+	ActiveGeneration   int64
+	ProposedGeneration pgtype.Int8
+	ReferenceCount     int32
+	ActiveDigest       pgtype.Text
+}
+
+type LifecycleReferenceReservation struct {
+	ID           int64
+	Owner        string
+	ReferenceKey []byte
+	EventID      string
+	CreatedAt    pgtype.Timestamptz
+}
+
 type LiveActivityStat struct {
 	Address        string
 	ChatCount      int64

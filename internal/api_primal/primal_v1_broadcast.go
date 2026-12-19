@@ -126,6 +126,8 @@ func localPublicationResponse(id string, outcome CanonicalPublication, err error
 			accepted, message = true, "stored with restricted visibility"
 		case CanonicalPublicationBlocked:
 			message = "blocked: local reply policy"
+		case CanonicalPublicationOutsidePolicy:
+			message = "blocked: local deployment policy"
 		}
 	}
 	return []any{localBroadcastRelay, []any{"OK", id, accepted, message}}
