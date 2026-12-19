@@ -32,7 +32,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 			if err != nil {
 				return err
 			}
-			if verified.Event.Pubkey != entry.Pubkey || entry.Pubkey != grant.author || entry.Token == "" || cooldown <= 0 ||
+			if verified.Event.Pubkey != entry.Pubkey || (!grant.adaptive && entry.Pubkey != grant.author) || entry.Lane != "first_import" || entry.Token == "" || cooldown <= 0 ||
 				!store.CrawlFirstImportFits(entry.Pubkey, verified.RawJSON, verified.Event.Tags) {
 				return fmt.Errorf("signed contact list exceeds first-import admission scope")
 			}
