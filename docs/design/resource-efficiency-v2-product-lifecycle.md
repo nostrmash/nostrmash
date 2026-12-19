@@ -1,6 +1,6 @@
 # NostrMash product-driven data lifecycle, spam prevention and storage sustainability
 
-**Strategy and implementation decision record · updated 18 December 2026 UTC**
+**Strategy and implementation decision record · updated 19 December 2026 UTC**
 
 **Keep broad discovery and the signed current graph. Give SmartFlowSocial first claim on verifiable creator evidence. Preserve Explorer's public navigation, discovery and honest dated statistics. Do not promise permanent global detail.** The server can support the present guarded investigation. It cannot be certified for the proposed long-term service. No measured combination currently meets the capacity objective. The first owner decision is what must remain provable locally when old content stops being a general-purpose archive.
 
@@ -9,6 +9,8 @@
 **Implementation update · 18 December.** Acquisition, materialisation and retention are independent deployment choices. Balanced is the recommended fresh-install target after validation. Compact, Archive and custom horizons have independent preview resolution. Existing deployments continue under their present authority. The [18 December ledger](lifecycle/first-tranche.md#18-december-release-and-rollback-continuation) records release qualification, the durable rollback work and PostgreSQL enforcement rehearsals. The [completed all-family funding review](lifecycle/first-tranche.md#completed-18-december-all-family-review) records the two approved temporary caps and their timed reversion. The [profile scenario model](lifecycle/economics.md#deployment-policy-sensitivities--18-december) separates conditional retention, signed archive and optional projection costs with zero verified capacity credit.
 
 **Production update · 18 December 22:16 UTC.** Backend `a16b6ab` serves schema 175 under Legacy. The independently recovered search generation verified the full protected task inventory within its one-time reservation. The [scheduled renewal review](lifecycle/first-tranche.md#matched-all-family-funding-review--18-december-2212-utc) prices all 15 families and proposes four temporary caps for approval. The [implementation ledger](lifecycle/first-tranche.md#search-tooling-production-release-and-recovery-custody--18-december) gives exact release, rollback and remaining activation evidence.
+
+**Production update · 19 December.** Backend `ab6d4cf` serves schema 175 under Legacy with verified app and edge recovery custody. The four-cap successor is staged behind the scheduled 24 December refresh. The PostgreSQL capture stopped on its admission guard and its temporary allocation was reclaimed. The approved tiered identity and graph programme extends the existing lifecycle engine. Follow the [integrated execution backlog](lifecycle/programme.md#integrating-current-state-ownership--19-december) and [exact implementation and operating evidence](lifecycle/first-tranche.md#integrated-current-state-delivery--19-december).
 
 ## Evidence and how to use this plan
 
