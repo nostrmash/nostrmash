@@ -1,15 +1,19 @@
 \set ON_ERROR_STOP on
--- Install under the database owner after migration 176 and the review of the
--- destructive canary. The expirer receives only the right to spend a staged ticket.
+-- Install under the database owner after migration 176. Stage the dedicated
+-- role as NOLOGIN with an empty ticket table. Enabling sign-in and issuing a
+-- destructive ticket are separate production operations.
 BEGIN;
 SET LOCAL search_path = pg_catalog, public, pg_temp;
 SET LOCAL lock_timeout = '1s';
 SET LOCAL statement_timeout = '10s';
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer' AND rolcanlogin
-        AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
-        AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=pg_roles.oid))
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer'
+        AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit)
+        AND NOT EXISTS (SELECT FROM pg_auth_members m WHERE m.member=pg_roles.oid OR m.roleid=pg_roles.oid)
+        AND NOT EXISTS (SELECT FROM pg_database d WHERE d.datdba=pg_roles.oid)
+        AND NOT EXISTS (SELECT FROM pg_namespace n WHERE n.nspowner=pg_roles.oid)
+        AND NOT EXISTS (SELECT FROM pg_class c WHERE c.relowner=pg_roles.oid))
         OR has_table_privilege('nostrmash_lifecycle_expirer','public.events','INSERT,UPDATE,DELETE,TRUNCATE')
         OR has_table_privilege('nostrmash_lifecycle_expirer','public.lifecycle_policy_state','UPDATE') THEN
         RAISE EXCEPTION 'a restricted expiry login must be provisioned first';

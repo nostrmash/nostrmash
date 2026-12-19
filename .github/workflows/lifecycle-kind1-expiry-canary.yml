@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ops/lifecycle-kind1-expiry-canary
+      - ops/rolling-kind1-serving
 
 permissions:
   contents: read
@@ -57,9 +58,11 @@ jobs:
           digest=97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62
           "${psql[@]}" -v activate=true -v generation=1 -v digest="$digest" < minimum-source/scripts/ops/change-lifecycle-authority.sql
           go run ./cmd/migrate
-          "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
+          "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer NOLOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
           go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql > "$RUNNER_TEMP/expiry-actor.sql"
           "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor.sql"
+          "${psql[@]}" -c "SELECT NOT rolcanlogin, NOT EXISTS (SELECT FROM lifecycle_expiry.kind1_tickets) FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer'" | grep -Fx 't|t'
+          "${psql[@]}" -c 'ALTER ROLE nostrmash_lifecycle_expirer LOGIN'
           "${psql[@]}" -c "CREATE ROLE kind1_creator_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ('creator',sha256('fixture-key-placeholder'::bytea),8)"
           "${psql[@]}" -v producer_login=kind1_creator_fixture -v evidence_owner=creator < scripts/ops/bind-lifecycle-reference-producer.sql
           "${psql[@]}" -c "CREATE ROLE kind1_audit_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'"
