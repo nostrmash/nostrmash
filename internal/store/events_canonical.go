@@ -26,6 +26,7 @@ const (
 	canonicalProfileLookup
 	canonicalRelayLookup
 	canonicalPublication
+	canonicalBackfill
 )
 
 // InsertCanonicalEvent stores a canonical event, its expanded tags, and relay provenance.
@@ -50,6 +51,13 @@ func (s *PostgresStore) InsertCanonicalEventWithResult(
 	relaySeenAt time.Time,
 ) (outcome CanonicalInsertResult, err error) {
 	return s.insertCanonicalEvent(ctx, event, tags, relayURL, relaySeenAt, canonicalDirect)
+}
+
+// InsertBackfillEvent records an event from an explicitly bounded legacy
+// historical page under the same runtime authority as its checkpoint.
+func (s *PostgresStore) InsertBackfillEvent(ctx context.Context, event model.Event, tags [][]string,
+	relayURL string, seenAt time.Time) (CanonicalInsertResult, error) {
+	return s.insertCanonicalEvent(ctx, event, tags, relayURL, seenAt, canonicalBackfill)
 }
 
 // GuardedNoteVisible checks current local visibility for a signed kind-1 miss.
@@ -113,9 +121,15 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if path == canonicalDirect {
+	switch path {
+	case canonicalBackfill:
+		if err := requireLegacyBackfill(ctx, tx); err != nil {
+			return outcome, err
+		}
+		fallthrough
+	case canonicalDirect:
 		outcome, err = insertCanonicalEventTx(ctx, tx, event, tags, relayURL, relaySeenAt, s.jobPublisher)
-	} else {
+	default:
 		policy, closedBefore, claimErr := claimCanonicalLifecycle(ctx, tx)
 		if claimErr != nil {
 			return outcome, claimErr

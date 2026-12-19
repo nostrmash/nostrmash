@@ -40,6 +40,19 @@ func claimCanonicalLifecycle(ctx context.Context, tx pgx.Tx) (*lifecycle.Effecti
 	return &policy, closedBefore, nil
 }
 
+// requireLegacyBackfill reserves the original authority for historical writes.
+// A return to Legacy cannot re-open a previously closed canonical interval.
+func requireLegacyBackfill(ctx context.Context, tx pgx.Tx) error {
+	policy, closedBefore, err := claimCanonicalLifecycle(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if policy != nil || closedBefore != 0 {
+		return errors.New("historical page ingestion requires separate recovery authority")
+	}
+	return nil
+}
+
 // OwnsPool identifies the pool used by this authority's serving entry point.
 func (s *PostgresStore) OwnsPool(pool *pgxpool.Pool) bool {
 	return s != nil && s.pool != nil && s.pool == pool
