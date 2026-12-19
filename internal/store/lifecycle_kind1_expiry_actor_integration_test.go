@@ -170,6 +170,14 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	if duplicate, err := reserve(eligible, "a reference rolled back in its producer"); err != nil || duplicate != finite {
 		t.Fatalf("producer retry reservation changed: %d %v", duplicate, err)
 	}
+	if _, err := producerPool.Exec(ctx, `SELECT * FROM lifecycle_expiry.producer_reference_page(0,129)`); err == nil {
+		t.Fatal("an unbounded producer reconciliation page was accepted")
+	}
+	var reconciledID string
+	if err := producerPool.QueryRow(ctx, `SELECT event_id FROM lifecycle_expiry.producer_reference_page($1::bigint-1,1)`, finite).
+		Scan(&reconciledID); err != nil || reconciledID != eligible {
+		t.Fatalf("an interrupted producer could not find its exact durable receipt: %q %v", reconciledID, err)
+	}
 	key := sha256.Sum256([]byte("a reference rolled back in its producer"))
 	var released bool
 	if err := producerPool.QueryRow(ctx, `SELECT lifecycle_expiry.release_producer_reference(1,$1,$2,$3)`, digest, finite, key[:]).Scan(&released); err != nil || !released {

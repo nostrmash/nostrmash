@@ -137,6 +137,22 @@ BEGIN
     RETURN true;
 END $$;
 
+-- A producer can reconcile an interrupted remote reservation without a
+-- privileged reader or a second durable copy of the receipt on its side.
+CREATE FUNCTION lifecycle_expiry.producer_reference_page(after_receipt bigint, page_size integer)
+RETURNS TABLE (receipt bigint, reference_key bytea, event_id text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    producer text;
+BEGIN
+    IF after_receipt IS NULL OR after_receipt<0 OR page_size IS NULL OR page_size NOT BETWEEN 1 AND 128 THEN
+        RAISE EXCEPTION 'a bounded producer reconciliation page is required';
+    END IF;
+    SELECT evidence_owner INTO STRICT producer FROM lifecycle_expiry.producer_logins WHERE login=session_user;
+    RETURN QUERY SELECT r.id,r.reference_key,r.event_id FROM public.lifecycle_reference_reservations r
+        WHERE r.owner=producer AND r.id>after_receipt ORDER BY r.id LIMIT page_size;
+END $$;
+
 -- The same dependency selector powers the read-only preview and this write.
 CREATE FUNCTION lifecycle_expiry.expire_kind1_page(ticket_id uuid)
 RETURNS TABLE (deleted bigint, frontier bigint, wal_bytes bigint)

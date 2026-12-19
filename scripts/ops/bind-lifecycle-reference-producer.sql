@@ -27,7 +27,8 @@ END $$;
 INSERT INTO lifecycle_expiry.producer_logins(login,evidence_owner) VALUES (:'producer_login', :'evidence_owner');
 GRANT USAGE ON SCHEMA lifecycle_expiry TO :"producer_login";
 GRANT EXECUTE ON FUNCTION lifecycle_expiry.reserve_producer_reference(bigint,text,bytea,text),
-    lifecycle_expiry.release_producer_reference(bigint,text,bigint,bytea) TO :"producer_login";
+    lifecycle_expiry.release_producer_reference(bigint,text,bigint,bytea),
+    lifecycle_expiry.producer_reference_page(bigint,integer) TO :"producer_login";
 ALTER ROLE :"producer_login" SET statement_timeout = '2s';
 ALTER ROLE :"producer_login" SET lock_timeout = '150ms';
 COMMIT;
