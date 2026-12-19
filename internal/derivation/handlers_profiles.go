@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 // The profile write below is conditional on the captured winner still being
@@ -66,7 +68,7 @@ func (h *Handlers) projectProfilesLatestWithVersion(ctx context.Context, eventID
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}

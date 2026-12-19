@@ -76,7 +76,8 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo) error {
 		build.Time,
 	)
 
-	if err := store.EnsureSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot); err != nil {
+	ctx, err = store.EnsureServingSchemaReady(ctx, pool, appVersion, cfg.Shared.MigrateOnBoot, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin)
+	if err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 

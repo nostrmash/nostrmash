@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -318,7 +320,7 @@ func (h *Handlers) projectReplaceableListLatest(
 	}
 	payload := buildPayload(pubkey, tags)
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}

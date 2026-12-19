@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 func (s *Read) SearchDocuments(ctx context.Context, query string, limit int) ([]SearchDocumentProjection, error) {
@@ -138,7 +140,7 @@ func (s *Read) RebuildSearchDocuments(ctx context.Context) error {
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("store is not initialized")
 	}
-	_, err := s.pool.Exec(ctx, `
+	_, err := lifecycle.ExecServing(ctx, s.pool, `
 		INSERT INTO search_documents (
 			entity_type, entity_id, title, body, aliases, identity_tokens, freshness, popularity, trust_score, updated_at
 		)

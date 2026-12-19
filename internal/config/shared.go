@@ -20,6 +20,7 @@ type SharedConfig struct {
 	TrustPolicy     TrustPolicyConfig
 	StoragePressure StoragePressureConfig
 	Lifecycle       lifecycle.Effective
+	LifecyclePin    string
 	// ProfileAdmissionSocket is shared only by the API and continuous ingestor.
 	ProfileAdmissionSocket string
 	EventAdmissionEnabled  bool
@@ -86,6 +87,7 @@ func loadSharedConfig(serviceName string) (SharedConfig, error) {
 		TrustPolicy:            trustPolicy,
 		StoragePressure:        storagePressure,
 		Lifecycle:              lifecyclePolicy,
+		LifecyclePin:           os.Getenv("NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST"),
 		MigrateOnBoot:          getEnvBool("MIGRATE_ON_BOOT", true),
 		ProfileAdmissionSocket: strings.TrimSpace(os.Getenv("NOSTRMASH_PROFILE_ADMISSION_SOCKET")),
 		EventAdmissionEnabled:  getEnvBool("NOSTRMASH_EVENT_ADMISSION_ENABLED", false),
