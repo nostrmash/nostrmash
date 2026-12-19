@@ -37,8 +37,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 802435565a5d574f3e85409e54e73679e6a29b58
+          ref: 64608b16277bb5e59291b63d641583067f88a412
           path: production-source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: f4890a1bcbe1d107a48fd56c73e88fe0f73c1cb8
+          path: foundation-source
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
@@ -73,8 +78,19 @@ jobs:
           DATABASE_URL=postgres://lifecycle_audit_ci:fixture-only-audit-login@127.0.0.1:5432/nostrmash?sslmode=disable \
             NOSTRMASH_LIFECYCLE_POLICY='{"version":1,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":330000000000,"search_bytes":10000000000,"free_reserve_bytes":100000000000}}' \
             go run ./cmd/lifecycle-audit -at "$(date -u +%FT%TZ)" -pages 1 -size 1 | jq -e '.pages[0].coverage=="partial"'
-      - name: Apply the staged combined upgrade
-        run: go run ./cmd/migrate
+      - name: Apply the independently releasable Legacy foundation first
+        working-directory: foundation-source
+        run: DATABASE_URL="$DATABASE_URL&lock_timeout=1000&statement_timeout=10000" go run ./cmd/migrate
+      - name: Check that the foundation installed authority before touching the live writers
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash -c "
+            SELECT (SELECT active_generation=0 FROM lifecycle_policy_state),
+              NOT EXISTS (SELECT FROM pg_trigger WHERE tgname='lifecycle_write_barrier'),
+              to_regclass('binary_graph_control') IS NULL" | grep -Fx 't|t|t'
+      - name: Apply remaining staged migrations with exact checksums
+        run: DATABASE_URL="$DATABASE_URL&lock_timeout=1000&statement_timeout=10000" go run ./cmd/migrate
       - name: Check legacy owner states and every recorded checksum
         env:
           FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
@@ -93,7 +109,7 @@ jobs:
           temp = Path(os.environ['RUNNER_TEMP'])
           base = dict(line.split('|') for line in (temp/'schema175').read_text().splitlines())
           after = dict(line.split('|') for line in (temp/'upgraded').read_text().splitlines())
-          expected = [176,177,179,180,181,182,183,184]
+          expected = [176,177,179,180,181,182,183,184,185]
           added = sorted(set(after)-set(base))
           assert [int(name.split('/')[1].split('_')[0]) for name in added] == expected, added
           assert all(digest == after[name] for name, digest in base.items())
