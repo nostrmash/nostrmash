@@ -1,5 +1,6 @@
 """Hosted disposable fixture adapter. Require local test URLs and a disposable scope."""
 import json
+import re
 import os
 from pathlib import Path
 import runpy
@@ -19,7 +20,7 @@ os.umask(0o077)
 
 
 def sql(url, query, **params):
-    cmd = ['psql','-XAtqw','-v','ON_ERROR_STOP=1','-v','ticket='+ticket,'-v','digest='+s['host']['DIGEST']]
+    cmd = ['psql','-XAtqw','-v','VERBOSITY=verbose','-v','ON_ERROR_STOP=1','-v','ticket='+ticket,'-v','digest='+s['host']['DIGEST']]
     for name,value in params.items():
         cmd.extend(['-v',name+'='+value])
     parts = urlsplit(url)
@@ -29,7 +30,12 @@ def sql(url, query, **params):
     proc = subprocess.run(cmd, env=connection, input=query,
                           capture_output=True,text=True,timeout=10)
     if proc.returncode:
-        raise RuntimeError('Fixture statement refused')
+        codes = re.findall(r'(?::|\s)\s*([0-9A-Z]{5}):',proc.stderr)
+        hints = [k for k in ('connection limit','too many connections','password authentication failed',
+                 'permission denied','already exists','not permitted','invalid command','syntax error',
+                 'does not exist','ambiguous','must be','unsupported','not allowed','could not connect',
+                 'superuser','reserved','expired','psql: error') if k in proc.stderr]
+        raise RuntimeError(('Fixture statement refused',codes,hints))
     return proc.stdout
 
 
