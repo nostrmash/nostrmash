@@ -289,6 +289,19 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	if scanned != 3 || selected != 1 {
 		t.Fatalf("bounded continuation changed the candidate cohort: scanned=%d selected=%d", scanned, selected)
 	}
+	var exactSize int64
+	if err := owner.QueryRow(ctx, `SELECT octet_length(convert_to(raw_json::text,'UTF8')) FROM events WHERE id=$1`, eligible).Scan(&exactSize); err != nil || exactSize != preview.PayloadBytes {
+		t.Fatalf("payload size mismatch: %d %d %v", exactSize, preview.PayloadBytes, err)
+	}
+	for _, limits := range [][2]int64{{1048577, 536870912}, {1048576, 536870913}, {exactSize - 1, 536870912}} {
+		over := stage(eligible, receipts, 0)
+		if _, err := owner.Exec(ctx, `UPDATE lifecycle_expiry.kind1_tickets SET max_payload_bytes=$1,max_wal_bytes=$2 WHERE id=$3::uuid`, limits[0], limits[1], over); err != nil {
+			t.Fatal(err)
+		}
+		if n, _, err := call(over); err == nil || n != 0 {
+			t.Fatal("over-budget ticket spent a signed source")
+		}
+	}
 	validTicket := stage(eligible, receipts, 0)
 	deleted, frontier, err := call(validTicket)
 	if err != nil || deleted != 1 || frontier != cutoff.Unix()+1 {

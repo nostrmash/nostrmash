@@ -30,6 +30,7 @@ const (
 
 type crawlPermitGrantKey struct{}
 type crawlPermitGrant struct {
+	receipt                                 *crawlReceipt
 	process, author, candidate, predecessor string
 	maxWALBytes, retirementWALBytes         int64
 	adaptive                                bool
@@ -37,6 +38,7 @@ type crawlPermitGrant struct {
 }
 
 type crawlPilotFile struct {
+	SingleUse             bool                 `json:"single_use,omitempty"`
 	CandidateEventID      string               `json:"candidate_event_id,omitempty"`
 	PredecessorEventID    string               `json:"predecessor_event_id,omitempty"`
 	RetirementWALBytes    int64                `json:"retirement_wal_bytes,omitempty"`
@@ -50,6 +52,7 @@ type crawlPilotFile struct {
 }
 
 type crawlPilot struct {
+	singleUse          bool
 	continuousPressure func(time.Time) error
 	mu                 sync.Mutex
 	path, process      string
@@ -132,7 +135,7 @@ func (p *crawlPilot) reserveAfterSlotCheck(parent context.Context, cfg config.In
 		return nil, nil, fmt.Errorf("crawl pilot requires a bound on accepted edge writes")
 	}
 	if p.guard == nil {
-		if !state.validMode() {
+		if !state.validMode() || (state.SingleUse && state.Mode == adaptiveFirstImportPermitMode) {
 			return nil, nil, fmt.Errorf("crawl pilot requires a valid first-import or separate refresh authorization")
 		}
 		approved := slices.Sorted(maps.Keys(normalizedRelaySet(cfg.RelayAllowlist, relayurl.NormalizeOptions{})))
@@ -158,10 +161,13 @@ func (p *crawlPilot) reserveAfterSlotCheck(parent context.Context, cfg config.In
 		} else if state.Lease.ExpiresAt.After(now.Add(maxCrawlPermitWindow)) {
 			return nil, nil, fmt.Errorf("adaptive first import requires a renewable permit within five minutes")
 		}
+		// Retire an expired single-use nonce even if no work started.
+		p.singleUse = state.SingleUse && state.Lease.Process == p.process
 		guard, err := crawlbudget.New(parent, p.process, state.Lease, now)
 		if err != nil {
 			return nil, nil, err
 		}
+		p.singleUse = state.SingleUse
 		p.guard, p.lease, p.mode, p.grant = guard, state.Lease, state.Mode, state.authorization()
 		p.perRelayCap, p.approvedRelays = state.MaxRequestsPerRelay, approved
 	} else if !p.matches(state) {
@@ -219,7 +225,7 @@ func (p *crawlPilot) matches(state crawlPilotFile) bool {
 	if p.mode == adaptiveFirstImportPermitMode {
 		lease.ExpiresAt = p.lease.ExpiresAt
 	}
-	return state.Mode == p.mode && state.authorization() == p.grant &&
+	return state.SingleUse == p.singleUse && state.Mode == p.mode && state.authorization() == p.grant &&
 		lease == p.lease && state.MaxRequestsPerRelay == p.perRelayCap && slices.Equal(state.Relays, p.approvedRelays)
 }
 

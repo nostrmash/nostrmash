@@ -19,7 +19,7 @@ SELECT set_config('nostrmash.history.cutoff', :'first_day', true) AS cutoff,
 
 LOCK TABLE public.lifecycle_policy_state, public.historical_effect_scope
     IN ACCESS EXCLUSIVE MODE NOWAIT;
-LOCK TABLE public.client_author_daily, public.client_daily, public.content_flags_daily,
+LOCK TABLE public.events, public.kind_census_events, public.client_author_daily, public.client_daily, public.content_flags_daily,
            public.kind_activity_daily, public.kind_author_daily
     IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 
@@ -41,6 +41,31 @@ DECLARE
         'client_author_daily', 'client_daily', 'content_flags_daily', 'kind_activity_daily', 'kind_author_daily'
     ];
 BEGIN
+    IF writer_login='nostrmash_history_runtime' OR election_epoch LIKE 'production-%' THEN
+        IF (first_day,election_epoch,filter_version,derivation_version,old_login,writer_login,expected_generation,expected_digest)
+          IS DISTINCT FROM (DATE '2027-01-16','production-balanced-20270116-utc'::text,'trusted_only'::text,1,
+            'nostrmash_runtime'::text,'nostrmash_history_runtime'::text,1::bigint,
+            '97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62'::text)
+          OR clock_timestamp() < timestamptz '2027-01-15 23:59:00+00'
+          OR clock_timestamp() >= timestamptz '2027-01-15 23:59:45+00'
+          OR (SELECT count(*) FROM public.schema_migrations_audit)<>184
+          OR NOT EXISTS (SELECT FROM public.lifecycle_policy_state WHERE singleton AND canonical_closed_before=0)
+          OR NOT has_function_privilege(writer_login,'public.lifecycle_claim_canonical_write()','EXECUTE')
+          OR NOT has_function_privilege('nostrmash_history_maintenance',
+              'public.historical_maintain_generation(bigint,text,text)','EXECUTE')
+          OR has_table_privilege('nostrmash_history_maintenance','public.events','INSERT,UPDATE,DELETE,TRUNCATE')
+          OR has_function_privilege('nostrmash_history_maintenance','public.historical_prune_sealed(date,integer)','EXECUTE')
+          OR NOT has_schema_privilege(writer_login,'lifecycle_expiry','USAGE')
+          OR NOT has_function_privilege(writer_login,'lifecycle_expiry.reserve_report_source(bigint,text,text)','EXECUTE')
+          OR has_function_privilege(writer_login,'lifecycle_expiry.apply_kind1_ticket(uuid)','EXECUTE')
+          OR EXISTS (SELECT FROM lifecycle_expiry.kind1_tickets)
+          OR EXISTS (SELECT FROM pg_stat_activity WHERE usename='nostrmash_history_maintenance')
+          OR EXISTS (SELECT FROM public.contact_list_crawl WHERE lease_until>now())
+          OR EXISTS (SELECT FROM public.jobs WHERE idempotency_key='contact_crawl_first_import:slot'
+              AND status IN ('pending','running')) THEN
+            RAISE EXCEPTION 'production historical credential, scope, timing or maintenance check failed';
+        END IF;
+    END IF;
     IF first_day <> current_date + 1 OR election_epoch !~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$'
         OR filter_version !~ '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$' OR derivation_version <= 0
         OR old_login !~ '^[a-z][a-z0-9_]{0,62}$' OR writer_login !~ '^[a-z][a-z0-9_]{0,62}$'
@@ -65,7 +90,7 @@ BEGIN
         RAISE EXCEPTION 'the reviewed historical text-graph migrations are required';
     END IF;
     IF (SELECT count(*) FROM pg_roles WHERE ((rolname=old_login AND NOT rolcanlogin) OR (rolname=writer_login AND rolcanlogin))
-        AND NOT (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls)) <> 2
+        AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)) <> 2
         OR pg_has_role(old_login, writer_login, 'MEMBER') OR pg_has_role(writer_login, old_login, 'MEMBER') THEN
         RAISE EXCEPTION 'serving logins must be separate, restricted principals';
     END IF;
@@ -115,7 +140,14 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE USAGE, SELECT ON SEQUENCES FROM
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM :"old_login";
 DO $$
 BEGIN
-    IF clock_timestamp()::date + 1 <> current_setting('nostrmash.history.cutoff')::date THEN
+    PERFORM pg_stat_clear_snapshot();
+    IF EXISTS (SELECT FROM pg_stat_activity WHERE usename IN (current_setting('nostrmash.history.old_login'),
+        current_setting('nostrmash.history.writer_login')))
+        OR EXISTS (SELECT FROM pg_prepared_xacts WHERE database=current_database())
+        OR (current_setting('nostrmash.history.writer_login')='nostrmash_history_runtime'
+            AND (clock_timestamp()<timestamptz '2027-01-15 23:59:00+00'
+                 OR clock_timestamp()>=timestamptz '2027-01-15 23:59:45+00'))
+        OR clock_timestamp()::date + 1 <> current_setting('nostrmash.history.cutoff')::date THEN
         RAISE EXCEPTION 'the live UTC election deadline has passed';
     END IF;
 END $$;

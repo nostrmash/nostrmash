@@ -523,7 +523,10 @@ func (s *PostgresStore) claimContactListFirstImport(ctx context.Context, author 
 		}
 	}
 	const predicate = `
-		($3::text = '' OR pubkey = $3) AND found_list IS NOT TRUE AND NOT EXISTS (
+		($3::text = '' OR pubkey = $3) AND found_list IS NOT TRUE
+        AND NOT EXISTS (SELECT FROM spam_accounts b WHERE b.pubkey=contact_list_crawl.pubkey)
+        AND NOT EXISTS (SELECT FROM account_states a WHERE a.pubkey=contact_list_crawl.pubkey AND a.state='blocked')
+        AND NOT EXISTS (
 		    SELECT 1 FROM contact_lists_latest WHERE contact_lists_latest.pubkey = contact_list_crawl.pubkey
 		) AND NOT EXISTS (
 		    SELECT 1 FROM events WHERE events.pubkey = contact_list_crawl.pubkey AND events.kind = 3
@@ -646,7 +649,7 @@ func LockContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx, entry Contact
 }
 
 func (a *LiveLifecycle) ReleaseUnqueuedContactListFirstImport(ctx context.Context, entry ContactListCrawlEntry) error {
-	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+	return a.finishContactListClaim(ctx, entry, func(tx pgx.Tx) error {
 		if err := LockContactCrawlFirstImportTx(ctx, tx, entry); errors.Is(err, ErrContactCrawlLeaseLost) {
 			return nil
 		} else if err != nil {
@@ -693,7 +696,7 @@ func (s *PostgresStore) MarkContactListCrawlFetched(ctx context.Context, entry C
 }
 
 func (a *LiveLifecycle) MarkContactListCrawlFetched(ctx context.Context, entry ContactListCrawlEntry, winner string, _ int, cooldown time.Duration) error {
-	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+	return a.finishContactListClaim(ctx, entry, func(tx pgx.Tx) error {
 		return MarkContactListFirstImportFetchedTx(ctx, tx, entry, winner, cooldown)
 	})
 }
@@ -744,14 +747,14 @@ func (s *PostgresStore) MarkContactListCrawlFailed(ctx context.Context, entry Co
 }
 
 func (a *LiveLifecycle) MarkContactListCrawlFailed(ctx context.Context, entry ContactListCrawlEntry, retryAfter time.Duration, cause error) error {
-	return a.finishContactListFirstImport(ctx, entry, func(tx pgx.Tx) error {
+	return a.finishContactListClaim(ctx, entry, func(tx pgx.Tx) error {
 		return markContactListCrawlFailed(ctx, tx, entry, retryAfter, cause)
 	})
 }
 
-func (a *LiveLifecycle) finishContactListFirstImport(ctx context.Context, entry ContactListCrawlEntry, finish func(pgx.Tx) error) error {
-	if entry.Lane != "first_import" {
-		return errors.New("serving crawler requires a first-import claim")
+func (a *LiveLifecycle) finishContactListClaim(ctx context.Context, entry ContactListCrawlEntry, finish func(pgx.Tx) error) error {
+	if entry.Lane != "first_import" && entry.Lane != "bounded_refresh" {
+		return errors.New("serving crawler requires a scoped claim")
 	}
 	return pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '350ms'; SET LOCAL lock_timeout = '125ms'`); err != nil {

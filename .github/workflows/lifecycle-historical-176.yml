@@ -7,6 +7,7 @@ on:
       - ops/historical-serving-136
       - ops/lifecycle-operating-136
       - ops/recurring-lifecycle-qualification
+      - ops/finish-autonomous
 
 permissions:
   contents: read

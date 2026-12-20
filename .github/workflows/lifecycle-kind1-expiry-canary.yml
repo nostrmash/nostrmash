@@ -7,6 +7,7 @@ on:
       - ops/rolling-kind1-serving
       - ops/lifecycle-operating-136
       - ops/recurring-lifecycle-qualification
+      - ops/finish-autonomous
 
 permissions:
   contents: read
@@ -46,6 +47,11 @@ jobs:
           ref: 33e24c2cb6f03d3ea1ecc49958392b6aa0f61cff
           path: minimum-source
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 2ed83d5a94d3b99cfabdb82e1daf9f45547fc528
+          path: deployed-actor
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
@@ -60,12 +66,14 @@ jobs:
           digest=97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62
           "${psql[@]}" -v activate=true -v generation=1 -v digest="$digest" < minimum-source/scripts/ops/change-lifecycle-authority.sql
           go run ./cmd/migrate
+          for script in select-crawl-first select-crawl-refresh-target crawl-settlement; do
+            "${psql[@]}" -v generation=1 -v digest="$digest" -v nonce="" -v previous="" -v candidate="" -v author="" \
+              -v recent='[]' -v after_id="" -v after_created=9223372036854775807 -v before_time=9223372036854775807 \
+              < "scripts/ops/$script.sql" | jq -e 'type=="object"'
+          done
           "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer NOLOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
           go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql > "$RUNNER_TEMP/expiry-actor.sql"
-          sed -e '/-- Authored times are integral seconds and serving withholds strictly/d' \
-            -e '/-- below the frontier. Include the last second of a fractional cutoff./d' \
-            -e 's/ceil(extract(epoch FROM age_cutoff))/floor(extract(epoch FROM age_cutoff))/' \
-            "$RUNNER_TEMP/expiry-actor.sql" > "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          (cd deployed-actor && go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql) > "$RUNNER_TEMP/expiry-actor-predecessor.sql"
           "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor-predecessor.sql"
           go run ./cmd/lifecycle-audit -print-kind1-expiry-frontier-upgrade-sql > "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
           "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"

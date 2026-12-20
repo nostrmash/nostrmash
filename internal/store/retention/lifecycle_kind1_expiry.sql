@@ -206,6 +206,7 @@ BEGIN
     initial_lsn := pg_current_wal_insert_lsn();
     SELECT * INTO STRICT ticket FROM lifecycle_expiry.kind1_tickets WHERE id=ticket_id FOR UPDATE NOWAIT;
     IF ticket.consumed_at IS NOT NULL OR ticket.as_of > statement_timestamp()
+        OR ticket.max_payload_bytes > 1048576 OR ticket.max_wal_bytes > 536870912
         OR ticket.expires_at <= clock_timestamp()
         OR ticket.expires_at > statement_timestamp() + interval '5 minutes'
         OR current_setting('temp_file_limit') <> '0' THEN
@@ -229,7 +230,7 @@ BEGIN
         OR policy->>'preset' IS DISTINCT FROM 'balanced'
         OR policy->'retention'->'canonical_background'->>'mode' IS DISTINCT FROM 'finite'
         OR policy->'retention'->'canonical_background'->>'days' IS DISTINCT FROM '90'
-        OR NOT EXISTS (SELECT FROM public.historical_effect_scope WHERE authority_from IS NOT NULL AND NOT prune_sealed) THEN
+        OR NOT EXISTS (SELECT FROM public.historical_effect_scope WHERE authority_from <= current_date AND NOT prune_sealed) THEN
         RAISE EXCEPTION 'the reviewed live authority, 90-day policy and historical ownership are required';
     END IF;
     SELECT array_agg(r.id ORDER BY r.id) INTO receipt_ids FROM public.lifecycle_evidence_owners o
@@ -252,7 +253,7 @@ BEGIN
         public.applied_stat_deltas IN SHARE MODE NOWAIT;
     PERFORM e.id FROM public.events e WHERE e.id=ANY(exact_ids) FOR UPDATE NOWAIT;
     WITH cohort AS MATERIALIZED (
-        SELECT e.id, e.pubkey, e.created_at, e.first_seen_at, e.compact_reply, pg_column_size(e.raw_json) AS bytes,
+        SELECT e.id, e.pubkey, e.created_at, e.first_seen_at, e.compact_reply, octet_length(convert_to(e.raw_json::text,'UTF8')) AS bytes,
             (e.raw_json->'tags') IS DISTINCT FROM '[]'::jsonb AS has_tags,
             coalesce((e.raw_json->'tags') @> '[["-"]]'::jsonb,false) AS protected_event
         FROM public.events e
@@ -283,6 +284,9 @@ BEGIN
     frontier := greatest(state_frontier, ceil(extract(epoch FROM age_cutoff))::bigint);
     UPDATE public.lifecycle_policy_state SET canonical_closed_before=frontier WHERE singleton;
     wal_bytes := pg_wal_lsn_diff(pg_current_wal_insert_lsn(),initial_lsn)::bigint;
+    IF ticket.expires_at <= clock_timestamp() THEN
+        RAISE EXCEPTION 'the ticket expired during settlement';
+    END IF;
     IF wal_bytes >= ticket.max_wal_bytes THEN
         RAISE EXCEPTION 'the page exceeded its WAL reservation';
     END IF;

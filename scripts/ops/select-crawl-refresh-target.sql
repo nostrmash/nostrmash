@@ -10,9 +10,9 @@ SET LOCAL max_parallel_workers_per_gather = 0;
 WITH current_authority AS MATERIALIZED (
     SELECT 1 FROM lifecycle_policy_state WHERE singleton
       AND active_generation=:'generation'::bigint AND active_digest=:'digest'
-      AND jsonb_array_length(:'recent'::jsonb) <= 8
+      AND jsonb_array_length(:'recent'::jsonb) <= 60
 ), previous AS MATERIALIZED (
-    SELECT value AS author FROM jsonb_array_elements_text(:'recent'::jsonb) LIMIT 8
+    SELECT value AS author FROM jsonb_array_elements_text(:'recent'::jsonb) LIMIT 60
 ), page AS MATERIALIZED (
     SELECT c.pubkey,c.event_id,c.created_at
     FROM contact_lists_latest c
