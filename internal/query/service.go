@@ -128,6 +128,7 @@ type Service struct {
 	discoveryScoreBoostWeight       float64
 	discoveryProjectionMaxStaleness time.Duration
 	searchTrustMode                 string
+	searchVerifiedNIP05Enabled      bool
 	searchTrustPolicy               TrustQualificationPolicy
 	searchTrustScanSize             int
 	retentionHooks                  TrustRetentionHooks
@@ -187,6 +188,7 @@ type ServiceOptions struct {
 	AuthorNoteRelays                func(ctx context.Context, pubkey string) ([]string, error)
 	DiscoveryCandidateTrustMode     string
 	SearchRankingTrustMode          string
+	SearchVerifiedNIP05Enabled      bool
 	DiscoveryCandidateMinimumScore  float64
 	DiscoveryCandidateMaxHops       int
 	DiscoveryScoreBoostWeight       float64
@@ -382,6 +384,7 @@ func buildService(nativeReader Reader, probeSource any, options ServiceOptions) 
 		}(),
 		discoveryProjectionMaxStaleness: discoveryProjectionMaxStaleness,
 		searchTrustMode:                 searchMode,
+		searchVerifiedNIP05Enabled:      options.SearchVerifiedNIP05Enabled,
 		searchTrustPolicy:               TrustQualificationPolicy{MaxHops: maxHops, MinimumScore: minScore},
 		searchTrustScanSize:             400,
 		retentionHooks:                  retentionHooks,

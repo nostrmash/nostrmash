@@ -18,10 +18,13 @@ Do not hand-edit this file.
 | `API_DISCOVERY_CACHE_STATS_TTL` | `api` | optional | `10m` | TTL for cached public stats responses. |
 | `API_DISCOVERY_CACHE_SUGGESTION_TTL` | `api` | optional | `60s` | TTL for cached public suggestion responses. |
 | `API_DISCOVERY_CACHE_TRENDING_TTL` | `api` | optional | `60s` | Compatibility alias for bundle/discovery/suggestion TTL defaults. |
+| `API_GLOBAL_RECOMMENDATIONS_ENABLED` | `api` | optional | `false` | Enable bounded global profile recommendations in native discovery and an enabled Open Ranking provider. |
 | `API_MAX_BATCH_SIZE` | `api` | optional | `200` | Maximum IDs accepted by batch event/profile API requests. |
 | `API_OPEN_RANKING_ENABLED` | `api` | optional | `false` | Enable the public, anonymous Open Ranking provider endpoints. |
+| `API_OPEN_RANKING_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable and advertise exact bounded ranked followers when the Open Ranking provider is enabled. |
 | `API_OPEN_RANKING_MAX_SCORE_AGE` | `api` | optional | `3h` | Maximum age since successful trust score publication before Open Ranking serves 503. |
 | `API_OPEN_RANKING_SEARCH_ENABLED` | `api` | optional | `false` | Enable and advertise the indexed profile search extension when the Open Ranking provider is enabled. |
+| `API_RANKED_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking. |
 | `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
@@ -32,6 +35,7 @@ Do not hand-edit this file.
 | `API_RELAY_FALLBACK_URLS` | `api` | optional | `-` | CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups. |
 | `API_RELAY_FALLBACK_USE_REGISTRY` | `api` | optional | `true` | When true, event fallback prefers the fastest healthy active/pinned registry relays (probe OK, lowest connect+EOSE latency) instead of the static URL list order. |
 | `API_VERSIONED_AUDIENCE_ENABLED` | `api` | optional | `false` | Enable versioned local audience reads and optional observed followers in Open Ranking stats. |
+| `API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED` | `api` | optional | `false` | Expose ready qualification generations through versioned audience and Open Ranking stats. Requires API_VERSIONED_AUDIENCE_ENABLED. |
 | `DATABASE_MAX_CONNS` | `api, ingestor, trust_worker, worker` | optional | `per-service (api 32, worker 16, ingestor 8, trust_worker 8)` | Override pgxpool max connections. Precedence: this env var (when > 0) > pool_max_conns in DATABASE_URL > per-service default. Explicit values are clamped to a per-service ceiling (api 32, worker 24, ingestor 12, trust_worker 12) so the binaries cannot collectively exceed Postgres max_connections. When unset and the DSN omits pool_max_conns, a safe per-service default is applied instead of the pgx default of 4, which is dangerously low: the API deadlocks under mixed WS+API load, and worker sweeper goroutines (author_analytics, profile_stats, meilisearch) monopolize all connections and block bundle workers indefinitely. |
 | `DATABASE_URL` | `api, ingestor, trust_worker, worker` | required | `-` | PostgreSQL connection string. |
 | `DEBUG_ADDR` | `api, trust_worker, worker` | optional | `-` | Optional debug/pprof listen address. Leave empty by default; prefer localhost binding. |
@@ -191,6 +195,7 @@ Do not hand-edit this file.
 | `RELAY_REGISTRY_RETENTION_PURGE_INTERVAL` | `worker` | optional | `1h` | Interval between probe observation retention purge cycles. |
 | `RELAY_REGISTRY_RETENTION_RAW_PROBE_DAYS` | `worker` | optional | `14` | Days to retain raw probe observation rows. |
 | `RELAY_REGISTRY_SEED_RELAYS` | `worker` | optional | `-` | Comma-separated list of bootstrap seed relay URLs. Authoritative for source_seed membership: configured URLs are upserted as competitive active entries (not permanent pins), and former seeds removed from this list lose the seed flag on each registry refresh. Operator manual pins/blocks are preserved; use admin manual_policy=pinned for permanent overrides. |
+| `SEARCH_VERIFIED_NIP05_ENABLED` | `api` | optional | `false` | Resolve an exact current verified NIP-05 address before ordinary profile relevance ranking. Enable only after the verifier has refreshed pre-upgrade proofs. |
 | `STORAGE_PRESSURE_AGGRESSIVE_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `90` | Percent at which the governor immediately drains existing retention loops (level 2). |
 | `STORAGE_PRESSURE_CAPACITY_BYTES` | `api, ingestor, trust_worker, worker` | optional | `0` | Storage governor capacity budget for the Postgres database in bytes. 0 (default) keeps the governor in observe-only mode (reports ratio/level but takes no defensive action). |
 | `STORAGE_PRESSURE_DISABLE_HYDRATION_PERCENT` | `api, ingestor, trust_worker, worker` | optional | `95` | Percent at which new on-demand hydration runs are refused (level 3). |

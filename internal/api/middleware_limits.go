@@ -220,7 +220,7 @@ func classifyPublicRequest(r *http.Request) publicEndpointClass {
 		switch r.URL.Path {
 		case OpenRankingRankPath, OpenRankingStatsPath:
 			return publicEndpointClassOpenRanking
-		case OpenRankingSearchPath:
+		case OpenRankingSearchPath, OpenRankingFollowersPath, OpenRankingRecommendationsPath:
 			return publicEndpointClassSearch
 		}
 	}
@@ -263,7 +263,8 @@ func classifyPublicEndpoint(path string) publicEndpointClass {
 		path == "/api/v1/relays/verify",
 		strings.HasPrefix(path, "/api/v1/profiles/") && (strings.HasSuffix(path, "/relay-config") || strings.HasSuffix(path, "/relay-diagnostics") || strings.HasSuffix(path, "/relay-recommendations")):
 		return publicEndpointClassPersonalized
-	case strings.HasPrefix(path, "/api/v1/discovery/"):
+	case strings.HasPrefix(path, "/api/v1/discovery/"),
+		strings.HasPrefix(path, "/api/v1/users/") && strings.HasSuffix(path, "/ranked-followers"):
 		return publicEndpointClassDiscovery
 	default:
 		return publicEndpointClassUnknown

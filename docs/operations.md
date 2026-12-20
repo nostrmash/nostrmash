@@ -352,6 +352,8 @@ After the deployment webhook runs, check `/ready` and match the API build commit
 
 After approval for optional profile search, enable `API_OPEN_RANKING_SEARCH_ENABLED` on the API. Confirm the capability document includes `/search/pubkeys`, then check an exact key, a lexical match and an empty result from the intended client. The route shares the native search request bucket. Monitor search DB and index latency, `429` and `503`, including when the search index is unavailable. Roll back by setting the search flag to false and refreshing the client capability cache. npub.world refreshes provider capabilities on a one-hour interval.
 
+After approval for optional ranked followers, enable `API_OPEN_RANKING_FOLLOWERS_ENABLED` and confirm capability discovery. Check a small audience with total, a high-degree audience with a bounded exact result, and a request that returns unavailable when its exact answer exceeds the probe budget. Check `404` for an unknown key and `200` with total zero for a known key with no indexed followers. Restore the flag to false and refresh client capabilities on rollback.
+
 Monitor latency and `429` and `503` responses for `/stats/pubkey` and `/rank/pubkeys` in the API metrics. The trust worker's `nostrmash_trust_active_snapshot_age_seconds` tracks time since its latest successful run. Open Ranking POST requests share a separate per-client bucket using `HTTP_BATCH_RATE_LIMIT_RPM`, with a burst capped at four requests.
 
 To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm the well-known URL and both POST endpoints return `404`. See the [provider URL and usage examples](api.md#open-ranking-provider) for client integration.
@@ -513,6 +515,8 @@ Rolling back the API binary removes the optimization limit. It does not require 
 ### Upgrade through migration 000152
 
 Canonical repair can delete a superseded profile projection. The search trigger then finds the latest remaining profile with the same normalized NIP-05 name. On an existing populated `profiles_latest`, prebuild migration `000152`'s lookup index outside a transaction.
+
+Keep `SEARCH_VERIFIED_NIP05_ENABLED` false while upgrading the NIP-05 verification worker. Deploy and drain any older verifier instances before relying on fresh proofs. Enable exact precedence only after the eligible proof set has been refreshed under the fenced verifier or the operator has verified that older proofs cannot be selected. A bounded staging cohort should include duplicate claims, old proofs and accepted profile metadata awaiting projection. Compare degraded responses and profile-search latency against the existing API baseline. Set the option back to false to restore lexical search behavior without rolling back the proof write safeguard.
 
 ```sql
 CREATE INDEX CONCURRENTLY idx_profiles_latest_nip05_normalized
