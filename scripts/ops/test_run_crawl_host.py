@@ -94,6 +94,14 @@ class HostTest(unittest.TestCase):
         self.assertIsNone(host.choose(self.state, 4002, True, 0))
         self.assertIsNotNone(host.choose(self.state, 7602, True, 0))
 
+    def test_one_unweighted_first_pick_in_four_across_restarts(self):
+        for i in range(8):
+            self.state["totals"]["first"]["funded"] = i
+            restored = json.loads(json.dumps(self.state))
+            with patch.object(host, "sql", return_value={"next": None}) as query:
+                host.select(self.cfg, restored, "first")
+                self.assertEqual(query.call_args.kwargs["prefer_small"], i % 4 != 3)
+
     def test_unknown_job_overspend_and_regression(self):
         for db in (dict(DB, wal=host.WAL+101), dict(DB, job="dead")):
             self.state = host.initial([])

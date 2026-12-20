@@ -178,7 +178,8 @@ def select(cfg, state, lane):
     cursor = state["cursor"].get(lane) or {}
     if lane == "first":
         page = sql(cfg, "select-crawl-first.sql", before_time=cursor.get("at", MAX_CURSOR),
-                   after_id=cursor.get("id", ""))
+                   after_id=cursor.get("id", ""),
+                   prefer_small=state["totals"]["first"].get("funded", 0) % 4 != 3)
     else:
         page = sql(cfg, "select-crawl-refresh-target.sql", after_created=cursor.get("created_at", MAX_CURSOR),
                    after_id=cursor.get("event_id", ""), recent=json.dumps(list(state["recent"])))

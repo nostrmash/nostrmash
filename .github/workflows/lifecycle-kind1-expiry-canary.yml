@@ -9,6 +9,7 @@ on:
       - ops/recurring-lifecycle-qualification
       - ops/finish-autonomous
       - ops/expiry-exact-page
+      - ops/crawl-author-activity
 
 permissions:
   contents: read
