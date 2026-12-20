@@ -77,7 +77,7 @@ func TestVersionedAudienceContract(t *testing.T) {
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/v1/profiles/{pubkey}/audience", h.GetAudience)
-		registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(h, false))
+		registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(h, api.OpenRankingExtensions{}))
 		return mux
 	}
 	native := func(s http.Handler, pubkey string, status int) readmodel.Audience {
