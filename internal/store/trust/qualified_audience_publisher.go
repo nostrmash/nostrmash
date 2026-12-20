@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nostrmash/nostrmash/internal/store/qualification"
+	"github.com/nostrmash/nostrmash/internal/qualification"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"

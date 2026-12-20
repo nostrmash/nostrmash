@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
-	"github.com/nostrmash/nostrmash/internal/store/qualification"
+	"github.com/nostrmash/nostrmash/internal/qualification"
 )
 
 // The direct-read cap bounds the cost of checking an uncertified target.
