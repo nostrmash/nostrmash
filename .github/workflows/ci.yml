@@ -17,6 +17,7 @@ jobs:
           python3 -B -m unittest discover -s scripts/ops -p 'test_observe_continuous_ingest.py'
           python3 -B -m unittest discover -s scripts/ops -p 'test_alert_operating_resources.py'
           python3 -B -m unittest discover -s scripts/ops -p 'test_production_readback.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_qualify_production.py'
 
   checks:
     runs-on: ubuntu-latest
