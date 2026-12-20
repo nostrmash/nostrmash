@@ -1,0 +1,29 @@
+{
+  "measurement": {
+    "source": "nostrmash",
+    "dictionary_version": "1",
+    "projection_version": "weekly-v3"
+  },
+  "measured_at": "2026-10-26T12:00:00Z",
+  "coverage": {
+    "retained_from": 1792357200,
+    "conversations_reason": "coverage_unconfirmed",
+    "support_reason": "coverage_unconfirmed"
+  },
+  "pubkey": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "start": 1792357200,
+  "end": 1792965600,
+  "revision": "4ca91893e5a431bf1385609edc38db6d71d9e55306ff7a555612d50ecfb15b6d",
+  "coverage_start": 1792357200,
+  "conversations": {
+    "status": "pending",
+    "count": null,
+    "items": []
+  },
+  "support_public_attribution": true,
+  "support": {
+    "status": "pending",
+    "count": null,
+    "items": []
+  }
+}

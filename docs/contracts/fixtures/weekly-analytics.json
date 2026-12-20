@@ -1,0 +1,71 @@
+{
+  "measurement": {
+    "source": "nostrmash",
+    "dictionary_version": "1",
+    "projection_version": "weekly-v3"
+  },
+  "measured_at": "2026-10-26T12:00:00Z",
+  "coverage": {
+    "retained_from": 1792357200,
+    "conversations_reason": "indexed_scope_confirmed",
+    "support_reason": "indexed_scope_confirmed"
+  },
+  "pubkey": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "start": 1792357200,
+  "end": 1792965600,
+  "revision": "4ca91893e5a431bf1385609edc38db6d71d9e55306ff7a555612d50ecfb15b6d",
+  "coverage_start": 1792357200,
+  "conversations": {
+    "status": "covered",
+    "count": 2,
+    "items": [
+      {
+        "id": "3333333333333333333333333333333333333333333333333333333333333333",
+        "at": 1792951200,
+        "actor": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "excerpt": "I found this again.",
+        "parent_excerpt": "An article published in another client"
+      },
+      {
+        "id": "2222222222222222222222222222222222222222222222222222222222222222",
+        "at": 1792357260,
+        "actor": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f",
+        "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+        "root": "1111111111111111111111111111111111111111111111111111111111111111",
+        "excerpt": "This still helps.",
+        "parent_excerpt": "An article published in another client"
+      }
+    ]
+  },
+  "support_public_attribution": true,
+  "support": {
+    "status": "covered",
+    "count": 3,
+    "items": [
+      {
+        "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "at": 1792962000,
+        "sats": 7,
+        "target": "unknown",
+        "target_id": ""
+      },
+      {
+        "id": "9999999999999999999999999999999999999999999999999999999999999999",
+        "at": 1792958400,
+        "sats": 31,
+        "target": "work",
+        "target_id": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "at": 1792954800,
+        "sats": 11,
+        "target": "profile",
+        "target_id": "",
+        "public_sender": "1b84c5567b126440995d3ed5aaba0565d71e1834604819ff9c17f5e9d5dd078f"
+      }
+    ]
+  }
+}

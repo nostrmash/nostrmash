@@ -28,27 +28,52 @@ func Document(t *testing.T) map[string]any {
 
 func ValidateSchema(t *testing.T, doc, schema map[string]any, value any, path string) {
 	t.Helper()
+	if err := validateSchema(doc, schema, value, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func validateSchema(doc, schema map[string]any, value any, path string) error {
 	if ref, ok := schema["$ref"].(string); ok {
-		schema = schemaByRef(t, doc, ref)
+		resolved, err := schemaByRef(doc, ref)
+		if err != nil {
+			return err
+		}
+		schema = resolved
+	}
+	if oneOf, ok := schema["oneOf"].([]any); ok {
+		var failures []string
+		for i, alt := range oneOf {
+			altSchema, ok := alt.(map[string]any)
+			if !ok {
+				return fmt.Errorf("%s oneOf[%d] is not a schema", path, i)
+			}
+			err := validateSchema(doc, altSchema, value, path)
+			if err == nil {
+				return nil
+			}
+			failures = append(failures, err.Error())
+		}
+		return fmt.Errorf("%s matched none of the oneOf alternatives: %s", path, strings.Join(failures, "; "))
 	}
 	if value == nil {
 		if schema["nullable"] == true {
-			return
+			return nil
 		}
-		t.Fatalf("%s is null", path)
+		return fmt.Errorf("%s is null", path)
 	}
 	switch schema["type"] {
 	case "object":
 		obj, ok := value.(map[string]any)
 		if !ok {
-			t.Fatalf("%s has type %T, want object", path, value)
+			return fmt.Errorf("%s has type %T, want object", path, value)
 		}
 		props, _ := schema["properties"].(map[string]any)
 		if required, ok := schema["required"].([]any); ok {
 			for _, key := range required {
 				name, _ := key.(string)
 				if _, exists := obj[name]; !exists {
-					t.Fatalf("%s is missing %s", path, name)
+					return fmt.Errorf("%s is missing %s", path, name)
 				}
 			}
 		}
@@ -57,81 +82,88 @@ func ValidateSchema(t *testing.T, doc, schema map[string]any, value any, path st
 			prop, ok := props[key].(map[string]any)
 			if !ok {
 				if limited && additional == false {
-					t.Fatalf("%s has undocumented field %s", path, key)
+					return fmt.Errorf("%s has undocumented field %s", path, key)
 				}
 				if addSchema, ok := additional.(map[string]any); ok {
-					ValidateSchema(t, doc, addSchema, child, path+"."+key)
+					if err := validateSchema(doc, addSchema, child, path+"."+key); err != nil {
+						return err
+					}
 				}
 				continue
 			}
-			ValidateSchema(t, doc, prop, child, path+"."+key)
+			if err := validateSchema(doc, prop, child, path+"."+key); err != nil {
+				return err
+			}
 		}
 	case "array":
 		items, ok := value.([]any)
 		if !ok {
-			t.Fatalf("%s has type %T, want array", path, value)
+			return fmt.Errorf("%s has type %T, want array", path, value)
 		}
 		itemSchema, _ := schema["items"].(map[string]any)
 		if itemSchema == nil {
-			return
+			return nil
 		}
 		for i, item := range items {
-			ValidateSchema(t, doc, itemSchema, item, fmt.Sprintf("%s[%d]", path, i))
+			if err := validateSchema(doc, itemSchema, item, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
 		}
 	case "string":
 		text, ok := value.(string)
 		if !ok {
-			t.Fatalf("%s has type %T, want string", path, value)
+			return fmt.Errorf("%s has type %T, want string", path, value)
 		}
 		if schema["format"] == "date-time" {
 			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
-				t.Fatalf("%s is not a timestamp: %s", path, text)
+				return fmt.Errorf("%s is not a timestamp: %s", path, text)
 			}
 		}
-		assertEnum(t, schema, text, path)
+		if err := assertEnum(schema, text, path); err != nil {
+			return err
+		}
 	case "boolean":
 		if _, ok := value.(bool); !ok {
-			t.Fatalf("%s has type %T, want boolean", path, value)
+			return fmt.Errorf("%s has type %T, want boolean", path, value)
 		}
 	case "integer":
 		number, ok := value.(float64)
 		if !ok || math.Trunc(number) != number {
-			t.Fatalf("%s has type %T, want integer", path, value)
+			return fmt.Errorf("%s has type %T, want integer", path, value)
 		}
 	case "number":
 		if _, ok := value.(float64); !ok {
-			t.Fatalf("%s has type %T, want number", path, value)
+			return fmt.Errorf("%s has type %T, want number", path, value)
 		}
 	}
+	return nil
 }
 
-func assertEnum(t *testing.T, schema map[string]any, value, path string) {
-	t.Helper()
+func assertEnum(schema map[string]any, value, path string) error {
 	enum, ok := schema["enum"].([]any)
 	if !ok {
-		return
+		return nil
 	}
 	for _, item := range enum {
 		if item == value {
-			return
+			return nil
 		}
 	}
-	t.Fatalf("%s = %v, not one of %v", path, value, enum)
+	return fmt.Errorf("%s = %v, not one of %v", path, value, enum)
 }
 
-func schemaByRef(t *testing.T, doc map[string]any, ref string) map[string]any {
-	t.Helper()
+func schemaByRef(doc map[string]any, ref string) (map[string]any, error) {
 	const prefix = "#/components/schemas/"
 	if !strings.HasPrefix(ref, prefix) {
-		t.Fatalf("unsupported schema ref %s", ref)
+		return nil, fmt.Errorf("unsupported schema ref %s", ref)
 	}
 	components, _ := doc["components"].(map[string]any)
 	schemas, _ := components["schemas"].(map[string]any)
 	schema, _ := schemas[strings.TrimPrefix(ref, prefix)].(map[string]any)
 	if schema == nil {
-		t.Fatalf("missing schema %s", ref)
+		return nil, fmt.Errorf("missing schema %s", ref)
 	}
-	return schema
+	return schema, nil
 }
 
 func ModuleRoot(t *testing.T) string {
@@ -154,16 +186,50 @@ func ModuleRoot(t *testing.T) string {
 
 func ValidateResponse(t *testing.T, doc map[string]any, method, path string, value any) {
 	t.Helper()
+	ValidateStatusResponse(t, doc, method, path, "200", value)
+}
+
+func ValidateStatusResponse(t *testing.T, doc map[string]any, method, path, status string, value any) {
+	t.Helper()
+	schema, err := responseSchema(doc, method, path, status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ValidateSchema(t, doc, schema, value, "response")
+}
+
+func responseSchema(doc map[string]any, method, path, status string) (map[string]any, error) {
 	paths, _ := doc["paths"].(map[string]any)
 	route, _ := paths[path].(map[string]any)
 	operation, _ := route[method].(map[string]any)
 	responses, _ := operation["responses"].(map[string]any)
-	ok, _ := responses["200"].(map[string]any)
-	content, _ := ok["content"].(map[string]any)
+	entry, _ := responses[status].(map[string]any)
+	if ref, ok := entry["$ref"].(string); ok {
+		resolved, err := responseByRef(doc, ref)
+		if err != nil {
+			return nil, err
+		}
+		entry = resolved
+	}
+	content, _ := entry["content"].(map[string]any)
 	media, _ := content["application/json"].(map[string]any)
 	schema, _ := media["schema"].(map[string]any)
 	if len(schema) == 0 {
-		t.Fatalf("%s %s has no JSON success schema", method, path)
+		return nil, fmt.Errorf("%s %s has no JSON schema for status %s", method, path, status)
 	}
-	ValidateSchema(t, doc, schema, value, "response")
+	return schema, nil
+}
+
+func responseByRef(doc map[string]any, ref string) (map[string]any, error) {
+	const prefix = "#/components/responses/"
+	if !strings.HasPrefix(ref, prefix) {
+		return nil, fmt.Errorf("unsupported response ref %s", ref)
+	}
+	components, _ := doc["components"].(map[string]any)
+	responses, _ := components["responses"].(map[string]any)
+	response, _ := responses[strings.TrimPrefix(ref, prefix)].(map[string]any)
+	if response == nil {
+		return nil, fmt.Errorf("missing response %s", ref)
+	}
+	return response, nil
 }

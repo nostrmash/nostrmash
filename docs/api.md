@@ -402,6 +402,33 @@ Detailed request and response contracts live in [openapi.yaml](openapi.yaml).
 
 This document is the map. The OpenAPI file is the schema.
 
+The OpenAPI policy stays one-way: declared contract-owned routes must appear in the specification, and the runtime may still expose internal routes that are not part of the public contract. A missing response schema is incomplete documentation, not a claim that the route is absent.
+
+Consumers should pin an exact source revision. Do not generate types from a mutable sibling checkout or from `main` at build time.
+
+```bash
+# From a NostrMash checkout of the intended commit:
+python3 scripts/release/publish-contract.py --source-sha "$(git rev-parse HEAD)"
+
+# Then generate types from the published file for that SHA:
+# dist/contracts/<40-char-sha>/openapi.yaml
+```
+
+The published directory contains `openapi.yaml`, `manifest.json`, and sanitized response fixtures under `fixtures/`. GitHub Actions also uploads `nostrmash-openapi-<sha>` for the same revision, together with `publication.json` and the archive SHA-256.
+
+NostrMash-web and SmartFlowSocial should download that SHA-pinned artifact. They should not generate types from a mutable sibling checkout or from the latest state of `main`.
+
+```bash
+# After the contract-artifact workflow has published the intended main revision:
+SHA=<40-character-source-sha>
+gh run download --repo nostrmash/nostrmash --name "nostrmash-openapi-${SHA}" --dir "./contracts/${SHA}"
+
+# NostrMash-web
+npx openapi-typescript "./contracts/${SHA}/${SHA}/openapi.yaml" -o lib/types/generated/api.d.ts
+
+# SmartFlowSocial can parse the same openapi.yaml and fixtures without a NostrMash checkout.
+```
+
 ## Pagination, cursors, and errors
 
 Pagination in the current native API is simple and explicit:
