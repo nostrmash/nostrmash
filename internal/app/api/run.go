@@ -279,6 +279,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		AuthorNoteRelays:                authorNoteRelaysOption(queryStore, pool, lookupClient, cfg.Relay.Disabled),
 		DiscoveryCandidateTrustMode:     cfg.Shared.TrustPolicy.DiscoveryCandidateMode,
 		SearchRankingTrustMode:          cfg.Shared.TrustPolicy.SearchRankingMode,
+		SearchVerifiedNIP05Enabled:      cfg.HTTP.SearchVerifiedNIP05Enabled,
 		DiscoveryCandidateMinimumScore:  cfg.Shared.TrustPolicy.MinimumScore,
 		DiscoveryCandidateMaxHops:       cfg.Shared.TrustPolicy.MaxHops,
 		DiscoveryScoreBoostWeight:       cfg.Shared.TrustPolicy.DiscoveryScoreBoostWeight,

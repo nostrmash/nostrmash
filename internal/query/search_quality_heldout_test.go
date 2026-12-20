@@ -336,6 +336,32 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 			rawReplayDCG/float64(n), rankOnlyDCG/float64(n), rawRankChanges, n)
 		t.Logf("%d held-out cases, %d Meili hits; candidate recall@20 %.3f, NDCG@3 legacy %.3f qualified %.3f qualified+reputation %.3f qualified+reputation+identity %.3f; median retrieve %v, features %v",
 			n, meiliCases, recall/float64(n), legacyDCG/float64(n), qualifiedDCG/float64(n), reputationDCG/float64(n), identityDCG/float64(n), retrievalTimes[n/2], featureTimes[n/2])
+		exact, err := NewServiceFromStore(pg, ServiceOptions{MeilisearchSearcher: searcher, SearchVerifiedNIP05Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := ProfileSearchParams{Query: "Saturn@Fixture.Invalid", Limit: 1}
+		times := make([]time.Duration, 0, 10)
+		var page ProfileSearchPage
+		for range cap(times) {
+			start := time.Now()
+			page, err = exact.SearchProfilesPage(t.Context(), params, false)
+			times = append(times, time.Since(start))
+			if err != nil || len(page.Profiles) != 1 || page.Profiles[0].Pubkey != authorKeys["verified"] || !page.AfterExact || page.NextOffset != 0 {
+				t.Fatalf("verified exact search page: %+v, %v", page, err)
+			}
+		}
+		slices.Sort(times)
+		t.Logf("verified exact profile read median %v on %d local trials", times[len(times)/2], len(times))
+		results, err := exact.SearchProfiles(t.Context(), params)
+		if err != nil || len(results) != 1 || results[0].Pubkey != authorKeys["verified"] {
+			t.Fatalf("verified exact shared search: %+v, %v", results, err)
+		}
+		params.Offset = 1
+		page, err = exact.SearchProfilesPage(t.Context(), params, false)
+		if err != nil || len(page.Profiles) != 0 || !page.AfterExact || page.NextOffset != 0 {
+			t.Fatalf("verified exact search continuation: %+v, %v", page, err)
+		}
 	}
 	t.Run("PostgreSQL", func(t *testing.T) { evaluate(t, nil, nil) })
 	t.Run("Meilisearch", func(t *testing.T) {
@@ -363,6 +389,48 @@ func TestProfileQualityHeldoutPGAndMeili(t *testing.T) {
 		observed := &heldoutMeili{Searcher: meili.NewSearcher(client, pg)}
 		evaluate(t, observed, observed)
 	})
+	t.Run("proof boundaries", func(t *testing.T) {
+		const address = "saturn@fixture.invalid"
+		if _, err := pool.Exec(ctx, "UPDATE nip05_verifications SET next_check_at=now() WHERE pubkey=$1", authorKeys["verified"]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pg.FindVerifiedNIP05Profile(ctx, address); !IsNotFound(err) {
+			t.Fatalf("expired proof: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "UPDATE nip05_verifications SET next_check_at=now()+interval '1 hour' WHERE pubkey=$1", authorKeys["verified"]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO nip05_verifications(pubkey,nip05,domain,status,checked_at,next_check_at)
+			VALUES($1,$2,'fixture.invalid','verified',now(),now()+interval '1 hour')`, authorKeys["unverified"], address); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pg.FindVerifiedNIP05Profile(ctx, address); err == nil || !strings.Contains(err.Error(), "conflicting") {
+			t.Fatalf("ambiguous proof: %v", err)
+		}
+		if _, err := pool.Exec(ctx, "DELETE FROM nip05_verifications WHERE pubkey=$1", authorKeys["unverified"]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+			SELECT repeat('0',64),pubkey,metadata_created_at,0,'fixture','{}','{}'
+			FROM profiles_latest WHERE pubkey=$1`, authorKeys["verified"]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pg.FindVerifiedNIP05Profile(ctx, address); err == nil || !strings.Contains(err.Error(), "projection_pending") {
+			t.Fatalf("new equal-timestamp metadata winner: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO profiles_latest(pubkey,metadata_event_id,metadata_created_at,profile_json,derivation_version,nip05)
+			SELECT lpad(to_hex(i),64,'0'), metadata_event_id,metadata_created_at,profile_json,1,nip05
+			FROM profiles_latest,generate_series(1,33) i WHERE pubkey=$1`, authorKeys["verified"]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pg.FindVerifiedNIP05Profile(ctx, address); err == nil || !strings.Contains(err.Error(), "over_budget") {
+			t.Fatalf("duplicate claim cap: %v", err)
+		}
+	})
+
 }
 
 func seedHeldoutProfiles(t *testing.T, pool *pgxpool.Pool, run int64) (map[string]string, []string) {
@@ -405,8 +473,8 @@ func seedHeldoutProfiles(t *testing.T, pool *pgxpool.Pool, run int64) (map[strin
 		}
 		if p.verified {
 			if _, err := pool.Exec(ctx, `
-				INSERT INTO nip05_verifications(pubkey,nip05,domain,status,checked_at)
-				VALUES($1,$2,'fixture.invalid','verified',now())
+				INSERT INTO nip05_verifications(pubkey,nip05,domain,status,checked_at,next_check_at)
+				VALUES($1,$2,'fixture.invalid','verified',now(),now()+interval '1 hour')
 			`, key, p.nip05); err != nil {
 				t.Fatal(err)
 			}

@@ -321,6 +321,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking.",
 		},
 		{
+			Name:         "SEARCH_VERIFIED_NIP05_ENABLED",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Resolve an exact current verified NIP-05 address before ordinary profile relevance ranking. Enable only after the verifier has refreshed pre-upgrade proofs.",
+		},
+		{
 			Name:         "HTTP_SUGGEST_RATE_LIMIT_RPM",
 			Runtimes:     []string{"api"},
 			Required:     false,

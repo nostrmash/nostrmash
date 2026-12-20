@@ -340,6 +340,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	t.Setenv("HTTP_RATE_LIMIT_RPM", "")
 	t.Setenv("HTTP_RATE_LIMIT_BURST", "")
 	t.Setenv("HTTP_SEARCH_RATE_LIMIT_RPM", "")
+	t.Setenv("SEARCH_VERIFIED_NIP05_ENABLED", "")
 	t.Setenv("HTTP_BATCH_RATE_LIMIT_RPM", "")
 	t.Setenv("HTTP_DISCOVERY_RATE_LIMIT_RPM", "")
 	t.Setenv("HTTP_SUGGEST_RATE_LIMIT_RPM", "")
@@ -373,7 +374,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	if cfg.HTTP.MaxBatchSize != 200 || cfg.HTTP.RateLimitRPM != 240 || cfg.HTTP.RateLimitBurst != 60 {
 		t.Fatalf("unexpected api defaults: %#v", cfg.HTTP)
 	}
-	if cfg.HTTP.DiscoveryRateLimitRPM != 90 ||
+	if cfg.HTTP.SearchVerifiedNIP05Enabled || cfg.HTTP.DiscoveryRateLimitRPM != 90 ||
 		cfg.HTTP.PersonalizedRateLimitRPM != 30 ||
 		cfg.HTTP.SuggestRateLimitRPM != 120 ||
 		cfg.HTTP.PublicStatsRateLimitRPM != 120 ||
@@ -415,6 +416,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	}
 
 	t.Setenv("API_MAX_BATCH_SIZE", "75")
+	t.Setenv("SEARCH_VERIFIED_NIP05_ENABLED", "true")
 	t.Setenv("HTTP_DISCOVERY_RATE_LIMIT_RPM", "88")
 	t.Setenv("HTTP_SUGGEST_RATE_LIMIT_RPM", "77")
 	t.Setenv("HTTP_PUBLIC_STATS_RATE_LIMIT_RPM", "66")
@@ -447,7 +449,7 @@ func TestLoadAPI_DefaultsAndEnv(t *testing.T) {
 	if cfg.HTTP.MaxBatchSize != 75 {
 		t.Fatalf("unexpected max batch size: %d", cfg.HTTP.MaxBatchSize)
 	}
-	if cfg.HTTP.DiscoveryRateLimitRPM != 88 ||
+	if !cfg.HTTP.SearchVerifiedNIP05Enabled || cfg.HTTP.DiscoveryRateLimitRPM != 88 ||
 		cfg.HTTP.SuggestRateLimitRPM != 77 ||
 		cfg.HTTP.PublicStatsRateLimitRPM != 66 ||
 		cfg.HTTP.PublicMaxResultLimit != 55 ||
