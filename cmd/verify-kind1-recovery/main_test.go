@@ -4,11 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"testing"
+	"time"
+
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
-	"testing"
-	"time"
 )
 
 func TestVerifiedRecovery(t *testing.T) {

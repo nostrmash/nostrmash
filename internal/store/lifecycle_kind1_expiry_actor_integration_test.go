@@ -1,12 +1,15 @@
 package store_test
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -303,7 +306,30 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		}
 	}
 	validTicket := stage(eligible, receipts, 0)
-	deleted, frontier, err := call(validTicket)
+	var deleted, frontier int64
+	if os.Getenv("TEST_EXPIRY_VERIFIER") != "" {
+		serialized, encodeErr := json.Marshal(preview)
+		if encodeErr != nil {
+			t.Fatal(encodeErr)
+		}
+		cmd := exec.CommandContext(ctx, "python3", "-B", "../../scripts/ops/fixture-expiry-scheduler.py", validTicket)
+		cmd.Stdin = bytes.NewReader(serialized)
+		cmd.Stderr = os.Stderr
+		result, runErr := cmd.Output()
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+		var settled struct {
+			Deleted  int64
+			Frontier int64
+		}
+		if err = json.Unmarshal(result, &settled); err != nil {
+			t.Fatal(err)
+		}
+		deleted, frontier = settled.Deleted, settled.Frontier
+	} else {
+		deleted, frontier, err = call(validTicket)
+	}
 	if err != nil || deleted != 1 || frontier != cutoff.Unix()+1 {
 		t.Fatalf("exact expiry settlement: deleted=%d frontier=%d err=%v", deleted, frontier, err)
 	}
