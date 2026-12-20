@@ -1,0 +1,14 @@
+{
+  "event_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reply_count": 1,
+  "reaction_count": 6,
+  "repost_count": 0,
+  "zap_count": 0,
+  "zap_msats": 0,
+  "measurement": {
+    "source": "nostrmash",
+    "dictionary_version": "1",
+    "projection_version": "note-counts-v1"
+  },
+  "consistency": "eventual"
+}
