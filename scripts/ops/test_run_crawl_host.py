@@ -94,6 +94,36 @@ class HostTest(unittest.TestCase):
         self.assertIsNone(host.choose(self.state, 4002, True, 0))
         self.assertIsNotNone(host.choose(self.state, 7602, True, 0))
 
+    def test_one_unweighted_first_pick_in_four_across_restarts(self):
+        for i in range(8):
+            self.state["totals"]["first"]["funded"] = i
+            restored = json.loads(json.dumps(self.state))
+            with patch.object(host, "sql", return_value={"next": None}) as query:
+                host.select(self.cfg, restored, "first")
+                self.assertEqual(query.call_args.kwargs["prefer_small"], i % 4 != 3)
+                self.assertEqual(query.call_args.kwargs["prefer_retry"], i % 4 == 2)
+
+    def test_preflight_observations_do_not_imply_a_graph_write(self):
+        for result in ("partial", "no_signed_source", "no_successor", "successor_outside_budget"):
+            host.fund(self.state, "refresh", AUTHOR, 100)
+            response = json.dumps(dict(outcome=result, requests=1, response_bytes=320, relay=host.RELAY))
+            with patch.object(host.subprocess, "run") as query:
+                query.return_value.stdout = response
+                self.assertFalse(host.preflight(dict(preflight="test"), self.state, {}))
+            self.assertTrue(host.settle(self.state, {}, DB, 101))
+            self.assertEqual(self.state["totals"]["refresh"]["preflight_"+result], 1)
+        self.assertNotIn("checkpoints", self.state["totals"]["refresh"])
+        self.assertEqual(self.state["totals"]["refresh"]["preflight_bytes"], 1280)
+
+    def test_rolling_limit_saturates_then_admits_one_position_after_restart(self):
+        self.state["window"] = [{"at": i*31+1, "cluster": 512000} for i in range(60)]
+        restored = json.loads(json.dumps(self.state))
+        self.assertIsNone(host.choose(restored, 3600, True, 0))
+        self.assertEqual(host.choose(restored, 3601, True, 0), "first")
+        host.fund(restored, "first", AUTHOR, 3601)
+        self.assertEqual(len(restored["window"]), 60)
+        self.assertEqual(restored["window"][0]["at"], 32)
+
     def test_unknown_job_overspend_and_regression(self):
         for db in (dict(DB, wal=host.WAL+101), dict(DB, job="dead")):
             self.state = host.initial([])
