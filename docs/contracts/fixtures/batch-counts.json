@@ -1,0 +1,40 @@
+{
+  "measurement": {
+    "source": "nostrmash",
+    "dictionary_version": "1",
+    "projection_version": "note-counts-v1"
+  },
+  "measured_at": "2026-10-26T12:00:00Z",
+  "items": [
+    {
+      "event_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "available",
+      "first_indexed_at": "2026-10-26T11:00:00Z",
+      "counts": {
+        "reply_count": 1,
+        "reaction_count": 6,
+        "repost_count": 0,
+        "zap_count": 0,
+        "zap_msats": 0,
+        "quote_count": 0
+      }
+    },
+    {
+      "event_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "status": "available",
+      "first_indexed_at": "2026-10-26T11:00:00Z",
+      "counts": {
+        "reply_count": 0,
+        "reaction_count": 0,
+        "repost_count": 0,
+        "zap_count": 0,
+        "zap_msats": 0,
+        "quote_count": 0
+      }
+    },
+    {
+      "event_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "status": "missing"
+    }
+  ]
+}
