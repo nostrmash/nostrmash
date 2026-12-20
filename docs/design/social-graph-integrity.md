@@ -211,6 +211,8 @@ nos.lol delivered 285,600 response bytes including follow-ups. All six damus att
 
 **20 December 2026 production update.** Use the [post-reset execution ledger and release receipts](social-graph-restoration-2026-12-20.md) for phase status, superseded PRs, production flags, recovery and remaining gates. The dated entries below preserve their original data and decisions.
 
+At 14:41 UTC the serving revisions were backend #246 (`e4a42947`, SGI changes from #245), Explorer #65 (`7463dc2c`) and SmartFlowSocial #264 (`36e617a6`, directional eligibility from #262). Both crawl lanes, the observed reader and genuine qualification generation 6 were operational. The exact local cut and unresolved limits are in the [consolidated record](social-graph-restoration-2026-12-20.md#latest-automatic-publication-and-resource-cut). The #246 image reservation, #247 release and Explorer edge confirmation remain open.
+
 The design decisions below supersede the original sequencing. The evidence register describes the audited systems. The dated implementation record below tracks actual progress separately from the design and planned dependencies. Once implementation is authorized, agents may open code, test, documentation and offline benchmark PRs within each package. Production deployment, DDL, activation, policy cutover, persistent capacity and traffic are separate operator decisions. Splitting a rollout into reviewable packages does not require separate services or jobs.
 
 | Package and owner | State | Can start when | Deliverable and release gate |
