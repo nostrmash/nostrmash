@@ -190,7 +190,10 @@ func TestBatchRelationshipsLocalWinner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.relationshipWitnessToken = os.Getenv("NOSTRMASH_RELATIONSHIP_TEST_WITNESS_TOKEN")
 	mux := http.NewServeMux()
+	mux.Handle("POST /api/v1/relationships/witnesses/revalidate", h.RelationshipWitnessHandler())
+	mux.Handle("POST /api/v1/relationships/mutual-candidates", h.MutualCandidateHandler())
 	mux.HandleFunc("POST /api/v1/relationships/batch", h.BatchGetRelationships)
 	mux.HandleFunc("GET /api/v1/users/{pubkey}/followers", h.GetFollowers)
 	mux.HandleFunc("GET /api/v1/users/{pubkey}/mutual-follows", h.GetMutualFollows)

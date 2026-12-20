@@ -35,8 +35,10 @@ func main() {
 		})
 	case len(os.Args) == 2 && os.Args[1] == "qualification-shadow-once":
 		err = apptrustworker.RunQualifiedAudienceShadow(ctx, log, os.Stdin)
+	case len(os.Args) == 2 && os.Args[1] == "qualification-publish-once":
+		err = apptrustworker.RunPublicQualification(ctx, log, os.Stdin)
 	default:
-		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once]")
+		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once]")
 	}
 	if err != nil {
 		log.Error("trust_worker_run", "error", err)

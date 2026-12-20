@@ -15,7 +15,7 @@ func TestOpenRankingValidatesRequestsBeforeReadingScores(t *testing.T) {
 	mux.HandleFunc("POST "+OpenRankingStatsPath, handlers.PostOpenRankingStats)
 	mux.HandleFunc("POST "+OpenRankingRankPath, handlers.PostOpenRankingRank)
 	mux.HandleFunc("POST "+OpenRankingSearchPath, handlers.PostOpenRankingSearch)
-	server := WithOpenRankingHTTP(mux, true)
+	server := WithOpenRankingHTTP(mux, OpenRankingExtensions{Search: true})
 	key := strings.Repeat("a", 64)
 	for _, test := range []struct {
 		name   string
@@ -62,7 +62,7 @@ func TestOpenRankingCORSIncludesEarlyMiddlewareResponses(t *testing.T) {
 	server := WithOpenRankingHTTP(WithHTTPRateLimit(
 		HTTPRateLimitOptions{BatchRPM: 1, DefaultBurst: 1},
 		withDBAcquireBudget(acquirer, time.Second, mux),
-	), false)
+	), OpenRankingExtensions{})
 
 	for _, test := range []struct {
 		method string

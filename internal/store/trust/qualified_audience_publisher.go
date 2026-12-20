@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/qualification"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -50,6 +52,8 @@ type qualificationPublisher struct {
 	conn             *pgxpool.Conn
 	shadowDeadline   time.Time
 	shadowGeneration int64
+	publicScope      string
+	lifecyclePin     string
 }
 
 // AdvanceQualifiedAudience runs one bounded work slice. The single publisher
@@ -61,6 +65,33 @@ func (s *Trust) AdvanceQualifiedAudience(ctx context.Context) (QualifiedAudience
 	return s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
 		return p.advance(ctx)
 	})
+}
+
+// AdvancePublicQualification advances one resumable, resource-limited slice.
+// Publication uses the existing durable phases and a single sparse count set.
+// The caller supplies the configured lifecycle pin, never a request parameter.
+func (s *Trust) AdvancePublicQualification(ctx context.Context, pin string) (QualifiedAudienceProgress, error) {
+	ctx, cancel := context.WithTimeout(ctx, qualificationBudget)
+	defer cancel()
+	return s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
+		p.lifecyclePin = pin
+		if err := p.conn.QueryRow(ctx, "SELECT "+qualification.ScopeSQL).Scan(&p.publicScope); err != nil {
+			return QualifiedAudienceProgress{}, fmt.Errorf("read qualification scope: %w", err)
+		}
+		return p.advance(ctx)
+	})
+}
+
+func (p *qualificationPublisher) checkScope(ctx context.Context, tx pgx.Tx) error {
+	var valid bool
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(digest,'')=$1 AND `+qualification.ScopeSQL+`=$2
+     FROM lifecycle_claim_canonical_write()`, p.lifecyclePin, p.publicScope).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return fmt.Errorf("qualification authority changed")
+	}
+	return nil
 }
 
 func (s *Trust) withQualificationPublisher(ctx context.Context, work func(*qualificationPublisher) (QualifiedAudienceProgress, error)) (QualifiedAudienceProgress, error) {
@@ -98,18 +129,23 @@ func destroyQualificationSession(conn *pgxpool.Conn) {
 
 func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudienceProgress, error) {
 	var s qualifiedAudienceState
+	var policy string
 	err := p.conn.QueryRow(ctx, `
 		SELECT p.generation,p.phase,p.snapshot_at,
 		       COALESCE(p.expires_at <= now(),false),p.invalidated,
 		       EXISTS (SELECT 1 FROM qualified_audience_count_seal c WHERE c.generation = p.generation),
-		       p.moderation_revision IS NOT NULL AND p.moderation_revision <> m.revision
+		       p.moderation_revision IS NOT NULL AND p.moderation_revision <> m.revision, coalesce(p.policy,'')
 		FROM qualified_audience_publication p JOIN qualified_audience_moderation m USING (singleton)
 		WHERE p.singleton
-	`).Scan(&s.generation, &s.phase, &s.snapshot, &s.expired, &s.invalidated, &s.sealed, &s.moderationChanged)
+	`).Scan(&s.generation, &s.phase, &s.snapshot, &s.expired, &s.invalidated, &s.sealed, &s.moderationChanged, &policy)
 	if err != nil {
 		return QualifiedAudienceProgress{}, fmt.Errorf("read qualification phase: %w", err)
 	}
 	progress := QualifiedAudienceProgress{Generation: s.generation, Phase: s.phase}
+	if p.publicScope != "" && s.phase != "disabled" && policy != p.publicScope {
+		// Do not resume a shadow or adopt another authority's partial counts.
+		return progress, fmt.Errorf("pause previous qualification scope before publication")
+	}
 	if !p.shadowDeadline.IsZero() {
 		if p.shadowGeneration == 0 && s.phase != "disabled" {
 			return progress, fmt.Errorf("qualification shadow requires a disabled publication")
@@ -173,7 +209,7 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 		}
 		progress.Phase = "draining"
 	}
-	if !p.shadowDeadline.IsZero() && p.shadowGeneration != 0 {
+	if (!p.shadowDeadline.IsZero() && p.shadowGeneration != 0) || p.publicScope != "" {
 		var dirty int
 		if err := p.conn.QueryRow(ctx, `
 			SELECT count(*) FROM (SELECT pubkey FROM qualified_audience_dirty_targets ORDER BY pubkey LIMIT 16385) d
@@ -223,7 +259,12 @@ func (p *qualificationPublisher) transaction(ctx context.Context, isolation pgx.
 		SET LOCAL work_mem='32MB'`); err != nil {
 		return err
 	}
-	if !p.shadowDeadline.IsZero() {
+	if p.publicScope != "" {
+		if err := p.checkScope(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if !p.shadowDeadline.IsZero() || p.publicScope != "" {
 		if err := configureQualificationShadowTransaction(ctx, tx); err != nil {
 			return err
 		}
@@ -246,6 +287,10 @@ func (p *qualificationPublisher) fence(ctx context.Context, work func(pgx.Tx) er
 
 func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, initial bool) (int64, error) {
 	var generation int64
+	policy := QualifiedAudiencePolicy
+	if p.publicScope != "" {
+		policy = p.publicScope
+	}
 	err := p.fence(ctx, func(tx pgx.Tx) error {
 		if initial {
 			// A disabled read-committed writer skips the advisory fence. Wait
@@ -260,7 +305,7 @@ func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, 
 			SET generation=generation+1, phase='preparing', snapshot_at=$1, policy=$3,
 			    electorate_at=NULL, moderation_revision=NULL, expires_at=$2, published_at=NULL, invalidated=false
 			WHERE singleton RETURNING generation
-		`, snapshot, p.expiry(snapshot), QualifiedAudiencePolicy).Scan(&generation)
+		`, snapshot, p.expiry(snapshot), policy).Scan(&generation)
 	})
 	if qualificationLockUnavailable(err) {
 		return 0, nil

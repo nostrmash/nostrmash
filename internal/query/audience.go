@@ -10,12 +10,12 @@ import (
 const observedAudienceReadTimeout = 400 * time.Millisecond
 
 type observedAudienceCapability interface {
-	GetLocalAudience(context.Context, string) (readmodel.AudienceCount, *int64, error)
+	GetLocalAudience(context.Context, string, bool) (readmodel.Audience, error)
 }
 
 // GetAudience keeps the two measures independent. The legacy trusted
 // follower field is not a publication of this versioned qualification.
-func (s Service) GetAudience(ctx context.Context, key string) readmodel.Audience {
+func (s Service) GetAudience(ctx context.Context, key string, includeQualified bool) readmodel.Audience {
 	out := readmodel.Audience{
 		Version: readmodel.AudienceVersion,
 		Observed: readmodel.AudienceCount{
@@ -31,9 +31,19 @@ func (s Service) GetAudience(ctx context.Context, key string) readmodel.Audience
 	}
 	ctx, cancel := context.WithTimeout(ctx, observedAudienceReadTimeout)
 	defer cancel()
-	if count, follows, err := reader.GetLocalAudience(ctx, key); err == nil {
-		out.Observed = count
-		out.Follows = follows
+	if includeQualified {
+		qualifiedCtx, qualifiedCancel := context.WithTimeout(ctx, observedAudienceReadTimeout/2)
+		audience, err := reader.GetLocalAudience(qualifiedCtx, key, true)
+		qualifiedCancel()
+		if err == nil {
+			return audience
+		}
+		out.Qualified.Status = readmodel.AudienceUnavailable
+		out.Qualified.Reason = "publication_read_unavailable"
+	}
+	if audience, err := reader.GetLocalAudience(ctx, key, false); err == nil {
+		out.Observed = audience.Observed
+		out.Follows = audience.Follows
 	}
 	return out
 }

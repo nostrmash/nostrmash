@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
@@ -92,21 +93,28 @@ func RepairCanonicalBatch(ctx context.Context, pool *pgxpool.Pool, batch int) er
 	if batch <= 0 || batch > 200 {
 		batch = 200
 	}
-	var repaired int
-	if err := pool.QueryRow(ctx, `SELECT repair_replaceable_tie($1, $2)`, batch, ProjectionEnabled()).Scan(&repaired); err != nil {
-		if SchemaMissing(err) || undefinedFunction(err) {
-			return nil
+	// Each cursor advances in its own bounded transaction. Bind the generation
+	// on that same connection before the SQL function can write any tombstone
+	// or winner. A policy change between pages fences the second page.
+	page := func(query string, args ...any) error {
+		tx, err := lifecycle.BeginServingTx(ctx, pool)
+		if err != nil {
+			return err
 		}
-		return wrapDB(err)
-	}
-	var inserted int
-	if err := pool.QueryRow(ctx, `SELECT backfill_deletion_addresses($1)`, batch).Scan(&inserted); err != nil {
-		if SchemaMissing(err) || undefinedFunction(err) {
-			return nil
+		defer func() { _ = tx.Rollback(ctx) }()
+		var rows int
+		if err := tx.QueryRow(ctx, query, args...).Scan(&rows); err != nil {
+			if SchemaMissing(err) || undefinedFunction(err) {
+				return nil
+			}
+			return wrapDB(err)
 		}
-		return wrapDB(err)
+		return tx.Commit(ctx)
 	}
-	return nil
+	if err := page(`SELECT repair_replaceable_tie($1, $2)`, batch, ProjectionEnabled()); err != nil {
+		return err
+	}
+	return page(`SELECT backfill_deletion_addresses($1)`, batch)
 }
 
 // RunCanonicalRepair keeps canonical replaceable winners and deletion
