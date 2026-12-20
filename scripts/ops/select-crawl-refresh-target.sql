@@ -16,7 +16,7 @@ WITH current_authority AS MATERIALIZED (
 ), page AS MATERIALIZED (
     SELECT c.pubkey,c.event_id,c.created_at
     FROM contact_lists_latest c
-    WHERE c.created_at <= floor(extract(epoch FROM statement_timestamp()-interval '7 days'))::bigint
+    WHERE c.created_at <= floor(extract(epoch FROM statement_timestamp()-interval '48 hours'))::bigint
       AND (c.created_at,c.event_id)<(:'after_created'::bigint,:'after_id')
     ORDER BY c.created_at DESC,c.event_id DESC LIMIT 128
 ), eligible AS MATERIALIZED (
