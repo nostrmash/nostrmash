@@ -6,7 +6,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote
 import uuid
 
 s = runpy.run_path(str(Path(__file__).with_name('settle-kind1-ticket.py')))
@@ -22,7 +22,11 @@ def sql(url, query, **params):
     cmd = ['psql','-XAtqw','-v','ON_ERROR_STOP=1','-v','ticket='+ticket,'-v','digest='+s['host']['DIGEST']]
     for name,value in params.items():
         cmd.extend(['-v',name+'='+value])
-    proc = subprocess.run(cmd, env=dict(PATH=os.environ['PATH'],PGDATABASE=url), input=query,
+    parts = urlsplit(url)
+    connection = dict(PATH=os.environ['PATH'],PGDATABASE=unquote(parts.path[1:]),
+                      PGHOST=parts.hostname,PGPORT=str(parts.port or 5432),
+                      PGUSER=unquote(parts.username),PGPASSWORD=unquote(parts.password or ''),PGSSLMODE='disable')
+    proc = subprocess.run(cmd, env=connection, input=query,
                           capture_output=True,text=True,timeout=10)
     if proc.returncode:
         raise RuntimeError('Fixture statement refused')
