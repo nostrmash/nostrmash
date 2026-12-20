@@ -3,14 +3,19 @@
 \else
 \set prefer_small false
 \endif
+\if :{?prefer_retry}
+\else
+\set prefer_retry true
+\endif
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '350ms';
 SET LOCAL lock_timeout = '125ms';
 SET LOCAL max_parallel_workers_per_gather = 0;
--- Prefer a due retry, then advance through active profiles even when a
--- complete page already has signed lists. The serving claim repeats the checks.
+-- A backlog of misses must not starve new authors. Prefer due retries
+-- on one turn in four, with either pool able to fill an otherwise empty
+-- turn. The serving claim repeats the eligibility checks.
 WITH due AS MATERIALIZED (
- SELECT pubkey, next_eligible_at, hop FROM contact_list_crawl
+ SELECT pubkey, next_eligible_at, hop, last_error, updated_at FROM contact_list_crawl
  WHERE found_list IS NOT TRUE AND next_eligible_at<=now() AND coalesce(lease_until,'-infinity')<=now()
  ORDER BY next_eligible_at,hop,pubkey LIMIT 128
 ), page AS MATERIALIZED (
@@ -20,8 +25,13 @@ WITH due AS MATERIALIZED (
  ORDER BY recent_activity_at DESC NULLS LAST,pubkey LIMIT 128
 ), candidates AS (
  SELECT pubkey,next_eligible_at,hop,NULL::bigint AS activity,0 AS priority FROM due
+ -- A complete signed response refused by our own bounds does not
+ -- indicate transport failure. Revisit at the ordinary miss cadence.
+ WHERE last_error IS NULL OR last_error NOT IN
+   ('signed contact list exceeds crawl byte budget','signed contact list exceeds crawl admission scope')
+   OR updated_at<=now()-interval '24 hours'
  UNION ALL
- -- Preserve all due retries. For new authors, prefer profiles with
+ -- For new authors, prefer profiles with
  -- some observed inbound activity and a better measured chance of
  -- fitting the whole-list limits. Every fourth pick uses activity
  -- order only. This affects acquisition order, never graph authority.
@@ -39,7 +49,8 @@ WITH due AS MATERIALIZED (
  AND NOT EXISTS (SELECT FROM follower_edges e WHERE e.follower_pubkey=c.pubkey)
  AND NOT EXISTS (SELECT FROM spam_accounts b WHERE b.pubkey=c.pubkey)
  AND NOT EXISTS (SELECT FROM account_states a WHERE a.pubkey=c.pubkey AND a.state='blocked')
- ORDER BY next_eligible_at NULLS LAST,hop,priority,activity DESC,c.pubkey LIMIT 1
+ ORDER BY ((next_eligible_at IS NOT NULL)=:'prefer_retry'::boolean) DESC,
+          next_eligible_at NULLS LAST,hop,priority,activity DESC,c.pubkey LIMIT 1
 )
 SELECT jsonb_build_object('candidate',(SELECT jsonb_build_object('pubkey',pubkey) FROM choice),
  'next',CASE WHEN EXISTS(SELECT FROM choice WHERE activity IS NULL)
