@@ -138,6 +138,17 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 	key := normalizeProfileSearchQuery(params.Query).CanonicalIdentifier
 	if key == "" {
 		defer metrics.ObserveProfileSearchPhase("ranked", pageType, time.Now())
+		if s.searchVerifiedNIP05Enabled {
+			normalized, err := normalizeProfileSearchParams(params)
+			if err != nil {
+				return ProfileSearchPage{}, err
+			}
+			rows, matched, err := s.searchVerifiedNIP05Profile(ctx, normalized)
+			if matched || err != nil {
+				return ProfileSearchPage{Profiles: rows, AfterExact: matched}, err
+			}
+			s.searchVerifiedNIP05Enabled = false // The exact probe already ran.
+		}
 		rows, err := s.SearchProfiles(ctx, params)
 		return ProfileSearchPage{Profiles: rows}, err
 	}
@@ -280,6 +291,9 @@ func (s Service) SearchProfiles(ctx context.Context, params ProfileSearchParams)
 	}
 	if normalized.Query == "" {
 		return []Profile{}, nil
+	}
+	if rows, matched, err := s.searchVerifiedNIP05Profile(ctx, normalized); matched || err != nil {
+		return rows, err
 	}
 	profileQuery := normalizeProfileSearchQuery(normalized.Query)
 	if profileQuery.NormalizedQuery == "" && profileQuery.CanonicalIdentifier == "" {

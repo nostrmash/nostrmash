@@ -20,6 +20,16 @@ const shadowHeartbeatTimeout = 10 * time.Second
 // RunQualifiedAudienceShadow is the operator entry point. The caller must
 // stream fresh pressure observations on stdin for the entire invocation.
 func RunQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
+	return runQualification(ctx, log, pressure, false)
+}
+
+// RunPublicQualification advances a single supervised slice. The usual worker
+// startup and the one-shot shadow never opt in to public publication.
+func RunPublicQualification(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
+	return runQualification(ctx, log, pressure, true)
+}
+
+func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader, publish bool) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	ready := make(chan struct{})
@@ -45,6 +55,21 @@ func RunQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, pressure 
 	}
 	defer pool.Close()
 	started := time.Now()
+	if publish {
+		if cfg.Shared.LifecyclePin == "" || cfg.Shared.LifecyclePin != cfg.Shared.Lifecycle.Digest || cfg.Shared.Lifecycle.Generation == 0 {
+			return fmt.Errorf("public qualification requires the configured lifecycle pin")
+		}
+		if _, err := store.EnsureServingSchemaReady(ctx, pool, "qualification", false, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin); err != nil {
+			return err
+		}
+		p, err := trust.New(pool).AdvancePublicQualification(ctx, cfg.Shared.LifecyclePin)
+		if err != nil {
+			return err
+		}
+		log.Info("qualified_audience_publication", "phase", p.Phase, "generation", p.Generation,
+			"elapsed_ms", time.Since(started).Milliseconds(), "reconciled", p.Reconciled, "voters", p.Voters, "targets", p.Targets, "dirty_before", p.DirtyBefore)
+		return context.Cause(ctx)
+	}
 	_, err = trust.New(pool).RunQualifiedAudienceShadow(ctx, func(p trust.QualifiedAudienceProgress) error {
 		log.Info("qualified_audience_shadow_advanced", "phase", p.Phase, "generation", p.Generation,
 			"elapsed_ms", time.Since(started).Milliseconds(), "electorate_ms", p.Electorate.Milliseconds(),

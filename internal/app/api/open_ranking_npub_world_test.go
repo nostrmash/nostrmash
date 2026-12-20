@@ -13,7 +13,7 @@ import (
 
 // An optional smoke test through npub.world's pinned Ranking client and its
 // installed JavaScript dependencies. No client dependency is required by CI.
-func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, search bool) {
+func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, method string) {
 	t.Helper()
 	path := os.Getenv("NOSTRMASH_NPUB_WORLD_RANKER")
 	if path == "" {
@@ -40,6 +40,13 @@ func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, sea
 			assert.equal(first.results[0].pubkey, pubkey);
 			assert.equal(ranker.capabilities(url)['/search/pubkeys'].length, 1);
 			assert.deepEqual(await ranker.searchPubkeys(url, {query:pubkey, limit:1}), first);
+		} else if (method === 'followers') {
+			const first = await ranker.followers(url, {pubkey, limit:1});
+			assert.equal(first.results[0].pubkey, 'a'.repeat(64));
+			assert.equal(first.total, 3);
+			assert.ok(first.ttl > 0 && first.ttl <= 60);
+			assert.equal(ranker.capabilities(url)['/followers'].length, 1);
+			assert.deepEqual(await ranker.followers(url, {pubkey, limit:1}), first);
 		} else {
 			const first = await ranker.statsPubkey(url, {pubkey});
 			assert.equal(first.pubkey, pubkey);
@@ -52,9 +59,9 @@ func smokeNpubWorldClient(t *testing.T, handler http.Handler, pubkey string, sea
 			assert.ok(Number.isInteger(batch.ttl) && batch.ttl > 0 && batch.ttl <= 60);
 		}
 	`
-	method, wantCalls := "scores", int32(2)
-	if search {
-		method, wantCalls = "search", 1
+	wantCalls := int32(1)
+	if method == "scores" {
+		wantCalls = 2
 	}
 	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-e", script, path, server.URL, pubkey, method)
 	if output, err := cmd.CombinedOutput(); err != nil {

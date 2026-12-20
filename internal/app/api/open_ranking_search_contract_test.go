@@ -29,9 +29,9 @@ func TestOpenRankingIndexedSearchContract(t *testing.T) {
 	pgStore := store.NewPostgresStore(pool)
 	fallback := &searchFallbackProbe{}
 	handlers, err := api.NewHandlersWithOptions(pgStore, api.HandlersOptions{
-		Pool:                     pool,
-		OpenRankingSearchEnabled: true,
-		QueryOptions:             query.ServiceOptions{FallbackReader: fallback},
+		Pool:                  pool,
+		OpenRankingExtensions: api.OpenRankingExtensions{Search: true},
+		QueryOptions:          query.ServiceOptions{FallbackReader: fallback},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -55,8 +55,8 @@ func TestOpenRankingIndexedSearchContract(t *testing.T) {
 	}
 
 	mux := http.NewServeMux()
-	registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(handlers, true))
-	server := api.WithOpenRankingHTTP(api.WithDBAcquireBudget(pool, mux), true)
+	registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(handlers, api.OpenRankingExtensions{Search: true}))
+	server := api.WithOpenRankingHTTP(api.WithDBAcquireBudget(pool, mux), api.OpenRankingExtensions{Search: true})
 	doc := openapitest.Document(t)
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -108,7 +108,7 @@ func TestOpenRankingIndexedSearchContract(t *testing.T) {
 			}
 		}
 	}
-	smokeNpubWorldClient(t, server, exact, true)
+	smokeNpubWorldClient(t, server, exact, "search")
 
 	if fallback.calls != 0 {
 		t.Fatalf("indexed search attempted %d relay fallbacks", fallback.calls)
