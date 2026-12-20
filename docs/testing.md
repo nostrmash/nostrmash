@@ -277,8 +277,6 @@ make contract-drift
 This verifies each contract-owned route pattern (`METHOD /path`) is represented in `docs/openapi.yaml` with the matching HTTP method.
 The policy is intentionally one-way: route declarations own the runtime surface, and OpenAPI must cover that surface.
 
-Published consumer fixtures live in `docs/contracts/fixtures`. `go test ./internal/api -run TestPublishedContractFixturesMatchOpenAPI` checks those fixtures against the current OpenAPI response schemas. `python3 scripts/release/publish-contract.py` writes the same specification and fixtures under `dist/contracts/<source-sha>/`.
-
 ## Lint policy (blocking)
 
 Linting is intentionally high-signal and blocking in CI.
