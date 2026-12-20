@@ -2,6 +2,8 @@
 
 **Production audit · 12 December 2026. Revised implementation decision record · 13 December 2026.**
 
+[Current production record · 20 December 2026](social-graph-restoration-2026-12-20.md)
+
 ## Executive summary
 
 **For the established profiles examined, the follower deficit is in the indexed graph. Incomplete input coverage is a confirmed contributor.** The production ingestor has contact-list crawling disabled. All 77,459 scheduled authors were overdue. None of the 58,352 authors at hop one had ever been attempted. Live ingestion and trust fetching still run, but neither supplies a reliable initial list or refresh for every follower. An account's *own* current list measures its outgoing relationships. Recovering its audience requires finding lists signed by *other* authors.
@@ -206,6 +208,8 @@ nos.lol delivered 285,600 response bytes including follow-ups. All six damus att
 **Product language.** Keep the existing raw field wire-compatible. Add a versioned audience object with optional observed and qualified counts and availability. On the profile, show “Observed followers” first and “Qualified followers” alongside it, with “From follow lists indexed by NostrMash” and a link to the current qualification rule. Show “Unavailable” or “Updating” as appropriate. Name the qualified sort on the most-followed page, describe “no recent indexed activity” in place of “ghost”, and render separate dates for observation and trust publication. Web search may omit a count if its result lacks an assessed value. Publish a cutover notice before fixing exclusions in a legacy numeric field or changing a primary label. [Profile graph calculation](../../internal/derivation/projection_analytics.go) · [Discovery page](https://github.com/nostrmash/nostrmash-web/blob/c545d21a77fe6e30df1e735ad5f77ea82183c9dd/app/discovery/profiles/followed/page.tsx)
 
 ## Execution ledger and dependency gates
+
+**20 December 2026 production update.** Use the [post-reset execution ledger and release receipts](social-graph-restoration-2026-12-20.md) for phase status, superseded PRs, production flags, recovery and remaining gates. The dated entries below preserve their original data and decisions.
 
 The design decisions below supersede the original sequencing. The evidence register describes the audited systems. The dated implementation record below tracks actual progress separately from the design and planned dependencies. Once implementation is authorized, agents may open code, test, documentation and offline benchmark PRs within each package. Production deployment, DDL, activation, policy cutover, persistent capacity and traffic are separate operator decisions. Splitting a rollout into reviewable packages does not require separate services or jobs.
 
