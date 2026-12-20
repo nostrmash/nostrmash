@@ -48,11 +48,11 @@ func validateSchema(doc, schema map[string]any, value any, path string) error {
 			if !ok {
 				return fmt.Errorf("%s oneOf[%d] is not a schema", path, i)
 			}
-			if err := validateSchema(doc, altSchema, value, path); err == nil {
+			err := validateSchema(doc, altSchema, value, path)
+			if err == nil {
 				return nil
-			} else {
-				failures = append(failures, err.Error())
 			}
+			failures = append(failures, err.Error())
 		}
 		return fmt.Errorf("%s matched none of the oneOf alternatives: %s", path, strings.Join(failures, "; "))
 	}
