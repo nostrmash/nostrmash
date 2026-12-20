@@ -1,6 +1,9 @@
 \set ON_ERROR_STOP on
 -- Run in a read-only session with statement, lock and spill limits.
--- Sum the five count / edge columns across pages per cohort and scenario.
+-- Sum the count and edge columns across pages per cohort and scenario.
+-- A same-degree replacement writes both snapshots. Exclude empty
+-- predecessors as the current refresh selector does. This is a shape
+-- comparison only. Due dates, changed tags and history can still defer.
 -- JSONB text is a proxy for signed bytes. These are offline alternatives only.
 SET work_mem='12MB';
 SELECT format($page$
@@ -20,7 +23,9 @@ WITH page AS MATERIALIZED (
 )
 SELECT category,cap,byte_cap,tag_cap,count(*),count(*) filter(where n<=cap AND bytes<=byte_cap AND tag_values<=tag_cap),
 coalesce(sum(n) filter(where n<=cap AND bytes<=byte_cap AND tag_values<=tag_cap),0),sum(n),
-count(*) filter(where n<=cap AND tag_values> tag_cap)
+count(*) filter(where n<=cap AND tag_values> tag_cap),
+count(*) filter(where n>0 AND 2*n<=cap AND bytes<=byte_cap AND tag_values<=tag_cap) same_degree,
+count(*) filter(where n>0 AND n<=cap AND 2*n>cap AND bytes<=byte_cap AND tag_values<=tag_cap) first_only
 FROM dimensions
 CROSS JOIN (VALUES (64,24576,256),(128,24576,256),(128,49152,512),(256,98304,1024)) options(cap,byte_cap,tag_cap)
 CROSS JOIN LATERAL (VALUES ('all',true),('active',active),('ranked',ranked)) cohorts(category,included)
