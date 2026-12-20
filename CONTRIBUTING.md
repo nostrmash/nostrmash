@@ -179,7 +179,7 @@ make format
 This applies:
 
 - `gofmt -w .`
-- `goimports -w .` (via `go run golang.org/x/tools/cmd/goimports@latest`)
+- `goimports -w .` (via `go run golang.org/x/tools/cmd/goimports@v0.54.0`)
 
 Documentation changes should follow the same style system as the rest of the repo:
 
