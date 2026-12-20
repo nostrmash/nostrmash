@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -13,6 +14,26 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
 )
+
+func TestLegacyReplayRefusesACanonicalFrontier(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	if _, err := pool.Exec(ctx, "UPDATE lifecycle_policy_state SET canonical_closed_before=100 WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := replay.NewRunner(nil, pool, replayValidationOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := runner.ReplayFixturePath(ctx, "testdata/relay_payloads/basic_flow.ndjson"); err == nil || !strings.Contains(err.Error(), "separate recovery authority") || result.EntriesReplayed != 0 {
+		t.Fatalf("closed history replay result %+v, error %v", result, err)
+	}
+	var events int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM events").Scan(&events); err != nil || events != 0 {
+		t.Fatalf("closed replay left %d canonical events: %v", events, err)
+	}
+}
 
 func TestReplayFixtureMatchesGoldenSnapshot(t *testing.T) {
 	ctx := context.Background()

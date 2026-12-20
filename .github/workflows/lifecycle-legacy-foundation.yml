@@ -1,0 +1,115 @@
+name: Lifecycle Legacy foundation
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lifecycle-legacy-foundation.yml'
+      - 'cmd/lifecycle-policy/**'
+      - 'internal/lifecycle/**'
+      - 'internal/store/lifecycle_authority*'
+      - 'internal/store/migrations.go'
+      - 'migrations/00018*.sql'
+      - 'scripts/ops/rehearse-lifecycle-mixed-boot.py'
+      - 'scripts/ops/rehearse-lifecycle-foundation-restore.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  legacy-upgrade:
+    # Qualify the exact additive set for the selected release while authority
+    # remains Legacy. Specialized jobs qualify each later election separately.
+    if: github.event_name == 'workflow_dispatch' || github.head_ref != 'resource-efficiency-v2/enforced-lifecycle-rehearsal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 64608b16277bb5e59291b63d641583067f88a412
+          path: production-source
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - name: Identify the isolated PostgreSQL service
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: printf 'FIXTURE_POSTGRES=%s\n' "$FIXTURE_POSTGRES" >> "$GITHUB_ENV"
+      - name: Apply exact production baseline
+        working-directory: production-source
+        run: go run ./cmd/migrate
+      - name: Apply the foundation under bounded lock and statement timeouts
+        run: |
+          set -euo pipefail
+          query='SELECT migration_id,checksum FROM schema_migrations_audit ORDER BY migration_id'
+          psql=(docker exec "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+          "${psql[@]}" -c "$query" > "$RUNNER_TEMP/schema175"
+          tail -1 "$RUNNER_TEMP/schema175" | cut -d '|' -f 1 | grep -Fx migrations/000175_drop_legacy_events_content_vector.sql
+          DATABASE_URL="$DATABASE_URL&lock_timeout=1000&statement_timeout=10000" go run ./cmd/migrate
+          "${psql[@]}" -c "$query" > "$RUNNER_TEMP/foundation"
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import os
+          tmp = Path(os.environ['RUNNER_TEMP'])
+          base = dict(line.split('|') for line in (tmp/'schema175').read_text().splitlines())
+          current = dict(line.split('|') for line in (tmp/'foundation').read_text().splitlines())
+          added = sorted(set(current)-set(base))
+          expected = {179, 180, 181, 182, 184}
+          if Path('migrations/000185_lifecycle_canonical_write_authority.sql').is_file():
+              expected.update({183, 185})
+          if Path('migrations/000176_historical_effects_shadow.sql').is_file():
+              expected.add(176)
+          assert {int(name.split('/')[1].split('_')[0]) for name in added} == expected, added
+          assert all(current[name] == digest for name,digest in base.items())
+          for name in added:
+              assert sha256(Path(name).read_bytes()).hexdigest() == current[name]
+              print(name, current[name])
+          PY
+          barriers=0
+          if [[ -f migrations/000185_lifecycle_canonical_write_authority.sql ]]; then barriers=10; fi
+          "${psql[@]}" -c "SELECT s.active_generation=0, s.proposed_generation IS NULL,
+            to_regclass('binary_graph_control') IS NULL,
+            (SELECT count(*)=$barriers AND coalesce(bool_and(tgenabled='D'),true)
+               FROM pg_trigger WHERE tgname='lifecycle_write_barrier'),
+            (SELECT phase='disabled' AND generation=0 FROM qualified_audience_publication)
+            FROM lifecycle_policy_state s WHERE s.singleton" | grep -Fx 't|t|t|t|t'
+          if [[ -f migrations/000176_historical_effects_shadow.sql ]]; then
+            "${psql[@]}" -c 'SELECT NOT historical_owns_totals() AND NOT EXISTS (SELECT FROM historical_effect_scope)' | grep -Fx t
+          fi
+      - name: Propose Balanced and confirm Legacy across old and new processes
+        run: |
+          set -euo pipefail
+          (cd production-source && go run ./cmd/migrate)
+          cat > "$RUNNER_TEMP/foundation-policy.json" <<'JSON'
+          {"version":2,"generation":1,"preset":"balanced","capacity":{"postgres_bytes":330000000000,"search_bytes":10000000000,"free_reserve_bytes":100000000000}}
+          JSON
+          go run ./cmd/lifecycle-policy -propose-store "$RUNNER_TEMP/foundation-policy.json" | jq -e '
+            .active_generation == 0 and .applied_policy == "legacy" and .proposed.policy.version == 2 and
+            .proposed.policy.retention.canonical_background.days == 90'
+          python3 -B scripts/ops/rehearse-lifecycle-mixed-boot.py production-source
+      - name: Restore exact verified PostgreSQL data with no source network
+        run: bash scripts/ops/rehearse-lifecycle-foundation-restore.sh "$FIXTURE_POSTGRES"
+      - name: Verify the owner and serving-role boundary
+        run: go test -race ./internal/store ./internal/lifecycle -run 'TestDurableLifecycleProposalAndServingBoundary|TestCurrentState' -count=1 -v

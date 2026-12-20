@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
 // Result is one relay's reply to an EVENT publish.
@@ -34,7 +35,7 @@ type relayConn struct {
 func New() *Client {
 	return &Client{
 		Timeout: 15 * time.Second,
-		Dialer:  websocket.DefaultDialer,
+		Dialer:  &websocket.Dialer{NetDialContext: relayurl.DialPublic},
 		conns:   map[string]*relayConn{},
 	}
 }
@@ -67,29 +68,48 @@ func (c *Client) publishOne(ctx context.Context, relay string, event json.RawMes
 	relay = strings.TrimSpace(relay)
 	id := eventID(event)
 	fail := Result{Relay: relay, Reply: []any{"OK", id, false, "publish failed"}}
-	if relay == "" {
+	if relay == "" || id == "" {
 		return fail
 	}
-	slot, err := c.connection(ctx, relay)
-	if err != nil {
-		fail.Reply = []any{"OK", id, false, err.Error()}
+	var slot *relayConn
+	for ctx.Err() == nil {
+		candidate, err := c.connection(ctx, relay)
+		if err != nil {
+			fail.Reply = []any{"OK", id, false, err.Error()}
+			return fail
+		}
+		candidate.mu.Lock()
+		if candidate.conn != nil {
+			slot = candidate
+			break
+		}
+		// A prior publisher removed this connection while we waited.
+		candidate.mu.Unlock()
+	}
+	if slot == nil {
 		return fail
 	}
-	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	conn := slot.conn
+	if ctx.Err() != nil {
+		return fail
+	}
 	payload, err := json.Marshal([]any{"EVENT", event})
 	if err != nil {
 		return fail
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	deadline := time.Now().Add(5 * time.Second)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	_ = conn.SetWriteDeadline(deadline)
 	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		c.drop(relay)
 		fail.Reply = []any{"OK", id, false, err.Error()}
 		return fail
 	}
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = conn.SetReadDeadline(deadline)
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			c.drop(relay)
@@ -97,7 +117,7 @@ func (c *Client) publishOne(ctx context.Context, relay string, event json.RawMes
 			return fail
 		}
 		var frame []any
-		if err := json.Unmarshal(raw, &frame); err != nil || len(frame) < 3 {
+		if err := json.Unmarshal(raw, &frame); err != nil || len(frame) != 4 {
 			continue
 		}
 		kind, _ := frame[0].(string)
@@ -105,7 +125,9 @@ func (c *Client) publishOne(ctx context.Context, relay string, event json.RawMes
 			continue
 		}
 		replyID, _ := frame[1].(string)
-		if id != "" && replyID != "" && replyID != id {
+		_, accepted := frame[2].(bool)
+		_, message := frame[3].(string)
+		if replyID != id || !accepted || !message {
 			continue
 		}
 		return Result{Relay: relay, Reply: frame}
@@ -114,14 +136,14 @@ func (c *Client) publishOne(ctx context.Context, relay string, event json.RawMes
 
 func (c *Client) connection(ctx context.Context, relay string) (*relayConn, error) {
 	c.mu.Lock()
-	slot := c.conns[relay]
-	c.mu.Unlock()
-	if slot != nil && slot.conn != nil {
+	if slot := c.conns[relay]; slot != nil {
+		c.mu.Unlock()
 		return slot, nil
 	}
+	c.mu.Unlock()
 	dialer := c.Dialer
 	if dialer == nil {
-		dialer = websocket.DefaultDialer
+		dialer = &websocket.Dialer{NetDialContext: relayurl.DialPublic}
 	}
 	conn, resp, err := dialer.DialContext(ctx, relay, nil)
 	if resp != nil && resp.Body != nil {
@@ -132,11 +154,12 @@ func (c *Client) connection(ctx context.Context, relay string) (*relayConn, erro
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if existing := c.conns[relay]; existing != nil && existing.conn != nil {
+	conn.SetReadLimit(64 << 10)
+	if existing := c.conns[relay]; existing != nil {
 		_ = conn.Close()
 		return existing, nil
 	}
-	slot = &relayConn{conn: conn}
+	slot := &relayConn{conn: conn}
 	c.conns[relay] = slot
 	return slot, nil
 }

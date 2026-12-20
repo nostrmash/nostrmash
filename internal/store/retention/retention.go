@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
@@ -99,6 +100,9 @@ func (s *Retention) guardedWithTx(ctx context.Context, fn func(tx pgx.Tx, q *ret
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", retentionLockTimeout.Milliseconds())); err != nil {
 		return fmt.Errorf("set retention lock_timeout: %w", err)
+	}
+	if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
+		return err
 	}
 	if err := fn(tx, retentiondb.New(tx)); err != nil {
 		return err

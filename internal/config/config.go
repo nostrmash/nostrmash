@@ -66,7 +66,8 @@ type BackfillConfig struct {
 
 // ReplayConfig controls deterministic replay mode for the ingestor.
 type ReplayConfig struct {
-	FixturePath string
+	FixturePath    string
+	ProposalDigest string
 }
 
 // FilterGroup names a reusable subscription filter set.
@@ -278,6 +279,9 @@ func validateIngestorMode(serviceName, mode string, replay ReplayConfig, relay R
 		return nil
 	}
 	normalized := strings.ToLower(strings.TrimSpace(mode))
+	if replay.ProposalDigest != "" && normalized != "replay" {
+		return fmt.Errorf("INGESTOR_REPLAY_LIFECYCLE_PROPOSAL is only supported when INGESTOR_MODE=replay")
+	}
 	switch normalized {
 	case "live":
 		if len(relay.URLs) == 0 && !registryEnabled {

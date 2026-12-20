@@ -1,0 +1,102 @@
+name: Restricted kind-1 expiry
+
+on:
+  push:
+    branches:
+      - ops/lifecycle-kind1-expiry-canary
+      - ops/rolling-kind1-serving
+      - ops/lifecycle-operating-136
+      - ops/recurring-lifecycle-qualification
+      - ops/finish-autonomous
+      - ops/expiry-exact-page
+      - ops/crawl-author-activity
+
+permissions:
+  contents: read
+
+jobs:
+  expiry-actor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+        env:
+          POSTGRES_USER: nostrmash
+          POSTGRES_PASSWORD: nostrmash
+          POSTGRES_DB: nostrmash
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nostrmash -d nostrmash"
+          --health-interval 5s
+          --health-timeout 4s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_ACTOR_DATABASE_URL: postgres://nostrmash:nostrmash@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_ACTOR_LOGIN_URL: postgres://nostrmash_lifecycle_expirer:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_SERVING_LOGIN_URL: postgres://nostrmash_runtime:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_PRODUCER_LOGIN_URL: postgres://kind1_creator_fixture:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
+      TEST_EXPIRY_AUDIT_LOGIN_URL: postgres://kind1_audit_fixture:ephemeral-fixture-role@127.0.0.1:5432/nostrmash?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 33e24c2cb6f03d3ea1ecc49958392b6aa0f61cff
+          path: minimum-source
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 2ed83d5a94d3b99cfabdb82e1daf9f45547fc528
+          path: deployed-actor
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+      - name: Install exact Balanced authority, historical schema and the restricted actor
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          psql=(docker exec -i "$FIXTURE_POSTGRES" psql -XqAt -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash)
+          (cd minimum-source && go run ./cmd/migrate && go run ./cmd/lifecycle-policy -propose-store docs/design/lifecycle/balanced-minimum-review.json)
+          "${psql[@]}" < minimum-source/scripts/ops/bootstrap-runtime-role.sql
+          digest=97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62
+          "${psql[@]}" -v activate=true -v generation=1 -v digest="$digest" < minimum-source/scripts/ops/change-lifecycle-authority.sql
+          go run ./cmd/migrate
+          for script in select-crawl-first select-crawl-refresh-target crawl-settlement; do
+            "${psql[@]}" -v generation=1 -v digest="$digest" -v nonce="" -v previous="" -v candidate="" -v author="" \
+              -v recent='[]' -v after_id="" -v after_created=9223372036854775807 -v before_time=9223372036854775807 \
+              < "scripts/ops/$script.sql" | jq -e 'type=="object"'
+          done
+          "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer NOLOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
+          go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql > "$RUNNER_TEMP/expiry-actor.sql"
+          (cd deployed-actor && go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql) > "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          go run ./cmd/lifecycle-audit -print-kind1-expiry-frontier-upgrade-sql > "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" -c "SELECT NOT rolcanlogin, NOT EXISTS (SELECT FROM lifecycle_expiry.kind1_tickets) FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer'" | grep -Fx 't|t'
+          "${psql[@]}" -c 'ALTER ROLE nostrmash_lifecycle_expirer LOGIN'
+          "${psql[@]}" -c "CREATE ROLE kind1_creator_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ('creator',sha256('fixture-key-placeholder'::bytea),8)"
+          "${psql[@]}" -v producer_login=kind1_creator_fixture -v evidence_owner=creator < scripts/ops/bind-lifecycle-reference-producer.sql
+          "${psql[@]}" -c "CREATE ROLE kind1_audit_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'"
+          "${psql[@]}" -v audit_role=kind1_audit_fixture < scripts/ops/provision-lifecycle-audit-role.sql
+          "${psql[@]}" -v audit_role=kind1_audit_fixture -v digest="$digest" < scripts/ops/monitor-kind1-age.sql | jq -e '.generation==1 and .coverage=="partial" and .old_both_clocks==0 and .current_receipts==0'
+      - name: Qualify the exact actor, live signed custody and closed-frontier controls
+        run: |
+          go test ./cmd/verify-kind1-recovery
+          python3 -B -m unittest discover -s scripts/ops -p test_settle_kind1_ticket.py
+          export TEST_EXPIRY_VERIFIER="$RUNNER_TEMP/verify-kind1-recovery"
+          go build -o "$TEST_EXPIRY_VERIFIER" ./cmd/verify-kind1-recovery
+          go test ./internal/store ./internal/store/retention -run 'LifecycleExactKind1ExpiryActor|LifecycleLiveReceiptAndCheckpointFence|LifecycleAudit|PreviewLifecycle' -v -count=1 -timeout=3m
+      - name: Read the next exact page through the restricted application command
+        run: |
+          export DATABASE_URL="$TEST_EXPIRY_AUDIT_LOGIN_URL"
+          export NOSTRMASH_LIFECYCLE_POLICY="$(cat docs/design/lifecycle/balanced-minimum-review.json)"
+          go run ./cmd/lifecycle-audit -at "$(date -u +%FT%TZ)" -size 1 -active-custody -exact-kind1-candidates > "$RUNNER_TEMP/next-expiry-page.json"
+          jq -e '.generation==1 and (.evidence_receipts|length)==4 and .scanned==1 and .page_full' "$RUNNER_TEMP/next-expiry-page.json"

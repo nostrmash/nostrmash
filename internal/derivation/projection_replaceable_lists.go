@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -139,8 +141,8 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 			// A crawler import repairs only the baselines reserved for a
 			// bounded rebuild. Existing incremental profiles retain their
 			// normal discovery and analytics rescore cadence.
-			if h.firstImport {
-				return markFollowerStatsForRepair(ctx, tx, h.firstImportRebuild)
+			if h.crawlAdmission {
+				return markFollowerStatsForRepair(ctx, tx, h.crawlRebuild)
 			}
 			if previousID == "" && len(contacts) == 0 && h.incrementalProfilePublicStats {
 				if err := markFollowerStatsForRepair(ctx, tx, []string{pubkey}); err != nil {
@@ -318,7 +320,7 @@ func (h *Handlers) projectReplaceableListLatest(
 	}
 	payload := buildPayload(pubkey, tags)
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}

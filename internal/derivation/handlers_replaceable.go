@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 func (h *Handlers) UpdateReplaceableState(ctx context.Context, eventID string) error {
@@ -47,7 +49,7 @@ func (h *Handlers) UpdateReplaceableState(ctx context.Context, eventID string) e
 		return nil
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}

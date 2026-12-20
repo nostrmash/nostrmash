@@ -43,13 +43,58 @@ func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx
 		return plan, err
 	}
 	importer := *h
-	importer.pool, importer.firstImport = tx, true
+	importer.pool, importer.firstImport, importer.crawlAdmission = tx, true, true
 	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
 		return plan, err
 	}
-	remaining := crawlImportMaxTotalInputRows - len(targets)*2 - 1
+	return planCrawlProfileStats(ctx, tx, event, impacted, 0, len(targets))
+}
+
+// CheckContactCrawlRefreshTx acquires graph stripes and checks profile
+// inputs before a bounded refresh. Reuse an existing verified counter baseline
+// when normal edge deltas suffice. Only actual rebuilds use history allowance.
+func (h *Handlers) CheckContactCrawlRefreshTx(ctx context.Context, tx pgx.Tx, event model.Event, tags [][]string, previous []string) (ContactCrawlProfileStatsPlan, error) {
+	var plan ContactCrawlProfileStatsPlan
+	if h == nil || h.pool == nil || tx == nil || event.Kind != 3 {
+		return plan, fmt.Errorf("contact crawl derivation is unavailable")
+	}
+	if !h.incrementalProfilePublicStats || !h.incrementalProfileDiscoveryStats || !h.incrementalAuthorActivityDaily {
+		return plan, fmt.Errorf("contact crawl recovery requires incremental worker projections")
+	}
+	targets := contactlist.Targets(event.Pubkey, tags)
+	impacted := contactListImpactedPubkeys(event.Pubkey, previous, targets)
+	if err := lockFollowerStatsTargets(ctx, tx, impacted); err != nil {
+		return plan, err
+	}
+	importer := *h
+	importer.pool, importer.crawlAdmission = tx, true
+	if err := importer.RepairUnresolvedReferences(ctx, event.ID); err != nil {
+		return plan, err
+	}
+	if previous != nil {
+		// A legacy gain without event provenance can be picked up by
+		// the Primal path. Defer that timestamp instead of expanding
+		// the signed refresh's bounded notification work.
+		var oldGains bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM follower_gain_events
+				WHERE follower_pubkey = $1 AND gained_at = $2)
+		`, event.Pubkey, event.CreatedAt).Scan(&oldGains)
+		if err != nil {
+			return plan, fmt.Errorf("check crawl refresh notification inputs: %w", err)
+		}
+		if oldGains {
+			return plan, ErrContactCrawlHistoryBudget
+		}
+	}
+	return planCrawlProfileStats(ctx, tx, event, impacted, len(previous), len(targets))
+}
+
+func planCrawlProfileStats(ctx context.Context, tx pgx.Tx, event model.Event, impacted []string, oldFollowing, newFollowing int) (ContactCrawlProfileStatsPlan, error) {
+	var plan ContactCrawlProfileStatsPlan
+	remaining := crawlImportMaxTotalInputRows - newFollowing*2 - 1
 	for _, pubkey := range impacted {
-		ready, err := contactCrawlIncrementalBaseline(ctx, tx, pubkey, event.Pubkey, 0)
+		ready, err := contactCrawlIncrementalBaseline(ctx, tx, pubkey, event.Pubkey, oldFollowing)
 		if err != nil {
 			return plan, err
 		}
@@ -57,10 +102,9 @@ func (h *Handlers) CheckContactCrawlFirstImportTx(ctx context.Context, tx pgx.Tx
 			plan.incremental = append(plan.incremental, pubkey)
 			continue
 		}
-
 		allowance := min(remaining, crawlImportMaxProfileInputRows-1)
 		if pubkey == event.Pubkey {
-			allowance -= len(targets)
+			allowance -= newFollowing
 		}
 		total, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
 		if err != nil {
@@ -94,7 +138,7 @@ func contactCrawlIncrementalBaseline(ctx context.Context, tx pgx.Tx, pubkey, aut
 		)
 	`, pubkey, author, authorFollowing, ProfilePublicStatsVersion).Scan(&ready)
 	if err != nil {
-		return false, fmt.Errorf("check first-import incremental profile baseline: %w", err)
+		return false, fmt.Errorf("check contact-crawl incremental profile baseline: %w", err)
 	}
 	return ready, nil
 }

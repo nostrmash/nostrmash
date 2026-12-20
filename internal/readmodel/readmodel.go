@@ -18,6 +18,10 @@ var ErrNotFound = errors.New("not found")
 // ErrEventWithheld means an observed event must not be exposed as a lookup hit.
 var ErrEventWithheld = errors.New("event observation withheld")
 
+// ErrLookupReadThrough means a verified receipt can be returned without a
+// durable write. It must not be reported as a successful local persistence.
+var ErrLookupReadThrough = errors.New("event observation is read-through only")
+
 // Profile is a projected profile read model (metadata event plus provenance).
 type Profile struct {
 	Pubkey            string

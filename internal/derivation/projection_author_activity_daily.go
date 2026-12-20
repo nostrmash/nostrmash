@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/jackc/pgx/v5"
 )
 
@@ -297,7 +299,7 @@ func (h *Handlers) projectAuthorAnalyticsForPubkey(ctx context.Context, pubkey s
 	if pubkey == "" {
 		return fmt.Errorf("pubkey is required")
 	}
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}

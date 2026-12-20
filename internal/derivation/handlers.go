@@ -19,16 +19,34 @@ type derivationDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-type Handlers struct {
-	pool             derivationDB
-	primaryPool      *pgxpool.Pool
-	meili            MeilisearchSyncer
-	lifecyclePreview lifecycle.Effective
+type surfaceLifecycleRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProjectSurface(context.Context, string, func(context.Context, pgx.Tx, string) error) error
+}
 
-	// firstImport is scoped to an existing admission transaction. Work
-	// that leaves that transaction is forbidden in this execution mode.
-	firstImport        bool
-	firstImportRebuild []string
+// SurfaceLifecycleAuthority resolves a projection against the deployment
+// generation held by the writer's transaction.
+type SurfaceLifecycleAuthority interface {
+	FenceOptionalSurface(context.Context, pgx.Tx, string, lifecycle.Feature) (bool, error)
+}
+
+type Handlers struct {
+	pool                      derivationDB
+	primaryPool               *pgxpool.Pool
+	historicalMaintenancePool *pgxpool.Pool
+	meili                     MeilisearchSyncer
+	lifecyclePreview          lifecycle.Effective
+	surfaceAuthority          SurfaceLifecycleAuthority
+	surfaceRehearsal          surfaceLifecycleRehearsal
+	reportCustody             reportEvidenceRehearsal
+	durableReportCustody      bool
+
+	// Scoped crawl admission forbids work that leaves the transaction.
+	// First import also suppresses notifications and rebuilds only the
+	// profiles whose baselines require the bounded repair path.
+	crawlAdmission bool
+	firstImport    bool
+	crawlRebuild   []string
 	// authorAnalyticsWindows is the per-instance window_days list the live
 	// author-analytics sweeper rebuilds. Empty means use the package default.
 	authorAnalyticsWindows []int
@@ -58,6 +76,34 @@ type Handlers struct {
 	sweeperRefreshGap time.Duration
 }
 
+type reportEvidenceRehearsal interface {
+	OwnsPool(*pgxpool.Pool) bool
+	ProtectReportSource(context.Context, pgx.Tx, string) error
+}
+
+// WithReportEvidenceRehearsal binds the real report projector to custody in
+// the same disposable database. Legacy serving roles do not install it.
+func (h *Handlers) WithReportEvidenceRehearsal(trial reportEvidenceRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("report evidence rehearsal requires the same disposable pool as the writer")
+	}
+	isolate := *h
+	isolate.reportCustody = trial
+	return &isolate, nil
+}
+
+// WithSurfaceLifecycleRehearsal isolates the optional surface policy to the
+// same disposable pool as canonical intake. Serving roles use NewHandlers.
+func (h *Handlers) WithSurfaceLifecycleRehearsal(trial surfaceLifecycleRehearsal) (*Handlers, error) {
+	if h == nil || h.primaryPool == nil || h.pool != h.primaryPool || trial == nil || !trial.OwnsPool(h.primaryPool) {
+		return nil, fmt.Errorf("surface rehearsal requires the same disposable pool as the writer")
+	}
+	isolated := *h
+	isolated.surfaceAuthority = nil
+	isolated.surfaceRehearsal = trial
+	return &isolated, nil
+}
+
 type EventJobPayload = jobs.EventJobPayload
 
 type MeilisearchSyncer interface {
@@ -69,6 +115,7 @@ type MeilisearchSyncer interface {
 type HandlersOptions struct {
 	MeiliClient      MeilisearchSyncer
 	LifecyclePreview lifecycle.Effective
+	SurfaceAuthority SurfaceLifecycleAuthority
 	// AuthorAnalyticsWindows overrides the live author-analytics sweeper's
 	// window_days list. Values outside the schema CHECK ({7, 30, 90}) are
 	// dropped; an entirely-invalid list falls back to the package default.
@@ -102,6 +149,30 @@ func NewHandlers(pool *pgxpool.Pool) *Handlers {
 	return NewHandlersWithOptions(pool, HandlersOptions{})
 }
 
+func (h *Handlers) SetHistoricalMaintenancePool(pool *pgxpool.Pool) {
+	h.historicalMaintenancePool = pool
+}
+
+// EnableDurableReportCustody connects the real projector to the dedicated
+// database function after the producer and its runtime grant are staged.
+func (h *Handlers) EnableDurableReportCustody(ctx context.Context) error {
+	authority, ok := lifecycle.ServingFromContext(ctx)
+	if !ok || authority.Generation == 0 {
+		return fmt.Errorf("durable report custody requires positive serving authority")
+	}
+	var ready bool
+	if err := h.pool.QueryRow(ctx, `SELECT has_function_privilege(current_user,
+		to_regprocedure('lifecycle_expiry.reserve_report_source(bigint,text,text)'), 'EXECUTE')
+		IS TRUE AND EXISTS (SELECT FROM lifecycle_evidence_owners WHERE owner='enforcement')`).Scan(&ready); err != nil {
+		return fmt.Errorf("check durable report custody: %w", err)
+	}
+	if !ready {
+		return fmt.Errorf("durable report custody requires a configured enforcement owner and scoped serving grant")
+	}
+	h.durableReportCustody = true
+	return nil
+}
+
 func boolOptionOrDefault(v *bool, def bool) bool {
 	if v == nil {
 		return def
@@ -114,6 +185,7 @@ func NewHandlersWithOptions(pool *pgxpool.Pool, options HandlersOptions) *Handle
 		primaryPool:                      pool,
 		meili:                            options.MeiliClient,
 		lifecyclePreview:                 options.LifecyclePreview,
+		surfaceAuthority:                 options.SurfaceAuthority,
 		authorAnalyticsWindows:           normalizeAuthorAnalyticsWindows(options.AuthorAnalyticsWindows),
 		incrementalProfilePublicStats:    boolOptionOrDefault(options.IncrementalProfilePublicStats, true),
 		incrementalAuthorActivityDaily:   boolOptionOrDefault(options.IncrementalAuthorActivityDaily, true),

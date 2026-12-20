@@ -807,6 +807,77 @@ type HashtagMomentum struct {
 	UpdatedAt    pgtype.Timestamptz
 }
 
+type HistoricalAttributeTotal struct {
+	Day     pgtype.Date
+	Kind    int32
+	Client  string
+	Proxy   string
+	Warning bool
+	Pow     bool
+	Events  int64
+}
+
+type HistoricalClientMember struct {
+	Day    pgtype.Date
+	Client string
+	Pubkey string
+}
+
+type HistoricalEffect struct {
+	EventKey           []byte
+	Day                pgtype.Date
+	Kind               int32
+	Author             string
+	StoredAt           pgtype.Timestamptz
+	CensusAt           pgtype.Timestamptz
+	KindAppliedAt      pgtype.Timestamptz
+	AttributeAppliedAt pgtype.Timestamptz
+	AttributeVersion   pgtype.Int4
+	Client             pgtype.Text
+	Proxy              pgtype.Text
+	Warning            pgtype.Bool
+	Pow                pgtype.Bool
+}
+
+type HistoricalEffectDay struct {
+	Day               pgtype.Date
+	Epoch             string
+	Authoritative     bool
+	Revision          int64
+	SealedAt          pgtype.Timestamptz
+	EvidenceRetiredAt pgtype.Timestamptz
+	StoredCovered     bool
+	CensusCovered     bool
+	PartialReason     pgtype.Text
+	StoredCount       pgtype.Int8
+	CensusCount       pgtype.Int8
+	ObservedCount     pgtype.Int8
+}
+
+type HistoricalEffectScope struct {
+	Singleton         bool
+	Epoch             string
+	FirstDay          pgtype.Date
+	FilterVersion     string
+	DerivationVersion int32
+	AuthorityFrom     pgtype.Date
+	PruneSealed       bool
+	ClosedThrough     pgtype.Date
+}
+
+type HistoricalKindMember struct {
+	Day    pgtype.Date
+	Kind   int32
+	Pubkey string
+}
+
+type HistoricalKindTotal struct {
+	Day        pgtype.Date
+	Kind       int32
+	Events     int64
+	AuthorDays int64
+}
+
 type IngestCheckpoint struct {
 	RelayUrl           string
 	Mode               string
@@ -917,6 +988,70 @@ type LanguageLabelAgreementDaily struct {
 	Day      pgtype.Date
 	Agree    int64
 	Disagree int64
+}
+
+type LifecycleEvidenceCurrentPin struct {
+	Owner    string
+	EventKey []byte
+}
+
+type LifecycleEvidenceOwner struct {
+	Owner             string
+	PublicKey         []byte
+	PinLimit          int32
+	CurrentReceiptID  pgtype.Int8
+	RevisionFloor     int64
+	KeyEpoch          int64
+	KeyRotatedAt      pgtype.Timestamptz
+	PreviousPublicKey []byte
+	ReferenceCount    int32
+}
+
+type LifecycleEvidencePin struct {
+	ReceiptID pgtype.Int8
+	EventKey  []byte
+}
+
+type LifecycleEvidenceReceipt struct {
+	ID           int64
+	Owner        string
+	Generation   int64
+	PolicyDigest string
+	Revision     int64
+	Cutoff       pgtype.Timestamptz
+	ValidUntil   pgtype.Timestamptz
+	PinCount     int32
+	PinDigest    []byte
+	PublicKey    []byte
+	Signature    []byte
+	RecordedAt   pgtype.Timestamptz
+	KeyEpoch     int64
+}
+
+type LifecyclePolicyGeneration struct {
+	Generation         int64
+	Digest             string
+	EffectivePolicy    []byte
+	PreparedAt         pgtype.Timestamptz
+	PreparedBy         string
+	PreviousGeneration pgtype.Int8
+}
+
+type LifecyclePolicyState struct {
+	Singleton             bool
+	ActiveGeneration      int64
+	ProposedGeneration    pgtype.Int8
+	ReferenceCount        int32
+	ActiveDigest          pgtype.Text
+	CanonicalClosedBefore int64
+}
+
+type LifecycleReferenceReservation struct {
+	ID           int64
+	Owner        string
+	ReferenceKey []byte
+	EventID      string
+	CreatedAt    pgtype.Timestamptz
 }
 
 type LiveActivityStat struct {

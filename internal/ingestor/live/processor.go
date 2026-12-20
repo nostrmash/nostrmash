@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
-	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
@@ -60,15 +60,17 @@ type Counters struct {
 
 // Processor validates relay payloads and writes canonical/quarantine rows.
 type Processor struct {
-	log              *slog.Logger
-	store            EventStore
-	validateOpts     nostr.Options
-	lifecyclePreview *lifecycle.Effective
-	checkpointWriter CheckpointWriter
-	validCount       atomic.Uint64
-	dupeCount        atomic.Uint64
-	invalidCount     atomic.Uint64
-	gatedCount       atomic.Uint64
+	log                       *slog.Logger
+	store                     EventStore
+	validateOpts              nostr.Options
+	lifecyclePreview          *lifecycle.Effective
+	lifecycleRehearsal        *store.LifecycleRehearsal
+	checkpointWriter          CheckpointWriter
+	lifecycleCensusCheckpoint CheckpointWriter
+	validCount                atomic.Uint64
+	dupeCount                 atomic.Uint64
+	invalidCount              atomic.Uint64
+	gatedCount                atomic.Uint64
 
 	// Trust gate (optional). When trustedAuthors is nil the gate is disabled
 	// and all valid events pass.
@@ -130,6 +132,20 @@ func (p *Processor) SetCheckpointWriter(writer CheckpointWriter) {
 		return
 	}
 	p.checkpointWriter = writer
+}
+
+func (p *Processor) SetCensusCheckpointWriter(writer CheckpointWriter) {
+	p.lifecycleCensusCheckpoint = writer
+}
+
+func (p *Processor) servingIntake(kind int) (lifecycle.Intent, bool) {
+	resolver, ok := p.store.(interface {
+		IntakeIntent(int) (lifecycle.Intent, bool)
+	})
+	if !ok {
+		return "", false
+	}
+	return resolver.IntakeIntent(kind)
 }
 
 // SetTrustGate enables the trust-bounded ingest gate. mode is "open" (shadow:
@@ -232,11 +248,19 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 		observeIngestEvidence(ctx, -1, "cached_header_mismatch")
 		return false, nil
 	}
+	if intent, active := p.servingIntake(entry.kind); active &&
+		(relay.VerifiedSubscriptionLane(ctx, entry.kind) != "primary" ||
+			intent != lifecycle.CanonicalCandidate && intent != lifecycle.CurrentCandidate) {
+		return false, nil
+	}
 	if entry.expiresAt != nil && *entry.expiresAt <= seenAt.Unix() ||
 		p.blockedAuthors != nil && p.blockedAuthors.Blocked(entry.pubkey) {
 		return false, nil
 	}
 	if err := p.store.InsertEventRelayProvenance(ctx, entry.id, relayURL, seenAt, entry.pubkey); err != nil {
+		if errors.Is(err, readmodel.ErrEventWithheld) {
+			return true, nil
+		}
 		if errors.Is(err, store.ErrCachedSourceMissing) {
 			p.dedup.Remove(entry.id)
 			return false, nil
@@ -264,7 +288,7 @@ func (p *Processor) handleCachedDuplicate(ctx context.Context, relayURL string, 
 }
 
 func (p *Processor) Handle(ctx context.Context, relayURL string, payload []byte) error {
-	return p.handle(ctx, relayURL, payload, time.Now().UTC(), p.checkpointWriter, nil)
+	return p.handle(ctx, relayURL, payload, time.Now().UTC(), p.checkpointWriter, nil, nil)
 }
 
 type requestedProfile struct {
@@ -305,16 +329,7 @@ func (p *Processor) observeLifecyclePreview(ctx context.Context, kind int, looku
 	if p.lifecyclePreview == nil {
 		return
 	}
-	path := lifecycle.Background
-	if pool, ok := jobs.WorkerPoolFromContext(ctx); ok && pool == jobs.WorkerPoolBackfill {
-		path = lifecycle.Backfill
-	}
-	if lookup != nil {
-		path = lifecycle.EventLookup
-		if lookup.profile != nil {
-			path = lifecycle.ProfileLookup
-		}
-	}
+	path := lifecycleReceiptPath(ctx, lookup)
 	metrics.IncLifecyclePreview(string(path), string(p.lifecyclePreview.AcquisitionIntent(path, kind)))
 }
 
@@ -323,22 +338,29 @@ func (p *Processor) handleObservation(ctx context.Context, relayURL string, payl
 	if seenAt.IsZero() || seenAt.After(now) || (lookup.profile == nil && now.Sub(seenAt) > 10*time.Second) {
 		return errors.New("invalid relay observation time")
 	}
-	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup)
+	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup, nil)
 }
 
-func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, lookup *requestedObservation) (err error) {
+func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, checkpoint CheckpointWriter, lookup *requestedObservation, page *requestedBackfill) (err error) {
 	ctx, span := traceutil.StartSpan(ctx, "ingest.live.handle_event",
 		traceutil.KV("relay.url", relayURL),
 	)
 	defer func() {
 		span.End(err)
 	}()
-	if lookup == nil {
+	if lookup == nil && page == nil && p.lifecycleRehearsal == nil {
 		if handled, dedupErr := p.handleCachedDuplicate(ctx, relayURL, payload, seenAt, checkpoint); handled {
 			return dedupErr
 		}
 	}
 	result := nostr.ParseAndValidate(payload, p.validateOpts)
+	if page != nil && result.Valid() {
+		if !page.matches(result.Event) {
+			return nil
+		}
+		createdAt := result.Event.CreatedAt
+		page.verified = &createdAt
+	}
 	if lookup != nil {
 		if !result.Valid() || result.Event.ID != lookup.eventID {
 			return errors.New("signed observation does not match the requested event")
@@ -361,6 +383,40 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 	if result.Valid() {
 		observeSubscriptionMatch(ctx, result.Event.Kind, false)
 		p.observeLifecyclePreview(ctx, result.Event.Kind, lookup)
+		censusKind := config.IsCensusKind(result.Event.Kind)
+		if intent, active := p.servingIntake(result.Event.Kind); active && lookup == nil && page == nil {
+			lane := relay.VerifiedSubscriptionLane(ctx, result.Event.Kind)
+			switch intent {
+			case lifecycle.CensusOnly:
+				if lane != "census" {
+					return nil
+				}
+				censusKind = true
+				checkpoint = p.lifecycleCensusCheckpoint
+			case lifecycle.CanonicalCandidate, lifecycle.CurrentCandidate:
+				if lane != "primary" {
+					return nil
+				}
+				censusKind = false
+			default:
+				return nil
+			}
+		}
+		if p.lifecycleRehearsal != nil {
+			path := lifecycleReceiptPath(ctx, lookup)
+			if path == lifecycle.Background {
+				checkpoint = p.lifecycleCheckpoint(ctx, result.Event.Kind, checkpoint)
+			}
+			switch p.lifecycleRehearsal.AcquisitionIntent(path, result.Event.Kind) {
+			case lifecycle.SeparateAuthority:
+				return errors.New("rehearsal does not own this receipt path")
+			case lifecycle.OutsideScope:
+				if lookup != nil {
+					return readmodel.ErrEventWithheld
+				}
+				return nil
+			}
+		}
 		attrs := nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags)
 		if p.dropBridged && attrs.Bridged() {
 			p.gatedCount.Add(1)
@@ -423,11 +479,21 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			}
 			return nil
 		}
-		if config.IsCensusKind(result.Event.Kind) {
-			inserted, err := p.store.RecordKindCensus(
+		if censusKind {
+			if p.lifecycleRehearsal != nil {
+				return p.applyLifecycleRehearsal(ctx, relayURL, seenAt, result, checkpoint, lookup)
+			}
+			record := p.store.RecordKindCensus
+			if page != nil {
+				record = page.writer.RecordBackfillKindCensus
+			}
+			inserted, err := record(
 				ctx, result.Event.ID, result.Event.Pubkey, result.Event.Kind, result.Event.CreatedAt,
 			)
 			if err != nil {
+				if errors.Is(err, readmodel.ErrEventWithheld) && lookup == nil && page == nil {
+					return nil
+				}
 				return fmt.Errorf("record kind census: %w", err)
 			}
 			metrics.IncIngestOutcome("census")
@@ -504,6 +570,9 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 			}
 			return nil
 		}
+		if p.lifecycleRehearsal != nil {
+			return p.applyLifecycleRehearsal(ctx, relayURL, seenAt, result, checkpoint, lookup)
+		}
 		event := model.Event{
 			ID:          result.Event.ID,
 			Pubkey:      result.Event.Pubkey,
@@ -517,17 +586,26 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 		}
 
 		insert := p.store.InsertCanonicalEventWithResult
-		if lookup != nil && lookup.profile == nil {
-			store, ok := p.store.(interface {
+		if page != nil {
+			insert = page.writer.InsertBackfillEvent
+		} else if lookup != nil {
+			guarded, ok := p.store.(interface {
 				InsertGuardedNote(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
+				InsertGuardedProfile(context.Context, model.Event, [][]string, string, time.Time) (store.CanonicalInsertResult, error)
 			})
 			if !ok {
-				return errors.New("canonical store does not support guarded note admission")
+				return errors.New("canonical store does not support guarded lookup admission")
 			}
-			insert = store.InsertGuardedNote
+			insert = guarded.InsertGuardedNote
+			if lookup.profile != nil {
+				insert = guarded.InsertGuardedProfile
+			}
 		}
 		outcome, err := insert(ctx, event, result.Event.Tags, relayURL, seenAt)
 		if err != nil {
+			if errors.Is(err, readmodel.ErrEventWithheld) && lookup == nil && page == nil {
+				return nil
+			}
 			return fmt.Errorf("store canonical event: %w", err)
 		}
 		switch {

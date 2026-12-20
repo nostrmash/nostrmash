@@ -149,12 +149,24 @@ func (s *Retention) purgeOneBridgedEventOnce(ctx context.Context, id string) (br
 			return fmt.Errorf("set bridged purge lock_timeout: %w", err)
 		}
 		var pubkey string
-		err := tx.QueryRow(ctx, `SELECT pubkey FROM events WHERE id = $1 FOR UPDATE`, id).Scan(&pubkey)
+		var kind int
+		err := tx.QueryRow(ctx, `SELECT pubkey,kind FROM events WHERE id = $1 FOR UPDATE`, id).Scan(&pubkey, &kind)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("lock bridged event: %w", err)
+		}
+		if kind == 3 {
+			var scoped bool
+			// A refresh's predecessor key-share lock can delay the event
+			// lock until its reservation commits. Recheck before reversal.
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (SELECT 1 FROM replaceable_event_purge
+				               WHERE event_id=$1 AND crawl_retire_wal_bytes IS NOT NULL)
+			`, id).Scan(&scoped); err != nil || scoped {
+				return err
+			}
 		}
 		deleted, err := s.reverseAndDeleteTx(ctx, tx, q, []string{id})
 		if err != nil {
@@ -178,10 +190,14 @@ func (s *Retention) purgeOneBridgedEventOnce(ctx context.Context, id string) (br
 
 func selectBridgedEventIDs(ctx context.Context, tx pgx.Tx, limit int) ([]string, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT event_id
-		FROM event_attributes
-		WHERE proxy_protocol <> '' OR proxy_id <> ''
-		ORDER BY event_id ASC
+		SELECT a.event_id
+		FROM event_attributes a
+		WHERE (a.proxy_protocol <> '' OR a.proxy_id <> '')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM replaceable_event_purge p
+		      WHERE p.event_id=a.event_id AND p.crawl_retire_wal_bytes IS NOT NULL
+		  )
+		ORDER BY a.event_id ASC
 		LIMIT $1
 	`, limit)
 	if err != nil {

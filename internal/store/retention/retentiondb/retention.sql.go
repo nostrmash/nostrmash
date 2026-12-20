@@ -12,8 +12,12 @@ import (
 )
 
 const deleteEventsByID = `-- name: DeleteEventsByID :execrows
-DELETE FROM events
-WHERE id = ANY($1::text[])
+DELETE FROM events e
+WHERE e.id = ANY($1::text[])
+  AND (e.kind <> 3 OR NOT EXISTS (
+      SELECT 1 FROM replaceable_event_purge p
+      WHERE p.event_id = e.id AND p.crawl_retire_wal_bytes IS NOT NULL
+  ))
 `
 
 // Deletes an explicit, already-decided set of event ids. Used after
@@ -429,6 +433,8 @@ DELETE FROM event_relays er
 USING candidates c
 WHERE er.event_id = c.event_id
   AND er.relay_url = c.relay_url
+  AND NOT er.is_first_seen
+  AND er.seen_at < $1
 `
 
 type PurgeStaleEventRelaysParams struct {
@@ -438,8 +444,8 @@ type PurgeStaleEventRelaysParams struct {
 
 // Deletes duplicate provenance older than seen_before. The earliest-seen
 // row per event (is_first_seen, maintained by triggers in migration 000070)
-// is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
-// cost tracks deletable backlog, not total table size.
+// stays protected, including changes while waiting for the row lock.
+// The candidate scan uses idx_event_relays_purge_nonfirst_seen_at.
 func (q *Queries) PurgeStaleEventRelays(ctx context.Context, arg PurgeStaleEventRelaysParams) (int64, error) {
 	result, err := q.db.Exec(ctx, purgeStaleEventRelays, arg.SeenBefore, arg.RowLimit)
 	if err != nil {
@@ -561,6 +567,7 @@ candidates AS (
     FROM replaceable_event_purge p
     JOIN events e ON e.id = p.event_id
     WHERE e.kind = ANY($2::int[])
+      AND p.crawl_retire_wal_bytes IS NULL
       AND e.first_seen_at < $3
       AND NOT EXISTS (
         SELECT 1 FROM replaceable_state rs
@@ -965,7 +972,14 @@ const selectUntrustedAuthorEventCandidates = `-- name: SelectUntrustedAuthorEven
 SELECT c.event_id
 FROM untrusted_purge_candidates c
 WHERE c.created_at < $1::bigint
+  AND (c.kind <> 3 OR NOT EXISTS (
+      SELECT 1 FROM replaceable_event_purge p
+      WHERE p.event_id = c.event_id AND p.crawl_retire_wal_bytes IS NOT NULL
+  ))
   AND c.first_seen_at < $2
+  AND NOT EXISTS (
+    SELECT 1 FROM lifecycle_reference_reservations r WHERE r.event_id = c.event_id
+  )
   AND EXISTS (SELECT 1 FROM trust_graph_snapshot)
   AND NOT EXISTS (
     SELECT 1 FROM trust_graph_snapshot s

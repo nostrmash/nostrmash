@@ -1,0 +1,25 @@
+{
+  "version": 2,
+  "generation": 1,
+  "preset": "balanced",
+  "capacity": {
+    "postgres_bytes": 320000000000,
+    "search_bytes": 10000000000,
+    "free_reserve_bytes": 100000000000
+  },
+  "retention": {
+    "canonical_background": {"mode": "finite", "days": 90}
+  },
+  "state": {
+    "profile": {
+      "inactivity": {"mode": "finite", "days": 365},
+      "acquire_scope": "broad",
+      "projection_scope": "broad"
+    },
+    "graph": {
+      "inactivity": {"mode": "finite", "days": 365},
+      "acquire_scope": "broad",
+      "projection_scope": "broad"
+    }
+  }
+}

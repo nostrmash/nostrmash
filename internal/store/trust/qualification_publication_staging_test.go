@@ -29,6 +29,7 @@ func setupStagedQualification(t *testing.T, ctx context.Context, pool *pgxpool.P
 
 type stagedQualification struct {
 	conn       *pgxpool.Conn
+	pool       *pgxpool.Pool
 	generation int64
 }
 
@@ -44,7 +45,7 @@ func openStagedQualification(t *testing.T, ctx context.Context, pool *pgxpool.Po
 		conn.Release()
 		t.Fatalf("acquire publisher session fence = %v (%v)", held, err)
 	}
-	p := &stagedQualification{conn: conn, generation: 1}
+	p := &stagedQualification{conn: conn, pool: pool, generation: 1}
 	t.Cleanup(func() { p.disconnect(t) })
 	return p
 }
@@ -54,12 +55,38 @@ func (p *stagedQualification) disconnect(t *testing.T) {
 	if p.conn == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// Session advisory locks are released when the backend exits. Close can
+	// return before Postgres has finished that teardown, so a reopen that
+	// immediately calls pg_try_advisory_lock can still see the old fence.
+	var pid int32
+	if err := p.conn.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Error(err)
+	}
 	if err := p.conn.Hijack().Close(ctx); err != nil {
 		t.Error(err)
 	}
 	p.conn = nil
+	if pid == 0 || p.pool == nil {
+		return
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var alive bool
+		if err := p.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid=$1)", pid).Scan(&alive); err != nil {
+			t.Error(err)
+			return
+		}
+		if !alive {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("publisher backend %d stayed connected after disconnect", pid)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (p *stagedQualification) rebuild(t *testing.T, ctx context.Context, costs *recountBenchOutcome) {

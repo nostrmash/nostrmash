@@ -6,6 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
@@ -41,7 +44,7 @@ func (h *Handlers) projectCommentEdgesWithVersion(ctx context.Context, eventID s
 		parentAddr = nostr.FirstAddress(tags, "a")
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin comment edges tx: %w", err)
 	}
@@ -76,6 +79,28 @@ func (h *Handlers) projectCommentEdgesWithVersion(ctx context.Context, eventID s
 
 func (h *Handlers) ProjectReportTargets(ctx context.Context, eventID string) error {
 	return h.projectReportTargetsWithVersion(ctx, eventID, nil)
+}
+
+func (h *Handlers) beginDurableReportProjection(ctx context.Context, id string) (pgx.Tx, error) {
+	authority, ok := lifecycle.ServingFromContext(ctx)
+	if !ok || authority.Generation == 0 {
+		return nil, fmt.Errorf("report custody requires a bound serving generation")
+	}
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `SET LOCAL lock_timeout='125ms'; SET LOCAL statement_timeout='2s'`); err == nil {
+		_, err = tx.Exec(ctx, `SELECT lifecycle_expiry.reserve_report_source($1,$2,$3)`, authority.Generation, authority.Digest, id)
+	}
+	if err == nil {
+		err = lifecycle.BindServingTransaction(ctx, tx)
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID string, versionOverride *int) error {
@@ -124,11 +149,21 @@ func (h *Handlers) projectReportTargetsWithVersion(ctx context.Context, eventID 
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	var tx pgx.Tx
+	if h.durableReportCustody && len(targets) != 0 {
+		tx, err = h.beginDurableReportProjection(ctx, eventID)
+	} else {
+		tx, err = lifecycle.BeginServingTx(ctx, h.pool)
+	}
 	if err != nil {
 		return fmt.Errorf("begin report targets tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if h.reportCustody != nil && len(targets) != 0 {
+		if err := h.reportCustody.ProtectReportSource(ctx, tx, eventID); err != nil {
+			return fmt.Errorf("reserve enforcement evidence: %w", err)
+		}
+	}
 	writeVersion, err := resolveDerivationWriteVersion(
 		ctx, tx, DerivationReportTargets, ReportTargetsVersion,
 		"Project NIP-56 report targets from kind=1984 e and p tags",
@@ -224,7 +259,7 @@ func (h *Handlers) projectAddressRepostContributions(ctx context.Context, eventI
 		}
 	}
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin address repost tx: %w", err)
 	}

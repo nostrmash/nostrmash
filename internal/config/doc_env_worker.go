@@ -3,6 +3,12 @@ package config
 func configEnvDocsWorker() []EnvVarDoc {
 	return []EnvVarDoc{
 		{
+			Name:        "WORKER_HISTORICAL_MAINTENANCE_DATABASE_URL",
+			Runtimes:    []string{"worker"},
+			Required:    false,
+			Description: "Separate PostgreSQL login for opening and sealing historical cohorts. Required before historical authority is elected. The DBA sets its temporary-file limit to at most 32 MiB.",
+		},
+		{
 			Name:         "WORKER_CONCURRENCY",
 			Runtimes:     []string{"worker"},
 			Required:     false,

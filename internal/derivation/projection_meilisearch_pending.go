@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
@@ -65,7 +66,7 @@ func (h *Handlers) MarkMeilisearchDirty(ctx context.Context, eventID string) err
 	}
 	// Bump marked_at on conflict so a re-mark during an in-flight FullSync
 	// survives the post-sync prune (which only deletes marked_at <= sync start).
-	if _, err := h.pool.Exec(ctx, `
+	if _, err := lifecycle.ExecServing(ctx, h.pool, `
 		INSERT INTO pending_meilisearch_syncs (event_id, kind)
 		VALUES ($1, $2)
 		ON CONFLICT (event_id) DO UPDATE
@@ -203,7 +204,7 @@ func (h *Handlers) drainPendingMeilisearchSyncBatch(ctx context.Context, limit i
 	var completed []string
 	var rotateFailed bool
 	defer func() {
-		if finishErr := h.finishMeilisearchClaim(claim, completed, rotateFailed); finishErr != nil {
+		if finishErr := h.finishMeilisearchClaim(ctx, claim, completed, rotateFailed); finishErr != nil {
 			synced = 0
 			err = errors.Join(err, fmt.Errorf("finish meilisearch claim: %w", finishErr))
 		}

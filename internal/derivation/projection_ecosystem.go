@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/nip05"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
@@ -42,15 +43,34 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 	attrs := nostr.ParseEventAttributes(eventID, tags)
 	day := time.Unix(createdAt, 0).UTC().Format("2006-01-02")
 
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin event attributes tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if serving, ok := lifecycle.ServingFromContext(ctx); ok && serving.Generation != 0 {
+		var present bool
+		err := tx.QueryRow(ctx, `SELECT true FROM events WHERE id=$1 FOR KEY SHARE`, eventID).Scan(&present)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lock source for event attributes: %w", err)
+		}
+	}
 	writeVersion, err := resolveDerivationWriteVersion(ctx, tx, DerivationEventAttributes, EventAttributesVersion,
 		"Project client, expiration, content-warning, proxy, proof-of-work, and target kind", versionOverride)
 	if err != nil {
 		return err
+	}
+	var authoritative bool
+	if err := tx.QueryRow(ctx, `
+		SELECT historical_apply_kind($1,$2::date,'stored'),
+		       historical_apply_attributes($1,$2::date,$3,$4,$5,$6,$7),
+		       historical_owns_totals()
+	`, eventID, day, writeVersion, attrs.Client, attrs.ProxyProtocol, attrs.ContentWarning,
+		attrs.PowTarget > 0 && attrs.PowBits >= attrs.PowTarget).Scan(new(bool), new(bool), &authoritative); err != nil {
+		return fmt.Errorf("apply historical stored effects: %w", err)
 	}
 	var targetKind any
 	if attrs.TargetKind != nil {
@@ -95,9 +115,12 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 	if err := projectTagEnrichmentTx(ctx, tx, eventID, author, kind, createdAt, tags); err != nil {
 		return fmt.Errorf("project tag enrichment: %w", err)
 	}
-	claimed, err := claimStatDeltaTx(ctx, tx, eventID, "event_attribute_daily")
-	if err != nil {
-		return err
+	var claimed bool
+	if !authoritative {
+		claimed, err = claimStatDeltaTx(ctx, tx, eventID, "event_attribute_daily")
+		if err != nil {
+			return err
+		}
 	}
 	if claimed {
 		client := attrs.Client
@@ -154,8 +177,10 @@ func (h *Handlers) projectEventAttributesWithVersion(ctx context.Context, eventI
 			return fmt.Errorf("upsert content flags daily: %w", err)
 		}
 	}
-	if err := bumpStoredKindActivityTx(ctx, tx, eventID, author, kind, createdAt); err != nil {
-		return err
+	if !authoritative {
+		if err := bumpStoredKindActivityTx(ctx, tx, eventID, author, kind, createdAt); err != nil {
+			return err
+		}
 	}
 	if err := recordContentFingerprintTx(ctx, tx, eventID, author, content, kind, createdAt); err != nil {
 		return err

@@ -11,6 +11,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
@@ -29,6 +30,22 @@ type Runner struct {
 	queue     *jobs.Queue
 	handlers  *derivation.Handlers
 	workerID  string
+	legacy    *store.PostgresStore
+}
+
+type replayCanonicalStore struct{ *store.PostgresStore }
+
+func (s replayCanonicalStore) InsertCanonicalEventWithResult(ctx context.Context, event model.Event, tags [][]string,
+	relay string, seenAt time.Time) (store.CanonicalInsertResult, error) {
+	return s.InsertBackfillEvent(ctx, event, tags, relay, seenAt)
+}
+
+func (s replayCanonicalStore) InsertEventRelayProvenance(ctx context.Context, eventID, relay string, seenAt time.Time, pubkey string) error {
+	return s.InsertReplayProvenance(ctx, eventID, relay, seenAt, pubkey)
+}
+
+func (s replayCanonicalStore) RecordKindCensus(ctx context.Context, id, pubkey string, kind int, createdAt int64) (bool, error) {
+	return s.RecordBackfillKindCensus(ctx, id, pubkey, kind, createdAt)
 }
 
 func NewRunner(log *slog.Logger, pool *pgxpool.Pool, validateOpts nostr.Options) (*Runner, error) {
@@ -39,7 +56,7 @@ func NewRunner(log *slog.Logger, pool *pgxpool.Pool, validateOpts nostr.Options)
 		log = slog.Default()
 	}
 	eventStore := store.NewPostgresStore(pool)
-	processor, err := live.NewProcessor(log, eventStore, validateOpts)
+	processor, err := live.NewProcessor(log, replayCanonicalStore{eventStore}, validateOpts)
 	if err != nil {
 		return nil, fmt.Errorf("new live processor: %w", err)
 	}
@@ -47,9 +64,43 @@ func NewRunner(log *slog.Logger, pool *pgxpool.Pool, validateOpts nostr.Options)
 		log:       log,
 		processor: processor,
 		queue:     jobs.NewQueue(pool),
-		handlers:  derivation.NewHandlers(pool),
+		handlers:  derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{SurfaceAuthority: eventStore}),
 		workerID:  "replay-runner",
+		legacy:    eventStore,
 	}, nil
+}
+
+// NewProposedLifecycleRunner uses the same fixture and job orchestration as
+// ordinary replay. The proposal and installed disposable generation must agree
+// before any fixture or job is processed.
+func NewProposedLifecycleRunner(ctx context.Context, log *slog.Logger, pool *pgxpool.Pool, digest string) (*Runner, error) {
+	runner, err := NewRunner(log, pool, nostr.Options{})
+	if err != nil {
+		return nil, err
+	}
+	authority, err := store.ReadLifecycleAuthority(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if digest == "" || authority.Proposed == nil || authority.Proposed.Digest != digest {
+		return nil, store.ErrLifecycleProposalChanged
+	}
+	trial, err := store.NewPostgresStore(pool).OpenProposedLifecycleRehearsal(ctx, authority.Proposed.LifecycleProposalRef)
+	if err != nil {
+		return nil, err
+	}
+	handlers, err := runner.handlers.WithSurfaceLifecycleRehearsal(trial)
+	if err != nil {
+		return nil, err
+	}
+	handlers, err = handlers.WithReportEvidenceRehearsal(trial)
+	if err != nil {
+		return nil, err
+	}
+	runner.handlers = handlers
+	runner.legacy = nil
+	runner.processor.SetLifecycleRehearsal(trial, nil)
+	return runner, nil
 }
 
 func (r *Runner) ReplayFixturePath(ctx context.Context, fixturePath string) (Result, error) {
@@ -64,8 +115,30 @@ func (r *Runner) Replay(ctx context.Context, fixture Fixture) (Result, error) {
 	if r == nil || r.processor == nil || r.queue == nil || r.handlers == nil {
 		return Result{}, fmt.Errorf("replay runner is not initialized")
 	}
-	if len(fixture.Entries) == 0 {
-		return Result{}, fmt.Errorf("fixture has no entries")
+	if len(fixture.Entries) == 0 || len(fixture.Entries) > maximumReplayEntries {
+		return Result{}, fmt.Errorf("fixture must contain between 1 and %d entries", maximumReplayEntries)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	if r.legacy == nil {
+		return r.replay(ctx, fixture)
+	}
+	var result Result
+	err := r.legacy.WithLegacyReplayScope(ctx, func(ctx context.Context) error {
+		var err error
+		result, err = r.replay(ctx, fixture)
+		return err
+	})
+	return result, err
+}
+
+func (r *Runner) replay(ctx context.Context, fixture Fixture) (Result, error) {
+	bytes := 0
+	for _, entry := range fixture.Entries {
+		bytes += len(entry.Payload) + len(entry.RelayURL)
+		if bytes > maximumReplayBytes {
+			return Result{}, fmt.Errorf("fixture payloads exceed the replay byte limit")
+		}
 	}
 
 	for idx, entry := range fixture.Entries {
@@ -74,7 +147,7 @@ func (r *Runner) Replay(ctx context.Context, fixture Fixture) (Result, error) {
 		}
 	}
 
-	jobsProcessed, err := r.DrainJobs(ctx)
+	jobsProcessed, err := r.drainJobs(ctx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -97,6 +170,21 @@ func (r *Runner) Replay(ctx context.Context, fixture Fixture) (Result, error) {
 
 // DrainJobs executes all available jobs in queue order with a single deterministic worker.
 func (r *Runner) DrainJobs(ctx context.Context) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	if r.legacy == nil {
+		return r.drainJobs(ctx)
+	}
+	var processed int
+	err := r.legacy.WithLegacyReplayScope(ctx, func(ctx context.Context) error {
+		var err error
+		processed, err = r.drainJobs(ctx)
+		return err
+	})
+	return processed, err
+}
+
+func (r *Runner) drainJobs(ctx context.Context) (int, error) {
 	processed := 0
 	for {
 		if ctx.Err() != nil {

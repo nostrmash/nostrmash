@@ -99,6 +99,7 @@ candidates AS (
     FROM replaceable_event_purge p
     JOIN events e ON e.id = p.event_id
     WHERE e.kind = ANY(@kinds::int[])
+      AND p.crawl_retire_wal_bytes IS NULL
       AND e.first_seen_at < @superseded_before
       AND NOT EXISTS (
         SELECT 1 FROM replaceable_state rs
@@ -287,7 +288,14 @@ WHERE e.id = c.id;
 SELECT c.event_id
 FROM untrusted_purge_candidates c
 WHERE c.created_at < @created_before_unix::bigint
+  AND (c.kind <> 3 OR NOT EXISTS (
+      SELECT 1 FROM replaceable_event_purge p
+      WHERE p.event_id = c.event_id AND p.crawl_retire_wal_bytes IS NOT NULL
+  ))
   AND c.first_seen_at < @first_seen_before
+  AND NOT EXISTS (
+    SELECT 1 FROM lifecycle_reference_reservations r WHERE r.event_id = c.event_id
+  )
   AND EXISTS (SELECT 1 FROM trust_graph_snapshot)
   AND NOT EXISTS (
     SELECT 1 FROM trust_graph_snapshot s
@@ -317,8 +325,12 @@ LIMIT @row_limit;
 -- so the same candidate set that had its incremental stats reversed is the
 -- exact set deleted (no re-evaluating the candidate predicate a second time
 -- against a possibly-changed table state).
-DELETE FROM events
-WHERE id = ANY(@ids::text[]);
+DELETE FROM events e
+WHERE e.id = ANY(@ids::text[])
+  AND (e.kind <> 3 OR NOT EXISTS (
+      SELECT 1 FROM replaceable_event_purge p
+      WHERE p.event_id = e.id AND p.crawl_retire_wal_bytes IS NOT NULL
+  ));
 
 -- name: PurgeUntrustedAuthorEventURLs :execrows
 WITH candidates AS (
@@ -357,8 +369,8 @@ WHERE h.event_id = c.event_id
 -- name: PurgeStaleEventRelays :execrows
 -- Deletes duplicate provenance older than seen_before. The earliest-seen
 -- row per event (is_first_seen, maintained by triggers in migration 000070)
--- is never deleted. Served by idx_event_relays_purge_nonfirst_seen_at so
--- cost tracks deletable backlog, not total table size.
+-- stays protected, including changes while waiting for the row lock.
+-- The candidate scan uses idx_event_relays_purge_nonfirst_seen_at.
 WITH candidates AS (
     SELECT er.event_id, er.relay_url
     FROM event_relays er
@@ -370,7 +382,9 @@ WITH candidates AS (
 DELETE FROM event_relays er
 USING candidates c
 WHERE er.event_id = c.event_id
-  AND er.relay_url = c.relay_url;
+  AND er.relay_url = c.relay_url
+  AND NOT er.is_first_seen
+  AND er.seen_at < @seen_before;
 
 -- name: PruneAuthorRecentEventsByAge :execrows
 WITH candidates AS (

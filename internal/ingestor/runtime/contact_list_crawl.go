@@ -20,6 +20,7 @@ import (
 type contactListCrawlStore interface {
 	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error)
 	ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]store.ContactListCrawlEntry, error)
+	ClaimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration) ([]store.ContactListCrawlEntry, error)
 	ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
 	MarkContactListCrawlFetched(ctx context.Context, entry store.ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error
 	MarkContactListCrawlFailed(ctx context.Context, entry store.ContactListCrawlEntry, retryAfter time.Duration, cause error) error
@@ -34,7 +35,9 @@ var _ contactListCrawlStore = (*store.PostgresStore)(nil)
 // crawlRecoveryAdmission must enforce the writer bound through canonical
 // persistence and asynchronous derivation, including predecessor edge writes.
 type crawlRecoveryAdmission struct {
-	checkSlot              func(context.Context, string) error
+	statusPath             string
+	checkPressure          func(time.Time) error
+	checkSlot              func(context.Context, crawlPermitGrant) error
 	handle                 func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error
 	maxEdgeWritesPerAuthor int64
 }
@@ -68,53 +71,96 @@ func runContactListCrawlLoop(
 		log.Warn("contact_list_crawl_pilot_held", "error", err)
 		return
 	}
+	pilot.continuousPressure = admission.checkPressure
 	if len(cfg.RelayAllowlist) == 0 {
 		metrics.IncContactListCrawlCycle("pilot_hold")
 		log.Warn("contact_list_crawl_pilot_requires_relay_allowlist")
 		return
 	}
-	ctx, shutdown := context.WithCancel(ctx)
-	defer shutdown()
+	status := crawlStatus{Ready: pilot.process}
+	publish := func() {
+		if admission.statusPath == "" {
+			return
+		}
+		if err := status.publish(admission.statusPath); err != nil {
+			log.Warn("contact_crawl_status_unavailable")
+		}
+	}
+	publish()
 	defer metrics.SetContactListCrawlRunning(false)
 	relayBackoff := &crawlBackoff{
 		fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState),
 	}
-	monitorStarted := false
+	var stopMonitor context.CancelFunc
+	closeGrant := func() {
+		if stopMonitor != nil {
+			stopMonitor()
+			stopMonitor = nil
+		}
+		if pilot != nil && pilot.guard != nil {
+			pilot.guard.Close()
+		}
+		metrics.SetContactListCrawlRunning(false)
+	}
+	defer closeGrant()
 	run := func() {
-		cycleCtx, cancel, err := pilot.reserve(ctx, cfg, admission.maxEdgeWritesPerAuthor)
+		cycleCtx, cancel, err := pilot.reserveAfterSlotCheck(ctx, cfg, admission.maxEdgeWritesPerAuthor, func(check context.Context, grant crawlPermitGrant) error {
+			err := admission.checkSlot(check, grant)
+			if err != nil && !errors.Is(err, jobs.ErrContactCrawlImportOccupied) && !errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
+				pilot.guard.Close()
+			}
+			return err
+		})
+		var receipt crawlReceipt
+		if pilot.singleUse {
+			receipt.Process = pilot.process
+			defer func() {
+				closeGrant()
+				relayBackoff.finishGrant(&receipt)
+				next, nextErr := newCrawlPilot(cfg.PilotFile, log, cryptorand.Reader)
+				if nextErr != nil {
+					pilot = nil
+					return
+				}
+				pilot = next
+				pilot.continuousPressure = admission.checkPressure
+				status = crawlStatus{Ready: pilot.process, Last: receipt}
+				publish()
+			}()
+		}
 		if err != nil {
 			metrics.SetContactListCrawlRunning(false)
+			if errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
+				metrics.IncContactListCrawlCycle("pilot_admission_busy")
+				return
+			}
+			if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
+				metrics.IncContactListCrawlCycle("pilot_retirement_capacity")
+				return
+			}
 			metrics.IncContactListCrawlCycle("pilot_hold")
 			log.Info("contact_list_crawl_pilot_held", "error", err)
 			return
 		}
 		defer cancel()
 		metrics.SetContactListCrawlRunning(true)
-		if !monitorStarted {
+		if stopMonitor == nil {
 			relayBackoff.perRelayCap = pilot.perRelayCap
-			// A hard stop is latched even between dispatched cycles.
-			go func() {
-				pilot.monitor(ctx)
-				metrics.SetContactListCrawlRunning(false)
-			}()
-			monitorStarted = true
+			monitorCtx, stop := context.WithCancel(ctx)
+			stopMonitor = stop
+			go pilot.monitor(monitorCtx)
 		}
-		if err := admission.checkSlot(cycleCtx, pilot.process); err != nil {
-			if errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
-				metrics.IncContactListCrawlCycle("pilot_admission_busy")
-			} else {
-				pilot.guard.Close()
-				metrics.SetContactListCrawlRunning(false)
-				metrics.IncContactListCrawlCycle("pilot_admission_stop")
-				log.Warn("contact_list_crawl_pilot_admission_stop", "error", err)
-			}
-			return
+		if pilot.singleUse {
+			grant, _ := cycleCtx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+			grant.receipt = &receipt
+			relayBackoff.receipt = &receipt
+			cycleCtx = context.WithValue(cycleCtx, crawlPermitGrantKey{}, grant)
 		}
 		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, nil, admission)
 		metrics.RecordContactListCrawlCycle()
 	}
 	run()
-	if cfg.Interval <= 0 {
+	if cfg.Interval <= 0 || pilot == nil {
 		return
 	}
 	ticker := time.NewTicker(cfg.Interval)
@@ -125,6 +171,9 @@ func runContactListCrawlLoop(
 			return
 		case <-ticker.C:
 			run()
+			if pilot == nil {
+				return
+			}
 		}
 	}
 }
@@ -140,7 +189,7 @@ func runContactListCrawlCycle(
 	requireTLS bool,
 	fetcher crawlPageFetcher,
 	onMessage backfill.MessageHandler,
-	firstImport *crawlRecoveryAdmission,
+	admission *crawlRecoveryAdmission,
 ) {
 	if log == nil {
 		log = slog.Default()
@@ -152,14 +201,38 @@ func runContactListCrawlCycle(
 	}
 	var enqueued, seeded int
 	var claimed []store.ContactListCrawlEntry
+	var grant crawlPermitGrant
 	claimLease := max(cfg.RetryDelay, time.Minute)
 	var err error
-	if firstImport != nil {
-		grant, ok := ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
-		if !ok || !contactlist.ValidPubkey(grant.author) {
+	if admission != nil {
+		var ok bool
+		grant, ok = ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
+		if !ok || (!grant.adaptive && !contactlist.ValidPubkey(grant.author)) {
 			return
 		}
-		claimed, err = st.ClaimContactListFirstImport(ctx, grant.author, claimLease)
+		if grant.predecessor != "" {
+			if frontier, supported := st.(interface {
+				ClaimOrEnrollContactListRefresh(context.Context, string, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
+			}); supported {
+				claimed, err = frontier.ClaimOrEnrollContactListRefresh(ctx, grant.author, grant.predecessor, claimLease, cfg.MaxPending)
+			} else {
+				claimed, err = st.ClaimContactListRefresh(ctx, grant.author, grant.predecessor, claimLease)
+			}
+		} else if frontier, supported := st.(interface {
+			ClaimOrEnrollContactListFirstImport(context.Context, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
+		}); supported {
+			claimed, err = frontier.ClaimOrEnrollContactListFirstImport(ctx, grant.author, claimLease, cfg.MaxPending)
+		} else if grant.adaptive {
+			picker, supported := st.(interface {
+				ClaimNextContactListFirstImport(context.Context, time.Duration) ([]store.ContactListCrawlEntry, error)
+			})
+			if !supported {
+				return
+			}
+			claimed, err = picker.ClaimNextContactListFirstImport(ctx, claimLease)
+		} else {
+			claimed, err = st.ClaimContactListFirstImport(ctx, grant.author, claimLease)
+		}
 	} else {
 		enqueued, err = st.AdvanceContactListExpansion(ctx, cfg.MaxHops, cfg.MaxPending)
 		if err != nil {
@@ -177,7 +250,7 @@ func runContactListCrawlCycle(
 		log.Warn("contact_list_crawl_claim_failed", "error", err)
 		return
 	}
-	if firstImport == nil {
+	if admission == nil {
 		defer publishContactListCrawlDepth(ctx, log, st, cfg.MaxHops)
 	}
 
@@ -190,7 +263,21 @@ func runContactListCrawlCycle(
 		}
 		return
 	}
-
+	var claimSettled bool
+	if renew, ok := st.(interface {
+		ReleaseUnqueuedContactListFirstImport(context.Context, store.ContactListCrawlEntry) error
+	}); admission != nil && ok {
+		defer func() {
+			if claimSettled {
+				return
+			}
+			release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			if err := renew.ReleaseUnqueuedContactListFirstImport(release, claimed[0]); err != nil {
+				log.Warn("contact_list_crawl_claim_release_failed", "error", err)
+			}
+		}()
+	}
 	allow := relayAllowlist
 	if len(cfg.RelayAllowlist) > 0 {
 		allow = cfg.RelayAllowlist
@@ -207,9 +294,12 @@ func runContactListCrawlCycle(
 		}
 		relays := selectContactCrawlRelays(writeRelaysFromKind10002(raw), fallbackRelays, allow, disabledRelays, requireTLS, min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes))
 		routes[entry.Pubkey] = relays
-		if firstImport == nil && len(raw) == 0 && len(relays) > 0 && len(metadataRoutes) < crawlFilterAuthors {
+		if admission == nil && len(raw) == 0 && len(relays) > 0 && len(metadataRoutes) < crawlFilterAuthors {
 			metadataRoutes[entry.Pubkey] = relays[:1]
 		}
+	}
+	if grant.charge != nil && len(routes[claimed[0].Pubkey]) == 0 {
+		return
 	}
 	lists := fetchCrawlAuthors(ctx, fetcher, routes, 3)
 	found, missing, failures, queued := 0, 0, 0, 0
@@ -218,23 +308,33 @@ func runContactListCrawlCycle(
 			return
 		}
 		result := lists[entry.Pubkey]
+		if r := grant.receipt; r != nil {
+			r.Complete = result.complete
+			if e := result.best.event; e != nil {
+				r.SignedBytes = len(result.best.payload)
+				r.Targets = len(contactlist.Targets(e.Pubkey, e.Tags))
+			}
+		}
 		handler := onMessage
-		if firstImport != nil {
+		if admission != nil {
 			if result.complete && result.best.event != nil {
-				err = firstImport.handle(ctx, entry, result.best, cfg.RefetchInterval)
+				err = admission.handle(ctx, entry, result.best, cfg.RefetchInterval)
 				if err == nil {
+					claimSettled = true
 					queued++
 					metrics.IncContactListCrawlPubkey("admission_queued")
 					continue
 				}
 				if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
 					log.Warn("contact_list_crawl_mark_failed", "error", markErr)
+				} else {
+					claimSettled = true
 				}
 				failures++
 				metrics.IncContactListCrawlPubkey("admission_not_queued")
 				continue
 			}
-			// Partial relay results cannot authorize first imports.
+			// A partial relay result cannot authorize scoped admission.
 			handler = func(context.Context, string, []byte) error { return nil }
 		}
 		outcome, err := reconcileCrawlAuthor(ctx, st, handler, entry.Pubkey, result)
@@ -250,6 +350,8 @@ func runContactListCrawlCycle(
 		if err != nil {
 			if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
 				log.Warn("contact_list_crawl_mark_failed", "error", markErr)
+			} else {
+				claimSettled = true
 			}
 			failures++
 			metrics.IncContactListCrawlPubkey("error")
@@ -258,6 +360,7 @@ func runContactListCrawlCycle(
 			}
 			continue
 		}
+		claimSettled = true
 		metrics.RecordContactListCrawlCheck()
 		if outcome == "current" {
 			found++

@@ -119,6 +119,25 @@ class PilotObserverTest(unittest.TestCase):
         ):
             self.assertEqual(check_pressure(previous, current, limits), expected)
 
+    def test_recoverable_wal_pause_requires_thirty_consecutive_seconds_below_hysteresis(self):
+        state = observer["recoverable_wal_state"]
+        limits = {"max_generated_wal_bytes_per_second": 80}
+        previous = (100, 1200, 1000, 400)
+        current = (102, 1200, 1161, 400)
+        paused, quiet = state(previous, current, limits, ["generated_wal"], False, None)
+        self.assertEqual((paused, quiet), (True, None))
+        for n in range(1, 15):
+            previous, current = current, (102 + n * 2, 1200, current[2] + 120, 400)
+            paused, quiet = state(previous, current, limits, [], paused, quiet)
+            self.assertEqual((paused, quiet), (True, 102))
+        previous, current = current, (132, 1200, current[2] + 121, 400)
+        self.assertEqual(state(previous, current, limits, [], paused, quiet), (True, None))
+        quiet = None
+        for n in range(1, 16):
+            previous, current = current, (132 + n * 2, 1200, current[2] + 120, 400)
+            paused, quiet = state(previous, current, limits, [], paused, quiet)
+        self.assertEqual((paused, quiet), (False, None))
+
     def test_one_shot_revokes_without_renewal_on_lost_host_telemetry(self):
         import argparse
 
@@ -150,3 +169,62 @@ class PilotObserverTest(unittest.TestCase):
 
             self.assertEqual(observer["guarded_once"](args, data, now + datetime.timedelta(seconds=30)), 1)
             self.assertEqual(pressure, [True, False])
+
+    def test_scoped_refresh_carries_both_wal_reservations_and_exact_identities(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        valid = {
+            "mode": "bounded_refresh_v1", "author": "ab" * 32,
+            "candidate_event_id": "bc" * 32, "predecessor_event_id": "cd" * 32,
+            "prometheus": "https://prometheus.example", "checks": [check],
+            "max_requests_per_relay": 1, "max_wal_bytes_per_attempt": 1024,
+            "retirement_wal_bytes": 2048, "relays": ["wss://approved.example"],
+            "lease": {
+                "process": "test", "expires_at": (now + datetime.timedelta(minutes=1)).isoformat(),
+                "maximum": {
+                    "authors": 1, "requests": 1, "bytes": 3211264, "edges": 64,
+                    "first_import_attempts": 1, "wal_bytes": 3072,
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            configuration = Path(directory) / "config.json"
+            output = Path(directory) / "permit"
+            configuration.write_text(json.dumps(valid))
+            loaded, _ = observer["load_configuration"](configuration)
+            observer["publish"](output, loaded, now, True)
+            state = json.loads(output.read_text())
+            for key in ("candidate_event_id", "predecessor_event_id", "retirement_wal_bytes"):
+                self.assertEqual(state[key], valid[key])
+            for key, value in (("candidate_event_id", "cd" * 32),
+                               ("retirement_wal_bytes", 0), ("retirement_wal_bytes", 3000),
+                               ("mode", "first_import_v2")):
+                configuration.write_text(json.dumps({**valid, key: value}))
+                with self.assertRaises(ValueError):
+                    observer["load_configuration"](configuration)
+
+    def test_retirement_observer_emits_one_expiring_operator_permit(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        valid = {
+            "mode": "scoped_retirement_v1", "event_id": "bc" * 32,
+            "prometheus": "https://prometheus.example", "checks": [check],
+            "valid_until": (now + datetime.timedelta(seconds=15)).isoformat(),
+            "max_wal_bytes": 2048,
+            "expected_spent_at": (now - datetime.timedelta(minutes=1)).isoformat(),
+            "trim_oversized": True,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            configuration = Path(directory) / "config.json"
+            output = Path(directory) / "permit"
+            configuration.write_text(json.dumps(valid))
+            loaded, expires = observer["load_configuration"](configuration)
+            observer["publish"](output, loaded, expires, True)
+            state = json.loads(output.read_text())
+            self.assertTrue(state["pressure_safe"])
+            self.assertEqual(state["pressure_healthy_until"], expires.isoformat())
+            for key in ("event_id", "valid_until", "max_wal_bytes", "expected_spent_at", "trim_oversized"):
+                self.assertEqual(state[key], valid[key])
+            for field, value in (("expected_spent_at", None), ("event_id", ""),
+                                 ("max_wal_bytes", 0), ("valid_until", now.isoformat())):
+                configuration.write_text(json.dumps({**valid, field: value}))
+                with self.assertRaises(ValueError):
+                    observer["load_configuration"](configuration)

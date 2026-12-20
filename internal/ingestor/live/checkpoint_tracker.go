@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,7 @@ type CheckpointTracker struct {
 	filterGroup string
 	flushEvery  time.Duration
 	nowFn       func() time.Time
+	census      *CheckpointTracker
 
 	mu      sync.Mutex
 	byRelay map[string]*relayCheckpointState
@@ -68,6 +70,32 @@ func NewCheckpointTracker(
 		nowFn:       time.Now,
 		byRelay:     make(map[string]*relayCheckpointState),
 	}, nil
+}
+
+// SetCensusTracker routes the census receipt to its own checkpoint.
+func (t *CheckpointTracker) SetCensusTracker(census *CheckpointTracker) { t.census = census }
+
+// startReconciliation persists the requested lower bound before the first
+// split-lane subscription. A disconnect before EOSE may leave an event cursor
+// ahead of undelivered stored frames, whose order is controlled by the relay.
+func (t *CheckpointTracker) startReconciliation(ctx context.Context, url string, now, lookback int64) (int64, error) {
+	const prefix = "first_live_overlap:"
+	since := max(0, now-lookback)
+	t.mu.Lock()
+	state := t.ensureRelayStateLocked(url)
+	if cursor := state.checkpoint.Cursor; cursor != nil {
+		if previous, err := strconv.ParseInt(strings.TrimPrefix(*cursor, prefix), 10, 64); strings.HasPrefix(*cursor, prefix) && err == nil {
+			// Retain the initial bound through a retry, with at most one
+			// additional lookback window of replay after a prolonged outage.
+			since = max(0, max(now-2*lookback, min(since, previous)))
+		}
+	}
+	cursor := prefix + strconv.FormatInt(since, 10)
+	state.checkpoint.Cursor = &cursor
+	state.checkpoint.UpdatedAt = t.nowFn().UTC()
+	state.dirty = true
+	t.mu.Unlock()
+	return since, t.FlushRelay(ctx, url)
 }
 
 func (t *CheckpointTracker) MarkEventProcessed(
@@ -158,6 +186,13 @@ func (t *CheckpointTracker) RecordStoredEvents(ctx context.Context, relayURL str
 	if relayURL == "" {
 		return fmt.Errorf("relay url is required")
 	}
+	if boundary.Census {
+		if t.census == nil {
+			return nil
+		}
+		boundary.Census = false
+		return t.census.RecordStoredEvents(ctx, relayURL, boundary)
+	}
 	if !boundary.Valid() {
 		return fmt.Errorf("invalid stored events boundary")
 	}
@@ -166,6 +201,7 @@ func (t *CheckpointTracker) RecordStoredEvents(ctx context.Context, relayURL str
 	if state.checkpoint.EOSESeenAt == nil || state.checkpoint.EOSESeenAt.Before(boundary.SeenAt) {
 		state.checkpoint.EOSESeenAt = ptrTime(boundary.SeenAt.UTC())
 		state.checkpoint.EOSESince = ptrInt64(boundary.Since)
+		state.checkpoint.Cursor = nil
 		state.checkpoint.UpdatedAt = t.nowFn().UTC()
 		state.dirty = true
 	}
@@ -294,7 +330,7 @@ func (t *CheckpointTracker) RecordAnalyticsCoverage(ctx context.Context, url str
 	store, ok := t.store.(interface {
 		SaveAnalyticsRelayCoverage(context.Context, string, string, time.Time, time.Time) error
 	})
-	if !ok || t.filterGroup != "default_v1" || !end.After(start) {
+	if !ok || (t.filterGroup != "default_v1" && t.census == nil) || !end.After(start) {
 		return nil
 	}
 	return store.SaveAnalyticsRelayCoverage(ctx, url, t.filterGroup, start, end)

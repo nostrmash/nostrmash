@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // PersistFallbackEvent saves a relay-fetched raw event into the canonical
-// events table so subsequent lookups find it locally. The event is validated
-// minimally (must have an id matching eventID) and inserted idempotently.
+// events table after verifying the exact signed receipt and consulting the
+// durable lifecycle authority.
 func (s *PostgresStore) PersistFallbackEvent(ctx context.Context, eventID string, raw json.RawMessage) error {
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("store is not initialized")
@@ -22,36 +24,16 @@ func (s *PostgresStore) PersistFallbackEvent(ctx context.Context, eventID string
 		return nil
 	}
 
-	var envelope struct {
-		ID        string     `json:"id"`
-		Pubkey    string     `json:"pubkey"`
-		CreatedAt int64      `json:"created_at"`
-		Kind      int        `json:"kind"`
-		Content   string     `json:"content"`
-		Sig       string     `json:"sig"`
-		Tags      [][]string `json:"tags"`
+	signed := nostr.ParseAndValidate(raw, nostr.Options{})
+	if !signed.Valid() || signed.Event.ID != eventID {
+		return readmodel.ErrEventWithheld
 	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return fmt.Errorf("unmarshal fallback event: %w", err)
-	}
-	if strings.TrimSpace(envelope.ID) != eventID {
-		return fmt.Errorf("event id mismatch: envelope %q vs expected %q", envelope.ID, eventID)
-	}
-	if envelope.Pubkey == "" {
-		return nil
-	}
-
+	event := signed.Event
 	evt := model.Event{
-		ID:          eventID,
-		Pubkey:      envelope.Pubkey,
-		CreatedAt:   envelope.CreatedAt,
-		Kind:        envelope.Kind,
-		Sig:         envelope.Sig,
-		Content:     envelope.Content,
-		RawJSON:     raw,
-		FirstSeenAt: time.Now().UTC(),
+		ID: event.ID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt, Kind: event.Kind,
+		Content: event.Content, Sig: event.Sig, RawJSON: signed.RawJSON, FirstSeenAt: time.Now().UTC(),
 	}
-	if err := s.InsertCanonicalEvent(ctx, evt, envelope.Tags, model.FallbackRelayURL, evt.FirstSeenAt); err != nil {
+	if _, err := s.insertCanonicalEvent(ctx, evt, event.Tags, model.FallbackRelayURL, evt.FirstSeenAt, canonicalRelayLookup); err != nil {
 		if isIdempotentConflict(err) {
 			return nil
 		}

@@ -58,7 +58,8 @@ paths:
                     properties:
                       ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
                       followers: { type: integer, minimum: 0, description: Optional bounded count of valid followers in the local graph projection. }
-                      follows: { type: integer, minimum: 0, description: Optional count from the verified locally authoritative outgoing contact list. }
+                      qualified_followers: { type: integer, minimum: 0, description: Optional provider extension from a ready qualification generation. TTL also respects the qualification expiry. }
+                      follows: { type: integer, minimum: 0, description: Optional valid targets in the verified locally authoritative outgoing list. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -144,6 +145,87 @@ paths:
                     type: array
                     items: { $ref: '#/components/schemas/OpenRankingScore' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
+  /recommend/pubkeys:
+    post:
+      tags: [public]
+      summary: Recommend locally indexed profiles from published global reputation
+      description: Requires API_GLOBAL_RECOMMENDATIONS_ENABLED and an enabled Open Ranking provider. Returns a bounded global candidate result.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                algorithm: { type: string, default: nostrmash-global-profile-reputation-v1, enum: [nostrmash-global-profile-reputation-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                topic: { type: string, description: Ignored for this topic-independent algorithm. }
+                limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Candidates ordered by descending score and ascending pubkey
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results, ttl]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+                  ttl: { type: integer, minimum: 1, maximum: 60 }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '413': { $ref: '#/components/responses/OpenRankingError' }
+        '415': { $ref: '#/components/responses/OpenRankingError' }
+        '422': { $ref: '#/components/responses/OpenRankingError' }
+        '429': { $ref: '#/components/responses/OpenRankingError' }
+        '503': { $ref: '#/components/responses/OpenRankingError' }
+    options:
+      responses:
+        '200': { description: CORS preflight }
+  /followers:
+    post:
+      tags: [public]
+      summary: Read exact ranked local followers using Open Ranking
+      description: Requires the Open Ranking provider and its optional ranked-follower extension. A page beyond its compute budget returns unavailable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pubkey]
+              properties:
+                pubkey: { $ref: '#/components/schemas/OpenRankingPubkey' }
+                algorithm: { type: string, default: nostrmash-trust-v1, enum: [nostrmash-trust-v1] }
+                pov: { type: string, description: Ignored for this global algorithm. }
+                limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Exact top followers in the locally indexed collection. Total is present when the complete local degree was verified within budget.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRankingScore' }
+                  total: { type: integer, minimum: 0 }
+                  ttl: { type: integer, minimum: 1, maximum: 60 }
+        '202': { $ref: '#/components/responses/OpenRankingBuilding' }
+        '400': { $ref: '#/components/responses/OpenRankingError' }
+        '404': { $ref: '#/components/responses/OpenRankingError' }
         '413': { $ref: '#/components/responses/OpenRankingError' }
         '415': { $ref: '#/components/responses/OpenRankingError' }
         '422': { $ref: '#/components/responses/OpenRankingError' }
@@ -2599,6 +2681,24 @@ paths:
               schema: { $ref: '#/components/schemas/DiscoveryListResponse' }
         '400':
           $ref: '#/components/responses/Error'
+  /api/v1/discovery/profiles/recommended:
+    get:
+      tags: [public]
+      summary: Get bounded global profile recommendations
+      description: Requires API_GLOBAL_RECOMMENDATIONS_ENABLED. Uses the same published candidate pool as the Open Ranking global algorithm.
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Published candidates, generation and publication time
+        '202':
+          description: Initial ranking is building
+        '404': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /api/v1/discovery/profiles/rising:
     get:
       tags: [public]
@@ -3884,6 +3984,52 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           description: The requested follower candidate snapshot was unavailable.
+  /api/v1/users/{pubkey}/ranked-followers:
+    get:
+      tags: [public]
+      summary: Exact first page of locally indexed followers ranked by published graph reputation
+      description: This optional route returns exact top K for one projected graph and score snapshot. It has no continuation cursor.
+      parameters:
+        - in: path
+          name: pubkey
+          required: true
+          schema: { type: string }
+          description: A hexadecimal pubkey or npub.
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Exact top K ordered by score descending and pubkey ascending.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pubkey, items, coverage, result, score_run_id, score_published_at]
+                properties:
+                  pubkey: { type: string }
+                  coverage: { type: string, enum: [locally_indexed] }
+                  result: { type: string, enum: [exact_top_k] }
+                  score_run_id: { type: integer, format: int64 }
+                  score_published_at: { type: string, format: date-time }
+                  total: { type: integer, format: int64, description: Present when the local edge projection total is known within the read budget. }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [pubkey, score, ranked]
+                      properties:
+                        pubkey: { type: string }
+                        score: { type: number, format: double }
+                        ranked: { type: boolean, description: False for a local follower without a score in this generation. }
+        '400':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '501':
+          $ref: '#/components/responses/Error'
+        '503':
+          description: The publication or an exact result is unavailable within the read budget.
   /api/v1/users/{pubkey}/mutual-follows:
     get:
       tags: [public]
@@ -4706,6 +4852,7 @@ components:
         count: { type: integer, minimum: 0, description: Present only with ready status. Zero is a valid assessed count. }
         observed_at: { type: string, format: date-time }
         computed_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
         policy: { type: string }
         generation: { type: integer, format: int64 }
         reason: { type: string }

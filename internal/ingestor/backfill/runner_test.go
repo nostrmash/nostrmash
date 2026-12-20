@@ -2,6 +2,7 @@ package backfill
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ func TestRunnerResumeFromPersistedCheckpointAfterFailure(t *testing.T) {
 					Events: [][]byte{
 						[]byte(`{"created_at":100}`),
 						[]byte(`{"created_at":90}`),
+						[]byte(`{"created_at":500,"rejected":true}`),
 					},
 				},
 			},
@@ -63,6 +65,20 @@ func TestRunnerResumeFromPersistedCheckpointAfterFailure(t *testing.T) {
 	cp, _ = store.GetIngestCheckpoint(context.Background(), "wss://relay.one", model.ModeBackfill, "default_v1")
 	if cp.Status != model.CheckpointCompleted {
 		t.Fatalf("status mismatch: got %q want %q", cp.Status, model.CheckpointCompleted)
+	}
+}
+
+func TestRunnerDoesNotCompleteUnverifiedPage(t *testing.T) {
+	store := newMemoryCheckpointStore()
+	fetcher := &scriptedPageFetcher{steps: []pageStep{{result: PageResult{
+		Events: [][]byte{[]byte(`{"created_at":500,"rejected":true}`)}, EOSESeen: true,
+	}}}}
+	if err := mustRunner(t, store, fetcher).Run(t.Context()); err == nil {
+		t.Fatal("an unverified page was reported complete")
+	}
+	cp, err := store.GetIngestCheckpoint(t.Context(), "wss://relay.one", model.ModeBackfill, "default_v1")
+	if err != nil || cp == nil || cp.Cursor != nil || cp.Status != model.CheckpointFailed {
+		t.Fatalf("unverified page changed progress: %+v %v", cp, err)
 	}
 }
 
@@ -134,8 +150,15 @@ func mustRunner(t *testing.T, store *memoryCheckpointStore, fetcher *scriptedPag
 		},
 		store,
 		fetcher,
-		func(ctx context.Context, relayURL string, payload []byte) error {
-			return nil
+		func(_ context.Context, _ string, payload []byte, _ PageRequest) (*int64, error) {
+			var receipt struct {
+				CreatedAt int64 `json:"created_at"`
+				Rejected  bool  `json:"rejected"`
+			}
+			if err := json.Unmarshal(payload, &receipt); err != nil || receipt.Rejected {
+				return nil, nil
+			}
+			return &receipt.CreatedAt, nil
 		},
 	)
 	if err != nil {

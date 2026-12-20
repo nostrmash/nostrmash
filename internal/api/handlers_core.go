@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/query"
@@ -39,6 +40,15 @@ func Ready(pool *pgxpool.Pool) http.HandlerFunc {
 			writeError(r.Context(), w, http.StatusServiceUnavailable, "dependency_unavailable", "database is not reachable")
 			return
 		}
+		if bound, ok := lifecycle.ServingFromContext(ctx); ok {
+			var matches bool
+			err := pool.QueryRow(ctx, `SELECT active_generation=$1 AND coalesce(active_digest,'')=$2
+				FROM lifecycle_policy_state WHERE singleton`, bound.Generation, bound.Digest).Scan(&matches)
+			if err != nil || !matches {
+				writeError(ctx, w, http.StatusServiceUnavailable, "dependency_unavailable", "lifecycle generation requires a coordinated restart")
+				return
+			}
+		}
 		if r.URL.Query().Get("format") == "prometheus" {
 			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 			_, _ = w.Write([]byte("nostrmash_api_ready 1\n"))
@@ -52,42 +62,47 @@ func Ready(pool *pgxpool.Pool) http.HandlerFunc {
 type EventReader = query.StoreReader
 
 type Handlers struct {
-	service                  query.Service
-	pool                     *pgxpool.Pool
-	maxBatchSize             int
-	discoveryCache           *discoveryResponseCache
-	personalizedCache        *discoveryResponseCache
-	accountStatsCache        *discoveryResponseCache
-	publicStatsMemo          *publicStatsMemo
-	cacheConfig              discoveryCacheConfig
-	cacheLookupObserver      cacheLookupObserver
-	hydration                config.HydrationConfig
-	hydrationLimiter         *minuteRateLimiter
-	relayCatalogFreshness    time.Duration
-	openRankingMaxScoreAge   time.Duration
-	openRankingSearchEnabled bool
-	audienceEnabled          bool
-	relayIntel               *relayintel.Service
-	optimizeGate             *optimizeGate
+	service                query.Service
+	pool                   *pgxpool.Pool
+	maxBatchSize           int
+	discoveryCache         *discoveryResponseCache
+	personalizedCache      *discoveryResponseCache
+	accountStatsCache      *discoveryResponseCache
+	publicStatsMemo        *publicStatsMemo
+	cacheConfig            discoveryCacheConfig
+	cacheLookupObserver    cacheLookupObserver
+	hydration              config.HydrationConfig
+	hydrationLimiter       *minuteRateLimiter
+	relayCatalogFreshness  time.Duration
+	openRankingMaxScoreAge time.Duration
+	openRankingExtensions  OpenRankingExtensions
+	audienceEnabled        bool
+	audienceQualified      bool
+	rankedFollowersEnabled bool
+	relayIntel             *relayintel.Service
+	optimizeGate           *optimizeGate
 
 	relationshipWitnessToken string
 	creatorAnalyticsToken    string
+	creatorEvidenceAuthority creatorEvidenceAuthority
 }
 
 var apiErrLog = logging.New("api")
 
 type HandlersOptions struct {
-	MaxBatchSize             int
-	Pool                     *pgxpool.Pool
-	QueryOptions             query.ServiceOptions
-	DiscoveryCache           *DiscoveryCacheOptions
-	CacheLookupObserver      cacheLookupObserver
-	Hydration                config.HydrationConfig
-	RelayCatalogFreshness    time.Duration
-	OpenRankingMaxScoreAge   time.Duration
-	OpenRankingSearchEnabled bool
-	AudienceEnabled          bool
-	RelayIntel               config.RelayIntelConfig
+	MaxBatchSize           int
+	Pool                   *pgxpool.Pool
+	QueryOptions           query.ServiceOptions
+	DiscoveryCache         *DiscoveryCacheOptions
+	CacheLookupObserver    cacheLookupObserver
+	Hydration              config.HydrationConfig
+	RelayCatalogFreshness  time.Duration
+	OpenRankingMaxScoreAge time.Duration
+	OpenRankingExtensions  OpenRankingExtensions
+	AudienceEnabled        bool
+	AudienceQualified      bool
+	RankedFollowersEnabled bool
+	RelayIntel             config.RelayIntelConfig
 
 	RelationshipWitnessToken string
 	CreatorAnalyticsToken    string
@@ -144,23 +159,25 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		optimizeGate = newOptimizeGate(options.RelayIntel.OptimizeConcurrency)
 	}
 	return Handlers{
-		service:                  service,
-		pool:                     options.Pool,
-		maxBatchSize:             maxBatchSize,
-		discoveryCache:           discoveryCache,
-		personalizedCache:        personalizedCache,
-		publicStatsMemo:          statsMemo,
-		accountStatsCache:        accountStatsCache,
-		cacheConfig:              cacheConfig,
-		cacheLookupObserver:      lookupObserver,
-		hydration:                options.Hydration,
-		hydrationLimiter:         hydrationLimiter,
-		relayCatalogFreshness:    catalogFreshness,
-		openRankingMaxScoreAge:   options.OpenRankingMaxScoreAge,
-		openRankingSearchEnabled: options.OpenRankingSearchEnabled,
-		audienceEnabled:          options.AudienceEnabled,
-		relayIntel:               relayIntelService,
-		optimizeGate:             optimizeGate,
+		service:                service,
+		pool:                   options.Pool,
+		maxBatchSize:           maxBatchSize,
+		discoveryCache:         discoveryCache,
+		personalizedCache:      personalizedCache,
+		publicStatsMemo:        statsMemo,
+		accountStatsCache:      accountStatsCache,
+		cacheConfig:            cacheConfig,
+		cacheLookupObserver:    lookupObserver,
+		hydration:              options.Hydration,
+		hydrationLimiter:       hydrationLimiter,
+		relayCatalogFreshness:  catalogFreshness,
+		openRankingMaxScoreAge: options.OpenRankingMaxScoreAge,
+		openRankingExtensions:  options.OpenRankingExtensions,
+		audienceEnabled:        options.AudienceEnabled,
+		audienceQualified:      options.AudienceQualified,
+		rankedFollowersEnabled: options.RankedFollowersEnabled,
+		relayIntel:             relayIntelService,
+		optimizeGate:           optimizeGate,
 
 		relationshipWitnessToken: options.RelationshipWitnessToken,
 		creatorAnalyticsToken:    options.CreatorAnalyticsToken,

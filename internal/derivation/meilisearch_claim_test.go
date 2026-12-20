@@ -38,14 +38,14 @@ func TestMeilisearchAbandonedClaimCanBeReplaced(t *testing.T) {
 	if first.tokens[0] == second.tokens[0] {
 		t.Fatal("replacement reused abandoned token")
 	}
-	if err := worker.finishMeilisearchClaim(first, first.tokens, false); err != nil {
+	if err := worker.finishMeilisearchClaim(ctx, first, first.tokens, false); err != nil {
 		t.Fatal(err)
 	}
 	var token string
 	if err := pool.QueryRow(ctx, `SELECT claim_token FROM pending_meilisearch_syncs WHERE event_id='note'`).Scan(&token); err != nil || token != second.tokens[0] {
 		t.Fatalf("replacement's lease after stale acknowledgement = %q, %v", token, err)
 	}
-	if err := replacement.finishMeilisearchClaim(second, second.tokens, false); err != nil {
+	if err := replacement.finishMeilisearchClaim(ctx, second, second.tokens, false); err != nil {
 		t.Fatal(err)
 	}
 	take(worker, 0)

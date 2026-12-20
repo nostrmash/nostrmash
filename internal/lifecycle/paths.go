@@ -41,8 +41,10 @@ func (p Effective) AcquisitionIntent(path AcquisitionPath, kind int) Intent {
 			return OutsideScope
 		}
 		switch p.Acquisition[kind] {
-		case Full, CurrentState:
+		case Full:
 			return CanonicalCandidate
+		case CurrentState:
+			return CurrentCandidate
 		case OnDemand:
 			return LookupOnly
 		}

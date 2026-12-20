@@ -48,7 +48,7 @@ type continuousAdmission struct {
 func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, func(), error) {
 	p := cfg.Runtime
 	if p.BootstrapPlan != "" || p.Mode != "live" || cfg.TrustGate.Mode != "trusted_only" ||
-		cfg.Backfill.Enabled || cfg.ContactCrawl.Enabled || cfg.TrustFetch.Enabled ||
+		cfg.Backfill.Enabled || cfg.TrustFetch.Enabled ||
 		cfg.AuthorMetadataDiscovery.Enabled || cfg.AccountObservation.Enabled ||
 		cfg.Shared.MigrateOnBoot || len(cfg.Relay.URLs) == 0 || len(cfg.Relay.URLs) > 7 ||
 		!filepath.IsAbs(p.ContinuousAdmission) || !filepath.IsAbs(p.AdmissionMount) ||
@@ -66,6 +66,10 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 		if !slices.Contains(cfg.Relay.Allowlist, url) || slices.Contains(cfg.Relay.Disabled, url) {
 			return nil, nil, errors.New("continuous admission relay is disabled or absent from its allowlist")
 		}
+	}
+	if crawl := cfg.ContactCrawl; crawl.Enabled && (cfg.Shared.LifecyclePin == "" ||
+		crawl.BatchSize != 1 || len(crawl.RelayAllowlist) == 0 || !filepath.IsAbs(crawl.PilotFile)) {
+		return nil, nil, errors.New("continuous admission permits only a pinned, separately authorized first-import crawler")
 	}
 	mount := bootstrapPlan{MountPath: p.AdmissionMount, MountID: p.AdmissionMountID}
 	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))

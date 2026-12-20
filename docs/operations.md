@@ -352,6 +352,8 @@ After the deployment webhook runs, check `/ready` and match the API build commit
 
 After approval for optional profile search, enable `API_OPEN_RANKING_SEARCH_ENABLED` on the API. Confirm the capability document includes `/search/pubkeys`, then check an exact key, a lexical match and an empty result from the intended client. The route shares the native search request bucket. Monitor search DB and index latency, `429` and `503`, including when the search index is unavailable. Roll back by setting the search flag to false and refreshing the client capability cache. npub.world refreshes provider capabilities on a one-hour interval.
 
+After approval for optional ranked followers, enable `API_OPEN_RANKING_FOLLOWERS_ENABLED` and confirm capability discovery. Check a small audience with total, a high-degree audience with a bounded exact result, and a request that returns unavailable when its exact answer exceeds the probe budget. Check `404` for an unknown key and `200` with total zero for a known key with no indexed followers. Restore the flag to false and refresh client capabilities on rollback.
+
 Monitor latency and `429` and `503` responses for `/stats/pubkey` and `/rank/pubkeys` in the API metrics. The trust worker's `nostrmash_trust_active_snapshot_age_seconds` tracks time since its latest successful run. Open Ranking POST requests share a separate per-client bucket using `HTTP_BATCH_RATE_LIMIT_RPM`, with a burst capped at four requests.
 
 To roll back, set `API_OPEN_RANKING_ENABLED=false` and redeploy the API. Confirm the well-known URL and both POST endpoints return `404`. See the [provider URL and usage examples](api.md#open-ranking-provider) for client integration.
@@ -513,6 +515,8 @@ Rolling back the API binary removes the optimization limit. It does not require 
 ### Upgrade through migration 000152
 
 Canonical repair can delete a superseded profile projection. The search trigger then finds the latest remaining profile with the same normalized NIP-05 name. On an existing populated `profiles_latest`, prebuild migration `000152`'s lookup index outside a transaction.
+
+Keep `SEARCH_VERIFIED_NIP05_ENABLED` false while upgrading the NIP-05 verification worker. Deploy and drain any older verifier instances before relying on fresh proofs. Enable exact precedence only after the eligible proof set has been refreshed under the fenced verifier or the operator has verified that older proofs cannot be selected. A bounded staging cohort should include duplicate claims, old proofs and accepted profile metadata awaiting projection. Compare degraded responses and profile-search latency against the existing API baseline. Set the option back to false to restore lexical search behavior without rolling back the proof write safeguard.
 
 ```sql
 CREATE INDEX CONCURRENTLY idx_profiles_latest_nip05_normalized
@@ -1455,6 +1459,16 @@ results depend on due-time overlap and the relay's authentication behavior.
 ### One-shot crawler disk and WAL guard
 
 Use the existing observer with `--once --local-guard <postgres-container> <shared-filesystem-path>` for the one-author proof. Provide `local_limits` with integer `min_free_bytes`, `max_retained_wal_bytes` and `max_generated_wal_bytes_per_second`. Choose these bounds after a matching quiet-window sample and include the operating reserve, additional WAL, rollback, maintenance and in-flight work. The observer uses the existing local Docker PostgreSQL connection for read-only WAL samples. It checks accessible filesystem bytes from the same host and writes a single safe permit only after Prometheus and local pressure pass. It revokes that permit on lost data, disk or WAL breaches, or expiry. Its heartbeat is never renewed and expires within 45 seconds. Recheck the crawler's stopped state and durable drain after the observer exits.
+
+### One scoped current-source refresh
+
+Stage the approved refresh image with the same Balanced generation and digest across the four roles and confirm the installed migration 174 receipt. Keep the crawler disabled until the single-author permit is granted. Before granting it, confirm the local signed current winner and the independently verified signed candidate for that author, their winner ordering, the approved live allowlisted relay, and an empty durable import slot. Leave public graph certification and audience eligibility held.
+
+Use the same Compose pilot overlay and local guard as first import. Issue a process-bound `bounded_refresh_v1` permit with one author, `candidate_event_id`, `predecessor_event_id`, one relay, one request and one import attempt. Allow at most 64 total touched follower edges. The total WAL reservation includes both `max_wal_bytes_per_attempt` and `retirement_wal_bytes`. The latter prices a possible later operation. Set an expiry within the observer's reviewed 45-second heartbeat with a five-minute maximum including cleanup. The signed winner, actual request debit, pending slot, directed edge changes and exact lease settlement must all agree. An unchanged or unrelated winner, a crash with unreconciled work, an unexpected transition or a lost resource lease ends the canary. Revoke the grant, wait for terminal work and restore the held configuration. Keep a successfully installed signed winner and its durable graph state.
+
+Use [the read-only retirement inventory](../scripts/ops/crawl-retirement-observe.sql) to reconcile the exact predecessor obligation. The queue holds at most 32 obligations and prevents further refresh admission when full. A predecessor remains protected by ordinary retention until a separate reviewed retirement permit is executed. Any later `scoped_retirement_v1` permit names the exact event, a positive WAL cap, an expiry at most 15 seconds away and, on retry, the recorded `expected_spent_at`. Use `worker crawl-retirement <operator-permit.json>` with the same generation-pinned deployment environment. Reserve a new operation after a rolled-back spend and report its actual WAL. The current-source grant cannot authorize a predecessor deletion.
+
+The first-import observer can resume an existing adaptive grant after a generated-WAL rate brake using `--resume-after-wal-brake`. It cancels the current request context immediately and continues sampling the original cluster WAL reservation. Recovery requires 30 consecutive seconds at or below 75 percent of the existing rate cap, timely aggregate and local telemetry, and a still-current grant. The readiness check reconciles the durable slot before dispatch. The observer stops on any other pressure failure, grant exhaustion, expired heartbeat, changed scope or lost telemetry. An observer restart requires a fresh ingestor nonce after the outstanding work has settled. Recovery within the grant never refills spent requests or extends work already dispatched.
 
 ### Sparse observed follower certificates
 

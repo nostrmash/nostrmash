@@ -46,6 +46,7 @@ const (
 	CanonicalPublicationDuplicate
 	CanonicalPublicationRestricted
 	CanonicalPublicationBlocked
+	CanonicalPublicationOutsidePolicy
 )
 
 type WSGatewayOptions struct {

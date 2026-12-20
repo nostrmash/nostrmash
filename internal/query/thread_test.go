@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -83,17 +84,62 @@ func TestThreadHydrationOnlyResolvesOneLocalHeadGap(t *testing.T) {
 		},
 	}
 	var requested []string
-	svc := threadService{reader: reader, hydrate: func(_ context.Context, id string) {
+	svc := threadService{reader: reader, hydrate: func(_ context.Context, id string) (json.RawMessage, error) {
 		requested = append(requested, id)
 		present = true
+		return nil, nil
 	}}
-	if _, _, missing, err := svc.loadHead(t.Context(), "focus", 3); err != nil ||
-		len(missing) != 2 || len(requested) != 1 || requested[0] != "focus" {
-		t.Fatalf("focus gap missing=%v requested=%v err=%v", missing, requested, err)
+	if view, err := svc.loadHead(t.Context(), "focus", 3); err != nil ||
+		len(view.MissingAncestorIDs) != 2 || len(requested) != 1 || requested[0] != "focus" {
+		t.Fatalf("focus gap missing=%v requested=%v err=%v", view.MissingAncestorIDs, requested, err)
 	}
-	if _, _, _, err := svc.loadHead(t.Context(), "focus", 3); err != nil ||
+	if _, err := svc.loadHead(t.Context(), "focus", 3); err != nil ||
 		len(requested) != 2 || requested[1] != "parent" {
 		t.Fatalf("parent gap requested=%v err=%v", requested, err)
+	}
+}
+
+func TestThreadUsesAuthorizedReadThroughOnlyForTheMissingLink(t *testing.T) {
+	reader := fakeThreadReader{
+		getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+			return json.RawMessage(`{"id":"focus","kind":1,"tags":[["e","child","","reply"]]}`), nil
+		},
+		getEventAncestorsFn: func(context.Context, string, int) ([]json.RawMessage, []string, error) {
+			return []json.RawMessage{json.RawMessage(`{"id":"child","kind":1,"tags":[["e","old","","reply"]]}`)}, []string{"old"}, nil
+		},
+	}
+	service := threadService{reader: reader}
+	for _, test := range []struct {
+		name, raw string
+		err       error
+		allowed   bool
+	}{
+		{"authorized", `{"id":"old","kind":1,"tags":[["e","root","","reply"]]}`, readmodel.ErrLookupReadThrough, true},
+		{"unresolved", `{"id":"old","kind":1}`, readmodel.ErrEventWithheld, false},
+		{"wrong proof", `{"id":"other","kind":1}`, readmodel.ErrLookupReadThrough, false},
+		{"unacknowledged", `{"id":"old","kind":1}`, nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			service.hydrate = func(_ context.Context, id string) (json.RawMessage, error) {
+				calls++
+				if id != "old" {
+					t.Fatalf("unexpected hydration %q", id)
+				}
+				return json.RawMessage(test.raw), test.err
+			}
+			view, err := service.loadHead(t.Context(), "focus", 3)
+			if err != nil || calls != 1 || len(view.MissingAncestorIDs) != 1 {
+				t.Fatalf("view=%+v calls=%d err=%v", view, calls, err)
+			}
+			if test.allowed {
+				if len(view.Ancestors) != 2 || string(view.Ancestors[0]) != test.raw || view.MissingAncestorIDs[0] != "root" || len(view.ReadThroughEventIDs) != 1 {
+					t.Fatalf("verified gap not represented: %+v", view)
+				}
+			} else if len(view.Ancestors) != 1 || view.MissingAncestorIDs[0] != "old" || len(view.ReadThroughEventIDs) != 0 {
+				t.Fatalf("unresolved gap promoted: %+v", view)
+			}
+		})
 	}
 }
 

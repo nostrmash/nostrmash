@@ -11,6 +11,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/api"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
+	"github.com/nostrmash/nostrmash/internal/qualification"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
@@ -66,17 +67,17 @@ func TestVersionedAudienceContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server := func(enabled bool) http.Handler {
+	server := func(enabled, qualified bool) http.Handler {
 		t.Helper()
 		h, err := api.NewHandlersWithOptions(pgStore, api.HandlersOptions{
-			Pool: pool, OpenRankingMaxScoreAge: time.Hour, AudienceEnabled: enabled,
+			Pool: pool, OpenRankingMaxScoreAge: time.Hour, AudienceEnabled: enabled, AudienceQualified: qualified,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /api/v1/profiles/{pubkey}/audience", h.GetAudience)
-		registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(h, false))
+		registerDeclaredRoutes(mux, http.NewServeMux(), openRankingRoutes(h, api.OpenRankingExtensions{}))
 		return mux
 	}
 	native := func(s http.Handler, pubkey string, status int) readmodel.Audience {
@@ -93,8 +94,10 @@ func TestVersionedAudienceContract(t *testing.T) {
 		return payload
 	}
 	type oreAudience struct {
-		Followers *int64 `json:"followers"`
-		Follows   *int64 `json:"follows"`
+		Followers          *int64 `json:"followers"`
+		Follows            *int64 `json:"follows"`
+		QualifiedFollowers *int64 `json:"qualified_followers"`
+		TTL                int    `json:"ttl"`
 	}
 	oreStats := func(s http.Handler, pubkey string) oreAudience {
 		t.Helper()
@@ -109,12 +112,12 @@ func TestVersionedAudienceContract(t *testing.T) {
 		return payload
 	}
 
-	disabled := server(false)
+	disabled := server(false, false)
 	native(disabled, target, http.StatusNotFound)
 	if count := oreStats(disabled, target).Followers; count != nil {
 		t.Fatal("inactive feature changed the ORE stats response")
 	}
-	enabled := server(true)
+	enabled := server(true, false)
 	for _, test := range []struct {
 		key    string
 		status readmodel.AudienceStatus
@@ -197,6 +200,64 @@ func TestVersionedAudienceContract(t *testing.T) {
 	}
 	if count := oreStats(enabled, hub).Followers; count == nil || *count != audienceFixtureHubDegree {
 		t.Fatalf("provider did not return the certified hub total: %v", count)
+	}
+	qualifiedEnabled := server(true, true)
+	if fallback := native(qualifiedEnabled, hub, http.StatusOK); fallback.Observed.Count == nil || *fallback.Observed.Count != audienceFixtureHubDegree || fallback.Qualified.Status != readmodel.AudienceUnavailable {
+		t.Fatalf("unmigrated qualification must not suppress observed: %+v", fallback)
+	}
+	if err := dbmigrate.Migrate(ctx, pool, "qualified"); err != nil {
+		t.Fatal(err)
+	}
+	exec("INSERT INTO trust_seeds(pubkey) VALUES ($1)", follower)
+	exec(`
+		UPDATE qualified_audience_publication
+		SET phase='ready', generation=71, policy='local-qualified-genuine-v1', snapshot_at=now(),electorate_at=now(),moderation_revision=(select revision from qualified_audience_moderation),
+			published_at=now(), expires_at=now() + interval '30 seconds';
+		INSERT INTO qualified_audience_count_seal (generation) VALUES (71);
+	`)
+	exec("INSERT INTO qualified_audience_counts VALUES ($1, 2000)", hub)
+	if shadow := native(qualifiedEnabled, hub, http.StatusOK); shadow.Qualified.Count != nil || shadow.Qualified.Status != readmodel.AudienceUnavailable {
+		t.Fatalf("shadow was publicly readable: %+v", shadow)
+	}
+	exec("UPDATE qualified_audience_publication SET policy=" + qualification.ScopeSQL)
+	if empty := native(qualifiedEnabled, zero, http.StatusOK); empty.Qualified.Count == nil || *empty.Qualified.Count != 0 {
+		t.Fatalf("known qualified zero missing: %+v", empty)
+	}
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) VALUES ($1)", hub)
+	if dirty := native(qualifiedEnabled, hub, http.StatusOK); dirty.Qualified.Count != nil || dirty.Qualified.Status != readmodel.AudiencePending {
+		t.Fatalf("dirty count exposed: %+v", dirty)
+	}
+	exec("DELETE FROM qualified_audience_dirty_targets")
+	exec("INSERT INTO trust_seeds(pubkey) VALUES ($1)", target)
+	if changed := native(qualifiedEnabled, hub, http.StatusOK); changed.Qualified.Count != nil {
+		t.Fatalf("outdated electorate exposed: %+v", changed)
+	}
+	exec("DELETE FROM trust_seeds WHERE pubkey=$1", target)
+	got := native(qualifiedEnabled, hub, http.StatusOK)
+	if got.Qualified.Status != readmodel.AudienceReady || got.Qualified.Count == nil || *got.Qualified.Count != 2000 ||
+		got.Qualified.Generation == nil || *got.Qualified.Generation != 71 || got.Qualified.ExpiresAt == nil {
+		t.Fatalf("qualified generation unavailable: %+v", got.Qualified)
+	}
+	if stats := oreStats(qualifiedEnabled, hub); stats.QualifiedFollowers == nil || *stats.QualifiedFollowers != 2000 || stats.TTL >= 30 {
+		t.Fatalf("missing qualified stats or freshness bound: %+v", stats)
+	}
+	if stats := oreStats(enabled, hub); stats.QualifiedFollowers != nil {
+		t.Fatalf("shadow generation exposed by default: %+v", stats)
+	}
+	exec("UPDATE qualified_audience_counts SET follower_count=$2 WHERE pubkey=$1", hub, audienceFixtureHubDegree+1)
+	got = native(qualifiedEnabled, hub, http.StatusOK)
+	if got.Qualified.Status != readmodel.AudienceUnavailable || got.Qualified.Count != nil ||
+		got.Observed.Count == nil || *got.Observed.Count != audienceFixtureHubDegree {
+		t.Fatalf("inconsistent qualified generation affected observed: %+v", got)
+	}
+	exec("UPDATE qualified_audience_publication SET phase='draining'")
+	got = native(qualifiedEnabled, hub, http.StatusOK)
+	if got.Observed.Status != readmodel.AudienceReady || got.Qualified.Status != readmodel.AudiencePending || got.Qualified.Count != nil {
+		t.Fatalf("partial qualified generation was reported as ready: %+v", got)
+	}
+	exec("UPDATE qualified_audience_publication SET expires_at=now()")
+	if got := native(qualifiedEnabled, hub, http.StatusOK); got.Qualified.Status != readmodel.AudienceStale || got.Qualified.Count != nil {
+		t.Fatalf("expired qualified generation was reported as ready: %+v", got)
 	}
 	native(enabled, "bad", http.StatusBadRequest)
 }

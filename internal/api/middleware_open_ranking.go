@@ -14,7 +14,7 @@ func isOpenRankingRequest(ctx context.Context) bool {
 
 // WithOpenRankingHTTP applies the protocol's HTTP rules before rate limiting
 // and database admission can write responses. Preflight needs neither.
-func WithOpenRankingHTTP(next http.Handler, searchEnabled bool) http.Handler {
+func WithOpenRankingHTTP(next http.Handler, extensions OpenRankingExtensions) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var allowed string
 		var methodAllowed bool
@@ -22,11 +22,10 @@ func WithOpenRankingHTTP(next http.Handler, searchEnabled bool) http.Handler {
 		case OpenRankingCapabilitiesPath:
 			allowed = "GET, HEAD, OPTIONS"
 			methodAllowed = r.Method == http.MethodGet || r.Method == http.MethodHead
-		case OpenRankingStatsPath, OpenRankingRankPath:
-			allowed = "POST, OPTIONS"
-			methodAllowed = r.Method == http.MethodPost
-		case OpenRankingSearchPath:
-			if !searchEnabled {
+		case OpenRankingStatsPath, OpenRankingRankPath, OpenRankingSearchPath, OpenRankingFollowersPath, OpenRankingRecommendationsPath:
+			if (r.URL.Path == OpenRankingSearchPath && !extensions.Search) ||
+				(r.URL.Path == OpenRankingFollowersPath && !extensions.Followers) ||
+				(r.URL.Path == OpenRankingRecommendationsPath && !extensions.Recommendations) {
 				next.ServeHTTP(w, r)
 				return
 			}

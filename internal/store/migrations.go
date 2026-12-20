@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 // Migrate applies embedded SQL migrations in lexical order and records audit rows.
@@ -26,12 +27,26 @@ const schemaWaitTimeout = 5 * time.Minute
 // wedge a health-checked serving container (see migration 000086's
 // postmortem).
 func EnsureSchemaReady(ctx context.Context, pool *pgxpool.Pool, appVersion string, migrateOnBoot bool) error {
+	_, err := EnsureServingSchemaReady(ctx, pool, appVersion, migrateOnBoot, lifecycle.Effective{}, "")
+	return err
+}
+
+// EnsureServingSchemaReady verifies the applied authority after schema readiness.
+// A configured preview remains inactive until the database owner elects it.
+func EnsureServingSchemaReady(ctx context.Context, pool *pgxpool.Pool, appVersion string, migrateOnBoot bool,
+	policy lifecycle.Effective, pin string) (context.Context, error) {
 	if migrateOnBoot {
-		return Migrate(ctx, pool, appVersion)
+		if err := Migrate(ctx, pool, appVersion); err != nil {
+			return ctx, err
+		}
+	} else {
+		waitCtx, cancel := context.WithTimeout(ctx, schemaWaitTimeout)
+		defer cancel()
+		if err := dbmigrate.WaitUntilApplied(waitCtx, pool, 2*time.Second); err != nil {
+			return ctx, err
+		}
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, schemaWaitTimeout)
-	defer cancel()
-	return dbmigrate.WaitUntilApplied(waitCtx, pool, 2*time.Second)
+	return bindServingLifecycle(ctx, pool, policy, pin)
 }
 
 // Ping checks database connectivity.

@@ -33,12 +33,13 @@ type EventCursor struct {
 }
 
 type ThreadView struct {
-	Event              json.RawMessage
-	Ancestors          []json.RawMessage
-	MissingAncestorIDs []string
-	Replies            []json.RawMessage
-	NextCursor         *EventCursor
-	Consistency        string
+	Event               json.RawMessage
+	Ancestors           []json.RawMessage
+	MissingAncestorIDs  []string
+	ReadThroughEventIDs []string
+	Replies             []json.RawMessage
+	NextCursor          *EventCursor
+	Consistency         string
 }
 
 type ThreadVelocityHints struct {

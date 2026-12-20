@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 // RefreshEcosystemDailyRollup writes yesterday's relay propagation and
@@ -25,6 +26,9 @@ func (h *Handlers) RefreshEcosystemDailyRollup(ctx context.Context) error {
 	}
 	return pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '90s'`); err != nil {
+			return err
+		}
+		if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
