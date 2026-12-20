@@ -177,8 +177,10 @@ def read_status(cfg):
 def select(cfg, state, lane):
     cursor = state["cursor"].get(lane) or {}
     if lane == "first":
+        turn = state["totals"]["first"].get("funded", 0) % 4
         page = sql(cfg, "select-crawl-first.sql", before_time=cursor.get("at", MAX_CURSOR),
-                   after_id=cursor.get("id", ""))
+                   after_id=cursor.get("id", ""),
+                   prefer_small=turn != 3, prefer_retry=turn == 2)
     else:
         page = sql(cfg, "select-crawl-refresh-target.sql", after_created=cursor.get("created_at", MAX_CURSOR),
                    after_id=cursor.get("event_id", ""), recent=json.dumps(list(state["recent"])))
@@ -194,7 +196,10 @@ def preflight(cfg, state, page):
     require(receipt["requests"] == 1 and receipt["relay"] == RELAY and
             0 <= receipt["response_bytes"] <= 192 << 10)
     p["outcome"] = receipt["outcome"]
-    increment(state, "refresh", preflight=1, preflight_bytes=receipt["response_bytes"])
+    require(p["outcome"] in ("partial", "no_signed_source", "no_successor",
+                             "successor_outside_budget", "qualified"))
+    increment(state, "refresh", preflight=1, preflight_bytes=receipt["response_bytes"],
+              **{"preflight_"+p["outcome"]: 1})
     if p["outcome"] == "partial":
         state["retry"] = time.time() + max(600, receipt.get("retry_after_seconds", 0))
     if p["outcome"] != "qualified":
