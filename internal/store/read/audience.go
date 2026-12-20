@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/qualification"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // The direct-read cap bounds the cost of checking an uncertified target.
