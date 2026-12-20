@@ -6,6 +6,7 @@ on:
       - ops/lifecycle-kind1-expiry-canary
       - ops/rolling-kind1-serving
       - ops/lifecycle-operating-136
+      - ops/recurring-lifecycle-qualification
 
 permissions:
   contents: read
