@@ -61,7 +61,7 @@ func (b *crawlBackoff) FetchBoundedPage(ctx context.Context, relay string, reque
 	b.mu.Lock()
 	state.inFlight = false
 	if b.receipt != nil {
-		b.receipt.ResponseBytes += int64(page.BytesRead)
+		b.receipt.ResponseBytes += page.BytesRead
 	}
 	if ctx.Err() == nil && (err != nil || !page.EOSESeen) {
 		state.retryAfter = time.Now().Add(max(time.Second, b.failureDelay, page.RetryAfter))

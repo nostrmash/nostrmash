@@ -43,7 +43,7 @@ class HostTest(unittest.TestCase):
         self.assertTrue(permit["single_use"])
         recovered = json.loads(self.path.read_bytes())
         second = host.Runner(self.cfg, self.path, recovered)
-        with patch.object(host, "read_status", return_value=STATUS), patch.object(second, "pressure", return_value=True), \
+        with patch.object(host, "verify_release"), patch.object(host, "read_status", return_value=STATUS), patch.object(second, "pressure", return_value=True), \
                 patch.object(host, "snapshot", side_effect=[dict(DB, active=True), DB]), \
                 patch.object(second, "publish", side_effect=AssertionError("reissued")):
             second.tick()

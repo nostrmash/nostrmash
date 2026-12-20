@@ -167,7 +167,6 @@ func (p *crawlPilot) reserveAfterSlotCheck(parent context.Context, cfg config.In
 		if err != nil {
 			return nil, nil, err
 		}
-		p.singleUse = state.SingleUse
 		p.guard, p.lease, p.mode, p.grant = guard, state.Lease, state.Mode, state.authorization()
 		p.perRelayCap, p.approvedRelays = state.MaxRequestsPerRelay, approved
 	} else if !p.matches(state) {

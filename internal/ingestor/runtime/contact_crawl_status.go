@@ -31,7 +31,7 @@ func (s crawlStatus) publish(path string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	err = json.NewEncoder(f).Encode(s)
 	closeErr := f.Close()
 	if err != nil {

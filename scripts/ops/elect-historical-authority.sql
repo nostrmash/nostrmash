@@ -48,7 +48,9 @@ BEGIN
             '97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62'::text)
           OR clock_timestamp() < timestamptz '2027-01-15 23:59:00+00'
           OR clock_timestamp() >= timestamptz '2027-01-15 23:59:45+00'
-          OR (SELECT count(*) FROM public.schema_migrations_audit)<>184
+          OR (SELECT encode(sha256(convert_to(string_agg(migration_id||'|'||checksum,E'\n'
+              ORDER BY migration_id)||E'\n','UTF8')),'hex') FROM public.schema_migrations_audit)
+              IS DISTINCT FROM 'b4d46bd6584aab5d587ec269230fba38e5d91ff2e0db0278c3ed6044f136bd0a'
           OR NOT EXISTS (SELECT FROM public.lifecycle_policy_state WHERE singleton AND canonical_closed_before=0)
           OR NOT has_function_privilege(writer_login,'public.lifecycle_claim_canonical_write()','EXECUTE')
           OR NOT has_function_privilege('nostrmash_history_maintenance',

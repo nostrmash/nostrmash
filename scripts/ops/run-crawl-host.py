@@ -226,7 +226,8 @@ def verify_release(cfg):
             require(row["source"] == cfg["revision"])
     ids = readback["docker"]("ps", "-q", "--filter", "label=com.docker.compose.project="+cfg["project"],
                              "--filter", "label=com.docker.compose.service=ingestor").splitlines()
-    require(ids == [cfg["ingestor"]])
+    require(len(ids) == 1 and re.fullmatch("[0-9a-f]{12}", ids[0]))
+    cfg["ingestor"] = ids[0]
 
 
 def lease_ok(cfg):
@@ -274,12 +275,21 @@ class Runner:
         safe = self.pressure()
         p = state["pending"]
         if p:
+            if not self.live:
+                verify_release(cfg)
             status = read_status(cfg)
+            if p["phase"] == "dispatch" and not self.live and status["ready"] == p["nonce"]:
+                # Retire an unobserved, revoked grant in the receiver. This
+                # inode never permits work, including during a host restart.
+                observer["publish"](self.output, permit(p), dt.datetime.now(UTC), False, cfg["reader_gid"])
+                return
             if (safe and self.live and status["ready"] == self.live and time.time() < p["expires"]
                     and 0 <= self.previous[2]-p["start"] < WAL):
                 self.publish(p)
                 return
             self.revoke()
+            if p["phase"] == "dispatch" and status["ready"] == p["nonce"]:
+                return
             if settle(state, status, snapshot(cfg, p), time.time()):
                 save(self.path, state)
                 print(json.dumps(dict(halt=state["halt"], totals=state["totals"])), flush=True)
@@ -322,13 +332,17 @@ class Runner:
 
 def run(cfg, path, state):
     runner = Runner(cfg, path, state)
+    if runner.output.exists():
+        existing = json.loads(runner.output.read_bytes())
+        require(state["pending"] and state["pending"].get("nonce") == existing["lease"]["process"])
     runner.revoke()
 
     def aggregates():
         return observer["evaluate"](cfg["checks"], lambda q: observer["query_value"](cfg["prometheus"], q))
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        try:
             check = None
             while not state["halt"]:
                 if check and check.done():
@@ -339,6 +353,9 @@ def run(cfg, path, state):
                     check = pool.submit(aggregates)
                 runner.tick()
                 time.sleep(2)
+        finally:
+            runner.revoke()
+            pool.shutdown(wait=False)
     finally:
         runner.revoke()
 
@@ -356,6 +373,9 @@ def main():
     observer["validate_pressure_checks"](cfg)
     require(len(cfg["checks"]) >= 9 and type(cfg["normal"]) is bool and
             re.fullmatch("[a-f0-9]{40}", cfg["revision"]) and re.fullmatch("[a-f0-9]{12}", cfg["ingestor"]))
+    require(Path(cfg["permit"]) == Path("/var/lib/nostrmash/contact-crawl/permit.json"))
+    dev = Path(cfg["filesystem"]).stat().st_dev
+    require(f"{os.major(dev)}:{os.minor(dev)}" == cfg["mount_id"])
     path = directory / "ledger.json"
     identity = [cfg[k] for k in ("project", "postgres_system_id", "epoch", "mount_id")]
     with (directory / "crawl.lock").open("a") as lock:
