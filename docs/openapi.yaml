@@ -239,7 +239,11 @@ paths:
       summary: Report active deployment capabilities and coverage knowledge
       responses:
         '200':
-          description: The running contract. Unknown history is distinct from an empty query result.
+          description: >
+            The running contract. Coverage `unknown` means history has not been
+            assessed. Coverage `empty` means an assessed window contained no
+            matching records. Coverage `available` means assessed records exist.
+            `generation` is omitted on the legacy baseline.
           content:
             application/json:
               schema:
@@ -391,6 +395,9 @@ paths:
             Found and missing events. Found event payloads include eventual
             engagement counters (`reply_count`, `repost_count`, `reaction_count`,
             `zap_count`, `zap_msats`, and nested `counts`) for note-card rendering.
+            A successful read omits `degraded`. When the batch read fails, the
+            handler still returns HTTP 200 with `degraded: true`, an empty
+            `events` list, and every requested ID in `missing`.
           content:
             application/json:
               schema:
@@ -442,6 +449,9 @@ paths:
           description: >-
             Projected note engagement counters. The measurement object identifies the
             shared metric dictionary and the note-counts projection version.
+            `reply_count`, `reaction_count`, `repost_count`, `zap_count`, and
+            `zap_msats` are always present, including authoritative zero.
+            `quote_count` is omitted unless it is greater than zero.
           content:
             application/json:
               schema:
@@ -637,7 +647,7 @@ paths:
           schema: { type: boolean, default: false }
       responses:
         '200':
-          description: Note payload with author summary, counts, thread context, quote/repost context, and optional conversation activity. A confirmed zero-reaction summary includes an empty reaction_breakdown and a nullable trusted_engagement_share in counts. The measurement object identifies the shared metric dictionary and note-counts projection.
+          description: "Note payload with author summary, counts, thread context, quote/repost context, and optional conversation activity. A confirmed zero-reaction summary includes an empty reaction_breakdown and a nullable trusted_engagement_share in counts. The measurement object identifies the shared metric dictionary and note-counts projection. When some optional projections are unavailable the payload includes partial true and Cache-Control no-store."
         '400':
           $ref: '#/components/responses/Error'
         '404':
@@ -1468,7 +1478,7 @@ paths:
     get:
       tags: [public]
       summary: Get bounded weekly analytics evidence for an indexed account
-      description: The API retention setting must match the worker. A week can be covered for the configured live relay scope after every required subscription has uninterrupted processed evidence for the interval. The scope_relays field lists those sources when verified. Empty or incomplete observations remain pending, and nonempty provisional counts are observed. Per-family status is covered, observed, pending, or limited. Zap amounts describe indexed Nostr receipts.
+      description: "The API retention setting must match the worker. A week can be covered for the configured live relay scope after every required subscription has uninterrupted processed evidence for the interval. The scope_relays field lists those sources when verified. Empty or incomplete observations remain pending, and nonempty provisional counts are observed. Per-family status is covered, observed, pending, or limited. Pending and limited families publish a null count. Covered and observed families publish an integer count, including authoritative zero when covered. Zap amounts describe indexed Nostr receipts."
       parameters:
         - { in: path, name: pubkey, required: true, schema: { type: string } }
         - { in: query, name: start, required: true, schema: { type: integer, format: int64 }, description: Inclusive Unix-second boundary }
@@ -4813,7 +4823,7 @@ components:
         projection_version: { type: string }
     NoteCountMetrics:
       type: object
-      required: [reply_count, reaction_count, repost_count, zap_count, zap_msats]
+      required: [reply_count, reaction_count, repost_count, zap_count, zap_msats, quote_count]
       properties:
         reply_count: { type: integer, format: int64, minimum: 0 }
         reaction_count: { type: integer, format: int64, minimum: 0 }
@@ -4822,13 +4832,21 @@ components:
         zap_msats: { type: integer, format: int64, minimum: 0 }
         quote_count: { type: integer, format: int64, minimum: 0 }
     NoteCountsBatchItem:
-      type: object
-      required: [event_id, status]
-      properties:
-        event_id: { type: string, pattern: '^[0-9a-f]{64}$' }
-        status: { type: string, enum: [available, missing] }
-        first_indexed_at: { type: string, format: date-time }
-        counts: { $ref: '#/components/schemas/NoteCountMetrics' }
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [event_id, status, first_indexed_at, counts]
+          properties:
+            event_id: { type: string, pattern: '^[0-9a-f]{64}$' }
+            status: { type: string, enum: [available] }
+            first_indexed_at: { type: string, format: date-time }
+            counts: { $ref: '#/components/schemas/NoteCountMetrics' }
+        - type: object
+          additionalProperties: false
+          required: [event_id, status]
+          properties:
+            event_id: { type: string, pattern: '^[0-9a-f]{64}$' }
+            status: { type: string, enum: [missing] }
     NoteCountsBatchResponse:
       type: object
       required: [measurement, measured_at, items]
@@ -4852,7 +4870,11 @@ components:
         repost_count: { type: integer, format: int64, minimum: 0 }
         zap_count: { type: integer, format: int64, minimum: 0 }
         zap_msats: { type: integer, format: int64, minimum: 0 }
-        quote_count: { type: integer, format: int64, minimum: 1 }
+        quote_count:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Present only when greater than zero. Omission is distinct from the always-present zero counters.
         measurement: { $ref: '#/components/schemas/AnalyticsMeasurement' }
         consistency: { type: string, enum: [eventual] }
         reaction_breakdown:
@@ -4898,7 +4920,11 @@ components:
       required: [status, count, items]
       properties:
         status: { type: string, enum: [covered, observed, pending, limited] }
-        count: { type: integer, nullable: true, minimum: 0 }
+        count:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Null when status is pending or limited. Zero is a valid covered count.
         items:
           type: array
           maxItems: 1000
@@ -4908,7 +4934,11 @@ components:
       required: [status, count, items]
       properties:
         status: { type: string, enum: [covered, observed, pending, limited] }
-        count: { type: integer, nullable: true, minimum: 0 }
+        count:
+          type: integer
+          nullable: true
+          minimum: 0
+          description: Null when status is pending or limited. Zero is a valid covered count.
         items:
           type: array
           maxItems: 1000

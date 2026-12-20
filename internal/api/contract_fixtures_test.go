@@ -21,8 +21,10 @@ func TestPublishedContractFixturesMatchOpenAPI(t *testing.T) {
 		{"batch-counts.json", "post", "/api/v1/events/batch/counts"},
 		{"event-counts.json", "get", "/api/v1/events/{id}/counts"},
 		{"event-seen-on.json", "get", "/api/v1/events/{id}/seen-on"},
+		{"events-batch.json", "post", "/api/v1/events/batch"},
 		{"events-batch-degraded.json", "post", "/api/v1/events/batch"},
 		{"weekly-analytics.json", "get", "/api/v1/authors/{pubkey}/analytics/weekly"},
+		{"weekly-analytics-pending.json", "get", "/api/v1/authors/{pubkey}/analytics/weekly"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
