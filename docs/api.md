@@ -402,6 +402,20 @@ Detailed request and response contracts live in [openapi.yaml](openapi.yaml).
 
 This document is the map. The OpenAPI file is the schema.
 
+The OpenAPI policy stays one-way: declared contract-owned routes must appear in the specification, and the runtime may still expose internal routes that are not part of the public contract. A missing response schema is incomplete documentation, not a claim that the route is absent.
+
+Consumers should pin an exact source revision. Do not generate types from a mutable sibling checkout or from `main` at build time.
+
+```bash
+# From a NostrMash checkout of the intended commit:
+python3 scripts/release/publish-contract.py --source-sha "$(git rev-parse HEAD)"
+
+# Then generate types from the published file for that SHA:
+# dist/contracts/<40-char-sha>/openapi.yaml
+```
+
+The published directory contains `openapi.yaml`, `manifest.json`, and sanitized response fixtures under `fixtures/`. GitHub Actions also uploads `nostrmash-openapi-<sha>` for the same revision.
+
 ## Pagination, cursors, and errors
 
 Pagination in the current native API is simple and explicit:

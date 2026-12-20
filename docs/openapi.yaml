@@ -250,6 +250,11 @@ paths:
                     type: integer
                   applied_policy:
                     type: string
+                  generation:
+                    type: integer
+                    format: int64
+                    minimum: 1
+                    description: Present when a coordinated lifecycle generation is serving. Omitted on the legacy baseline.
                   features:
                     type: object
                     additionalProperties:
@@ -399,6 +404,9 @@ paths:
                   missing:
                     type: array
                     items: { type: string }
+                  degraded:
+                    type: boolean
+                    description: Present and true when the batch read failed and every requested ID is reported missing.
                 required: [events, missing]
         '400':
           $ref: '#/components/responses/Error'
@@ -414,6 +422,10 @@ paths:
       responses:
         '200':
           description: Seen-on rows
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSeenOnResponse'
         '404':
           $ref: '#/components/responses/Error'
   /api/v1/events/{id}/counts:
@@ -430,6 +442,10 @@ paths:
           description: >-
             Projected note engagement counters. The measurement object identifies the
             shared metric dictionary and the note-counts projection version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventCountsResponse'
   /api/v1/events/{id}/replies:
     get:
       tags: [public]
@@ -537,6 +553,10 @@ paths:
       responses:
         '200':
           description: A measurement envelope and one available or missing result per distinct requested event ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoteCountsBatchResponse'
         '400':
           $ref: '#/components/responses/Error'
         '503':
@@ -1459,27 +1479,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [measurement, measured_at, coverage]
-                additionalProperties: true
-                properties:
-                  measurement: { $ref: '#/components/schemas/AnalyticsMeasurement' }
-                  measured_at:
-                    type: string
-                    format: date-time
-                    description: NostrMash request time for the measurement, independent of ingestion.
-                  coverage:
-                    type: object
-                    required: [retained_from, conversations_reason, support_reason]
-                    properties:
-                      retained_from: { type: integer, format: int64 }
-                      conversations_reason: { $ref: '#/components/schemas/AnalyticsCoverageReason' }
-                      support_reason: { $ref: '#/components/schemas/AnalyticsCoverageReason' }
-                      scope_relays:
-                        type: array
-                        maxItems: 100
-                        items: { type: string }
-                        description: Configured live relays verified across the requested period.
+                $ref: '#/components/schemas/WeeklyAnalyticsResponse'
         '400':
           $ref: '#/components/responses/Error'
         '503':
@@ -4811,6 +4811,137 @@ components:
         source: { type: string, enum: [nostrmash] }
         dictionary_version: { type: string }
         projection_version: { type: string }
+    NoteCountMetrics:
+      type: object
+      required: [reply_count, reaction_count, repost_count, zap_count, zap_msats]
+      properties:
+        reply_count: { type: integer, format: int64, minimum: 0 }
+        reaction_count: { type: integer, format: int64, minimum: 0 }
+        repost_count: { type: integer, format: int64, minimum: 0 }
+        zap_count: { type: integer, format: int64, minimum: 0 }
+        zap_msats: { type: integer, format: int64, minimum: 0 }
+        quote_count: { type: integer, format: int64, minimum: 0 }
+    NoteCountsBatchItem:
+      type: object
+      required: [event_id, status]
+      properties:
+        event_id: { type: string, pattern: '^[0-9a-f]{64}$' }
+        status: { type: string, enum: [available, missing] }
+        first_indexed_at: { type: string, format: date-time }
+        counts: { $ref: '#/components/schemas/NoteCountMetrics' }
+    NoteCountsBatchResponse:
+      type: object
+      required: [measurement, measured_at, items]
+      properties:
+        measurement: { $ref: '#/components/schemas/AnalyticsMeasurement' }
+        measured_at:
+          type: string
+          format: date-time
+          description: Start of the source read, distinct from each event first-index time.
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/NoteCountsBatchItem' }
+    EventCountsResponse:
+      type: object
+      required: [event_id, reply_count, reaction_count, repost_count, zap_count, zap_msats, measurement, consistency]
+      properties:
+        event_id: { type: string }
+        reply_count: { type: integer, format: int64, minimum: 0 }
+        reaction_count: { type: integer, format: int64, minimum: 0 }
+        repost_count: { type: integer, format: int64, minimum: 0 }
+        zap_count: { type: integer, format: int64, minimum: 0 }
+        zap_msats: { type: integer, format: int64, minimum: 0 }
+        quote_count: { type: integer, format: int64, minimum: 1 }
+        measurement: { $ref: '#/components/schemas/AnalyticsMeasurement' }
+        consistency: { type: string, enum: [eventual] }
+        reaction_breakdown:
+          type: array
+          items: { type: object, additionalProperties: true }
+        trusted_engagement_share: { type: number }
+    EventSeenOnResponse:
+      type: object
+      required: [event_id, seen_on]
+      properties:
+        event_id: { type: string }
+        seen_on:
+          type: array
+          items:
+            type: object
+            required: [relay_url, seen_at]
+            properties:
+              relay_url: { type: string }
+              seen_at: { type: string, format: date-time }
+    WeeklyEvidenceReply:
+      type: object
+      required: [id, at, actor, parent, root, excerpt, parent_excerpt]
+      properties:
+        id: { type: string, pattern: '^[0-9a-f]{64}$' }
+        at: { type: integer, format: int64 }
+        actor: { type: string, pattern: '^[0-9a-f]{64}$' }
+        parent: { type: string, pattern: '^[0-9a-f]{64}$' }
+        root: { type: string, pattern: '^[0-9a-f]{64}$' }
+        excerpt: { type: string }
+        parent_excerpt: { type: string }
+    WeeklyEvidenceZap:
+      type: object
+      required: [id, at, sats, target, target_id]
+      properties:
+        id: { type: string, pattern: '^[0-9a-f]{64}$' }
+        at: { type: integer, format: int64 }
+        sats: { type: integer, format: int64, minimum: 0 }
+        target: { type: string, enum: [profile, work, unknown] }
+        target_id: { type: string }
+        public_sender: { type: string, pattern: '^[0-9a-f]{64}$' }
+    WeeklyConversationEvidence:
+      type: object
+      required: [status, count, items]
+      properties:
+        status: { type: string, enum: [covered, observed, pending, limited] }
+        count: { type: integer, nullable: true, minimum: 0 }
+        items:
+          type: array
+          maxItems: 1000
+          items: { $ref: '#/components/schemas/WeeklyEvidenceReply' }
+    WeeklySupportEvidence:
+      type: object
+      required: [status, count, items]
+      properties:
+        status: { type: string, enum: [covered, observed, pending, limited] }
+        count: { type: integer, nullable: true, minimum: 0 }
+        items:
+          type: array
+          maxItems: 1000
+          items: { $ref: '#/components/schemas/WeeklyEvidenceZap' }
+    WeeklyAnalyticsResponse:
+      type: object
+      required: [measurement, measured_at, coverage, pubkey, start, end, revision, coverage_start, conversations, support_public_attribution, support]
+      properties:
+        measurement: { $ref: '#/components/schemas/AnalyticsMeasurement' }
+        measured_at:
+          type: string
+          format: date-time
+          description: NostrMash request time for the measurement, independent of ingestion.
+        coverage:
+          type: object
+          required: [retained_from, conversations_reason, support_reason]
+          properties:
+            retained_from: { type: integer, format: int64 }
+            conversations_reason: { $ref: '#/components/schemas/AnalyticsCoverageReason' }
+            support_reason: { $ref: '#/components/schemas/AnalyticsCoverageReason' }
+            scope_relays:
+              type: array
+              maxItems: 100
+              items: { type: string }
+              description: Configured live relays verified across the requested period.
+        pubkey: { type: string, pattern: '^[0-9a-f]{64}$' }
+        start: { type: integer, format: int64 }
+        end: { type: integer, format: int64 }
+        revision: { type: string, pattern: '^[0-9a-f]{64}$' }
+        coverage_start: { type: integer, format: int64 }
+        conversations: { $ref: '#/components/schemas/WeeklyConversationEvidence' }
+        support_public_attribution: { type: boolean }
+        support: { $ref: '#/components/schemas/WeeklySupportEvidence' }
     AnalyticsCoverageReason:
       type: string
       enum: [indexed_scope_confirmed, coverage_unconfirmed, projection_pending, evidence_limit, outside_retention]

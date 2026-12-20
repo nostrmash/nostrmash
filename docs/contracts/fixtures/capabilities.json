@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "applied_policy": "legacy",
+  "features": {
+    "identity": { "support": "supported", "coverage": "unknown" },
+    "graph_and_trust": { "support": "supported", "coverage": "unknown" },
+    "conversations": { "support": "supported", "coverage": "unknown" },
+    "engagement": { "support": "supported", "coverage": "unknown" },
+    "creator_analytics": { "support": "supported", "coverage": "unknown" },
+    "search_and_discovery": { "support": "supported", "coverage": "unknown" },
+    "relay_intelligence": { "support": "supported", "coverage": "unknown" },
+    "long_form_and_media": { "support": "supported", "coverage": "unknown" },
+    "communities": { "support": "supported", "coverage": "unknown" },
+    "live_activities": { "support": "supported", "coverage": "unknown" },
+    "polls_and_goals": { "support": "supported", "coverage": "unknown" },
+    "messaging": { "support": "supported", "coverage": "unknown" },
+    "network_statistics": { "support": "supported", "coverage": "unknown" },
+    "primal_compatibility": { "support": "supported", "coverage": "unknown", "v1_socket": true }
+  }
+}
