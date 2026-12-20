@@ -31,38 +31,51 @@ func (h *Handlers) RefreshEcosystemDailyRollup(ctx context.Context) error {
 		if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
 			return err
 		}
+		// Attach the per-relay JSON after aggregation. Including the same
+		// wide kind histogram in every sighting's sort key exhausted the
+		// temporary-file budget even for a day with only twelve relays.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO relay_propagation_daily (
 				day, relay_url, events_seen, first_seen_count, exclusive_count,
 				latency_p50_ms, latency_p90_ms, future_dated_count, untrusted_event_share, kind_mix
 			)
-			SELECT
-				$1::date,
-				er.relay_url,
-				count(*)::bigint,
-				count(*) FILTER (WHERE er.is_first_seen)::bigint,
-				count(*) FILTER (WHERE per_event.relay_n = 1)::bigint,
-				COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY lat.latency_ms) FILTER (WHERE lat.latency_ms BETWEEN 0 AND 86400000), 0),
-				COALESCE(percentile_cont(0.9) WITHIN GROUP (ORDER BY lat.latency_ms) FILTER (WHERE lat.latency_ms BETWEEN 0 AND 86400000), 0),
-				count(*) FILTER (WHERE lat.latency_ms < 0)::bigint,
-				CASE
-					WHEN NOT EXISTS (SELECT 1 FROM trust_graph_snapshot) THEN NULL
-					ELSE count(*) FILTER (WHERE ts.pubkey IS NULL)::double precision / NULLIF(count(*), 0)
-				END,
-				COALESCE(kind_mix.mix, '{}'::jsonb)
-			FROM event_relays er
-			JOIN events e ON e.id = er.event_id
-			JOIN (
-				SELECT event_id, count(*)::bigint AS relay_n
-				FROM event_relays
-				WHERE seen_at >= $1::date AND seen_at < $1::date + interval '1 day'
-				GROUP BY event_id
-			) per_event ON per_event.event_id = er.event_id
-			CROSS JOIN LATERAL (
-				SELECT (EXTRACT(EPOCH FROM (er.seen_at - to_timestamp(e.created_at))) * 1000)::double precision AS latency_ms
-			) lat
-			LEFT JOIN trust_graph_snapshot ts ON ts.pubkey = e.pubkey
-			LEFT JOIN (
+			WITH propagation (
+				day, relay_url, events_seen, first_seen_count, exclusive_count,
+				latency_p50_ms, latency_p90_ms, future_dated_count, untrusted_event_share
+			) AS (
+				SELECT
+					$1::date,
+					er.relay_url,
+					count(*)::bigint,
+					count(*) FILTER (WHERE er.is_first_seen)::bigint,
+					count(*) FILTER (WHERE per_event.relay_n = 1)::bigint,
+					COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY lat.latency_ms) FILTER (WHERE lat.latency_ms BETWEEN 0 AND 86400000), 0),
+					COALESCE(percentile_cont(0.9) WITHIN GROUP (ORDER BY lat.latency_ms) FILTER (WHERE lat.latency_ms BETWEEN 0 AND 86400000), 0),
+					count(*) FILTER (WHERE lat.latency_ms < 0)::bigint,
+					CASE
+						WHEN NOT EXISTS (SELECT 1 FROM trust_graph_snapshot) THEN NULL
+						ELSE count(*) FILTER (WHERE ts.pubkey IS NULL)::double precision / NULLIF(count(*), 0)
+					END
+				FROM event_relays er
+				JOIN events e ON e.id = er.event_id
+				JOIN (
+					SELECT event_id, count(*)::bigint AS relay_n
+					FROM event_relays
+					WHERE seen_at >= $1::date AND seen_at < $1::date + interval '1 day'
+					GROUP BY event_id
+				) per_event ON per_event.event_id = er.event_id
+				CROSS JOIN LATERAL (
+					SELECT (EXTRACT(EPOCH FROM (er.seen_at - to_timestamp(e.created_at))) * 1000)::double precision AS latency_ms
+				) lat
+				LEFT JOIN trust_graph_snapshot ts ON ts.pubkey = e.pubkey
+				WHERE er.seen_at >= $1::date AND er.seen_at < $1::date + interval '1 day'
+				  AND NOT EXISTS (
+				      SELECT 1 FROM relay_probe_identities spi
+				      WHERE spi.pubkey = e.pubkey
+				        AND (spi.expires_at IS NULL OR spi.expires_at > now())
+				  )
+				GROUP BY er.relay_url
+			), kind_mix AS (
 				SELECT per_kind.relay_url, jsonb_object_agg(per_kind.kind::text, per_kind.n) AS mix
 				FROM (
 					SELECT er2.relay_url, e2.kind, count(*)::bigint AS n
@@ -78,14 +91,12 @@ func (h *Handlers) RefreshEcosystemDailyRollup(ctx context.Context) error {
 					GROUP BY er2.relay_url, e2.kind
 				) per_kind
 				GROUP BY per_kind.relay_url
-			) kind_mix ON kind_mix.relay_url = er.relay_url
-			WHERE er.seen_at >= $1::date AND er.seen_at < $1::date + interval '1 day'
-			  AND NOT EXISTS (
-			      SELECT 1 FROM relay_probe_identities spi
-			      WHERE spi.pubkey = e.pubkey
-			        AND (spi.expires_at IS NULL OR spi.expires_at > now())
-			  )
-			GROUP BY er.relay_url, kind_mix.mix
+			)
+			SELECT p.day, p.relay_url, p.events_seen, p.first_seen_count, p.exclusive_count,
+			       p.latency_p50_ms, p.latency_p90_ms, p.future_dated_count, p.untrusted_event_share,
+			       COALESCE(kind_mix.mix, '{}'::jsonb)
+			FROM propagation p
+			LEFT JOIN kind_mix USING (relay_url)
 			ON CONFLICT (day, relay_url) DO UPDATE
 			SET events_seen = EXCLUDED.events_seen,
 			    first_seen_count = EXCLUDED.first_seen_count,
