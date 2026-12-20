@@ -8,6 +8,7 @@ on:
       - ops/lifecycle-operating-136
       - ops/recurring-lifecycle-qualification
       - ops/finish-autonomous
+      - ops/expiry-exact-page
 
 permissions:
   contents: read
@@ -86,7 +87,12 @@ jobs:
           "${psql[@]}" -v audit_role=kind1_audit_fixture < scripts/ops/provision-lifecycle-audit-role.sql
           "${psql[@]}" -v audit_role=kind1_audit_fixture -v digest="$digest" < scripts/ops/monitor-kind1-age.sql | jq -e '.generation==1 and .coverage=="partial" and .old_both_clocks==0 and .current_receipts==0'
       - name: Qualify the exact actor, live signed custody and closed-frontier controls
-        run: go test ./internal/store ./internal/store/retention -run 'LifecycleExactKind1ExpiryActor|LifecycleLiveReceiptAndCheckpointFence|LifecycleAudit|PreviewLifecycle' -v -count=1 -timeout=3m
+        run: |
+          go test ./cmd/verify-kind1-recovery
+          python3 -B -m unittest discover -s scripts/ops -p test_settle_kind1_ticket.py
+          export TEST_EXPIRY_VERIFIER="$RUNNER_TEMP/verify-kind1-recovery"
+          go build -o "$TEST_EXPIRY_VERIFIER" ./cmd/verify-kind1-recovery
+          go test ./internal/store ./internal/store/retention -run 'LifecycleExactKind1ExpiryActor|LifecycleLiveReceiptAndCheckpointFence|LifecycleAudit|PreviewLifecycle' -v -count=1 -timeout=3m
       - name: Read the next exact page through the restricted application command
         run: |
           export DATABASE_URL="$TEST_EXPIRY_AUDIT_LOGIN_URL"
