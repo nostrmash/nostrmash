@@ -11,9 +11,9 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/api"
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
+	"github.com/nostrmash/nostrmash/internal/qualification"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
-	"github.com/nostrmash/nostrmash/internal/store/qualification"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
