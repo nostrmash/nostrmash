@@ -14,6 +14,8 @@ The hosted cold-restore workflow uses real application and edge builds and dispo
 
 Use `scripts/ops/production-readback.py --project "$COMPOSE_PROJECT_NAME"` for serving identity and operational settings. It validates and returns a fixed set of fields. Full Docker environment, Compose output and health logs belong inside the private operator boundary. In particular, avoid rendering selected identity and an environment listing in the same Docker format string.
 
+`scripts/ops/qualify-production.py --fixture DIR` judges a captured evidence directory and prints `correctness: pass|fail` separately from `operational: ok|warning`. Required serving roles must report one exact source SHA. Storage pressure, stale or unavailable observations, partial monitoring coverage, delayed worker progress, and independent upstream failures are operational warnings unless the deploy itself is wrong. A missing observation is unavailable, not healthy. The script does not collect live production state, change Coolify, or replace the existing release dispatcher.
+
 Alertmanager belongs to its separate observability deployment. App archive capture and generated recovery definitions exclude its `ALERTMANAGER_*` settings. The manifest contains the saved application's configuration hash and accepts only known receipt fields. Historical archives keep their original, verified contents under private custody. Generating a recovery definition from them excludes those alert transport settings. Rotation and current receiver verification remain separate from application rollback.
 
 ## Deployments with unchanged runtime code
