@@ -86,3 +86,44 @@ func TestQualificationOneShotBindsExpiryWithholdsAndDoesNotRetry(t *testing.T) {
 	}
 	assertPhase(3, "draining")
 }
+
+func TestPublicQualificationHonorsScopeAndSeparatesSyntheticAdmissions(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	seed, floor, target := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("INSERT INTO trust_seeds(pubkey) VALUES ($1)", seed)
+	exec(`INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops)
+  VALUES ($1,0,true,0),($2,1,false,NULL)`, seed, floor)
+	exec(`INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+    SELECT pk,pk,100,3,'sig','','{}'::jsonb FROM unnest($1::text[]) pk`, []string{seed, floor})
+	exec(`INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+  VALUES ($1,$2,$2,100,1),($1,$3,$3,100,1)`, target, seed, floor)
+	if _, err := s.AdvancePublicQualification(ctx, "wrong"); err == nil {
+		t.Fatal("mismatched authority admitted")
+	}
+	progress, err := s.AdvancePublicQualification(ctx, "")
+	if err != nil || progress.Phase != "ready" || progress.Generation != 1 || progress.Voters != 1 {
+		t.Fatalf("first public generation: %+v %v", progress, err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT follower_count FROM qualified_audience_counts WHERE pubkey=$1`, target).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("synthetic admission affected count: %d %v", count, err)
+	}
+	exec("DELETE FROM follower_edges WHERE follower_pubkey=$1", seed)
+	progress, err = s.AdvancePublicQualification(ctx, "")
+	if err != nil || progress.Reconciled != 1 || progress.Generation != 1 {
+		t.Fatalf("repair: %+v %v", progress, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT follower_count FROM read_qualified_follower_count($1,true)`, target).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("last vote removal: %d %v", count, err)
+	}
+	exec("INSERT INTO trust_seeds(pubkey) VALUES ($1)", floor)
+	if _, err := s.AdvancePublicQualification(ctx, ""); err == nil {
+		t.Fatal("resumed with changed seeds")
+	}
+}

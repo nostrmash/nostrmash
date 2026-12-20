@@ -330,6 +330,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		OpenRankingMaxScoreAge:   cfg.OpenRanking.MaxScoreAge,
 		OpenRankingSearchEnabled: cfg.OpenRanking.SearchEnabled,
 		AudienceEnabled:          cfg.AudienceEnabled,
+		AudienceQualified:        cfg.AudienceQualified,
 		RelayIntel:               cfg.RelayIntel,
 
 		RelationshipWitnessToken: cfg.HTTP.RelationshipWitnessToken,

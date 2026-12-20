@@ -109,7 +109,7 @@ def main():
     command = args.command
     if command[:1] == ["--"]:
         command = command[1:]
-    if not command or command[-1] != "qualification-shadow-once":
+    if not command or command[-1] not in ("qualification-shadow-once", "qualification-publish-once"):
         parser.error("supply the one-shot trust_worker command as exact arguments")
     try:
         config = json.loads(args.config.read_text(encoding="utf-8"))

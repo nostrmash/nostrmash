@@ -77,6 +77,7 @@ type Handlers struct {
 	openRankingMaxScoreAge   time.Duration
 	openRankingSearchEnabled bool
 	audienceEnabled          bool
+	audienceQualified        bool
 	relayIntel               *relayintel.Service
 	optimizeGate             *optimizeGate
 
@@ -98,6 +99,7 @@ type HandlersOptions struct {
 	OpenRankingMaxScoreAge   time.Duration
 	OpenRankingSearchEnabled bool
 	AudienceEnabled          bool
+	AudienceQualified        bool
 	RelayIntel               config.RelayIntelConfig
 
 	RelationshipWitnessToken string
@@ -170,6 +172,7 @@ func NewHandlersWithOptions(reader EventReader, options HandlersOptions) (Handle
 		openRankingMaxScoreAge:   options.OpenRankingMaxScoreAge,
 		openRankingSearchEnabled: options.OpenRankingSearchEnabled,
 		audienceEnabled:          options.AudienceEnabled,
+		audienceQualified:        options.AudienceQualified,
 		relayIntel:               relayIntelService,
 		optimizeGate:             optimizeGate,
 

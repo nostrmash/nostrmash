@@ -82,7 +82,7 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusUnprocessableEntity, "invalid_pubkey", "pubkey must be 64 lowercase hexadecimal characters")
 		return
 	}
-	scores, ttl := h.openRankingScores(w, r, []string{pubkey})
+	scores, ttl, publishedAt := h.openRankingScores(w, r, []string{pubkey})
 	if ttl == 0 {
 		return
 	}
@@ -91,20 +91,37 @@ func (h Handlers) PostOpenRankingStats(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", "pubkey is outside the NostrMash trust projection")
 		return
 	}
-	var followers, follows *int64
+	var followers, follows, qualifiedFollowers *int64
 	if h.audienceEnabled {
-		audience := h.service.GetAudience(r.Context(), pubkey)
+		audience := h.service.GetAudience(r.Context(), pubkey, h.audienceQualified)
 		follows = audience.Follows
 		if audience.Observed.Status == readmodel.AudienceReady {
 			followers = audience.Observed.Count
 		}
+		ttl = openRankingTTL(publishedAt, time.Now(), h.openRankingMaxScoreAge)
+		if ttl == 0 {
+			w.Header().Set("Retry-After", "60")
+			writeError(r.Context(), w, http.StatusServiceUnavailable, "ranking_stale", "the published trust scores are stale")
+			return
+		}
+		qualified := audience.Qualified
+		if qualified.Status == readmodel.AudienceReady && qualified.ExpiresAt != nil {
+			if remaining := int(time.Until(*qualified.ExpiresAt) / time.Second); remaining > 0 {
+				qualifiedFollowers = qualified.Count
+				ttl = min(ttl, remaining)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		openRankingScore
-		TTL       int    `json:"ttl"`
-		Followers *int64 `json:"followers,omitempty"`
-		Follows   *int64 `json:"follows,omitempty"`
-	}{openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl, Followers: followers, Follows: follows})
+		TTL                int    `json:"ttl"`
+		Followers          *int64 `json:"followers,omitempty"`
+		Follows            *int64 `json:"follows,omitempty"`
+		QualifiedFollowers *int64 `json:"qualified_followers,omitempty"`
+	}{
+		openRankingScore: openRankingScore{Pubkey: pubkey, Rank: score}, TTL: ttl,
+		Followers: followers, Follows: follows, QualifiedFollowers: qualifiedFollowers,
+	})
 }
 
 func (h Handlers) PostOpenRankingRank(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +153,7 @@ func (h Handlers) PostOpenRankingRank(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(limit, value)
 	}
-	scores, ttl := h.openRankingScores(w, r, pubkeys)
+	scores, ttl, _ := h.openRankingScores(w, r, pubkeys)
 	if ttl == 0 {
 		return
 	}
@@ -235,15 +252,15 @@ func openRankingTTL(publishedAt, now time.Time, maxAge time.Duration) int {
 	return int(min(remaining, openRankingCacheHintMax) / time.Second)
 }
 
-func (h Handlers) openRankingScores(w http.ResponseWriter, r *http.Request, pubkeys []string) (map[string]float64, int) {
+func (h Handlers) openRankingScores(w http.ResponseWriter, r *http.Request, pubkeys []string) (map[string]float64, int, time.Time) {
 	ctx := r.Context()
 	snapshot, err := h.service.GetTrustRankingSnapshot(ctx, pubkeys)
 	if ctx.Err() != nil {
-		return nil, 0
+		return nil, 0, time.Time{}
 	}
 	if err == nil && snapshot.PublishedAt != nil {
 		if ttl := openRankingTTL(*snapshot.PublishedAt, time.Now(), h.openRankingMaxScoreAge); ttl > 0 {
-			return snapshot.Scores, ttl
+			return snapshot.Scores, ttl, *snapshot.PublishedAt
 		}
 	}
 
@@ -259,5 +276,5 @@ func (h Handlers) openRankingScores(w http.ResponseWriter, r *http.Request, pubk
 	default:
 		writeError(ctx, w, http.StatusServiceUnavailable, "ranking_stale", "the published trust scores are stale")
 	}
-	return nil, 0
+	return nil, 0, time.Time{}
 }

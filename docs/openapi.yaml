@@ -58,7 +58,8 @@ paths:
                     properties:
                       ttl: { type: integer, minimum: 1, maximum: 60, description: Application cache hint in seconds bounded by remaining score freshness. }
                       followers: { type: integer, minimum: 0, description: Optional bounded count of valid followers in the local graph projection. }
-                      follows: { type: integer, minimum: 0, description: Optional count from the verified locally authoritative outgoing contact list. }
+                      qualified_followers: { type: integer, minimum: 0, description: Optional provider extension from a ready qualification generation. TTL also respects the qualification expiry. }
+                      follows: { type: integer, minimum: 0, description: Optional valid targets in the verified locally authoritative outgoing list. }
         '202': { $ref: '#/components/responses/OpenRankingBuilding' }
         '400': { $ref: '#/components/responses/OpenRankingError' }
         '404': { $ref: '#/components/responses/OpenRankingError' }
@@ -4706,6 +4707,7 @@ components:
         count: { type: integer, minimum: 0, description: Present only with ready status. Zero is a valid assessed count. }
         observed_at: { type: string, format: date-time }
         computed_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
         policy: { type: string }
         generation: { type: integer, format: int64 }
         reason: { type: string }
