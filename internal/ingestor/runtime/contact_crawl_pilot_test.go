@@ -9,8 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/ingestor/crawlbudget"
@@ -261,5 +264,76 @@ func TestCrawlRefreshPermitUsesExactIdentityAndTwoWALReservations(t *testing.T) 
 	state.PredecessorEventID = strings.Repeat("d", 64)
 	if pilot.checkPressure(state, now).Safe {
 		t.Fatal("different predecessor extended the pressure heartbeat")
+	}
+}
+
+func TestCrawlSingleUseRotatesBetweenLanesWithoutRestart(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "status")
+	cfg := config.IngestorContactCrawlConfig{Enabled: true, Interval: 10 * time.Millisecond, PilotFile: filepath.Join(dir, "permit"), BatchSize: 1, MaxRelaysPerPubkey: 1, RelayAllowlist: []string{"wss://approved.example"}, RetryDelay: time.Minute, RefetchInterval: time.Hour}
+	author := strings.Repeat("a", 64)
+	st := &fakeContactCrawlStore{claimed: []store.ContactListCrawlEntry{{Pubkey: author}}, state: "missing"}
+	var calls atomic.Int32
+	fetch := fakeCrawlFetcher(func(context.Context, string, []backfill.PageRequest, backfill.PageLimits) (backfill.PageResult, error) {
+		calls.Add(1)
+		return backfill.PageResult{EOSESeen: true, BytesRead: 42}, nil
+	})
+	ctx, stop := context.WithTimeout(t.Context(), 4*time.Second)
+	done := make(chan struct{})
+	defer func() { stop(); <-done }()
+	go func() {
+		defer close(done)
+		runContactListCrawlLoop(ctx, nil, st, cfg, cfg.RelayAllowlist, nil, nil, true, fetch, &crawlRecoveryAdmission{
+			statusPath: ready, maxEdgeWritesPerAuthor: 64, checkSlot: func(context.Context, crawlPermitGrant) error { return nil },
+			handle: func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error {
+				return errors.New("unexpected admission")
+			},
+		})
+	}()
+	read := func(previous string) crawlStatus {
+		t.Helper()
+		for ctx.Err() == nil {
+			var r crawlStatus
+			raw, err := os.ReadFile(ready)
+			if err == nil && json.Unmarshal(raw, &r) == nil && r.Ready != "" && r.Ready != previous {
+				return r
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("no fresh opportunity")
+		return crawlStatus{}
+	}
+	status := read("")
+	for i, mode := range []string{firstImportPermitMode, refreshPermitMode, firstImportPermitMode} {
+		now := time.Now()
+		state := crawlPilotFile{Mode: mode, SingleUse: true, Author: author, Relays: cfg.RelayAllowlist, MaxRequestsPerRelay: 1, MaxWALBytesPerAttempt: 512 << 20, Pressure: crawlbudget.Pressure{Safe: true, HealthyUntil: now.Add(10 * time.Second)}}
+		if mode == refreshPermitMode {
+			state.RetirementWALBytes = 32 << 20
+			state.CandidateEventID = strings.Repeat("b", 64)
+			state.PredecessorEventID = strings.Repeat("c", 64)
+		}
+		state.Lease = crawlbudget.Lease{Process: status.Ready, ExpiresAt: now.Add(40 * time.Second), Maximum: worstCrawlCycle(cfg, 64, state.MaxWALBytesPerAttempt+state.RetirementWALBytes)}
+		if i == 2 {
+			state.Lease.ExpiresAt = now.Add(-time.Second)
+		}
+		raw, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.PilotFile, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		status = read(status.Ready)
+		want := int64(1)
+		if i == 2 {
+			want = 0
+		}
+		if status.Last.Process != state.Lease.Process || status.Last.Requests != want {
+			t.Fatalf("bad receipt %+v", status)
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("replayed or expired permit dispatched: %d", calls.Load())
 	}
 }

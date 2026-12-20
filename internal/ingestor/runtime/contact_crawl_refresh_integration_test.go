@@ -137,6 +137,29 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 		Scan(&frontierExists); err != nil || frontierExists {
 		t.Fatalf("wrong predecessor enrolled a frontier row: %t %v", frontierExists, err)
 	}
+	// Interrupt before enqueue, then restart. A failed refresh must release
+	// its own lease, retain the previous graph and respect the retry floor.
+	for i := 0; i < 2; i++ {
+		claims, err := active.ClaimOrEnrollContactListRefresh(ctx, grant.author, grant.predecessor, time.Minute, 100)
+		if err != nil || len(claims) != 1 {
+			t.Fatalf("claim refresh: %v %v", claims, err)
+		}
+		if i == 0 {
+			err = active.ReleaseUnqueuedContactListFirstImport(ctx, claims[0])
+		} else {
+			err = active.MarkContactListCrawlFailed(ctx, claims[0], time.Minute, errors.New("partial"))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settled bool
+		if err = pool.QueryRow(ctx, `SELECT lease_token IS NULL AND lease_until IS NULL AND found_list AND next_eligible_at>now() FROM contact_list_crawl WHERE pubkey=$1`, grant.author).Scan(&settled); err != nil || !settled {
+			t.Fatalf("refresh not deferred: %v", err)
+		}
+		if _, err = pool.Exec(ctx, `UPDATE contact_list_crawl SET next_eligible_at=now() WHERE pubkey=$1`, grant.author); err != nil {
+			t.Fatal(err)
+		}
+	}
 	run(grant)
 	if requests.Load() != 1 || debits.Load() != 1 {
 		t.Fatalf("matching grant dispatched %d relay requests and %d debits", requests.Load(), debits.Load())

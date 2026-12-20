@@ -24,6 +24,7 @@ type crawlRelayState struct {
 // A contact-crawl relay can have only one subscription in flight. Backoff and
 // the optional finite per-relay pilot ceiling apply across scheduling cycles.
 type crawlBackoff struct {
+	receipt      *crawlReceipt
 	mu           sync.Mutex
 	fetcher      crawlPageFetcher
 	failureDelay time.Duration
@@ -59,6 +60,9 @@ func (b *crawlBackoff) FetchBoundedPage(ctx context.Context, relay string, reque
 	// Cancelling the overall cycle is independent of the relay's health.
 	b.mu.Lock()
 	state.inFlight = false
+	if b.receipt != nil {
+		b.receipt.ResponseBytes += page.BytesRead
+	}
 	if ctx.Err() == nil && (err != nil || !page.EOSESeen) {
 		state.retryAfter = time.Now().Add(max(time.Second, b.failureDelay, page.RetryAfter))
 	}
