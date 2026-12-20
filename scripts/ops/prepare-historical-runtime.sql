@@ -52,6 +52,12 @@ BEGIN
         EXECUTE format('GRANT EXECUTE ON FUNCTION public.%I(%s) TO %I', permission.proname, permission.arguments, writer_login);
     END LOOP;
 
+    -- The public-schema grant loop cannot copy this scoped report writer.
+    IF to_regnamespace('lifecycle_expiry') IS NOT NULL AND
+       has_function_privilege(old_login,to_regprocedure('lifecycle_expiry.reserve_report_source(bigint,text,text)'),'EXECUTE') THEN
+        EXECUTE format('GRANT USAGE ON SCHEMA lifecycle_expiry TO %I',writer_login);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION lifecycle_expiry.reserve_report_source(bigint,text,text) TO %I',writer_login);
+    END IF;
     IF NOT has_function_privilege(writer_login,'public.lifecycle_claim_canonical_write()','EXECUTE')
         OR NOT has_table_privilege(writer_login,'public.events','SELECT')
         OR NOT has_table_privilege(writer_login,'public.events','INSERT')

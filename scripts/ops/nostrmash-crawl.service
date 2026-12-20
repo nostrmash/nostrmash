@@ -1,0 +1,20 @@
+[Unit]
+Description=NostrMash bounded signed contact-list admission
+After=docker.service nostrmash-v2-admission.service
+Requires=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/bin/python3 -Bu /opt/nostrmash-crawl/run-crawl-host.py /var/lib/nostrmash/crawl-state/host.json
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nostrmash/crawl-state /var/lib/nostrmash/contact-crawl
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

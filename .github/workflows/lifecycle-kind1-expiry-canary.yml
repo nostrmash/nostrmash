@@ -6,6 +6,8 @@ on:
       - ops/lifecycle-kind1-expiry-canary
       - ops/rolling-kind1-serving
       - ops/lifecycle-operating-136
+      - ops/recurring-lifecycle-qualification
+      - ops/finish-autonomous
 
 permissions:
   contents: read
@@ -45,6 +47,11 @@ jobs:
           ref: 33e24c2cb6f03d3ea1ecc49958392b6aa0f61cff
           path: minimum-source
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 2ed83d5a94d3b99cfabdb82e1daf9f45547fc528
+          path: deployed-actor
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.12'
@@ -59,15 +66,25 @@ jobs:
           digest=97325861bdbecc47f3e318842946f0305ee3d84237e4f67d77e924adbd3c7a62
           "${psql[@]}" -v activate=true -v generation=1 -v digest="$digest" < minimum-source/scripts/ops/change-lifecycle-authority.sql
           go run ./cmd/migrate
+          for script in select-crawl-first select-crawl-refresh-target crawl-settlement; do
+            "${psql[@]}" -v generation=1 -v digest="$digest" -v nonce="" -v previous="" -v candidate="" -v author="" \
+              -v recent='[]' -v after_id="" -v after_created=9223372036854775807 -v before_time=9223372036854775807 \
+              < "scripts/ops/$script.sql" | jq -e 'type=="object"'
+          done
           "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer NOLOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
           go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql > "$RUNNER_TEMP/expiry-actor.sql"
-          "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor.sql"
+          (cd deployed-actor && go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql) > "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          go run ./cmd/lifecycle-audit -print-kind1-expiry-frontier-upgrade-sql > "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
           "${psql[@]}" -c "SELECT NOT rolcanlogin, NOT EXISTS (SELECT FROM lifecycle_expiry.kind1_tickets) FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer'" | grep -Fx 't|t'
           "${psql[@]}" -c 'ALTER ROLE nostrmash_lifecycle_expirer LOGIN'
           "${psql[@]}" -c "CREATE ROLE kind1_creator_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ('creator',sha256('fixture-key-placeholder'::bytea),8)"
           "${psql[@]}" -v producer_login=kind1_creator_fixture -v evidence_owner=creator < scripts/ops/bind-lifecycle-reference-producer.sql
           "${psql[@]}" -c "CREATE ROLE kind1_audit_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'"
           "${psql[@]}" -v audit_role=kind1_audit_fixture < scripts/ops/provision-lifecycle-audit-role.sql
+          "${psql[@]}" -v audit_role=kind1_audit_fixture -v digest="$digest" < scripts/ops/monitor-kind1-age.sql | jq -e '.generation==1 and .coverage=="partial" and .old_both_clocks==0 and .current_receipts==0'
       - name: Qualify the exact actor, live signed custody and closed-frontier controls
         run: go test ./internal/store ./internal/store/retention -run 'LifecycleExactKind1ExpiryActor|LifecycleLiveReceiptAndCheckpointFence|LifecycleAudit|PreviewLifecycle' -v -count=1 -timeout=3m
       - name: Read the next exact page through the restricted application command

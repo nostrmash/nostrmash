@@ -176,6 +176,8 @@ def publish(path, data, healthy_until, safe, reader_gid=None, suspended=False):
             "max_wal_bytes_per_attempt": data["max_wal_bytes_per_attempt"],
             "pressure": {"safe": safe, "healthy_until": healthy_until.isoformat()},
         }
+        if data.get("single_use") is True:
+            state["single_use"] = True
         if data["mode"] == "bounded_refresh_v1":
             for key in ("candidate_event_id", "predecessor_event_id", "retirement_wal_bytes"):
                 state[key] = data[key]

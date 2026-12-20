@@ -16,6 +16,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 		return nil
 	}
 	return &crawlRecoveryAdmission{
+		statusPath: crawlStatusPath,
 		checkSlot: func(ctx context.Context, grant crawlPermitGrant) error {
 			if err := queue.CheckContactCrawlImportSlot(ctx, grant.process); err != nil {
 				return err

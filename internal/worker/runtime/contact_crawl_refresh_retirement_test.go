@@ -24,7 +24,10 @@ import (
 // scoped retirement. Run on an otherwise idle disposable cluster to
 // use the WAL deltas as operation cost measurements.
 func TestContactCrawlRefreshRetirement(t *testing.T) {
-	databaseURL := dbtest.DatabaseURL(t, "refresh retirement")
+	databaseURL := strings.TrimSpace(os.Getenv("TEST_CRAWL_RETIREMENT_DATABASE_URL"))
+	if databaseURL == "" {
+		databaseURL = dbtest.DatabaseURL(t, "refresh retirement")
+	}
 	for _, fixture := range []struct {
 		name                 string
 		relays               int
@@ -164,8 +167,8 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if err != nil || len(authors) != 1 {
 				t.Fatalf("claim refresh author: %+v, %v", authors, err)
 			}
-			// This functional test shares CI's PostgreSQL cluster. Actual
-			// WAL brake behavior is covered in the dedicated admission tests.
+			// The separate retirement operation below exercises the enforced
+			// WAL budget. Here the import grant isolates the refresh behavior.
 			observedAt := time.Now().UTC()
 			payload := jobs.ContactCrawlImportPayload{
 				LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
