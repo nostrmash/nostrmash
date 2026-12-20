@@ -8,6 +8,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/relayintel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
@@ -53,6 +54,13 @@ func TestLifecycleServingStartupRequiresExactManifestAndWriterBarriers(t *testin
 	if serving, ok := lifecycle.ServingFromContext(active); err != nil || !ok || serving.Generation != 1 || serving.Digest != policy.Digest {
 		t.Fatalf("positive startup: %+v, %v, %v", serving, ok, err)
 	}
+	if err := relayintel.RepairCanonicalBatch(active, pool, 1); err != nil {
+		t.Fatalf("bound canonical repair: %v", err)
+	}
+	var cursors int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM relay_intel_work_cursor WHERE work_name IN ('tie_repair','deletion_address_backfill')`).Scan(&cursors); err != nil || cursors != 2 {
+		t.Fatalf("canonical repair pages: cursors=%d err=%v", cursors, err)
+	}
 	db := store.NewPostgresStore(pool)
 	key := strings.Repeat("a", 64)
 	missing, err := db.GetProfilePublicStatsByPubkey(active, key)
@@ -83,6 +91,9 @@ func TestLifecycleServingStartupRequiresExactManifestAndWriterBarriers(t *testin
 	}
 	if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL,canonical_closed_before=1000`); err != nil {
 		t.Fatal(err)
+	}
+	if err := relayintel.RepairCanonicalBatch(active, pool, 1); err == nil || !strings.Contains(err.Error(), "stale generation") {
+		t.Fatalf("stale worker advanced canonical repair: %v", err)
 	}
 	if _, err := db.GetProfilePublicStatsByPubkey(active, key); !errors.Is(err, store.ErrLifecycleGeneration) {
 		t.Fatalf("old reader crossed authority boundary: %v", err)
