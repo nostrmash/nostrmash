@@ -76,8 +76,9 @@ BEGIN
         RAISE EXCEPTION 'the proposed UTC cohort already contains sources or historical state';
     END IF;
 
-    IF EXISTS (SELECT FROM pg_stat_activity WHERE usename IN (old_login, writer_login)) THEN
-        RAISE EXCEPTION 'serving writer sessions must be disconnected before election';
+    IF EXISTS (SELECT FROM pg_stat_activity WHERE usename IN (old_login, writer_login))
+        OR EXISTS (SELECT FROM pg_prepared_xacts WHERE database=current_database()) THEN
+        RAISE EXCEPTION 'serving writers and prepared transactions must be drained before election';
     END IF;
     FOREACH relation_name IN ARRAY relations LOOP
         EXECUTE format('SELECT EXISTS(SELECT FROM public.%I WHERE day >= $1)', relation_name)
@@ -112,4 +113,10 @@ SELECT epoch, authority_from, closed_through, prune_sealed FROM public.historica
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT, INSERT, UPDATE, DELETE ON TABLES FROM :"old_login";
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE USAGE, SELECT ON SEQUENCES FROM :"old_login";
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM :"old_login";
+DO $$
+BEGIN
+    IF clock_timestamp()::date + 1 <> current_setting('nostrmash.history.cutoff')::date THEN
+        RAISE EXCEPTION 'the live UTC election deadline has passed';
+    END IF;
+END $$;
 COMMIT;

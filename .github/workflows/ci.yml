@@ -352,7 +352,10 @@ jobs:
       - name: Test crawler pilot operator tools
         env:
           CRAWL_PILOT_TEST_DOCKER: '1'
-        run: python3 -B -m unittest discover -s scripts/ops -p 'test_crawl_pilot_*.py'
+        run: |
+          python3 -B -m unittest discover -s scripts/ops -p 'test_crawl_pilot_*.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_run_crawl_calendar.py'
+          python3 -B -m unittest discover -s scripts/ops -p 'test_plan_kind1_expiry.py'
       - name: Verify the one-shot qualification supervisor
         run: python3 -B -m unittest discover -s scripts/ops -p 'test_qualified_audience_shadow_once.py'
 

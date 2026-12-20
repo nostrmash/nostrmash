@@ -61,7 +61,14 @@ jobs:
           go run ./cmd/migrate
           "${psql[@]}" -c "CREATE ROLE nostrmash_lifecycle_expirer NOLOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; ALTER ROLE nostrmash_runtime PASSWORD 'ephemeral-fixture-role'"
           go run ./cmd/lifecycle-audit -print-kind1-expiry-install-sql > "$RUNNER_TEMP/expiry-actor.sql"
-          "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor.sql"
+          sed -e '/-- Authored times are integral seconds and serving withholds strictly/d' \
+            -e '/-- below the frontier. Include the last second of a fractional cutoff./d' \
+            -e 's/ceil(extract(epoch FROM age_cutoff))/floor(extract(epoch FROM age_cutoff))/' \
+            "$RUNNER_TEMP/expiry-actor.sql" > "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          "${psql[@]}" -v report_writer=nostrmash_runtime < "$RUNNER_TEMP/expiry-actor-predecessor.sql"
+          go run ./cmd/lifecycle-audit -print-kind1-expiry-frontier-upgrade-sql > "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
+          "${psql[@]}" < "$RUNNER_TEMP/expiry-frontier-upgrade.sql"
           "${psql[@]}" -c "SELECT NOT rolcanlogin, NOT EXISTS (SELECT FROM lifecycle_expiry.kind1_tickets) FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer'" | grep -Fx 't|t'
           "${psql[@]}" -c 'ALTER ROLE nostrmash_lifecycle_expirer LOGIN'
           "${psql[@]}" -c "CREATE ROLE kind1_creator_fixture LOGIN NOINHERIT PASSWORD 'ephemeral-fixture-role'; INSERT INTO lifecycle_evidence_owners(owner,public_key,pin_limit) VALUES ('creator',sha256('fixture-key-placeholder'::bytea),8)"

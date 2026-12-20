@@ -278,7 +278,9 @@ BEGIN
     IF deleted<>cardinality(exact_ids) THEN
         RAISE EXCEPTION 'the exact expiry page did not settle';
     END IF;
-    frontier := greatest(state_frontier, floor(extract(epoch FROM age_cutoff))::bigint);
+    -- Authored times are integral seconds and serving withholds strictly
+    -- below the frontier. Include the last second of a fractional cutoff.
+    frontier := greatest(state_frontier, ceil(extract(epoch FROM age_cutoff))::bigint);
     UPDATE public.lifecycle_policy_state SET canonical_closed_before=frontier WHERE singleton;
     wal_bytes := pg_wal_lsn_diff(pg_current_wal_insert_lsn(),initial_lsn)::bigint;
     IF wal_bytes >= ticket.max_wal_bytes THEN
