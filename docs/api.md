@@ -96,6 +96,18 @@ The native followers and same-account mutual-follows routes support `snapshot=tr
 
 Ordinary requests use their existing `limit` and keyset cursor. Subsequent requests can observe different evidence. Local snapshots do not establish completeness across Nostr relays.
 
+### Ranked followers
+
+`GET /api/v1/users/{pubkey}/ranked-followers` returns the exact first top-K page from the local follower projection and a single fresh score generation. The limit is 1–100. Scores descend and pubkeys break ties. Unranked local followers carry `ranked: false` and score zero. The response includes the publication time and run ID. A total is optional and appears only when the edge probe establishes it.
+
+The native route uses the discovery request budget and is disabled by default. It returns 503 when the score publication is stale, unavailable, or bounded probes fail to prove the requested top K. The route has no continuation. Ordinary chronological follower pages retain their existing cursor and behavior.
+
+### Exact verified NIP-05 search
+
+With `SEARCH_VERIFIED_NIP05_ENABLED` enabled, a full address on a relevance-sorted profile search can resolve directly to its unique locally verified current identity. The result has no continuation. The lookup checks the verified address against current profile metadata and detects an accepted metadata winner awaiting projection. If no current verification exists it falls back to ordinary lexical search. Conflicting proof, an oversized claim set or an unavailable proof read produces a degraded response. Prefixes and other approximate queries retain their existing ranking.
+
+The option defaults to disabled. Exact hexadecimal and npub lookups retain their existing behavior.
+
 ### Popular relays
 
 `GET /api/v1/relays/popular?scope=public` ranks canonical public relay URLs by distinct accounts declaring them for inbox or outbox. The other scopes are `public_inbox`, `public_outbox`, and `dm_inbox`. An unmarked kind 10002 entry counts toward both public roles and once in their union. A current kind 10002 replaces kind 3, including when its list is empty. A current kind 10050 supplies DM inbox membership.
@@ -250,7 +262,9 @@ A trusted application must capture each witness from a definitive signed-evidenc
 
 ## Versioned profile audience
 
-`GET /api/v1/profiles/{pubkey}/audience` is available with `API_VERSIONED_AUDIENCE_ENABLED=true`. The response has version `local-audience-v1` and separate `observed` and `qualified` objects. Each includes a status. Only a ready value has a count, and a known zero is returned as `0`. Observed followers count valid, non-self incoming edges in the local projection at the reported read time. Coverage varies and recent writes may still await projection. The direct reader checks at most 4,097 edges per target, including the sentinel. Larger audiences can use a sparse certified counter. The reported `computed_at` is the latest absolute baseline for that counter. Edge deltas are applied transactionally through the reported `observed_at` snapshot. An enrolled hub awaiting certification reports `pending`. Other over-budget targets report `unavailable`. Unassessed targets report `unknown`. An optional `follows` count reflects valid non-self targets in the verified locally authoritative outgoing list. Missing, pending or over-budget outgoing evidence leaves it absent. Qualified values remain unknown in the observed-only release. The reader requires schema 172 and can run before qualification is installed. Existing audience fields keep their current definitions. The endpoint does not read relays.
+On an active lifecycle generation, user summaries supply incoming `graph_coverage` at the same database snapshot as the stored counters. The projected subset has a continuity break with the historical legacy series. Keep a gap in that series. The optional profile audience route provides independent bounded observations, including assessed zero. A change in the local count can reflect newly indexed sources. Only comparable signed list transitions support growth or loss analyses.
+
+`GET /api/v1/profiles/{pubkey}/audience` is available with `API_VERSIONED_AUDIENCE_ENABLED=true`. The response has version `local-audience-v1` and separate `observed` and `qualified` objects. Each includes a status. Only a ready value has a count, and a known zero is returned as `0`. Observed followers count valid, non-self incoming edges in the local projection at the reported read time. Coverage varies and recent writes may still await projection. The direct reader checks at most 4,097 edges per target, including the sentinel. Larger audiences can use a sparse certified counter. The reported `computed_at` is the latest absolute baseline for that counter. Edge deltas are applied transactionally through the reported `observed_at` snapshot. An enrolled hub awaiting certification reports `pending`. Other over-budget targets report `unavailable`. Unassessed targets report `unknown`. An optional `follows` count reflects valid non-self targets in the verified locally authoritative outgoing list. Missing, pending or over-budget outgoing evidence leaves it absent. Qualified values require the separate `API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED` switch. Only an unexpired, sealed and complete publication with matching lifecycle, active seeds and moderation can supply a value. A dirty target stays pending. The genuine electorate includes non-spam sources reachable within three steps from active seeds. Synthetic admission and engagement weights confer no vote. Observed reads continue independently if qualification fails. Existing audience fields keep their current definitions. The endpoint does not read relays.
 
 ## Open Ranking provider
 
@@ -259,9 +273,12 @@ Use `https://api.nostrmash.com` as the provider URL in an Open Ranking client. T
 | Method and path | Request or result |
 | --- | --- |
 | `GET /.well-known/open-ranking.json` | Advertises enabled routes and their algorithms, including `nostrmash-trust-v1` for stats and batch ranking |
-| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey`, `rank`, and a positive `ttl`. It also returns `followers` when versioned observed audience is enabled and available. Keys outside the trust projection return `404`. |
+| `POST /stats/pubkey` | Takes `pubkey` and returns `pubkey`, `rank`, and a positive `ttl`. It also returns `followers` when versioned observed audience is enabled and available. The optional `qualified_followers` extension requires the independent qualification switch and bounds the TTL by the remaining publication lifetime. Keys outside the trust projection return `404`. |
 | `POST /rank/pubkeys` | Takes `pubkeys` and an optional positive `limit`. Supports up to 1,000 inputs. Results are ordered by descending score, then by ascending pubkey. Repeated inputs count separately toward the limit. |
 | `POST /search/pubkeys` | Optional indexed profile search. Takes `query` (1–512 characters) and `limit` (1–100, default 20). Uses the same profile order as native search. It returns ordinal relevance within the result. Scores from different queries or the trust algorithm have different meanings. |
+| `POST /followers` | Optional exact ranked page of local incoming relationships. Takes `pubkey` and `limit` (1–100, default 20). Sorts by published trust score, then pubkey. Unknown targets return `404`. |
+
+The optional global recommendations route uses `nostrmash-global-profile-reputation-v1`. Enable it with `API_GLOBAL_RECOMMENDATIONS_ENABLED=true`. `POST /recommend/pubkeys` and `GET /api/v1/discovery/profiles/recommended` share a pool of at most 1,000 current positive published scores. Indexed profiles outside local abuse classification are eligible. Both return at most 100 results and use publication freshness limits. The provider route additionally requires `API_OPEN_RANKING_ENABLED=true`. This algorithm ranks by global reputation and has no topic or viewer inputs. Qualified audience and personalized variants require their own measured input services.
 
 Use JSON with keys in 64-character lowercase hex format. Omit `algorithm` to use the default, or pass `nostrmash-trust-v1`. The provider ignores `pov` for its global algorithms. Search additionally accepts `nostrmash-profile-relevance-v1` on its own route. Unknown keys in batch results and known keys without a score receive `0`.
 
@@ -277,6 +294,8 @@ curl -fsS "$origin/rank/pubkeys" -H 'Content-Type: application/json' --data \
 Successful score responses include a positive `ttl` application-cache hint. It is at most 60 seconds and is rounded down to the remaining publication freshness. With less than one whole second of freshness the provider returns `503`. HTTP responses retain `Cache-Control: no-store`. A new generation can publish before the hint expires.
 
 The search extension requires `API_OPEN_RANKING_SEARCH_ENABLED=true` as well as an enabled provider. Search reads the local projection and optional search index. A missing exact identity does not cause a network lookup. The route shares native search rate limits and uses a two-second request budget to leave time within the client deadline. Search has no trust-snapshot TTL because its index refresh is independent.
+
+Enable exact ranking with `API_OPEN_RANKING_FOLLOWERS_ENABLED=true`. These pages exclude self-edges and score unranked followers zero. `total` is present when the read verified the complete local degree. A large audience may return an exact top page without `total`, or `503` if the capped candidate search cannot prove the requested order. A smaller requested page can fit where a larger page reached the cap. The route shares the native search request bucket and returns a freshness-bounded score TTL.
 
 An initial build in progress returns `202` with `Retry-After`. Subsequent refreshes serve the last successful publication while it is within the configured maximum age. Retry the identical request after the delay given on `202`, `429`, or `503`. See [the Open Ranking runbook](operations.md#open-ranking-provider) for self-hosting and monitoring.
 
