@@ -19,6 +19,44 @@ func Kind1ExpiryInstallSQL() string {
 	return strings.Replace(kind1ExpirySQL, "/* KIND1_SHARED_DEPENDENCIES */", lifecyclePreviewChecksSQL, 1)
 }
 
+// Kind1ExpiryFrontierUpgradeSQL renders the single-function update for an
+// already installed, dormant actor. The exact predecessor is checked before
+// replacement so an unrelated authority change cannot be overwritten.
+func Kind1ExpiryFrontierUpgradeSQL() (string, error) {
+	const signature = "CREATE FUNCTION lifecycle_expiry.expire_kind1_page("
+	_, tail, found := strings.Cut(Kind1ExpiryInstallSQL(), signature)
+	if !found {
+		return "", errors.New("the expiry actor definition is missing")
+	}
+	definition, _, found := strings.Cut(tail, "\nEND $$;")
+	if !found {
+		return "", errors.New("the expiry actor definition has no terminator")
+	}
+	return `\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL search_path = pg_catalog, public, pg_temp;
+SET LOCAL lock_timeout = '1s';
+SET LOCAL statement_timeout = '10s';
+LOCK TABLE lifecycle_expiry.kind1_tickets IN ACCESS EXCLUSIVE MODE NOWAIT;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='nostrmash_lifecycle_expirer' AND NOT rolcanlogin)
+        OR EXISTS (SELECT FROM lifecycle_expiry.kind1_tickets)
+        OR NOT EXISTS (SELECT FROM public.lifecycle_policy_state WHERE singleton AND canonical_closed_before=0)
+        OR NOT EXISTS (
+            SELECT FROM pg_proc WHERE oid='lifecycle_expiry.expire_kind1_page(uuid)'::regprocedure
+            AND encode(sha256(convert_to(prosrc,'UTF8')),'hex') IN (
+                'e7bd205aed44cc89cf9fad82566435c938c7c751fc0fb160c06c624b84c4e144',
+                '17414fe3f90fa6b4305adb2eddbde9ef856b3968bd6a9d9ca9500e56fd788605'
+            )
+        ) THEN
+        RAISE EXCEPTION 'the exact dormant expiry actor and empty state are required';
+    END IF;
+END $$;
+CREATE OR REPLACE FUNCTION lifecycle_expiry.expire_kind1_page(` +
+		definition + "\nEND $$;\nCOMMIT;\n", nil
+}
+
 type Kind1ExpiryPage struct {
 	Generation       uint64            `json:"generation"`
 	Digest           string            `json:"digest"`
@@ -72,7 +110,7 @@ func (s *Retention) PreviewKind1ExpiryPage(ctx context.Context, req LifecyclePre
 		for _, row := range candidates {
 			page.Scanned++
 			page.Next = row.Cursor
-			if len(row.Reasons) == 0 && row.CreatedAt < cutoff.Unix() && row.Cursor.FirstSeenAt.Before(cutoff) {
+			if len(row.Reasons) == 0 && time.Unix(row.CreatedAt, 0).Before(cutoff) && row.Cursor.FirstSeenAt.Before(cutoff) {
 				ids = append(ids, row.Cursor.ID)
 				page.PayloadBytes += row.JSONBytes
 				if len(ids) == cap(ids) {

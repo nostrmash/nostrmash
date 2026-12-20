@@ -65,12 +65,21 @@ func run() error {
 	afterSeen := flag.String("after-first-seen", "", "resume exact kind-1 review after this RFC3339 observation time")
 	afterID := flag.String("after-id", "", "resume exact kind-1 review after this event ID at the observation time")
 	expirySQL := flag.Bool("print-kind1-expiry-install-sql", false, "print the separate DBA installation SQL without connecting to a database")
+	expiryUpgradeSQL := flag.Bool("print-kind1-expiry-frontier-upgrade-sql", false, "print the exact dormant actor upgrade without a database connection")
 	flag.Parse()
-	if *expirySQL {
+	if *expirySQL || *expiryUpgradeSQL {
 		if flag.NFlag() != 1 || flag.NArg() != 0 {
 			return fmt.Errorf("render the expiry installation SQL as a standalone operation")
 		}
-		_, err := io.WriteString(os.Stdout, retention.Kind1ExpiryInstallSQL())
+		sql := retention.Kind1ExpiryInstallSQL()
+		if *expiryUpgradeSQL {
+			var err error
+			sql, err = retention.Kind1ExpiryFrontierUpgradeSQL()
+			if err != nil {
+				return err
+			}
+		}
+		_, err := io.WriteString(os.Stdout, sql)
 		return err
 	}
 	boundary, err := time.Parse(time.RFC3339, *at)

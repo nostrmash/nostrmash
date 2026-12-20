@@ -66,8 +66,9 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		AND NOT has_table_privilege(current_user,'lifecycle_expiry.kind1_tickets','INSERT,UPDATE,DELETE')`).Scan(&restricted); err != nil || !restricted {
 		t.Fatalf("expiry actor has an unexpected privilege or connection setting: %t %v", restricted, err)
 	}
-	now := time.Now().UTC().Truncate(time.Second)
+	now := time.Now().UTC().Truncate(time.Second).Add(-500 * time.Millisecond)
 	old := now.AddDate(0, 0, -100)
+	cutoff := now.AddDate(0, 0, -90)
 	if _, err := owner.Exec(ctx, `INSERT INTO historical_effect_scope
 		(epoch, first_day,filter_version,derivation_version,closed_through,authority_from)
 		VALUES ('expiry-fixture',current_date,'fixture',1,current_date-1,current_date)`); err != nil {
@@ -84,7 +85,7 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO events(id,pubkey,created_at,first_seen_at,kind,sig,content,raw_json)
-			SELECT $1,v->>'pubkey',$2,$3,1,v->>'sig',v->>'content',v FROM (SELECT $4::jsonb v) s`, id, old.Unix(), firstSeen, raw); err != nil {
+			SELECT $1,v->>'pubkey',(v->>'created_at')::bigint,$2,1,v->>'sig',v->>'content',v FROM (SELECT $3::jsonb v) s`, id, firstSeen, raw); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -97,7 +98,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 		materialize(id, raw, firstSeen)
 		return id, raw
 	}
-	eligible, eligibleRaw := seed("ordinary aged signed source", old)
+	// This authored second is strictly old at a fractional cutoff. Its
+	// first observation is independently old and the resulting frontier
+	// must prevent the exact signed bytes from ordinary re-entry.
+	eligible, eligibleRaw := lifecycleSigned(t, 1, cutoff, "ordinary aged signed source")
+	materialize(eligible, eligibleRaw, old)
 	protected, _ := seed("a reserved signed source", old)
 	late, _ := seed("an old but recently first observed source", now.Add(-time.Hour))
 	stage := func(source string, receipts []int64, frontier int64) string {
@@ -286,7 +291,7 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	}
 	validTicket := stage(eligible, receipts, 0)
 	deleted, frontier, err := call(validTicket)
-	if err != nil || deleted != 1 || frontier != now.AddDate(0, 0, -90).Unix() {
+	if err != nil || deleted != 1 || frontier != cutoff.Unix()+1 {
 		t.Fatalf("exact expiry settlement: deleted=%d frontier=%d err=%v", deleted, frontier, err)
 	}
 	if _, _, err := call(validTicket); err == nil {
