@@ -2,7 +2,7 @@
 BENCH_HOT_PKGS := ./internal/query ./internal/store ./internal/replay ./internal/derivation ./internal/api_primal ./internal/trust
 GOLANGCI_LINT := go run github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
 GOVULNCHECK := go run golang.org/x/vuln/cmd/govulncheck@v1.1.4
-GOIMPORTS := go run golang.org/x/tools/cmd/goimports@latest
+GOIMPORTS := go run golang.org/x/tools/cmd/goimports@v0.54.0
 SQLC := go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 VERSION ?= dev
 GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)

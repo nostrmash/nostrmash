@@ -17,11 +17,12 @@ Use this page as the contributor entrypoint. It is the shortest path from local 
 
 Go toolchain policy:
 
-- Minimum supported version: Go `1.26` (`go.mod` `go` directive)
-- Recommended local toolchain: Go `1.26.10` (`go.mod` `toolchain go1.26.10`)
-- CI and Docker builders pin Go `1.26.10` for reproducible checks
+- Minimum supported version: Go `1.26.12` (`go.mod` `go` directive)
+- Recommended local toolchain: Go `1.26.12`
+- CI pins Go `1.26.12` for reproducible checks
+- Production and verify Docker builders currently use `golang:1.27.5`; treat that image pin as a separate remaining alignment item
 
-If your local Go supports toolchain auto-selection, the `toolchain` directive helps keep local behavior aligned with CI patch-level behavior while preserving a clear minimum-version policy.
+Keep local validation on the same patch release as CI so formatter, analyzer, race, and coverage behavior stay aligned with merge gates.
 
 Use either full containers or host `go run` workflow:
 
@@ -74,7 +75,7 @@ Run this baseline sequence for reproducible CI parity (pinned Go toolchain in Do
 make verify-docker
 ```
 
-`make verify-docker` runs the same blocking gates as CI inside a pinned Go `1.26.10` container, with an isolated Postgres sidecar for integration-backed checks.
+`make verify-docker` runs the same blocking gates as CI inside the pinned verify container, with an isolated Postgres sidecar for integration-backed checks.
 
 If your host already matches the pinned toolchain and you want faster local loops, use:
 

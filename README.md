@@ -28,7 +28,7 @@ NostrMash maintains several standalone Nostr developer utilities. They can be us
 
 | Area | Value |
 | --- | --- |
-| Runtime | Go `1.26+` (CI/Docker pin `1.26.10`) |
+| Runtime | Go `1.26.12` (CI pin `1.26.12`) |
 | Primary datastore | Postgres (canonical) |
 | Trust working state | Redis |
 | Deployment posture | Docker-first, self-hostable |
@@ -224,7 +224,7 @@ Use [CONTRIBUTING.md](CONTRIBUTING.md) as the contributor entrypoint. The canoni
 make verify-docker
 ```
 
-Use `make verify-local` or `make ci` when you already have Go `1.26.10` and local dependencies aligned and want faster inner-loop checks.
+Use `make verify-local` or `make ci` when you already have Go `1.26.12` and local dependencies aligned and want faster inner-loop checks.
 
 Common local follow-up commands:
 
@@ -235,14 +235,16 @@ make cover
 
 ## Go toolchain policy
 
-- Minimum supported language/runtime version: Go `1.26` (`go.mod` uses `go 1.26`)
-- Recommended local toolchain: Go `1.26.10` (`go.mod` uses `toolchain go1.26.10`)
-- CI and Docker builders are pinned to Go `1.26.10` for reproducible verification (including `make verify-docker`)
+- Minimum supported language/runtime version: Go `1.26.12` (`go.mod` uses `go 1.26.12`)
+- Recommended local toolchain: Go `1.26.12`
+- CI pins Go `1.26.12` for reproducible verification
+- Production and verify Docker builders currently use `golang:1.27.5`
 
 Why this split:
 
-- `go` directive communicates the minimum supported major/minor line for contributors
-- exact patch pinning is handled by CI/Docker, while the `toolchain` directive keeps local behavior consistent when your installed Go supports toolchain auto-selection
+- `go` directive communicates the minimum supported language version for contributors
+- exact CI patch pinning is handled by workflow `go-version` values
+- Docker builder images keep their own pin, currently `golang:1.27.5`
 
 ## Local verification commands
 

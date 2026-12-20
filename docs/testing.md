@@ -6,11 +6,11 @@ Use this page when you need to decide what to run for a change. It is the execut
 
 If you are unsure what to run:
 
-Prerequisite toolchain: Go `1.26+` (CI/Docker pin `1.26.10`; local recommendation is `1.26.10`).
+Prerequisite toolchain: Go `1.26.12` (`go.mod` and CI pin `1.26.12`; local recommendation is `1.26.12`).
 
-Why this is pinned: `go.mod` uses `toolchain go1.26.10` and CI/Docker run the same version. Using `1.26.10` locally keeps formatter, analyzer, race, and coverage behavior aligned with merge gates.
+Why this is pinned: `go.mod` requires `1.26.12` and CI runs that version. Using `1.26.12` locally keeps formatter, analyzer, race, and coverage behavior aligned with merge gates. Docker builder images currently use `golang:1.27.5`.
 
-1. Run `make verify-docker` for reproducible parity using pinned Go `1.26.10` plus ephemeral Postgres.
+1. Run `make verify-docker` for reproducible parity using the pinned verify container plus ephemeral Postgres.
 2. Add targeted checks from this page based on your change type (race, fuzz, benchmark, contract drift).
 3. For schema/compatibility/release-sensitive changes, pair this page with:
    - `migrations.md`
@@ -277,6 +277,8 @@ make contract-drift
 This verifies each contract-owned route pattern (`METHOD /path`) is represented in `docs/openapi.yaml` with the matching HTTP method.
 The policy is intentionally one-way: route declarations own the runtime surface, and OpenAPI must cover that surface.
 
+Published consumer fixtures live in `docs/contracts/fixtures`. `go test ./internal/api -run TestPublishedContractFixturesMatchOpenAPI` checks those fixtures against the current OpenAPI response schemas. `python3 scripts/release/publish-contract.py` writes the same specification and fixtures under `dist/contracts/<source-sha>/`.
+
 ## Lint policy (blocking)
 
 Linting is intentionally high-signal and blocking in CI.
@@ -324,12 +326,12 @@ make verify-docker
 
 What it does:
 
-- runs verification inside a pinned Go `1.26.10` container image
+- runs verification inside the pinned verify container image
 - provisions an isolated Postgres sidecar for integration-backed checks
 - executes `make verify-local` (the same blocking checks used by CI gates)
 - tears down the temporary verification stack automatically
 
-Use native verify when you are iterating locally and already have Go `1.26.10` + Postgres aligned:
+Use native verify when you are iterating locally and already have Go `1.26.12` + Postgres aligned:
 
 ```bash
 make verify-local
