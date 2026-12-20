@@ -45,6 +45,32 @@ def configure(cfg, revision):
     return dict(cfg, local_limits=LIMITS.copy(), checks=checks)
 
 
+def more_dirty(pg):
+    """Continue only an unexpired, ready publication with a full repair page."""
+    sql = """SELECT EXISTS (
+        SELECT FROM qualified_audience_publication p
+        WHERE singleton AND phase='ready' AND NOT invalidated AND expires_at>now()
+          AND EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 63 LIMIT 1)
+    )"""
+    cmd = ["docker", "exec", "--env",
+           "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=350ms -c lock_timeout=100ms",
+           pg, "sh", "-ec",
+           'exec psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"',
+           "psql", sql]
+    return subprocess.run(cmd, check=True, capture_output=True, timeout=2).stdout.strip() == b"t"
+
+
+def supervised_slices(mode, run, pending, started):
+    # Recheck the pressure sources before every process. No retries on a
+    # failed command. The first WAL sample and lease cover the entire burst.
+    for index in range(6):
+        result = run()
+        if result or mode != "publish" or index == 5 or time.monotonic() - started > 20:
+            return result
+        if not pending():
+            return result
+
+
 def supervise(args):
     verify(HOST / "run-crawl-host.py", "6b7eb575695e93a22d1f994d929a8ec345ff9eacf69a129cb6b056fbbf62776b")
     verify(HOST / "production-readback.py", "7ce2f89db9ad1681264e81c50df7e03281ec0ae7d1030cab040ef775c37246ab")
@@ -89,7 +115,9 @@ def supervise(args):
     if args.mode != "check":
         command = ["docker", "exec", "-i", ids[0], "/app/trust_worker",
                    "qualification-" + args.mode + "-once"]
-        status = supervisor["run_shadow"](observer, cfg, pg, fs, command)
+        status = supervised_slices(
+            args.mode, lambda: supervisor["run_shadow"](observer, cfg, pg, fs, command),
+            lambda: more_dirty(pg), first[0])
     last = guarded_read(pg, fs)
     print(json.dumps(dict(mode=args.mode, status=status, seconds=round(last[0]-first[0], 3),
                           free=last[1], retained=last[3], cluster_wal=last[2]-first[2])))

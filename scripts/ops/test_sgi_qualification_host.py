@@ -29,7 +29,7 @@ class HostTest(unittest.TestCase):
                  REQUIRED_PRESSURE_CHECKS={'trust_idle'})]
 
     def execute(self):
-        with patch.object(host, 'verify'), patch.object(host.time, 'sleep'), \
+        with patch.object(host, 'more_dirty', return_value=False), patch.object(host, 'verify'), patch.object(host.time, 'sleep'), \
                 patch.object(host.runpy, 'run_path', side_effect=self.helpers), \
                 patch.object(host, 'CONFIG') as config:
             config.read_bytes.return_value = json.dumps(self.cfg).encode()
@@ -61,3 +61,30 @@ class HostTest(unittest.TestCase):
         self.args.mode = 'check'
         self.assertEqual(self.execute(), 0)
         self.runner.assert_not_called()
+
+
+class SlicesTest(unittest.TestCase):
+    def test_idle_only_once(self):
+        run = Mock(return_value=0)
+        host.supervised_slices("publish", run, lambda: False, host.time.monotonic())
+        self.assertEqual(run.call_count, 1)
+
+    def test_no_shadow_repetition(self):
+        run = Mock(return_value=0)
+        host.supervised_slices("shadow", run, lambda: True, host.time.monotonic())
+        self.assertEqual(run.call_count, 1)
+
+    def test_no_retry_after_failure(self):
+        run = Mock(side_effect=[0, 1])
+        self.assertEqual(host.supervised_slices("publish", run, lambda: True, host.time.monotonic()), 1)
+        self.assertEqual(run.call_count, 2)
+
+    def test_backlog_ceiling(self):
+        run = Mock(return_value=0)
+        host.supervised_slices("publish", run, lambda: True, host.time.monotonic())
+        self.assertEqual(run.call_count, 6)
+
+    def test_elapsed_limit(self):
+        run = Mock(return_value=0)
+        host.supervised_slices("publish", run, lambda: True, host.time.monotonic() - 21)
+        self.assertEqual(run.call_count, 1)
