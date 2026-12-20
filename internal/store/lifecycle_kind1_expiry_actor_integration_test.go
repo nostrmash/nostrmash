@@ -308,6 +308,9 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 	validTicket := stage(eligible, receipts, 0)
 	var deleted, frontier int64
 	if os.Getenv("TEST_EXPIRY_VERIFIER") != "" {
+		// The actor is limited to one connection. Hand that position to
+		// the scheduler and reopen it only for the subsequent replay check.
+		actor.Close()
 		serialized, encodeErr := json.Marshal(preview)
 		if encodeErr != nil {
 			t.Fatal(encodeErr)
@@ -327,6 +330,11 @@ func TestLifecycleExactKind1ExpiryActor(t *testing.T) {
 			t.Fatal(err)
 		}
 		deleted, frontier = settled.Deleted, settled.Frontier
+		actor, err = pgxpool.New(ctx, expiryURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(actor.Close)
 	} else {
 		deleted, frontier, err = call(validTicket)
 	}
