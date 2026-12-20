@@ -53,6 +53,20 @@ func TestLifecycleServingStartupRequiresExactManifestAndWriterBarriers(t *testin
 	if serving, ok := lifecycle.ServingFromContext(active); err != nil || !ok || serving.Generation != 1 || serving.Digest != policy.Digest {
 		t.Fatalf("positive startup: %+v, %v, %v", serving, ok, err)
 	}
+	db := store.NewPostgresStore(pool)
+	key := strings.Repeat("a", 64)
+	missing, err := db.GetProfilePublicStatsByPubkey(active, key)
+	if err != nil || missing.GraphCoverage == nil || missing.GraphCoverage.Measurement != "unavailable" || missing.GraphCoverage.Continuity != "break" {
+		t.Fatalf("unassessed reset graph: %+v %v", missing, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO profile_public_stats(pubkey,derivation_version,follower_count) VALUES ($1,1,7)`, key); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := db.GetProfilePublicStatsByPubkey(active, key)
+	if err != nil || observed.GraphCoverage == nil || observed.GraphCoverage.Measurement != "observed_subset" ||
+		observed.GraphCoverage.MeasurementGeneration != 1 || observed.GraphCoverage.Continuity != "break" || observed.FollowerCount != 7 {
+		t.Fatalf("scoped public stats: %+v %v", observed, err)
+	}
 	if _, err := pool.Exec(ctx, `WITH boundary AS (SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date AS today)
 		INSERT INTO historical_effect_scope(epoch,first_day,filter_version,derivation_version,authority_from,closed_through)
 		SELECT 'early-start-fixture',today+1,'fixture',1,today+1,today FROM boundary`); err != nil {
@@ -69,6 +83,9 @@ func TestLifecycleServingStartupRequiresExactManifestAndWriterBarriers(t *testin
 	}
 	if _, err := pool.Exec(ctx, `UPDATE lifecycle_policy_state SET active_generation=0,active_digest=NULL,canonical_closed_before=1000`); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := db.GetProfilePublicStatsByPubkey(active, key); !errors.Is(err, store.ErrLifecycleGeneration) {
+		t.Fatalf("old reader crossed authority boundary: %v", err)
 	}
 	if tx, err := lifecycle.BeginServingTx(active, pool); err == nil {
 		_ = tx.Rollback(ctx)
