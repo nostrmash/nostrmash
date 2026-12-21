@@ -2,6 +2,7 @@ package relaylookup
 
 import (
 	"context"
+	"hash/maphash"
 	"slices"
 	"sync"
 	"time"
@@ -101,19 +102,48 @@ func (c *Client) evaluateLookup(parent context.Context, entity, key string, anch
 	wg.Wait()
 	// Server shutdown is not a failure of a participating relay.
 	if parent.Err() != nil {
+		metrics.IncLookupRelayEvaluation(entity, "trial_canceled")
 		return
 	}
+	metrics.IncLookupRelayEvaluation(entity, "completed")
 
 	control := replies[:len(anchors)]
 	reply := replies[len(anchors)]
 	sample := relayRankingSample{
-		observed: c.now(), unresolved: !reply.hit && !reply.complete,
+		observed: c.now(), cohort: maphash.String(c.ranking.seed, key), unresolved: !reply.hit && !reply.complete,
 		spent: max(0, min(float64(reply.elapsed)/float64(budget), 1)),
 	}
+	controlUnresolved := slices.ContainsFunc(control, func(result lookupTrialReply) bool {
+		return !result.hit && !result.complete
+	})
+	if controlUnresolved {
+		metrics.IncLookupRelayEvaluation(entity, "control_unresolved")
+	}
 	if profiles {
-		sample.added, sample.older = compareProfileTrial(control, replies, budget, started.Add(-profileRefreshMetadataAge).Unix())
+		freshSince := started.Add(-profileRefreshMetadataAge).Unix()
+		sample.added, sample.older = compareProfileTrial(control, replies, budget, freshSince)
+		window := trialProfileWindow(replies, budget, freshSince)
+		if _, found := latestTrialProfile(replies, window); found {
+			metrics.ObserveLookupRelayTrialUsable(entity, window)
+		}
 	} else {
 		sample.added = addsExactEvent(control, reply)
+		var usable time.Duration
+		for _, contributing := range replies {
+			if contributing.hit && (usable == 0 || contributing.elapsed < usable) {
+				usable = contributing.elapsed
+			}
+		}
+		if usable > 0 {
+			metrics.ObserveLookupRelayTrialUsable(entity, usable)
+		}
+	}
+	if sample.added {
+		result := "coverage_gain"
+		if controlUnresolved {
+			result = "control_compensation"
+		}
+		metrics.IncLookupRelayEvaluation(entity, result)
 	}
 	c.ranking.appendTrial(entity, group, candidate, sample)
 	switch {

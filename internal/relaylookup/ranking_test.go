@@ -237,3 +237,17 @@ func TestConfiguredRankingCanOnlyPromoteAnApprovedHealthyChallenger(t *testing.T
 		t.Fatalf("ranking continued to promote after losing health eligibility: %v", got)
 	}
 }
+
+func TestRankingEvidenceCountsDistinctRecentCohorts(t *testing.T) {
+	now := time.Now()
+	samples := []relayRankingSample{
+		{observed: now.Add(-3 * time.Hour), cohort: 1},
+		{observed: now.Add(-time.Hour), cohort: 2},
+		{observed: now.Add(-time.Minute), cohort: 2},
+		{observed: now, cohort: 3},
+	}
+	count, distinct := countRankingEvidence(samples, now.Add(-rankingSampleLifetime))
+	if count != 3 || distinct != 2 {
+		t.Fatalf("ranking evidence count=%d, distinct=%d", count, distinct)
+	}
+}

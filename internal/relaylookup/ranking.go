@@ -3,8 +3,10 @@ package relaylookup
 import (
 	"context"
 	"crypto/rand"
+	"hash/maphash"
 	"math/big"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -24,6 +26,8 @@ const (
 	rankingDelayMargin      = .10
 	rankingFreshnessMargin  = .025
 	rankingRegistryLifetime = 30 * time.Minute
+	rankingEvidenceSlots    = 16
+	rankingEvidenceInterval = 30 * time.Second
 )
 
 type relayRanking struct {
@@ -33,6 +37,7 @@ type relayRanking struct {
 	// compares the last relay against the same leading relays.
 	groups    map[string]*relayRankingGroup
 	nextTrial time.Time
+	seed      maphash.Seed
 }
 
 type relayRankingGroup struct {
@@ -41,10 +46,12 @@ type relayRankingGroup struct {
 	samples    map[string][]relayRankingSample
 	next       int
 	preferred  string
+	evidenceAt time.Time
 }
 
 type relayRankingSample struct {
 	observed   time.Time
+	cohort     uint64
 	added      bool
 	unresolved bool
 	older      bool
@@ -62,7 +69,7 @@ type relayRankingSummary struct {
 // EnableLookupRanking is called at startup for a registry-backed canary.
 func (c *Client) EnableLookupRanking(ctx context.Context) {
 	if c.optionalSlots != nil {
-		c.ranking = &relayRanking{ctx: ctx, groups: make(map[string]*relayRankingGroup, 2)}
+		c.ranking = &relayRanking{ctx: ctx, groups: make(map[string]*relayRankingGroup, 2), seed: maphash.MakeSeed()}
 	}
 }
 
@@ -94,10 +101,18 @@ func (c *Client) rankingPool(relays []string, fanout int) ([]string, []string) {
 func (r *relayRanking) group(entity string, anchors, candidates []string) *relayRankingGroup {
 	group := r.groups[entity]
 	if group == nil || !slices.Equal(group.anchors, anchors) {
+		reason := "control_set_reset"
+		if group == nil {
+			reason = "cohort_initialized"
+		}
+		metrics.IncLookupRelayEvaluation(entity, reason)
 		group = &relayRankingGroup{anchors: anchors, samples: make(map[string][]relayRankingSample)}
 		r.groups[entity] = group
 	}
-	group.candidates = slices.Clone(candidates)
+	if !slices.Equal(group.candidates, candidates) {
+		group.evidenceAt = time.Time{}
+		group.candidates = slices.Clone(candidates)
+	}
 	for relay := range group.samples {
 		if !slices.Contains(candidates, relay) {
 			delete(group.samples, relay)
@@ -110,6 +125,13 @@ func (c *Client) rankLookupRelays(entity string, relays []string, fanout int) []
 	anchors, candidates := c.rankingPool(relays, fanout)
 	if len(candidates) < 2 {
 		metrics.SetLookupRelayRankingCandidates(entity, 0, 0)
+		r := c.ranking
+		r.mu.Lock()
+		if group := r.groups[entity]; group != nil && !group.evidenceAt.IsZero() {
+			group.evidenceAt = time.Time{}
+			reportRankingEvidence(entity, nil, nil, time.Time{})
+		}
+		r.mu.Unlock()
 		return relays
 	}
 	r := c.ranking
@@ -118,12 +140,23 @@ func (c *Client) rankLookupRelays(entity string, relays []string, fanout int) []
 	previous := group.preferred
 	now := c.now()
 	chosen := group.choose(candidates, now)
-	ready := group.readyCandidates(candidates, now.Add(-rankingSampleLifetime))
+	since := now.Add(-rankingSampleLifetime)
+	ready := group.readyCandidates(candidates, since)
+	if now.Sub(group.evidenceAt) >= rankingEvidenceInterval {
+		reportRankingEvidence(entity, candidates, group.samples, since)
+		group.evidenceAt = now
+	}
 	r.mu.Unlock()
 	metrics.SetLookupRelayRankingCandidates(entity, len(candidates), ready)
 
 	if chosen != previous && (chosen != candidates[0] || previous != "") {
-		c.log.Info("fallback_relay_ranking_changed", "entity", entity, "relay", chosen, "probe_ranked_relay", candidates[0])
+		reason := "learned_higher_gain"
+		if chosen == candidates[0] {
+			reason = "returned_to_incumbent"
+		}
+		metrics.IncLookupRelayEvaluation(entity, reason)
+		c.log.Info("fallback_relay_ranking_changed", "entity", entity, "relay", chosen,
+			"probe_ranked_relay", candidates[0], "reason", reason)
 	}
 
 	if chosen == candidates[0] {
@@ -133,6 +166,27 @@ func (c *Client) rankLookupRelays(entity string, relays []string, fanout int) []
 	i := slices.Index(ordered, chosen)
 	ordered[fanout-1], ordered[i] = ordered[i], ordered[fanout-1]
 	return ordered
+}
+
+func reportRankingEvidence(entity string, candidates []string, retained map[string][]relayRankingSample, since time.Time) {
+	for position := range rankingEvidenceSlots {
+		var count, unique int
+		if position < len(candidates) {
+			count, unique = countRankingEvidence(retained[candidates[position]], since)
+		}
+		metrics.SetLookupRelayRankingEvidence(entity, strconv.Itoa(position+1), count, unique)
+	}
+}
+
+func countRankingEvidence(samples []relayRankingSample, since time.Time) (count, distinct int) {
+	keys := make(map[uint64]struct{}, len(samples))
+	for _, sample := range samples {
+		if !sample.observed.Before(since) {
+			count++
+			keys[sample.cohort] = struct{}{}
+		}
+	}
+	return count, len(keys)
 }
 
 func (g *relayRankingGroup) choose(candidates []string, now time.Time) string {
@@ -241,10 +295,12 @@ func (c *Client) maybeEvaluateLookup(ctx context.Context, entity, key string, re
 	if c.ranking == nil || !isLookupKey(key) || readmodel.DirectLookupCaller(ctx, entity) == "" {
 		return
 	}
+	metrics.IncLookupRelayEvaluation(entity, "opportunity")
 	draw, err := rand.Int(rand.Reader, big.NewInt(rankingSampleEvery))
 	if err != nil || draw.Sign() != 0 {
 		return
 	}
+	metrics.IncLookupRelayEvaluation(entity, "sampled")
 	switch {
 	case budget <= 0:
 		metrics.IncLookupRelayEvaluation(entity, "skip_budget")
