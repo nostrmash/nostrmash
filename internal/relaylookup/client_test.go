@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/readmodel"
+
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/btcsuite/btcd/btcec/v2/schnorr"
 	"github.com/gorilla/websocket"
@@ -191,7 +193,7 @@ func TestBoundedRelayClientRejectsLookupAtCapacity(t *testing.T) {
 		client.lookupSlots <- struct{}{}
 	}
 	page, err := client.collectRelayPages(context.Background(), client.EventRelays(), nil, 0, 0)
-	if !errors.Is(err, errLookupBusy) || page.complete || len(page.events) != 0 {
+	if !errors.Is(err, readmodel.ErrFallbackLookupBusy) || page.complete || len(page.events) != 0 {
 		t.Fatalf("expected a busy lookup without results, got %v with %v", page, err)
 	}
 }

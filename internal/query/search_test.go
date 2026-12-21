@@ -241,11 +241,17 @@ func TestSearchHexIdentifierRelayFallback(t *testing.T) {
 					return store.ProfileProjection{}, store.ErrNotFound
 				},
 			}, ServiceOptions{FallbackReader: fakeFallbackReader{
-				fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
+				fetchEventsByIDsFn: func(ctx context.Context, _ []string) (map[string]json.RawMessage, error) {
+					if surface := readmodel.FallbackSurfaceFrom(ctx); surface != readmodel.FallbackSearch {
+						t.Errorf("event lookup surface = %q, want search", surface)
+					}
 					eventCalls++
 					return map[string]json.RawMessage{key: raw}, nil
 				},
-				fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
+				fetchProfilesByPubkeysFn: func(ctx context.Context, _ []string) (map[string]readmodel.ObservedProfile, error) {
+					if surface := readmodel.FallbackSurfaceFrom(ctx); surface != readmodel.FallbackSearch {
+						t.Errorf("profile lookup surface = %q, want search", surface)
+					}
 					profileCalls++
 					return map[string]readmodel.ObservedProfile{key: {Profile: readmodel.Profile{Pubkey: key}}}, nil
 				},

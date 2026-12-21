@@ -153,6 +153,8 @@ Fallback lookup metrics:
 - `nostrmash_lookup_local_total{surface,result}` where `result` is `hit` or `miss`
 - `nostrmash_lookup_fallback_total{entity,result}` where `entity` is one of `event`, `profile` and `result` is one of `attempt`, `hit`, `miss`, `error`
 - `nostrmash_lookup_fallback_latency_seconds{entity}`
+- `nostrmash_lookup_fallback_rejections_total{entity,surface}` counts lookups rejected before relay I/O by the bounded concurrency limit.
+- `nostrmash_lookup_fallback_timeouts_total{entity,surface}` counts admitted lookups with at least one relay deadline exceeded, including lookups that returned partial results. A fanout counts once, and callers sharing a profile lookup share its observation.
 - fallback sub-step spans under query orchestration:
   - `query.get_event_by_id.fallback`
   - `query.get_event_batch.fallback`

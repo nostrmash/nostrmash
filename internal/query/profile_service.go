@@ -66,6 +66,7 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 	}
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(!allTrusted)
 	started := time.Now()
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackProfileByPubkey)
 	fallbackCtx, fallbackSpan := traceutil.StartSpan(ctx, "query.get_profile.fallback", traceutil.KV("fallback.surface", "profile_by_pubkey"))
 	budgetCtx, cancel := withFallbackTimeBudget(fallbackCtx, maxTimeBudget)
 	defer cancel()
@@ -139,6 +140,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 		}
 		maxAttempts, maxTimeBudget := s.policy.executionBounds(!allTrusted)
 		started := time.Now()
+		ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackProfileBatch)
 		fallbackCtx, fallbackSpan := traceutil.StartSpan(ctx, "query.get_profile_batch.fallback", traceutil.KV("fallback.surface", "profile_batch"))
 		budgetCtx, cancel := withFallbackTimeBudget(fallbackCtx, maxTimeBudget)
 		defer cancel()
@@ -212,6 +214,7 @@ buildResult:
 }
 
 func (s profileService) GetProfilePublicSummary(ctx context.Context, pubkey string) (ProfilePublicSummary, error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackProfileSummary)
 	profile, err := s.GetProfile(ctx, pubkey)
 	if err != nil {
 		return ProfilePublicSummary{}, err

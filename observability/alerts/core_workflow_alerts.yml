@@ -271,18 +271,23 @@ groups:
           slo: api-latency
         annotations:
           summary: "Relay fallback infra errors are sustained"
-          description: "Fallback error ratio exceeds 10% with meaningful traffic for 15m. Inspect relay health, timeout/fanout tuning, and degraded_to_not_found fallback logs."
+          description: "Fallback error ratio exceeds 10% for 15m. Check lookup capacity rejections, relay timeouts, and degraded_to_not_found logs."
+          observed: '{{ $value | humanizePercentage }} errors'
+          volume: '{{ with printf "nostrmash:lookup:fallback_attempt_rate5m_by_entity{entity=%q}" $labels.entity | query }}{{ . | first | value | printf "%.2f" }} attempts/s (5m){{ end }}'
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashFallbackLatencyHigh
         expr: nostrmash:lookup:fallback_latency_p95_seconds:5m_by_entity > 1.5 and nostrmash:lookup:fallback_attempt_rate5m_by_entity > 0.05
         for: 10m
+        keep_firing_for: 15m
         labels:
           severity: warning
           slo: api-latency
         annotations:
           summary: "Relay fallback latency p95 is elevated"
-          description: "Fallback lookup p95 latency exceeds 1.5s with sustained volume. Check relay response behavior and fallback timeout budget."
+          description: "Fallback p95 exceeds 1.5s for 10m. Check relay timeouts and lookup capacity rejections."
+          observed: 'p95 {{ $value | printf "%.2fs" }}'
+          volume: '{{ with printf "nostrmash:lookup:fallback_attempt_rate5m_by_entity{entity=%q}" $labels.entity | query }}{{ . | first | value | printf "%.2f" }} attempts/s (5m){{ end }}'
           runbook: "docs/operations.md#alert-response-playbook"
 
       - alert: NostrMashLocalMissRatioHigh
@@ -294,6 +299,8 @@ groups:
         annotations:
           summary: "Local lookup miss ratio is elevated"
           description: "More than half of fallback-enabled lookups are local misses for 20m. Investigate ingest freshness and hot-data locality."
+          observed: '{{ $value | humanizePercentage }} local misses'
+          volume: '{{ with printf "nostrmash:lookup:local_total_rate5m_by_surface{surface=%q}" $labels.surface | query }}{{ . | first | value | printf "%.2f" }} lookups/s (5m){{ end }}'
           runbook: "docs/operations.md#alert-response-playbook"
 
       # Keep the last confirmed success across process restarts. A new target

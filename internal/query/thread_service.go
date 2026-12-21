@@ -52,7 +52,7 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 	raw, err := s.reader.GetEventRawByID(ctx, id)
 	focusMiss := errors.Is(err, readmodel.ErrNotFound)
 	if focusMiss && s.hydrate != nil {
-		observed, observationErr := s.hydrate(ctx, id)
+		observed, observationErr := s.hydrate(readmodel.WithFallbackSurface(ctx, readmodel.FallbackThreadFocus), id)
 		raw, err = s.reader.GetEventRawByID(ctx, id)
 		if errors.Is(err, readmodel.ErrNotFound) && threadReadThrough(id, observed, observationErr) {
 			view.Event = observed
@@ -79,7 +79,7 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 	if parent == "" {
 		return view, nil
 	}
-	observed, observationErr := s.hydrate(ctx, parent)
+	observed, observationErr := s.hydrate(readmodel.WithFallbackSurface(ctx, readmodel.FallbackThreadAncestors), parent)
 	view.Ancestors, view.MissingAncestorIDs, err = s.reader.GetEventAncestors(ctx, id, maxDepth)
 	if err != nil {
 		return view, err

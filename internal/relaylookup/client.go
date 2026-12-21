@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/nostrmash/nostrmash/internal/logging"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
@@ -27,6 +29,7 @@ type Client struct {
 	maxFanout     int
 	log           *slog.Logger
 	lookupSlots   chan struct{}
+	optionalSlots chan struct{}
 	pageBytes     int
 
 	// dialCooldownUntil tracks relays whose last dial failed. A dead
@@ -54,8 +57,6 @@ const (
 	boundedFrameBytes  = 256 << 10
 	boundedPageBytes   = 1 << 20
 )
-
-var errLookupBusy = errors.New("relay fallback lookup capacity exhausted")
 
 // Config configures a split event/profile fallback client.
 type Config struct {
@@ -98,6 +99,7 @@ func NewSplitClient(cfg Config) *Client {
 	}
 	if cfg.Bounded {
 		client.lookupSlots = make(chan struct{}, boundedLookupSlots)
+		client.optionalSlots = make(chan struct{}, boundedLookupSlots-1)
 		client.pageBytes = boundedPageBytes
 		client.maxFanout = min(client.maxFanout, boundedRelayFanout)
 	}
@@ -414,7 +416,7 @@ func (c *Client) fetchEventsByAuthorRelays(ctx context.Context, pubkey string, k
 }
 
 func (c *Client) fetchProfileBatch(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, bool, error) {
-	page, err := c.collectRelayPages(ctx, c.profileLookupRelays(), map[string]any{
+	page, err := c.queryRelayPages(ctx, "profile", c.profileLookupRelays(), map[string]any{
 		"kinds":   []int{0},
 		"authors": pubkeys,
 		"limit":   len(pubkeys) * 2,
@@ -504,9 +506,58 @@ func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, f
 type relayPage struct {
 	events   []readmodel.RelayEventObservation
 	complete bool
+	timedOut bool
 }
 
 func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter map[string]any, maxEvents int, fanout int) (relayPage, error) {
+	if len(relays) == 0 {
+		return relayPage{}, nil
+	}
+	release, err := c.reserveLookup(ctx, "event")
+	if err != nil {
+		return relayPage{}, err
+	}
+	defer release()
+	return c.queryRelayPages(ctx, "event", relays, filter, maxEvents, fanout)
+}
+
+func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if c.lookupSlots == nil {
+		return func() {}, nil
+	}
+	surface := readmodel.FallbackSurfaceFrom(ctx)
+	optional := surface.Optional()
+	if optional {
+		// Hold one of the shared slots open for direct lookups.
+		select {
+		case c.optionalSlots <- struct{}{}:
+		default:
+			metrics.IncLookupFallbackRejection(entity, string(surface))
+			return nil, readmodel.ErrFallbackLookupBusy
+		}
+	}
+	select {
+	case c.lookupSlots <- struct{}{}:
+		return func() {
+			<-c.lookupSlots
+			if optional {
+				<-c.optionalSlots
+			}
+		}, nil
+	default:
+		if optional {
+			<-c.optionalSlots
+		}
+		metrics.IncLookupFallbackRejection(entity, string(surface))
+		return nil, readmodel.ErrFallbackLookupBusy
+	}
+}
+
+// queryRelayPages runs after the caller has reserved lookup capacity.
+func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []string, filter map[string]any, maxEvents int, fanout int) (relayPage, error) {
 	if c.lookupSlots != nil && (fanout < 1 || fanout > c.maxFanout) {
 		fanout = c.maxFanout
 	}
@@ -521,20 +572,10 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 	if len(relays) == 0 {
 		return relayPage{}, nil
 	}
-	if c.lookupSlots != nil {
-		select {
-		case c.lookupSlots <- struct{}{}:
-			defer func() { <-c.lookupSlots }()
-		case <-ctx.Done():
-			return relayPage{}, ctx.Err()
-		default:
-			return relayPage{}, errLookupBusy
-		}
-	}
-
 	type relayResult struct {
-		page relayPage
-		err  error
+		page     relayPage
+		err      error
+		timedOut bool
 	}
 	results := make(chan relayResult, len(relays))
 	relayCtx, cancelAll := context.WithCancel(ctx)
@@ -564,7 +605,7 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 			case err == nil:
 				c.markDialSuccess(relayURL)
 			}
-			results <- relayResult{page: page, err: err}
+			results <- relayResult{page: page, err: err, timedOut: page.timedOut || (err != nil && relayTimedOut(relayCallCtx, err))}
 		}(relayURL)
 	}
 
@@ -576,6 +617,7 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 	out := relayPage{complete: slices.Equal(configured, relays)}
 	successes := 0
 	for result := range results {
+		out.timedOut = out.timedOut || result.timedOut
 		if result.err != nil {
 			out.complete = false
 			c.log.Debug("fallback_relay_query_failed", "error", result.err)
@@ -588,10 +630,18 @@ func (c *Client) collectRelayPages(ctx context.Context, relays []string, filter 
 			cancelAll()
 		}
 	}
+	if out.timedOut {
+		metrics.IncLookupFallbackTimeout(entity, string(readmodel.FallbackSurfaceFrom(ctx)))
+	}
 	if successes == 0 {
 		return relayPage{}, fmt.Errorf("all fallback relay queries failed")
 	}
 	return out, nil
+}
+
+func relayTimedOut(ctx context.Context, err error) bool {
+	var netErr net.Error
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 }
 
 // relayDialError marks a failure to establish the websocket connection
@@ -657,6 +707,7 @@ func queryRelay(ctx context.Context, relayURL string, filter map[string]any, max
 	for {
 		_, frame, err := conn.ReadMessage()
 		if err != nil {
+			out.timedOut = relayTimedOut(ctx, err)
 			break
 		}
 		received := time.Now().UTC()

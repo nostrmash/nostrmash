@@ -57,17 +57,30 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 		wait[key], c.profiles.pending[key] = batch, batch
 		owned = append(owned, key)
 	}
+	var release func()
+	if len(owned) > 0 {
+		// Reserve before making this batch visible to other callers. A
+		// direct lookup can share admitted work from search without
+		// inheriting a rejection from the optional slot limit.
+		release, batch.err = c.reserveLookup(ctx, "profile")
+		if batch.err != nil {
+			for _, key := range owned {
+				delete(c.profiles.pending, key)
+			}
+			close(batch.done)
+		}
+	}
 	c.profiles.mu.Unlock()
 	metrics.ObserveProfileRelayReuse(len(pubkeys)-len(wait), len(wait)-len(owned))
 
-	if len(owned) > 0 {
+	if release != nil {
 		// Waiters can cancel independently. The owner's original budget and the
 		// relay timeout still bound the shared network operation.
 		deadline := profileLookupDeadline(ctx, c.timeout)
 		workCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 		go func() {
 			defer cancel()
-			c.finishProfileBatch(workCtx, owned, batch)
+			c.finishProfileBatch(workCtx, owned, batch, release)
 		}()
 	}
 
@@ -100,8 +113,9 @@ func profileLookupDeadline(ctx context.Context, timeout time.Duration) time.Time
 	return deadline
 }
 
-func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch) {
+func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch, release func()) {
 	found, complete, err := c.fetchProfileBatch(ctx, keys)
+	release()
 	c.profiles.mu.Lock()
 	defer c.profiles.mu.Unlock()
 	batch.found, batch.err = found, err

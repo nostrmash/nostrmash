@@ -9,6 +9,7 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/logging"
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 const (
@@ -89,6 +90,8 @@ func logFallbackBatchInfraFailure(
 
 func classifyFallbackError(err error) string {
 	switch {
+	case errors.Is(err, readmodel.ErrFallbackLookupBusy):
+		return "capacity_exhausted"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):

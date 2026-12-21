@@ -149,6 +149,11 @@ cd /opt/nostrmash-observability && docker compose up -d --force-recreate alertma
    `/api/v2/status`). Do not also set webhook/Slack env vars if you want Telegram
    (webhook wins first).
 
+Telegram groups alerts by name and severity. Fallback and local-miss warnings
+show each affected entity or surface, its observed value, and the five-minute
+lookup rate. These warning groups use a 15-minute interval for changes after
+the initial notification.
+
 ### Email setup (optional)
 
 Needs a working SMTP relay (nostrmash.com mail is not required, but you must have *some* provider). Example:

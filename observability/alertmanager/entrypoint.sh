@@ -88,6 +88,11 @@ route:
         - severity = "critical"
       receiver: default
       repeat_interval: 1h
+    - matchers:
+        - severity = "warning"
+        - alertname =~ "NostrMash(FallbackLatencyHigh|FallbackFailureRatioHigh|LocalMissRatioHigh)"
+      receiver: default
+      group_interval: 15m
 
 receivers:
   - name: default
@@ -98,12 +103,24 @@ receivers:
         send_resolved: true
         message: |-
           {{ .Status | toUpper }}{{ if eq .Status "firing" }} 🔥{{ else }} ✅{{ end }}
+          <b>{{ .GroupLabels.alertname }}</b>{{ with .GroupLabels.severity }} ({{ . }}){{ end }}
+          {{- with .CommonAnnotations.summary }}
+          {{ . }}
+          {{- end }}
           {{- range .Alerts }}
-          <b>{{ .Labels.alertname }}</b> ({{ .Labels.severity }})
+          {{- \$scope := or .Labels.entity .Labels.surface .Labels.target .Labels.loop .Labels.check .Labels.operation .Labels.binary_role }}
+          {{- if or \$scope .Annotations.observed .Annotations.volume (ne .Status \$.Status) }}
+          {{ .Status | toUpper }}{{ with \$scope }} · {{ . }}{{ end }}{{ with .Annotations.observed }} · {{ . }}{{ end }}{{ with .Annotations.volume }} · {{ . }}{{ end }}
+          {{- end }}
+          {{- if and .Annotations.summary (ne .Annotations.summary \$.CommonAnnotations.summary) }}
           {{ .Annotations.summary }}
-          {{- if .Annotations.description }}
+          {{- end }}
+          {{- if and .Annotations.description (ne .Annotations.description \$.CommonAnnotations.description) }}
           {{ .Annotations.description }}
           {{- end }}
+          {{- end }}
+          {{- with .CommonAnnotations.description }}
+          {{ . }}
           {{- end }}
 
 inhibit_rules:
