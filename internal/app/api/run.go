@@ -154,13 +154,16 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			Timeout:      cfg.RelayFallback.Timeout,
 			MaxFanout:    maxFanout,
 			LookupSlots:  cfg.RelayFallback.LookupSlots,
-			Bounded:      cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "",
+			Bounded:      cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "" || cfg.RelayFallback.AdaptiveRanking,
 			ProfileHedge: cfg.RelayFallback.ProfileHedge,
 			PublicOnly:   cfg.RelayFallback.UseRegistry,
 			PreferEventRelay: preferredEventRelay(registry, func(ctx context.Context, author string) ([]string, error) {
 				return storedAuthorWriteRelays(ctx, queryStore, author)
 			}, cfg.Relay.Disabled),
 		})
+		if cfg.RelayFallback.AdaptiveRanking {
+			lookupClient.EnableLookupRanking(ctx)
+		}
 		fallbackReader = lookupClient
 		lookupSlots, optionalSlots := lookupClient.LookupCapacity()
 		log.Info(
@@ -173,10 +176,21 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			"optional_lookup_slots", optionalSlots,
 			"use_registry", cfg.RelayFallback.UseRegistry,
 			"profile_hedge", cfg.RelayFallback.ProfileHedge,
+			"adaptive_ranking", cfg.RelayFallback.AdaptiveRanking,
 		)
+		var refresh func(context.Context)
 		if cfg.RelayFallback.UseRegistry {
-			refreshEventFallbackRelays(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout)
-			go runEventFallbackRefreshLoop(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout, cfg.RelayFallback.RefreshInterval)
+			refresh = func(ctx context.Context) {
+				refreshEventFallbackRelays(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout)
+			}
+		} else if cfg.RelayFallback.AdaptiveRanking {
+			refresh = func(ctx context.Context) {
+				refreshConfiguredRankingEligibility(ctx, log, lookupClient, registry)
+			}
+		}
+		if refresh != nil {
+			refresh(ctx)
+			go runFallbackRefreshLoop(ctx, cfg.RelayFallback.RefreshInterval, refresh)
 		}
 	}
 	personalizedRanker := trust.NewPersonalizedRanker(pool, cfg.Shared.TrustPolicy.PersonalizedMaxSeedFollows)
