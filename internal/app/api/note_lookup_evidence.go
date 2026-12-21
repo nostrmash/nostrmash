@@ -31,11 +31,12 @@ const (
 	noteWithheld
 	noteDeferred
 	noteAdmissionUnsuccessful
+	noteTrustExcluded
 )
 
 var noteLookupDispositionLabels = [...]string{
 	"relay_recovered", "canonical_inserted", "already_local", "read_through",
-	"outside_retention", "withheld", "deferred", "admission_unsuccessful",
+	"outside_retention", "withheld", "deferred", "admission_unsuccessful", "trust_excluded",
 }
 
 type sampledNoteLookup struct {
@@ -43,7 +44,7 @@ type sampledNoteLookup struct {
 	admitted    bool
 	note        store.GuardedNoteSource
 	expiration  *int64
-	disposition uint8
+	disposition uint16
 }
 
 // Track a stable sample of note IDs inside this process. Only aggregate
@@ -147,7 +148,7 @@ func (e *noteLookupEvidence) record(id string, disposition noteLookupDisposition
 }
 
 func (s *sampledNoteLookup) record(disposition noteLookupDisposition) bool {
-	bit := uint8(1 << disposition)
+	bit := uint16(1 << disposition)
 	if s.disposition&bit != 0 {
 		return false
 	}
