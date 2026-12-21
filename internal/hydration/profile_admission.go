@@ -186,6 +186,9 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 		_ = resp.Body.Close()
 		responseErr := admissionResponseError(resp)
 		metrics.IncLookupAdmission(workload, "receipt_response", admissionResult(responseErr))
+		if result.Present {
+			metrics.IncLookupAdmission(workload, "provenance_follow_up", admissionResult(responseErr))
+		}
 		if route == "/event" && responseErr == nil {
 			result.Present = true
 			result.Inserted = result.Inserted || resp.Header.Get(admissionResultHeader) == "inserted"
