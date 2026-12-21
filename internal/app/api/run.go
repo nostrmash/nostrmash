@@ -152,15 +152,19 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			ProfileURLs: cfg.RelayFallback.ProfileURLs,
 			Timeout:     cfg.RelayFallback.Timeout,
 			MaxFanout:   maxFanout,
+			LookupSlots: cfg.RelayFallback.LookupSlots,
 			Bounded:     cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "",
 		})
 		fallbackReader = lookupClient
+		lookupSlots, optionalSlots := lookupClient.LookupCapacity()
 		log.Info(
 			"relay_fallback_enabled",
 			"event_relays", lookupClient.EventRelays(),
 			"profile_relays", lookupClient.ProfileRelays(),
 			"timeout", cfg.RelayFallback.Timeout.String(),
 			"max_fanout", maxFanout,
+			"lookup_slots", lookupSlots,
+			"optional_lookup_slots", optionalSlots,
 			"use_registry", cfg.RelayFallback.UseRegistry,
 		)
 		if cfg.RelayFallback.UseRegistry {

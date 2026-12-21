@@ -516,10 +516,11 @@ func TestLoadAPI_FallbackRelayURLsNormalizeAndDeduplicate(t *testing.T) {
 	if len(cfg.RelayFallback.URLs) != 1 || cfg.RelayFallback.URLs[0] != "wss://relay.example.com" {
 		t.Fatalf("unexpected normalized fallback urls: %#v", cfg.RelayFallback.URLs)
 	}
-	if len(cfg.RelayFallback.ProfileURLs) != 2 ||
-		cfg.RelayFallback.ProfileURLs[0] != "wss://purplepag.es" ||
-		cfg.RelayFallback.ProfileURLs[1] != "wss://user.kindpag.es" {
+	if !reflect.DeepEqual(cfg.RelayFallback.ProfileURLs, []string{"wss://purplepag.es"}) {
 		t.Fatalf("expected default profile fallback urls, got %#v", cfg.RelayFallback.ProfileURLs)
+	}
+	if cfg.RelayFallback.LookupSlots != 2 {
+		t.Fatalf("expected two lookup slots by default, got %d", cfg.RelayFallback.LookupSlots)
 	}
 	if !cfg.RelayFallback.UseRegistry {
 		t.Fatalf("expected registry-backed event fallback to default on")
@@ -546,6 +547,20 @@ func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	want := []string{"wss://directory.example", "wss://purplepag.es"}
 	if !reflect.DeepEqual(cfg.RelayFallback.ProfileURLs, want) {
 		t.Fatalf("profile urls: got %#v want %#v", cfg.RelayFallback.ProfileURLs, want)
+	}
+}
+
+func TestLoadAPI_FallbackLookupSlots(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("API_RELAY_FALLBACK_LOOKUP_SLOTS", "3")
+	cfg, err := LoadAPI()
+	if err != nil || cfg.RelayFallback.LookupSlots != 3 {
+		t.Fatalf("three-slot setting loaded %d, %v", cfg.RelayFallback.LookupSlots, err)
+	}
+
+	t.Setenv("API_RELAY_FALLBACK_LOOKUP_SLOTS", "4")
+	if _, err := LoadAPI(); err == nil || !strings.Contains(err.Error(), "API_RELAY_FALLBACK_LOOKUP_SLOTS") {
+		t.Fatalf("expected rejection of an unsupported slot count, got %v", err)
 	}
 }
 

@@ -149,3 +149,34 @@ func fallbackCounter(t *testing.T, name, entity string, surface readmodel.Fallba
 	}
 	return 0
 }
+
+func TestThreeFallbackSlotsStillAllowOnlyOneOptionalLookup(t *testing.T) {
+	client := NewSplitClient(Config{Bounded: true, LookupSlots: 3})
+	direct := readmodel.WithFallbackSurface(t.Context(), readmodel.FallbackNoteSummary)
+	enrichment := readmodel.WithNoteSummaryEnrichment(direct)
+
+	releaseOptional, err := client.reserveLookup(enrichment, "profile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseOptional()
+	if release, err := client.reserveLookup(enrichment, "event"); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("second enrichment should be rejected, got %v", err)
+	}
+	for range 2 {
+		release, err := client.reserveLookup(direct, "event")
+		if err != nil {
+			t.Fatalf("both foreground slots should be available: %v", err)
+		}
+		defer release()
+	}
+	if release, err := client.reserveLookup(direct, "event"); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("fourth lookup should be rejected, got %v", err)
+	}
+}

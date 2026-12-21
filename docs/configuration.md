@@ -27,8 +27,9 @@ Do not hand-edit this file.
 | `API_RANKED_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking. |
 | `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
+| `API_RELAY_FALLBACK_LOOKUP_SLOTS` | `api` | optional | `2` | Total concurrent bounded fallback lookups. Accepts 2 or 3. Optional lookups may use at most one slot in either configuration. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
-| `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses. |
+| `API_RELAY_FALLBACK_PROFILE_URLS` | `api` | optional | `wss://purplepag.es` | CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. The client fills unused fan-out positions from the general relay pool. |
 | `API_RELAY_FALLBACK_READ_ONLY` | `api` | optional | `false` | Limit concurrent relay fallback and response bytes, and skip persistence of fetched events and profiles. |
 | `API_RELAY_FALLBACK_REFRESH_INTERVAL` | `api` | optional | `5m0s` | How often event fallback relays are refreshed from the relay registry. |
 | `API_RELAY_FALLBACK_TIMEOUT` | `api` | optional | `2s` | Per-relay timeout budget for fallback lookups. |
