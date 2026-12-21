@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
@@ -164,118 +162,5 @@ func TestProfileAdmissionReceiptWindow(t *testing.T) {
 	}
 	if window.allow(start.Add(2*time.Second)) || !window.allow(start.Add(3*time.Second)) || window.allow(start.Add(3*time.Second)) {
 		t.Fatal("receipt window did not bound repeated lookup work")
-	}
-}
-
-type admissionRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f admissionRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
-	return f(req)
-}
-
-func TestPrimaryNoteAdmissionFollowersHaveIndependentDeadlines(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		started := make(chan struct{})
-		finish := make(chan struct{})
-		calls := 0
-		client := &ProfileAdmissionClient{client: &http.Client{Transport: admissionRoundTripFunc(
-			func(req *http.Request) (*http.Response, error) {
-				calls++
-				close(started)
-				select {
-				case <-finish:
-					header := http.Header{}
-					header.Set(admissionResultHeader, "inserted")
-					return &http.Response{StatusCode: http.StatusNoContent, Header: header, Body: http.NoBody}, nil
-				case <-req.Context().Done():
-					return nil, req.Context().Err()
-				}
-			},
-		)}}
-		workload := readmodel.WithAdmissionWorkload(t.Context(), readmodel.AdmissionPrimaryNote)
-		owner, cancel := context.WithTimeout(workload, 20*time.Millisecond)
-		defer cancel()
-		receipts := []readmodel.RelayEventObservation{{RawJSON: []byte("{}"), ObservedAt: time.Now()}}
-		ownerErr := make(chan error, 1)
-		go func() {
-			_, err := client.AdmitFallbackNote(owner, "shared", receipts)
-			ownerErr <- err
-		}()
-		<-started
-		followerOK := make(chan bool, 1)
-		go func() {
-			result, err := client.AdmitFallbackNote(workload, "shared", receipts)
-			followerOK <- result.Present && result.Inserted && err == nil
-		}()
-		synctest.Wait()
-		if err := <-ownerErr; !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("short caller: %v", err)
-		}
-		close(finish)
-		if !<-followerOK || calls != 1 {
-			t.Fatalf("follower lost the shared admission, calls=%d", calls)
-		}
-	})
-}
-
-func TestPrimaryNoteAdmissionCancelsWhenAllCallersLeave(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		started := make(chan struct{})
-		done := make(chan struct{})
-		client := &ProfileAdmissionClient{client: &http.Client{Transport: admissionRoundTripFunc(
-			func(req *http.Request) (*http.Response, error) {
-				close(started)
-				<-req.Context().Done()
-				close(done)
-				return nil, req.Context().Err()
-			},
-		)}}
-		workload := readmodel.WithAdmissionWorkload(t.Context(), readmodel.AdmissionPrimaryNote)
-		ctx, cancel := context.WithCancel(workload)
-		result := make(chan error, 1)
-		go func() {
-			_, err := client.AdmitFallbackNote(ctx, "shared", []readmodel.RelayEventObservation{{RawJSON: []byte("{}")}})
-			result <- err
-		}()
-		<-started
-		cancel()
-		if err := <-result; !errors.Is(err, context.Canceled) {
-			t.Fatalf("unexpected canceled admission: %v", err)
-		}
-		<-done
-		synctest.Wait()
-		if client.busy || client.note != nil {
-			t.Fatal("canceled flight held admission capacity")
-		}
-	})
-}
-
-func TestEventAdmissionKeepsConfirmedInsertWhenFollowUpFails(t *testing.T) {
-	now := time.Now()
-	receipts := []readmodel.RelayEventObservation{
-		{RawJSON: []byte("{}"), RelayURL: "wss://first.example", ObservedAt: now},
-		{RawJSON: []byte("{}"), RelayURL: "wss://second.example", ObservedAt: now.Add(time.Millisecond)},
-	}
-	for _, laterStatus := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
-		calls := 0
-		client := &ProfileAdmissionClient{client: &http.Client{Transport: admissionRoundTripFunc(
-			func(*http.Request) (*http.Response, error) {
-				calls++
-				header := http.Header{}
-				if calls == 1 {
-					header.Set(admissionResultHeader, "inserted")
-					return &http.Response{StatusCode: http.StatusNoContent, Header: header, Body: http.NoBody}, nil
-				}
-				return &http.Response{StatusCode: laterStatus, Header: header, Body: http.NoBody}, nil
-			},
-		)}}
-		outcome, err := client.AdmitFallbackNote(t.Context(), "note", receipts)
-		if !outcome.Inserted || !outcome.Present || calls != 2 {
-			t.Fatalf("confirmed insertion was lost: %+v, %v, calls=%d", outcome, err, calls)
-		}
-		if laterStatus == http.StatusForbidden && !errors.Is(err, readmodel.ErrEventWithheld) ||
-			laterStatus == http.StatusTooManyRequests && err != nil {
-			t.Fatalf("unexpected final result for status %d: %v", laterStatus, err)
-		}
 	}
 }

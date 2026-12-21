@@ -543,9 +543,6 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 					}
 				}
 				if lookup != nil {
-					if decision.decision == gateDecisionRejectUntrustedAuthor {
-						return readmodel.ErrLookupTrustExcluded
-					}
 					return errors.New("relay observation was withheld by canonical admission")
 				}
 				return nil

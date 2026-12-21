@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -26,7 +25,6 @@ const (
 	maxProfileObservations    = 8
 	admissionWorkloadHeader   = "X-Nostrmash-Admission-Workload"
 	admissionResultHeader     = "X-Nostrmash-Admission-Result"
-	primaryContentionCooldown = 250 * time.Millisecond
 )
 
 // ProfileObservation binds one signed receipt to the profile requested by
@@ -62,10 +60,6 @@ func LookupAdmissionFailure(err error) (reason string, retryable bool) {
 		return "timeout", true
 	case errors.Is(err, context.Canceled):
 		return "canceled", true
-	case errors.Is(err, readmodel.ErrDeferredAdmissionPressure):
-		return "shared_pressure", true
-	case errors.Is(err, readmodel.ErrLookupTrustExcluded):
-		return "trust_excluded", false
 	case errors.Is(err, readmodel.ErrLookupReceiptExpired):
 		return "expired_receipt", false
 	case errors.Is(err, readmodel.ErrInvalidLookupReceipt):
@@ -77,31 +71,9 @@ func LookupAdmissionFailure(err error) (reason string, retryable bool) {
 	}
 }
 
-// NoteAdmission describes durable presence acknowledged by the writer. An
-// older listener can confirm presence without identifying an insertion.
-type NoteAdmission struct {
-	Present  bool
-	Inserted bool
-}
-
-type noteAdmissionFlight struct {
-	id       string
-	receipts []readmodel.RelayEventObservation
-	done     chan struct{}
-	cancel   context.CancelFunc
-	waiters  int
-	result   NoteAdmission
-	err      error
-}
-
 type ProfileAdmissionClient struct {
 	client *http.Client
-
-	mu              sync.Mutex
-	busy            bool
-	closed          bool
-	lastPrimaryBusy time.Time
-	note            *noteAdmissionFlight
+	slot   chan struct{}
 }
 
 func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
@@ -117,6 +89,7 @@ func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
 	return &ProfileAdmissionClient{
 		client: &http.Client{Transport: transport, Timeout: profileAdmissionTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		slot: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -124,7 +97,7 @@ func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
 // header only attributes work. Both routes still use the same guarded writer.
 func admissionWorkload(route string, workload readmodel.AdmissionWorkload) readmodel.AdmissionWorkload {
 	if route == "/profile" {
-		if workload == readmodel.AdmissionProfileRefresh || workload == readmodel.AdmissionOtherProfile {
+		if workload == readmodel.AdmissionProfileRefresh {
 			return workload
 		}
 		return readmodel.AdmissionPrimaryProfile
@@ -141,220 +114,68 @@ func (c *ProfileAdmissionClient) PersistProfileRefresh(ctx context.Context, prof
 	return c.PersistFallbackProfile(readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionProfileRefresh), profile)
 }
 
-func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) (err error) {
-	workload := admissionWorkload("/profile", readmodel.AdmissionWorkloadFrom(ctx))
-	defer func() { metrics.IncLookupAdmission(string(workload), "client", admissionResult(err)) }()
-	if err := c.acquire(ctx, workload); err != nil {
-		return err
-	}
-	defer c.release()
-	_, err = c.persistObservations(ctx, "/profile", workload, profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
+func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) error {
+	return c.persistObservations(ctx, "/profile", profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
 		return ProfileObservation{Pubkey: profile.Pubkey, EventID: profile.MetadataEventID,
 			CreatedAt: profile.MetadataCreatedAt, Receipt: receipt}
 	})
-	return err
 }
 
 func (c *ProfileAdmissionClient) PersistFallbackEventObservations(ctx context.Context, id string, receipts []readmodel.RelayEventObservation) error {
-	_, err := c.AdmitFallbackNote(ctx, id, receipts)
-	return err
-}
-
-func (c *ProfileAdmissionClient) AdmitFallbackNote(ctx context.Context, id string, receipts []readmodel.RelayEventObservation) (result NoteAdmission, err error) {
-	workload := admissionWorkload("/event", readmodel.AdmissionWorkloadFrom(ctx))
-	defer func() { metrics.IncLookupAdmission(string(workload), "client", admissionResult(err)) }()
-	if workload == readmodel.AdmissionPrimaryNote {
-		return c.admitSharedNote(ctx, id, receipts, workload)
-	}
-	if err := c.acquire(ctx, workload); err != nil {
-		return result, err
-	}
-	defer c.release()
-	return c.sendNote(ctx, id, receipts, workload)
-}
-
-func (c *ProfileAdmissionClient) sendNote(ctx context.Context, id string, receipts []readmodel.RelayEventObservation,
-	workload readmodel.AdmissionWorkload) (NoteAdmission, error) {
-	return c.persistObservations(ctx, "/event", workload, receipts, func(receipt readmodel.RelayEventObservation) any {
+	return c.persistObservations(ctx, "/event", receipts, func(receipt readmodel.RelayEventObservation) any {
 		return EventObservation{EventID: id, Receipt: receipt}
 	})
 }
 
-func (c *ProfileAdmissionClient) acquire(ctx context.Context, workload readmodel.AdmissionWorkload) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.acquireLocked(ctx, workload)
-}
-
-func (c *ProfileAdmissionClient) acquireLocked(ctx context.Context, workload readmodel.AdmissionWorkload) error {
-	if c.closed {
-		return context.Canceled
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	now := time.Now()
-	if workload == readmodel.AdmissionDeferredNote && now.Sub(c.lastPrimaryBusy) < primaryContentionCooldown {
-		return lookupAdmissionError{"foreground_pressure", errors.New("recent primary admission contention")}
-	}
-	if c.busy {
-		if workload == readmodel.AdmissionPrimaryNote || workload == readmodel.AdmissionPrimaryProfile {
-			c.lastPrimaryBusy = now
-		}
-		return lookupAdmissionError{"caller_busy", errors.New("lookup admission caller is busy")}
-	}
-	c.busy = true
-	return nil
-}
-
-func (c *ProfileAdmissionClient) release() {
-	c.mu.Lock()
-	c.busy = false
-	c.mu.Unlock()
-}
-
-func (c *ProfileAdmissionClient) Close() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
-	if c.note != nil {
-		c.note.cancel()
-	}
-	c.client.CloseIdleConnections()
-}
-
-// Share only the same independently validated signed observation batch. A
-// read with a distinct genuine receipt can still submit its own provenance.
-func sameReceipt(a, b readmodel.RelayEventObservation) bool {
-	return a.RelayURL == b.RelayURL && a.ObservedAt.Equal(b.ObservedAt) && bytes.Equal(a.RawJSON, b.RawJSON)
-}
-
-func (c *ProfileAdmissionClient) admitSharedNote(ctx context.Context, id string, receipts []readmodel.RelayEventObservation,
-	workload readmodel.AdmissionWorkload) (NoteAdmission, error) {
-	if len(receipts) == 0 || len(receipts) > maxProfileObservations {
-		return NoteAdmission{}, invalidReceiptCount()
-	}
-	c.mu.Lock()
-	if c.closed || ctx.Err() != nil {
-		c.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return NoteAdmission{}, err
-		}
-		return NoteAdmission{}, context.Canceled
-	}
-	flight := c.note
-	if flight != nil && flight.waiters > 0 && id == flight.id && slices.EqualFunc(receipts, flight.receipts, sameReceipt) {
-		flight.waiters++
-		metrics.IncLookupAdmission(string(workload), "client_slot", "shared")
-	} else {
-		if err := c.acquireLocked(ctx, workload); err != nil {
-			c.mu.Unlock()
-			return NoteAdmission{}, err
-		}
-		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), profileAdmissionTimeout)
-		flight = &noteAdmissionFlight{id: id, receipts: slices.Clone(receipts), done: make(chan struct{}), cancel: cancel, waiters: 1}
-		c.note = flight
-		go func() {
-			defer cancel()
-			flight.result, flight.err = c.sendNote(work, id, flight.receipts, workload)
-			c.mu.Lock()
-			c.note = nil
-			c.busy = false
-			close(flight.done)
-			c.mu.Unlock()
-		}()
-	}
-	c.mu.Unlock()
+func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route string, observations []readmodel.RelayEventObservation, envelope func(readmodel.RelayEventObservation) any) (err error) {
+	workload := string(admissionWorkload(route, readmodel.AdmissionWorkloadFrom(ctx)))
 	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		flight.waiters--
-		if flight.waiters == 0 {
-			flight.cancel()
-		}
+		metrics.IncLookupAdmission(workload, "client", admissionResult(err))
 	}()
 	select {
-	case <-ctx.Done():
-		// The receipt may have reached commit even when this caller leaves.
-		return NoteAdmission{}, lookupAdmissionError{"transport", ctx.Err()}
-	case <-flight.done:
-		return flight.result, flight.err
+	case c.slot <- struct{}{}:
+		defer func() { <-c.slot }()
+	default:
+		return lookupAdmissionError{"caller_busy", errors.New("lookup admission caller is busy")}
 	}
-}
-
-// AmbiguousAdmission reports outcomes that can lose a response around commit.
-func AmbiguousAdmission(err error) bool {
-	var failure lookupAdmissionError
-	return errors.As(err, &failure) &&
-		(failure.reason == "transport" || failure.reason == "timeout" || failure.reason == "writer_unavailable")
-}
-
-func invalidReceiptCount() error {
-	return fmt.Errorf("%w: lookup admission requires bounded signed relay observations", readmodel.ErrInvalidLookupReceipt)
-}
-
-func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route string, workload readmodel.AdmissionWorkload,
-	observations []readmodel.RelayEventObservation, envelope func(readmodel.RelayEventObservation) any) (result NoteAdmission, err error) {
 	if len(observations) == 0 || len(observations) > maxProfileObservations {
-		return result, invalidReceiptCount()
+		return fmt.Errorf("%w: lookup admission requires bounded signed relay observations", readmodel.ErrInvalidLookupReceipt)
 	}
 	ctx, cancel := context.WithTimeout(ctx, profileAdmissionTimeout)
 	defer cancel()
 	receipts := slices.Clone(observations)
 	slices.SortStableFunc(receipts, func(a, b readmodel.RelayEventObservation) int {
-		if workload == readmodel.AdmissionDeferredNote {
-			return b.ObservedAt.Compare(a.ObservedAt)
-		}
 		return a.ObservedAt.Compare(b.ObservedAt)
 	})
 	for _, receipt := range receipts {
-		inserted, err := c.sendReceipt(ctx, route, workload, receipt, envelope)
+		if len(receipt.RawJSON) > maxProfileObservationSize {
+			return fmt.Errorf("%w: relay observation exceeds the frame limit", readmodel.ErrInvalidLookupReceipt)
+		}
+		payload, err := json.Marshal(envelope(receipt))
 		if err != nil {
-			if result.Present {
-				metrics.IncLookupAdmission(string(workload), "provenance_follow_up", admissionResult(err))
-				if !errors.Is(err, readmodel.ErrEventWithheld) && !errors.Is(err, readmodel.ErrLookupReadThrough) {
-					return result, nil
-				}
-			}
-			return result, err
+			return err
 		}
-		if result.Present {
-			metrics.IncLookupAdmission(string(workload), "provenance_follow_up", "accepted")
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://admission"+route, bytes.NewReader(payload))
+		if err != nil {
+			return err
 		}
-		if route == "/event" {
-			result.Present = true
-			result.Inserted = result.Inserted || inserted
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(admissionWorkloadHeader, workload)
+		started := time.Now()
+		resp, err := c.client.Do(req)
+		metrics.ObserveLookupAdmission(workload, "round_trip", time.Since(started))
+		if err != nil {
+			metrics.IncLookupAdmission(workload, "receipt_response", "ambiguous_transport")
+			return lookupAdmissionError{"transport", err}
+		}
+		_ = resp.Body.Close()
+		responseErr := admissionResponseError(resp)
+		metrics.IncLookupAdmission(workload, "receipt_response", admissionResult(responseErr))
+		if responseErr != nil {
+			return responseErr
 		}
 	}
-	return result, nil
-}
-
-func (c *ProfileAdmissionClient) sendReceipt(ctx context.Context, route string, workload readmodel.AdmissionWorkload,
-	receipt readmodel.RelayEventObservation, envelope func(readmodel.RelayEventObservation) any) (bool, error) {
-	if len(receipt.RawJSON) > maxProfileObservationSize {
-		return false, fmt.Errorf("%w: relay observation exceeds the frame limit", readmodel.ErrInvalidLookupReceipt)
-	}
-	payload, err := json.Marshal(envelope(receipt))
-	if err != nil {
-		return false, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://admission"+route, bytes.NewReader(payload))
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(admissionWorkloadHeader, string(workload))
-	started := time.Now()
-	resp, err := c.client.Do(req)
-	metrics.ObserveLookupAdmission(string(workload), "round_trip", time.Since(started))
-	if err != nil {
-		metrics.IncLookupAdmission(string(workload), "receipt_response", "ambiguous_transport")
-		return false, lookupAdmissionError{"transport", err}
-	}
-	_ = resp.Body.Close()
-	responseErr := admissionResponseError(resp)
-	metrics.IncLookupAdmission(string(workload), "receipt_response", admissionResult(responseErr))
-	return resp.Header.Get(admissionResultHeader) == "inserted", responseErr
+	return nil
 }
 
 func admissionResponseError(resp *http.Response) error {
@@ -370,27 +191,19 @@ func admissionResponseError(resp *http.Response) error {
 		}
 		return readmodel.ErrLookupReadThrough
 	case http.StatusTooManyRequests:
-		switch resp.Header.Get(admissionResultHeader) {
-		case "shared_pressure":
-			return readmodel.ErrDeferredAdmissionPressure
-		case "writer_busy":
+		if resp.Header.Get(admissionResultHeader) == "writer_busy" {
 			return lookupAdmissionError{"writer_busy", statusError}
-		default:
-			return lookupAdmissionError{"rate_limited", statusError}
 		}
+		return lookupAdmissionError{"rate_limited", statusError}
 	case http.StatusGatewayTimeout:
 		return lookupAdmissionError{"timeout", statusError}
 	case http.StatusServiceUnavailable:
 		return lookupAdmissionError{"writer_unavailable", statusError}
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		switch resp.Header.Get(admissionResultHeader) {
-		case "expired_receipt":
+		if resp.Header.Get(admissionResultHeader) == "expired_receipt" {
 			return readmodel.ErrLookupReceiptExpired
-		case "trust_excluded":
-			return readmodel.ErrLookupTrustExcluded
-		default:
-			return fmt.Errorf("%w: %v", readmodel.ErrInvalidLookupReceipt, statusError)
 		}
+		return fmt.Errorf("%w: %v", readmodel.ErrInvalidLookupReceipt, statusError)
 	default:
 		return statusError
 	}
@@ -565,8 +378,6 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		}
 		request, cancel := context.WithTimeout(readmodel.WithAdmissionWorkload(r.Context(), workload), profileAdmissionTimeout)
 		defer cancel()
-		var inserted bool
-		request = readmodel.WithAdmissionInsertionObserver(request, func() { inserted = true })
 		err := admit(request, observation)
 		observe("writer", admissionResult(err))
 		if err != nil {
@@ -574,12 +385,6 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 			case errors.Is(err, readmodel.ErrLookupOutsideRetention):
 				w.Header().Set(admissionResultHeader, "outside_retention")
 				w.WriteHeader(http.StatusAccepted)
-			case errors.Is(err, readmodel.ErrDeferredAdmissionPressure):
-				w.Header().Set(admissionResultHeader, "shared_pressure")
-				w.WriteHeader(http.StatusTooManyRequests)
-			case errors.Is(err, readmodel.ErrLookupTrustExcluded):
-				w.Header().Set(admissionResultHeader, "trust_excluded")
-				w.WriteHeader(http.StatusUnprocessableEntity)
 			case errors.Is(err, readmodel.ErrLookupReceiptExpired):
 				w.Header().Set(admissionResultHeader, "expired_receipt")
 				w.WriteHeader(http.StatusUnprocessableEntity)
@@ -595,9 +400,6 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 			return
-		}
-		if inserted {
-			w.Header().Set(admissionResultHeader, "inserted")
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

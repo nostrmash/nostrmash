@@ -201,9 +201,8 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	if err := client.PersistFallbackEventObservations(ctx, id, noteReceipts[:1]); err == nil {
 		t.Fatal("event lookup accepted a different signed event")
 	}
-	persisted, err := client.AdmitFallbackNote(ctx, noteID, noteReceipts)
-	if err != nil || !persisted.Present || !persisted.Inserted {
-		t.Fatalf("canonical note insertion not acknowledged: %+v, %v", persisted, err)
+	if err := client.PersistFallbackEventObservations(ctx, noteID, noteReceipts); err != nil {
+		t.Fatal(err)
 	}
 	var sameNote bool
 	if err := pool.QueryRow(ctx, `
@@ -252,18 +251,6 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	}
 	if _, err := r.eventStore.GetEventRawByID(ctx, deletedID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("deleted note became canonical: %v", err)
-	}
-	now = time.Now().UTC()
-	_, untrustedID, untrustedRaw := rehearsalSignedEvent(t, 12, now.Unix(), 1, "trust-excluded root note")
-	untrusted := readmodel.RelayEventObservation{RawJSON: untrustedRaw, RelayURL: "wss://one.example", ObservedAt: now}
-	attempts <- time.Now()
-	err = client.PersistFallbackEventObservations(ctx, untrustedID, []readmodel.RelayEventObservation{untrusted})
-	reason, retryable := hydration.LookupAdmissionFailure(err)
-	if !errors.Is(err, readmodel.ErrLookupTrustExcluded) || reason != "trust_excluded" || retryable {
-		t.Fatalf("known trust exclusion was reported as transient pressure: %v", err)
-	}
-	if _, err := r.eventStore.GetEventRawByID(ctx, untrustedID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("untrusted root note became canonical: %v", err)
 	}
 }
 

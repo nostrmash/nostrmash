@@ -227,7 +227,6 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		if err != nil {
 			return err
 		}
-		defer client.Close()
 		profilePersister = client
 		if lookupClient != nil {
 			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, client.PersistProfileRefresh)
@@ -237,12 +236,12 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			evidence := newNoteLookupEvidence(canonicalPublicHints(lookupClient.EventRelays()))
 			observeNoteLocalLookup = evidence.observe
 			recovery := &noteRecovery{
-				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote,
+				ctx: ctx, reader: queryStore, write: client.PersistFallbackEventObservations,
 				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
 			}
 			if cfg.DeferredNoteRecovery {
-				recovery.wake = make(chan struct{}, 1)
-				recovery.pending = make(map[string]*noteRecoveryTask)
+				recovery.tasks = make(chan noteRecoveryTask, noteRecoveryQueueLimit)
+				recovery.pending = make(map[string]struct{})
 				go recovery.run()
 			}
 			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
@@ -294,30 +293,17 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if len(observation.RelayObservations) == 0 {
 					return nil, readmodel.ErrEventWithheld
 				}
-				workload := readmodel.AdmissionOtherNote
+				writeCtx := ctx
 				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
-					workload = readmodel.AdmissionPrimaryNote
+					writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
 				}
-				writeCtx := readmodel.WithAdmissionWorkload(ctx, workload)
-				outcome, err := client.AdmitFallbackNote(writeCtx, eventID, observation.RelayObservations)
-				if outcome.Inserted && workload == readmodel.AdmissionPrimaryNote {
-					evidence.admitted(eventID)
-				}
-				if hydration.AmbiguousAdmission(err) {
-					note := store.GuardedNoteSource{ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt}
-					_, err = recovery.reconcile(writeCtx, note, err)
-				}
-				if err != nil && !errors.Is(err, readmodel.ErrLookupReadThrough) {
+				if err := client.PersistFallbackEventObservations(writeCtx, eventID, observation.RelayObservations); err != nil {
+					if errors.Is(err, readmodel.ErrLookupReadThrough) {
+						return observation.RawJSON, err
+					}
 					return nil, err
 				}
-				visible, visibilityErr := queryStore.GuardedNoteVisible(ctx, eventID, event.Pubkey, event.CreatedAt)
-				if visibilityErr != nil {
-					return nil, visibilityErr
-				}
-				if !visible || nostr.ParseEventAttributes(eventID, event.Tags).Expired(time.Now().Unix()) {
-					return nil, readmodel.ErrEventWithheld
-				}
-				return observation.RawJSON, err
+				return observation.RawJSON, nil
 			}
 		}
 	} else if !cfg.RelayFallback.ReadOnly {
