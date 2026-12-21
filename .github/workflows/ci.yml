@@ -239,6 +239,8 @@ jobs:
           docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
           NOSTRMASH_EPOCH_OBSERVED_AUDIENCE_ENABLED=true \
             docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-observed.json"
+          NOSTRMASH_EPOCH_OBSERVED_AUDIENCE_ENABLED=true NOSTRMASH_EPOCH_QUALIFIED_AUDIENCE_ENABLED=true \
+            docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-qualified.json"
           docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
           NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
             NOSTRMASH_EVENT_ADMISSION_ENABLED=true \
@@ -262,6 +264,11 @@ jobs:
               assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
           included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())
           observed = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-observed.json').read_text())
+          qualified = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-qualified.json').read_text())
+          qualified_api = qualified['services']['api']['environment']
+          assert qualified_api['API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED'] == 'true'
+          qualified_api['API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED'] = 'false'
+          assert qualified == observed
           observed_api = observed['services']['api']['environment']
           assert observed_api['API_VERSIONED_AUDIENCE_ENABLED'] == 'true'
           observed_api['API_VERSIONED_AUDIENCE_ENABLED'] = 'false'
