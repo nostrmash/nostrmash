@@ -136,10 +136,11 @@ func (r *noteRecovery) retry(task noteRecoveryTask) {
 			r.evidence.record(task.note.ID, noteAlreadyLocal)
 			return
 		}
+		var outcome hydration.NoteAdmission
 		if errors.Is(err, readmodel.ErrNotFound) {
 			err = checkPrimaryNoteReadThrough(ctx, r.reader, task.note)
 			if err == nil {
-				_, err = r.persist(ctx, task.note.ID, receipts)
+				outcome, err = r.persist(ctx, task.note.ID, receipts)
 			}
 		}
 		cancel()
@@ -166,6 +167,9 @@ func (r *noteRecovery) retry(task noteRecoveryTask) {
 		default:
 			reason, transient := hydration.LookupAdmissionFailure(err)
 			metrics.IncNoteRecovery("retry", reason)
+			if outcome.Present {
+				return
+			}
 			if !transient {
 				r.evidence.record(task.note.ID, noteAdmissionUnsuccessful)
 				return

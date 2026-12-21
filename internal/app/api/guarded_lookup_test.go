@@ -28,7 +28,9 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 		noReceipt     bool
 		visibleChecks int
 		write         bool
+		writeResult   hydration.NoteAdmission
 		writeErr      error
+		queued        bool
 		wantErr       error
 	}{
 		{name: "public note", visibleChecks: 1, write: true},
@@ -40,6 +42,10 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 			writeErr: readmodel.ErrEventWithheld, wantErr: readmodel.ErrEventWithheld},
 		{name: "writer allows read-through", visibleChecks: 1, write: true, writeErr: readmodel.ErrLookupReadThrough},
 		{name: "busy writer and visible note", visibleChecks: 2, write: true, writeErr: writerBusy},
+		{name: "timeout before an acknowledgement", visibleChecks: 2, write: true,
+			writeErr: context.DeadlineExceeded, queued: true},
+		{name: "timeout after an acknowledged insertion", visibleChecks: 2, write: true,
+			writeResult: hydration.NoteAdmission{Present: true, Inserted: true}, writeErr: context.DeadlineExceeded},
 		{name: "concurrent deletion while writer is busy", visibleChecks: 1, write: true,
 			writeErr: writerBusy, wantErr: readmodel.ErrEventWithheld},
 	} {
@@ -63,10 +69,11 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 				if id != note.ID || len(receipts) != 1 || string(receipts[0].RawJSON) != string(raw) {
 					t.Fatalf("unexpected admission arguments: %q, %v", id, receipts)
 				}
-				return hydration.NoteAdmission{}, tc.writeErr
+				return tc.writeResult, tc.writeErr
 			}
 			recovery := &noteRecovery{ctx: t.Context(), reader: retryNoteReader{noteVisibilityCheck: reader},
-				write: persist, evidence: newNoteLookupEvidence(nil)}
+				write: persist, evidence: newNoteLookupEvidence(nil), tasks: make(chan noteRecoveryTask, 1),
+				pending: make(map[string]struct{})}
 			found, err := recovery.admitPrimary(t.Context(), note, tc.tags, observation)
 			if !errors.Is(err, tc.wantErr) || (err == nil && string(found) != string(raw)) || (err != nil && len(found) != 0) {
 				t.Fatalf("lookup got %s, %v, want %v", found, err, tc.wantErr)
@@ -76,6 +83,9 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 			}
 			if tc.writeErr == writerBusy && checks != 2 {
 				t.Fatalf("write failure must recheck visibility, got %d checks", checks)
+			}
+			if queued := len(recovery.tasks) != 0; queued != tc.queued {
+				t.Fatalf("retry queue outcome %t, want %t", queued, tc.queued)
 			}
 		})
 	}
