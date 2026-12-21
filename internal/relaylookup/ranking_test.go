@@ -210,3 +210,30 @@ func TestExactLookupLearnsFromOptionalTrialWithoutExpandingFanout(t *testing.T) 
 		t.Fatal("promoting the challenger expanded the foreground fan-out")
 	}
 }
+
+func TestConfiguredRankingCanOnlyPromoteAnApprovedHealthyChallenger(t *testing.T) {
+	const incumbent = "wss://incumbent.example"
+	const challenger = "wss://challenger.example"
+	const unhealthy = "wss://unhealthy.example"
+	pool := []string{"wss://first.example", "wss://second.example", incumbent, challenger, unhealthy}
+	client := NewSplitClient(Config{EventURLs: pool, Bounded: true, MaxFanout: 3})
+	client.EnableLookupRanking(t.Context())
+	client.SetConfiguredRankingEligibility(map[string]struct{}{
+		challenger: {}, "wss://not-configured.example": {},
+	})
+	anchors, candidates := client.rankingPool(client.EventRelays(), 3)
+	if !slices.Equal(candidates, []string{incumbent, challenger}) {
+		t.Fatalf("configured ranking candidates %v", candidates)
+	}
+	g := client.ranking.group("event", anchors, candidates)
+	now := time.Now()
+	g.samples[incumbent] = sampleRelay(now, 20, 1, 0, .4)
+	g.samples[challenger] = sampleRelay(now, 20, 7, 0, .4)
+	if got := client.rankLookupRelays("event", client.EventRelays(), 3); got[2] != challenger {
+		t.Fatalf("the healthy configured backup did not earn the third position: %v", got)
+	}
+	client.SetConfiguredRankingEligibility(nil)
+	if got := client.rankLookupRelays("event", client.EventRelays(), 3); !slices.Equal(got, pool) {
+		t.Fatalf("ranking continued to promote after losing health eligibility: %v", got)
+	}
+}

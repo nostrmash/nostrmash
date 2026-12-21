@@ -75,13 +75,15 @@ func (c *Client) rankingPool(relays []string, fanout int) ([]string, []string) {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if !slices.Contains(c.registryRelays, relays[fanout-1]) || c.now().Sub(c.registryRefreshedAt) > rankingRegistryLifetime {
+	if c.registryRefreshedAt.IsZero() || c.now().Sub(c.registryRefreshedAt) > rankingRegistryLifetime {
 		return nil, nil
 	}
 	anchors := slices.Clone(relays[:fanout-1])
 	slices.Sort(anchors)
-	candidates := make([]string, 0, len(c.registryRelays))
-	for _, relay := range relays[fanout-1:] {
+	// Keep the incumbent as a control even when it lacks a recent probe.
+	// Only challengers with current health evidence can be promoted.
+	candidates := []string{relays[fanout-1]}
+	for _, relay := range relays[fanout:] {
 		if slices.Contains(c.registryRelays, relay) {
 			candidates = append(candidates, relay)
 		}
@@ -107,14 +109,18 @@ func (r *relayRanking) group(entity string, anchors, candidates []string) *relay
 func (c *Client) rankLookupRelays(entity string, relays []string, fanout int) []string {
 	anchors, candidates := c.rankingPool(relays, fanout)
 	if len(candidates) < 2 {
+		metrics.SetLookupRelayRankingCandidates(entity, 0, 0)
 		return relays
 	}
 	r := c.ranking
 	r.mu.Lock()
 	group := r.group(entity, anchors, candidates)
 	previous := group.preferred
-	chosen := group.choose(candidates, c.now())
+	now := c.now()
+	chosen := group.choose(candidates, now)
+	ready := group.readyCandidates(candidates, now.Add(-rankingSampleLifetime))
 	r.mu.Unlock()
+	metrics.SetLookupRelayRankingCandidates(entity, len(candidates), ready)
 
 	if chosen != previous && (chosen != candidates[0] || previous != "") {
 		c.log.Info("fallback_relay_ranking_changed", "entity", entity, "relay", chosen, "probe_ranked_relay", candidates[0])
@@ -161,6 +167,22 @@ func (g *relayRankingGroup) choose(candidates []string, now time.Time) string {
 	}
 	g.preferred = selected
 	return selected
+}
+
+func (g *relayRankingGroup) readyCandidates(candidates []string, since time.Time) int {
+	ready := 0
+	for _, relay := range candidates {
+		count := 0
+		for _, sample := range g.samples[relay] {
+			if !sample.observed.Before(since) {
+				count++
+			}
+		}
+		if count >= rankingMinSamples {
+			ready++
+		}
+	}
+	return ready
 }
 
 func summarizeRelaySamples(samples []relayRankingSample, since time.Time) relayRankingSummary {

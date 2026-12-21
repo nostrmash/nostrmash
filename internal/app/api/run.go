@@ -178,9 +178,19 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			"profile_hedge", cfg.RelayFallback.ProfileHedge,
 			"adaptive_ranking", cfg.RelayFallback.AdaptiveRanking,
 		)
+		var refresh func(context.Context)
 		if cfg.RelayFallback.UseRegistry {
-			refreshEventFallbackRelays(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout)
-			go runEventFallbackRefreshLoop(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout, cfg.RelayFallback.RefreshInterval)
+			refresh = func(ctx context.Context) {
+				refreshEventFallbackRelays(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout)
+			}
+		} else if cfg.RelayFallback.AdaptiveRanking {
+			refresh = func(ctx context.Context) {
+				refreshConfiguredRankingEligibility(ctx, log, lookupClient, registry)
+			}
+		}
+		if refresh != nil {
+			refresh(ctx)
+			go runFallbackRefreshLoop(ctx, cfg.RelayFallback.RefreshInterval, refresh)
 		}
 	}
 	personalizedRanker := trust.NewPersonalizedRanker(pool, cfg.Shared.TrustPolicy.PersonalizedMaxSeedFollows)

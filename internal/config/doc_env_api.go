@@ -164,7 +164,7 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Runtimes:     []string{"api"},
 			Required:     false,
 			DefaultValue: "false",
-			Description:  "Enable the registry-backed lookup-ranking canary. Bounded samples in the optional slot compare the last relay separately for exact events and profiles.",
+			Description:  "Enable the lookup-ranking canary. Bounded samples compare the last relay for exact events and profiles. Configured-only mode uses recent registry health inside the configured pool.",
 		},
 		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_HEDGE",

@@ -80,3 +80,23 @@ func TestRefreshEventFallbackRelays_StartsFromRegistryOnly(t *testing.T) {
 		t.Fatalf("registry candidates = %v", client.EventRelays())
 	}
 }
+
+func TestConfiguredRankingRefreshKeepsLookupDestinations(t *testing.T) {
+	client := relaylookup.NewSplitClient(relaylookup.Config{
+		EventURLs:   []string{"wss://fixed.example", "wss://backup.example"},
+		ProfileURLs: []string{"wss://profile.example"},
+		Bounded:     true,
+	})
+	before := client.EventRelays()
+	health := &stubLookupRelayHealth{ready: map[string]struct{}{
+		"wss://fixed.example": {}, "wss://profile.example": {}, "wss://unconfigured.example": {},
+	}}
+	refreshConfiguredRankingEligibility(t.Context(), slog.Default(), client, health)
+	if !reflect.DeepEqual(client.EventRelays(), before) ||
+		!reflect.DeepEqual(client.ProfileRelays(), []string{"wss://profile.example"}) {
+		t.Fatal("configured ranking changed the guarded runtime destinations")
+	}
+	if !reflect.DeepEqual(health.requests, [][]string{{"wss://fixed.example", "wss://backup.example", "wss://profile.example"}}) {
+		t.Fatalf("unexpected registry health query: %v", health.requests)
+	}
+}

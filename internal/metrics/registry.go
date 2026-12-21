@@ -44,6 +44,7 @@ var (
 	profileRelayRefresh              *prometheus.CounterVec
 	profileRelayHedge                *prometheus.CounterVec
 	lookupRelayEvaluation            *prometheus.CounterVec
+	lookupRelayRankingCandidates     *prometheus.GaugeVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
 
@@ -280,6 +281,13 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "result"},
 	)
+	lookupRelayRankingCandidates = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "nostrmash_lookup_relay_ranking_candidates",
+			Help: "Eligible ranking candidates and candidates with enough observations, including the incumbent.",
+		},
+		[]string{"entity", "state"},
+	)
 	publicResponseCacheLookupsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_public_response_cache_lookups_total",
@@ -314,6 +322,7 @@ func registerCoreMetrics() {
 		profileRelayRefresh,
 		profileRelayHedge,
 		lookupRelayEvaluation,
+		lookupRelayRankingCandidates,
 		publicResponseCacheLookupsTotal,
 	)
 }
@@ -476,6 +485,12 @@ func IncProfileRelayHedge(result string) {
 func IncLookupRelayEvaluation(entity, result string) {
 	ensureRegistered()
 	lookupRelayEvaluation.WithLabelValues(entity, result).Inc()
+}
+
+func SetLookupRelayRankingCandidates(entity string, eligible, ready int) {
+	ensureRegistered()
+	lookupRelayRankingCandidates.WithLabelValues(entity, "eligible").Set(float64(eligible))
+	lookupRelayRankingCandidates.WithLabelValues(entity, "ready").Set(float64(ready))
 }
 
 func ObservePublicResponseCacheLookup(family, endpoint string, hit bool) {

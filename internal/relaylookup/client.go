@@ -246,6 +246,24 @@ func (c *Client) SetRegistryRelays(relays, floor []string, limit int) []string {
 	return slices.Clone(merged)
 }
 
+// SetConfiguredRankingEligibility updates ranking health without adding
+// lookup destinations. The configured event and profile pools remain the
+// authority for where guarded lookups may send requests.
+func (c *Client) SetConfiguredRankingEligibility(healthy map[string]struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var eligible []string
+	for _, pool := range [][]string{c.eventRelays, c.profileRelays} {
+		for _, url := range pool {
+			if _, ok := healthy[url]; ok && !slices.Contains(eligible, url) {
+				eligible = append(eligible, url)
+			}
+		}
+	}
+	c.registryRelays = eligible
+	c.registryRefreshedAt = c.now()
+}
+
 func (c *Client) FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error) {
 	observed, err := c.FetchObservedEventsByIDs(ctx, ids)
 	if observed == nil {

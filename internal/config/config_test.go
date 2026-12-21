@@ -549,19 +549,23 @@ func TestLoadAPI_RegistryOnlyFallback(t *testing.T) {
 	}
 }
 
-func TestLoadAPI_AdaptiveRankingRequiresRegistry(t *testing.T) {
+func TestLoadAPI_AdaptiveRankingPreservesConfiguredOnlyGuard(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	t.Setenv("API_RELAY_FALLBACK_ENABLED", "true")
+	t.Setenv("API_RELAY_FALLBACK_READ_ONLY", "true")
 	t.Setenv("API_RELAY_FALLBACK_URLS", "wss://fallback.example")
 	t.Setenv("API_RELAY_FALLBACK_ADAPTIVE_RANKING", "true")
 	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "false")
-	if _, err := LoadAPI(); err == nil || !strings.Contains(err.Error(), "API_RELAY_FALLBACK_ADAPTIVE_RANKING") {
-		t.Fatalf("configured-only mode should reject adaptive routing: %v", err)
-	}
-	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "true")
+	t.Setenv("NOSTRMASH_PROFILE_ADMISSION_SOCKET", "/run/nostrmash/admit.sock")
+	t.Setenv("NOSTRMASH_EVENT_ADMISSION_ENABLED", "true")
 	cfg, err := LoadAPI()
-	if err != nil || !cfg.RelayFallback.AdaptiveRanking {
-		t.Fatalf("registry canary configuration: %+v, %v", cfg.RelayFallback, err)
+	if err != nil || !cfg.RelayFallback.AdaptiveRanking || cfg.RelayFallback.UseRegistry || !cfg.Shared.EventAdmissionEnabled {
+		t.Fatalf("configured ranking and guarded admission should coexist: %v", err)
+	}
+
+	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "true")
+	if _, err := LoadAPI(); err == nil || !strings.Contains(err.Error(), "configured-only fallback") {
+		t.Fatalf("registry-selected destinations must remain excluded from guarded admission: %v", err)
 	}
 }
 
