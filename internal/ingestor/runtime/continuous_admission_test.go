@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func TestContinuousRelayEnvelopeIncludesConfiguredFloor(t *testing.T) {
@@ -145,5 +146,53 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 	attempts <- time.Now()
 	if err := <-secondResult; err != nil {
 		t.Fatalf("intake did not resume: %v", err)
+	}
+}
+
+func TestDeferredAdmissionYieldsToPrimaryProfileAndLiveFrames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	yes := true
+	path := filepath.Join(t.TempDir(), "admission.json")
+	attempts := make(chan time.Time, 1)
+	guard := continuousAdmission{
+		config:    config.IngestorRuntimeConfig{ContinuousAdmission: path, DatasetEpoch: "fresh", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"},
+		available: func() (uint64, error) { return continuousMinimumFree, nil },
+		attempts:  attempts, slot: make(chan struct{}, 1),
+	}
+	writeContinuousLease(t, path, continuousLease{"fresh", "8:1", "42", time.Now(), &yes})
+	for _, workload := range []readmodel.AdmissionWorkload{readmodel.AdmissionPrimaryProfile, ""} {
+		started, release := make(chan struct{}), make(chan struct{})
+		primary := guard.wrapLane(func(context.Context, string, []byte) error {
+			close(started)
+			<-release
+			return nil
+		}, func(string) string { return "test" })
+		attempts <- time.Now()
+		done := make(chan error, 1)
+		go func() { done <- primary(readmodel.WithAdmissionWorkload(ctx, workload), "relay", nil) }()
+		<-started
+		attempts <- time.Now()
+		deferred := guard.wrapLane(func(context.Context, string, []byte) error {
+			return errors.New("deferred acquired capacity")
+		}, func(string) string { return "hydration" })
+		err := deferred(readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionDeferredNote), "relay", nil)
+		close(release)
+		if primaryErr := <-done; primaryErr != nil {
+			t.Fatal(primaryErr)
+		}
+		if !errors.Is(err, readmodel.ErrDeferredAdmissionPressure) || len(attempts) != 1 {
+			t.Fatalf("deferred work took primary or live capacity: %v, tokens=%d", err, len(attempts))
+		}
+		<-attempts
+	}
+	deferred := guard.wrapLane(func(context.Context, string, []byte) error { return nil }, func(string) string { return "hydration" })
+	deferredCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionDeferredNote)
+	if err := deferred(deferredCtx, "relay", nil); !errors.Is(err, readmodel.ErrDeferredAdmissionPressure) {
+		t.Fatalf("deferred waited for a token: %v", err)
+	}
+	attempts <- time.Now()
+	if err := deferred(deferredCtx, "relay", nil); err != nil {
+		t.Fatalf("deferred did not use an idle writer: %v", err)
 	}
 }
