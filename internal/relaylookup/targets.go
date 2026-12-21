@@ -10,10 +10,11 @@ import (
 // Only requested, validated events reach the collector. Keep one winner per
 // requested ID or author and one attributable receipt per relay for that winner.
 type lookupTargets struct {
-	profiles bool
-	wanted   map[string]struct{}
-	winners  map[string]targetMatch
-	matched  map[string]struct{}
+	profiles   bool
+	freshSince int64
+	wanted     map[string]struct{}
+	winners    map[string]targetMatch
+	matched    map[string]struct{}
 }
 
 type targetMatch struct {
@@ -61,7 +62,9 @@ func (t *lookupTargets) match(obs readmodel.RelayEventObservation) (targetMatch,
 
 func (t *lookupTargets) add(next targetMatch) bool {
 	key := t.key(next.event)
-	if len(next.receipts) > 0 {
+	// An old profile is still usable. Give other relays the full request
+	// budget to improve it before starting the short comparison window.
+	if len(next.receipts) > 0 && (!t.profiles || next.event.CreatedAt >= t.freshSince) {
 		t.matched[key] = struct{}{}
 	}
 	current, ok := t.winners[key]

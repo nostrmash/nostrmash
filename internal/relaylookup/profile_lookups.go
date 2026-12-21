@@ -120,6 +120,7 @@ func profileLookupDeadline(ctx context.Context, timeout time.Duration) time.Time
 
 func (c *Client) queryProfiles(ctx context.Context, pubkeys, relays []string, fanout int) (map[string]readmodel.ObservedProfile, relayPage, error) {
 	targets := newLookupTargets(pubkeys, true)
+	targets.freshSince = c.now().Add(-profileRefreshMetadataAge).Unix()
 	page, err := c.queryRelayPages(ctx, "profile", relays, map[string]any{
 		"kinds":   []int{0},
 		"authors": pubkeys,

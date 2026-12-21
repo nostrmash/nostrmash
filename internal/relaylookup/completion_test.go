@@ -130,6 +130,34 @@ func TestProfileComparisonSurvivesDuplicatesAndStopsAtFreshnessBudget(t *testing
 	}
 }
 
+func TestStaleProfileKeepsTimeForAFresherRelay(t *testing.T) {
+	key, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := buildSignedKind0Event(t, key, now.Add(-2*profileRefreshMetadataAge).Unix(), `{"name":"old"}`)
+	newer := buildSignedKind0Event(t, key, now.Unix(), `{"name":"current"}`)
+	pubkey := newer["pubkey"].(string)
+	oldSent := make(chan struct{})
+	first := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+		_ = conn.WriteJSON([]any{"EVENT", sub, old})
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+		close(oldSent)
+	})
+	second := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+		<-oldSent
+		time.Sleep(profileFreshnessWindow + 75*time.Millisecond)
+		_ = conn.WriteJSON([]any{"EVENT", sub, newer})
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+	})
+	client := NewSplitClient(Config{ProfileURLs: []string{first, second}, Timeout: time.Second, Bounded: true})
+	found, err := client.FetchProfilesByPubkeys(t.Context(), []string{pubkey})
+	if err != nil || found[pubkey].MetadataEventID != newer["id"] {
+		t.Fatalf("expected the newer signed profile after the short comparison window: %v, %v", found, err)
+	}
+}
+
 func TestBackgroundProfileRefreshUsesSecondaryAndGuardedWriter(t *testing.T) {
 	for _, test := range []struct {
 		name      string
