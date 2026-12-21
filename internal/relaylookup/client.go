@@ -314,7 +314,7 @@ func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving [
 	var preferred string
 	defer func() {
 		release()
-		if len(ids) == 1 {
+		if len(ids) == 1 && ctx.Err() == nil {
 			c.maybeEvaluateLookup(ctx, "event", ids[0], relays, budget, preferred != "")
 		}
 	}()
