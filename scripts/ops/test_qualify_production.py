@@ -1,12 +1,13 @@
 import io
 import json
+import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
-import runpy
 
 
 HERE = Path(__file__).parent
@@ -40,29 +41,23 @@ def role(name, source=SHA, health="healthy", count=1, observed_at=None, stale=No
     return row
 
 
-def write_fixture(root: Path, **overrides):
+def write_fixture(root: Path, observed_at=None, **overrides):
+    observed_at = stamp() if observed_at is None else observed_at
     files = {
         "now": stamp() + "\n",
         "expected_sha": SHA + "\n",
-        "readback.json": json.dumps([
-            role("api"),
-            role("ingestor"),
-            role("worker"),
-            role("edge"),
-            role("trust_worker"),
-            role("meilisearch", source=None),
-        ]),
-        "health.json": json.dumps({"status": "ok", "observed_at": stamp()}),
-        "ready.json": json.dumps({"status": "ready", "observed_at": stamp()}),
-        "storage.json": json.dumps({"level": "normal", "observation": "current", "observed_at": stamp()}),
+        "readback.json": json.dumps(live_roles(observed_at)),
+        "health.json": json.dumps({"status": "ok", "observed_at": observed_at}),
+        "ready.json": json.dumps({"status": "ready", "observed_at": observed_at}),
+        "storage.json": json.dumps({"level": "normal", "observation": "current", "observed_at": observed_at}),
         "workers.json": json.dumps({
             "progressing": True,
             "idle": False,
             "coverage": "complete",
-            "observed_at": stamp(),
+            "observed_at": observed_at,
         }),
         "coverage.json": json.dumps({
-            "observed_at": stamp(),
+            "observed_at": observed_at,
             "monitors": [{"id": "nostrmash-api", "status": "healthy"}],
         }),
     }
@@ -82,6 +77,16 @@ def live_roles(observed_at, stale=None):
         role("trust_worker", observed_at=observed_at, stale=stale),
         role("meilisearch", source=None, observed_at=observed_at, stale=stale),
     ]
+
+
+def run_qualification(root: Path, *flags: str) -> tuple[int, dict]:
+    result = subprocess.run(
+        [sys.executable, "-B", str(HERE / "qualify-production.py"), "--fixture", str(root), "--json", *flags],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return result.returncode, json.loads(result.stdout)
 
 
 class FakeHTTPResponse:
@@ -474,22 +479,81 @@ class QualifyProductionTest(unittest.TestCase):
             self.assertEqual("warning", result["operational"])
             self.assertTrue(result["unavailable"])
 
-    def test_failed_collection_cannot_qualify(self):
+
+class LiveCollectionTest(unittest.TestCase):
+    def test_invalid_collection_records_fail(self):
+        current = wall_stamp()
+        completed = {"status": "collected", "live": True, "observed_at": current}
+        cases = {
+            "missing": (None, "live qualification requires collection.json"),
+            "null": ("null", "collection record must be a JSON object"),
+            "empty object": ("{}", "collection record must have live set to true"),
+            "array": ("[]", "collection record must be a JSON object"),
+            "invalid syntax": ("{", "malformed JSON"),
+            "non-JSON constant": ('{"extra": NaN, ' + json.dumps(completed)[1:], "malformed JSON"),
+            "duplicate live marker": ('{"live": false, ' + json.dumps(completed)[1:], "malformed JSON"),
+            "missing live marker": (
+                json.dumps({"status": "collected", "observed_at": current}), "live set to true",
+            ),
+            "false live marker": (json.dumps(dict(completed, live=False)), "live set to true"),
+            "string live marker": (json.dumps(dict(completed, live="true")), "live set to true"),
+            "numeric live marker": (json.dumps(dict(completed, live=1)), "live set to true"),
+            "missing status": (json.dumps({"live": True, "observed_at": current}), "did not complete"),
+            "collecting": (json.dumps(dict(completed, status="collecting")), "did not complete"),
+            "failed": (json.dumps(dict(completed, status="failed")), "did not complete"),
+            "missing completion": (
+                json.dumps({"status": "collected", "live": True}), "timestamp is missing or malformed",
+            ),
+            "invalid completion": (
+                json.dumps(dict(completed, observed_at="invalid")), "timestamp is missing or malformed",
+            ),
+            "completion without timezone": (
+                json.dumps(dict(completed, observed_at=current.removesuffix("Z"))), "timestamp is missing or malformed",
+            ),
+            "stale completion": (
+                json.dumps(dict(completed, observed_at=wall_stamp(timedelta(minutes=-16)))), "completion is stale",
+            ),
+            "future completion": (
+                json.dumps(dict(completed, observed_at=wall_stamp(timedelta(minutes=2)))), "completion is future-dated",
+            ),
+            "explicitly stale completion": (json.dumps(dict(completed, stale=True)), "completion is stale"),
+        }
+        for name, (record, failure) in cases.items():
+            modes = (("--live",), ()) if record is not None else (("--live",),)
+            for flags in modes:
+                with self.subTest(case=name, mode=flags), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    write_fixture(root, current, now=None, **{"collection.json": record})
+                    code, result = run_qualification(root, *flags)
+                    self.assertEqual(1, code, result)
+                    self.assertEqual("fail", result["correctness"])
+                    self.assertTrue(any(failure in item for item in result["failures"]), result)
+
+    def test_malformed_collection_cannot_enable_fixture_clock(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            write_fixture(root, **{
-                "collection.json": json.dumps({"status": "failed", "live": True, "observed_at": stamp()}),
-            })
-            result = QUALIFY["judge"](root)
+            write_fixture(root, **{"collection.json": "null"})
+            code, result = run_qualification(root)
+            self.assertEqual(1, code, result)
             self.assertEqual("fail", result["correctness"])
-            self.assertTrue(any("did not complete" in item for item in result["failures"]))
+            self.assertIn("historical fixture clock cannot be used for live qualification", result["failures"])
+
+    def test_historical_fixture_without_collection_passes(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            historical = stamp(timedelta(days=-30))
+            write_fixture(root, historical, now=historical)
+            code, result = run_qualification(root)
+            self.assertEqual(0, code, result)
+            self.assertEqual("pass", result["correctness"])
+            self.assertEqual("ok", result["operational"])
 
 
 class CollectAndQualifyTest(unittest.TestCase):
-    def collect(self, out: Path, rows, storage=None, workers=None, coverage=None, fail_readback=False):
+    def collect(self, out: Path, rows, storage=None, workers=None, coverage=None, readback_error=None):
         def fake_readback(*args, **kwargs):
-            if fail_readback:
-                raise subprocess.CalledProcessError(1, args[0])
+            if readback_error is not None:
+                raise readback_error
             return json.dumps(rows)
 
         def fake_urlopen(request, timeout=5):
@@ -540,9 +604,12 @@ class CollectAndQualifyTest(unittest.TestCase):
             current = wall_stamp()
             storage, workers, coverage = self.write_operational(root, current)
             self.collect(out, live_roles(current), storage, workers, coverage)
-            result = QUALIFY["judge"](out, live=True)
-            self.assertEqual("pass", result["correctness"])
-            self.assertEqual("ok", result["operational"])
+            for flags in (("--live",), ()):
+                with self.subTest(mode=flags):
+                    code, result = run_qualification(out, *flags)
+                    self.assertEqual(0, code, result)
+                    self.assertEqual("pass", result["correctness"])
+                    self.assertEqual("ok", result["operational"])
             self.assertEqual("collected", json.loads((out / "collection.json").read_text())["status"])
             self.assertFalse((out / "now").exists())
 
@@ -578,24 +645,26 @@ class CollectAndQualifyTest(unittest.TestCase):
             self.assertEqual("warning", result["operational"])
             self.assertTrue(result["unavailable"])
 
-    def test_failed_collection_does_not_leave_a_successful_qualification(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            out = root / "evidence"
-            out.mkdir()
-            write_fixture(out)
-            (out / "collection.json").write_text(json.dumps({
-                "status": "collected",
-                "live": True,
-                "observed_at": wall_stamp(),
-            }))
-            with self.assertRaises(SystemExit):
-                self.collect(out, live_roles(wall_stamp()), fail_readback=True)
-            collection = json.loads((out / "collection.json").read_text())
-            self.assertEqual("failed", collection["status"])
-            result = QUALIFY["judge"](out, live=True)
-            self.assertEqual("fail", result["correctness"])
-            self.assertTrue(any("did not complete" in item for item in result["failures"]))
+    def test_unsuccessful_collection_blocks_reuse_of_successful_evidence(self):
+        cases = (
+            ("failed", subprocess.CalledProcessError(1, "production-readback.py"), SystemExit),
+            ("collecting", KeyboardInterrupt(), KeyboardInterrupt),
+        )
+        for status, error, raised in cases:
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                out = root / "evidence"
+                current = wall_stamp()
+                storage, workers, coverage = self.write_operational(root, current)
+                self.collect(out, live_roles(current), storage, workers, coverage)
+                with self.assertRaises(raised):
+                    self.collect(out, live_roles(current), readback_error=error)
+                collection = json.loads((out / "collection.json").read_text())
+                self.assertEqual(status, collection["status"])
+                code, result = run_qualification(out, "--live")
+                self.assertEqual(1, code, result)
+                self.assertEqual("fail", result["correctness"])
+                self.assertEqual(["evidence collection did not complete"], result["failures"])
 
     def test_collector_does_not_relabel_copied_operational_timestamps(self):
         with tempfile.TemporaryDirectory() as work:
