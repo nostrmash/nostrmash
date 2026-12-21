@@ -45,6 +45,11 @@ func (s profileService) GetProfile(ctx context.Context, pubkey string) (Profile,
 	if errors.Is(err, readmodel.ErrNotFound) {
 		return s.fetchMissingProfile(ctx, normalized, err)
 	}
+	if err == nil {
+		observeDirectLookup(ctx, fallbackEntityProfile, "local_hit")
+	} else {
+		observeDirectLookup(ctx, fallbackEntityProfile, "local_error")
+	}
 	return row, err
 }
 
@@ -58,10 +63,12 @@ func (s profileService) lookupLocalProfile(ctx context.Context, key string) (Pro
 
 func (s profileService) fetchMissingProfile(ctx context.Context, normalized string, miss error) (Profile, error) {
 	if s.fallback == nil {
+		observeDirectLookup(ctx, fallbackEntityProfile, "fallback_disabled")
 		return Profile{}, miss
 	}
 	allowedPubkeys, allTrusted := s.policy.admitProfiles(ctx, []string{normalized}, fallbackLookupDirect)
 	if len(allowedPubkeys) == 0 {
+		observeDirectLookup(ctx, fallbackEntityProfile, "policy_miss")
 		return Profile{}, miss
 	}
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(!allTrusted)
@@ -86,7 +93,11 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 			fallbackSpan.End(nil)
 			observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultHit, time.Since(started))
 			s.persistFallbackProfile(ctx, profile)
+			observeDirectLookup(ctx, fallbackEntityProfile, "relay_hit")
 			return profile.Profile, nil
+		}
+		if readmodel.DirectLookupCaller(ctx, fallbackEntityProfile) != "" {
+			lastErr = nil
 		}
 		if budgetCtx.Err() != nil {
 			break
@@ -95,10 +106,10 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 	fallbackSpan.End(lastErr)
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultError, time.Since(started))
-		logFallbackInfraFailure(ctx, "profile_by_pubkey", fallbackEntityProfile, normalized, lastErr, true)
-		return Profile{}, miss
+		return Profile{}, directFallbackFailure(ctx, "profile_by_pubkey", fallbackEntityProfile, normalized, lastErr, miss)
 	}
 	observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultMiss, time.Since(started))
+	observeDirectLookup(ctx, fallbackEntityProfile, "relay_miss")
 	return Profile{}, miss
 }
 

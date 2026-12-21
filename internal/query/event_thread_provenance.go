@@ -68,6 +68,9 @@ func (s Service) GetEventWithProvenance(ctx context.Context, eventID string) (Ev
 func (s Service) getEventWithProvenance(ctx context.Context, eventID string, useFallback bool) (EventWithProvenanceResult, error) {
 	event, err := s.reader.GetEventWithProvenance(ctx, eventID)
 	if err == nil {
+		if useFallback {
+			observeDirectLookup(ctx, fallbackEntityEvent, "local_hit")
+		}
 		relays := make([]model.EventRelay, 0, len(event.Relays))
 		for _, relay := range event.Relays {
 			relays = append(relays, model.EventRelay{
@@ -83,9 +86,15 @@ func (s Service) getEventWithProvenance(ctx context.Context, eventID string, use
 		}, nil
 	}
 	if !useFallback || !errors.Is(err, readmodel.ErrNotFound) {
+		if useFallback {
+			observeDirectLookup(ctx, fallbackEntityEvent, "local_error")
+		}
 		return EventWithProvenanceResult{}, err
 	}
 	raw, fallbackErr := s.directEventService().fetchMissingEvent(ctx, eventID, err)
+	if errors.Is(fallbackErr, readmodel.ErrDirectLookupUnavailable) {
+		return EventWithProvenanceResult{}, fallbackErr
+	}
 	if fallbackErr != nil {
 		return EventWithProvenanceResult{}, readmodel.ErrNotFound
 	}

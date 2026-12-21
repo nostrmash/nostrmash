@@ -103,7 +103,7 @@ func TestFallbackCountsRelayTimeoutOnceAndPreservesPartialProfile(t *testing.T) 
 	client := NewSplitClient(Config{ProfileURLs: []string{partial, stalled}, Timeout: 300 * time.Millisecond, Bounded: true})
 	const timeouts = "nostrmash_lookup_fallback_timeouts_total"
 	before := fallbackCounter(t, timeouts, "profile", readmodel.FallbackProfileByPubkey)
-	ctx := readmodel.WithFallbackSurface(t.Context(), readmodel.FallbackProfileByPubkey)
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
 	found, err := client.FetchProfilesByPubkeys(ctx, []string{pubkey})
 	if err != nil || found[pubkey].MetadataEventID != profile["id"] {
 		t.Fatalf("a partial signed result should survive relay timeouts: %v, %v", found, err)

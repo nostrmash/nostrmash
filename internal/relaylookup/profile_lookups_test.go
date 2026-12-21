@@ -3,6 +3,7 @@ package relaylookup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // Record the keys actually sent to the relay, and let each test end the read
@@ -135,8 +137,18 @@ func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
 			if test == "relay cooling down" {
 				client.markDialFailure(relays[1])
 			}
-			for range 2 {
-				_, _ = client.FetchProfilesByPubkeys(context.Background(), []string{strings.Repeat("a", 64)})
+			keys := []string{strings.Repeat("a", 64)}
+			legacy, err := client.FetchProfilesByPubkeys(t.Context(), keys)
+			if err != nil || len(legacy) != 0 {
+				t.Fatalf("legacy callers receive an empty best-effort result: %v, %v", legacy, err)
+			}
+			ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
+			found, err := client.FetchProfilesByPubkeys(ctx, keys)
+			if len(found) != 0 || !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+				t.Fatalf("want an incomplete direct lookup: %v, %v", found, err)
+			}
+			if test == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("want deadline exceeded, got %v", err)
 			}
 			if calls.Load() != 2 {
 				t.Fatalf("relay requests = %d, want 2", calls.Load())

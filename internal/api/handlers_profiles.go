@@ -135,8 +135,11 @@ func (h Handlers) GetProfileByPubkey(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "pubkey is required")
 		return
 	}
-	profile, err := h.service.GetProfile(r.Context(), pubkey)
+	profile, err := h.service.GetProfile(directLookupContext(r, readmodel.FallbackProfileByPubkey), pubkey)
 	if err != nil {
+		if writeDirectLookupUnavailable(w, r, err, "profile not found") {
+			return
+		}
 		if query.IsNotFound(err) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "profile not found")
 			return
@@ -283,8 +286,11 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	summary, err := h.service.GetProfilePublicSummary(r.Context(), pubkey)
+	summary, err := h.service.GetProfilePublicSummary(directLookupContext(r, readmodel.FallbackProfileSummary), pubkey)
 	if err != nil {
+		if writeDirectLookupUnavailable(w, r, err, "profile not found") {
+			return
+		}
 		if query.IsNotFound(err) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "profile not found")
 			return

@@ -16,9 +16,11 @@ func (s eventService) getEventWithFallback(ctx context.Context, eventID string) 
 	raw, err := s.reader.GetEventRawByID(ctx, eventID)
 	if err == nil {
 		metrics.ObserveLookupLocal("event_by_id", true)
+		observeDirectLookup(ctx, fallbackEntityEvent, "local_hit")
 		return raw, true, nil
 	}
 	if !errors.Is(err, readmodel.ErrNotFound) {
+		observeDirectLookup(ctx, fallbackEntityEvent, "local_error")
 		return nil, false, err
 	}
 	metrics.ObserveLookupLocal("event_by_id", false)
@@ -28,10 +30,12 @@ func (s eventService) getEventWithFallback(ctx context.Context, eventID string) 
 
 func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, miss error) (json.RawMessage, error) {
 	if s.fallback == nil {
+		observeDirectLookup(ctx, fallbackEntityEvent, "fallback_disabled")
 		return nil, miss
 	}
 	allowed, strict := s.policy.eventAdmission(fallbackLookupDirect)
 	if !allowed {
+		observeDirectLookup(ctx, fallbackEntityEvent, "policy_miss")
 		return nil, miss
 	}
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(strict)
@@ -43,6 +47,7 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 	defer cancel()
 
 	var lastErr error
+	result := "relay_miss"
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		observeFallbackAttemptByEntity(fallbackEntityEvent)
 		var raw json.RawMessage
@@ -59,6 +64,10 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 		}
 		if fallbackErr != nil {
 			if errors.Is(fallbackErr, readmodel.ErrEventWithheld) {
+				if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" {
+					lastErr = nil
+					result = "policy_miss"
+				}
 				break
 			}
 			lastErr = fallbackErr
@@ -73,7 +82,11 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 			if s.guardedLookup == nil {
 				s.persistFallbackEvent(ctx, eventID, raw)
 			}
+			observeDirectLookup(ctx, fallbackEntityEvent, "relay_hit")
 			return raw, nil
+		}
+		if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" {
+			lastErr = nil
 		}
 		if budgetCtx.Err() != nil {
 			break
@@ -82,10 +95,10 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 	fallbackSpan.End(lastErr)
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultError, time.Since(started))
-		logFallbackInfraFailure(ctx, "event_by_id", fallbackEntityEvent, eventID, lastErr, true)
-		return nil, miss
+		return nil, directFallbackFailure(ctx, "event_by_id", fallbackEntityEvent, eventID, lastErr, miss)
 	}
 	observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultMiss, time.Since(started))
+	observeDirectLookup(ctx, fallbackEntityEvent, result)
 	return nil, miss
 }
 

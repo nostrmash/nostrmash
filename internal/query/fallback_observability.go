@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -31,6 +32,35 @@ func observeFallbackResultByEntity(entityType, resultClass string, d time.Durati
 	}
 	metrics.IncLookupFallbackResult(entityType, resultClass)
 	metrics.ObserveLookupFallbackLatency(entityType, d)
+}
+
+func observeDirectLookup(ctx context.Context, entity, result string) {
+	if caller := readmodel.DirectLookupCaller(ctx, entity); caller != "" {
+		metrics.IncDirectLookupOutcome(string(readmodel.FallbackSurfaceFrom(ctx)), caller, result)
+	}
+}
+
+func directFallbackFailure(ctx context.Context, surface, entity, key string, err, miss error) error {
+	if readmodel.DirectLookupCaller(ctx, entity) == "" {
+		logFallbackInfraFailure(ctx, surface, entity, key, err, true)
+		return miss
+	}
+	result := "relay_error"
+	switch {
+	case errors.Is(err, readmodel.ErrFallbackLookupBusy):
+		result = "busy"
+	case errors.Is(err, context.DeadlineExceeded):
+		result = "timeout"
+	case errors.Is(err, context.Canceled):
+		result = "canceled"
+	case errors.Is(err, readmodel.ErrFallbackLookupIncomplete):
+		result = "incomplete"
+	}
+	observeDirectLookup(ctx, entity, result)
+	if !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		logFallbackInfraFailure(ctx, surface, entity, key, err, false)
+	}
+	return fmt.Errorf("%w: %w", readmodel.ErrDirectLookupUnavailable, err)
 }
 
 func logFallbackInfraFailure(

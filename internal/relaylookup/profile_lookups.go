@@ -2,6 +2,7 @@ package relaylookup
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -93,7 +94,8 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 			if p, ok := active.found[key]; ok {
 				found[key] = p
 			}
-			if firstErr == nil {
+			if firstErr == nil &&
+				(readmodel.DirectLookupCaller(ctx, "profile") != "" || !errors.Is(active.err, readmodel.ErrFallbackLookupIncomplete)) {
 				firstErr = active.err
 			}
 		}
@@ -114,7 +116,7 @@ func profileLookupDeadline(ctx context.Context, timeout time.Duration) time.Time
 }
 
 func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch, release func()) {
-	found, complete, err := c.fetchProfileBatch(ctx, keys)
+	found, err := c.fetchProfileBatch(ctx, keys)
 	release()
 	c.profiles.mu.Lock()
 	defer c.profiles.mu.Unlock()
@@ -123,7 +125,7 @@ func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *p
 	for _, key := range keys {
 		delete(c.profiles.pending, key)
 		_, hit := found[key]
-		if hit || !complete || err != nil || ctx.Err() != nil || len(key) != 64 {
+		if hit || err != nil || ctx.Err() != nil || len(key) != 64 {
 			continue
 		}
 		if len(c.profiles.misses) >= maxProfileMisses {
