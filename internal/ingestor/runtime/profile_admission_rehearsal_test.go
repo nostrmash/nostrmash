@@ -70,8 +70,20 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 			t.Error(err)
 		}
 	}()
+	_, commitID, commitRaw := rehearsalSignedEvent(t, 11, time.Now().Unix(), 1, "lookup canceled after commit")
+	commitObserved := make(chan error, 1)
+	admitEvent := func(request context.Context, observation hydration.EventObservation) error {
+		err := r.admitEventObservation(request, observation)
+		if observation.EventID == commitID {
+			commitObserved <- err
+			// Keep the acknowledgement behind the real transaction so the
+			// caller can disconnect before learning whether it committed.
+			<-request.Done()
+		}
+		return err
+	}
 	go func() {
-		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, r.admitEventObservation)
+		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, admitEvent)
 	}()
 	client, err := hydration.NewProfileAdmissionClient(path)
 	if err != nil {
@@ -264,6 +276,44 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	}
 	if _, err := r.eventStore.GetEventRawByID(ctx, untrustedID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("untrusted root note became canonical: %v", err)
+	}
+
+	lease.ObservedAt = time.Now()
+	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
+	attempts <- time.Now()
+	receiptAfterCommit := []readmodel.RelayEventObservation{
+		{RawJSON: commitRaw, RelayURL: "wss://one.example", ObservedAt: time.Now()},
+	}
+	caller, disconnect := context.WithCancel(readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote))
+	defer disconnect()
+	reply := make(chan error, 1)
+	go func() {
+		result, err := client.AdmitFallbackNote(caller, commitID, receiptAfterCommit)
+		if result.Present || result.Inserted {
+			reply <- errors.New("canceled caller received a confirmed insertion")
+			return
+		}
+		reply <- err
+	}()
+	select {
+	case err := <-commitObserved:
+		if err != nil {
+			t.Fatalf("guarded canonical write failed before the cancellation: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("guarded writer did not reach commit")
+	}
+	disconnect()
+	select {
+	case err := <-reply:
+		if !errors.Is(err, context.Canceled) || !hydration.AmbiguousAdmission(err) {
+			t.Fatalf("lost acknowledgement was not reported as ambiguous: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("canceled caller did not exit")
+	}
+	if _, err := r.eventStore.GetEventRawByID(ctx, commitID); err != nil {
+		t.Fatalf("cancellation lost the committed observation: %v", err)
 	}
 }
 
