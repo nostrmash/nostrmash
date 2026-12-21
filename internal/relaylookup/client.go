@@ -52,10 +52,12 @@ type Client struct {
 const dialFailureCooldown = 60 * time.Second
 
 const (
-	boundedLookupSlots = 2
-	boundedRelayFanout = 3
-	boundedFrameBytes  = 256 << 10
-	boundedPageBytes   = 1 << 20
+	boundedLookupSlots    = 2
+	maxBoundedLookupSlots = 3
+	optionalLookupSlots   = 1
+	boundedRelayFanout    = 3
+	boundedFrameBytes     = 256 << 10
+	boundedPageBytes      = 1 << 20
 )
 
 // Config configures a split event/profile fallback client.
@@ -64,6 +66,7 @@ type Config struct {
 	ProfileURLs []string
 	Timeout     time.Duration
 	MaxFanout   int
+	LookupSlots int
 	Bounded     bool
 }
 
@@ -98,12 +101,17 @@ func NewSplitClient(cfg Config) *Client {
 		now:               time.Now,
 	}
 	if cfg.Bounded {
-		client.lookupSlots = make(chan struct{}, boundedLookupSlots)
-		client.optionalSlots = make(chan struct{}, boundedLookupSlots-1)
+		client.lookupSlots = make(chan struct{}, min(max(cfg.LookupSlots, boundedLookupSlots), maxBoundedLookupSlots))
+		client.optionalSlots = make(chan struct{}, optionalLookupSlots)
 		client.pageBytes = boundedPageBytes
 		client.maxFanout = min(client.maxFanout, boundedRelayFanout)
 	}
 	return client
+}
+
+// LookupCapacity reports the bounded total and optional lookup limits.
+func (c *Client) LookupCapacity() (int, int) {
+	return cap(c.lookupSlots), cap(c.optionalSlots)
 }
 
 // withoutCooledDownRelays drops relays whose last dial failed within the

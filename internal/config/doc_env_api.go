@@ -132,6 +132,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable best-effort relay fallback for local event/profile misses.",
 		},
 		{
+			Name:         "API_RELAY_FALLBACK_LOOKUP_SLOTS",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "2",
+			Description:  "Total concurrent bounded fallback lookups. Accepts 2 or 3. Optional lookups may use at most one slot in either configuration.",
+		},
+		{
 			Name:         "API_RELAY_FALLBACK_MAX_FANOUT",
 			Runtimes:     []string{"api"},
 			Required:     false,
@@ -157,7 +164,7 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Runtimes:     []string{"api"},
 			Required:     false,
 			DefaultValue: "wss://purplepag.es",
-			Description:  "CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. Do not point this at note firehoses.",
+			Description:  "CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. The client fills unused fan-out positions from the general relay pool.",
 		},
 		{
 			Name:         "API_RELAY_FALLBACK_USE_REGISTRY",

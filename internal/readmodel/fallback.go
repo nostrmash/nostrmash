@@ -24,6 +24,7 @@ const (
 	FallbackProfileBatch    FallbackSurface = "profile_batch"
 	FallbackProfileSummary  FallbackSurface = "profile_summary"
 	FallbackNoteSummary     FallbackSurface = "note_summary"
+	FallbackNoteEnrichment  FallbackSurface = "note_summary_enrichment"
 	FallbackAuthorEvents    FallbackSurface = "author_events"
 	FallbackSearch          FallbackSurface = "search"
 	FallbackSearchNotes     FallbackSurface = "search_notes"
@@ -55,7 +56,8 @@ func FallbackSurfaceFrom(ctx context.Context) FallbackSurface {
 // Optional identifies surfaces that can return useful results if fallback is shed.
 func (s FallbackSurface) Optional() bool {
 	switch s {
-	case FallbackAuthorEvents, FallbackSearch, FallbackSearchNotes, FallbackSearchProfiles, FallbackSuggestions, FallbackThreadAncestors:
+	case FallbackAuthorEvents, FallbackSearch, FallbackSearchNotes, FallbackSearchProfiles,
+		FallbackSuggestions, FallbackThreadAncestors, FallbackNoteEnrichment:
 		return true
 	default:
 		return false
@@ -69,9 +71,9 @@ func WithDirectLookup(ctx context.Context, surface FallbackSurface, caller strin
 	return context.WithValue(WithFallbackSurface(ctx, surface), directLookupCallerKey{}, caller)
 }
 
-// WithoutDirectLookup keeps the surface for admission while disabling detailed outcomes for enrichment.
-func WithoutDirectLookup(ctx context.Context) context.Context {
-	return context.WithValue(ctx, directLookupCallerKey{}, "")
+// WithNoteSummaryEnrichment uses optional capacity for an already resolved note's enrichment.
+func WithNoteSummaryEnrichment(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fallbackSurfaceKey{}, FallbackNoteEnrichment)
 }
 
 func DirectLookupCaller(ctx context.Context, entity string) string {

@@ -111,6 +111,7 @@ type APIRelayFallbackConfig struct {
 	URLs            []string
 	ProfileURLs     []string
 	Timeout         time.Duration
+	LookupSlots     int
 	MaxFanout       int
 	UseRegistry     bool
 	RefreshInterval time.Duration
@@ -229,6 +230,13 @@ func LoadAPI() (APIConfig, error) {
 	if err != nil {
 		return APIConfig{}, err
 	}
+	relayFallbackLookupSlots, err := getEnvPositiveIntStrict("API_RELAY_FALLBACK_LOOKUP_SLOTS", 2)
+	if err != nil {
+		return APIConfig{}, err
+	}
+	if relayFallbackLookupSlots < 2 || relayFallbackLookupSlots > 3 {
+		return APIConfig{}, fmt.Errorf("API_RELAY_FALLBACK_LOOKUP_SLOTS must be 2 or 3")
+	}
 	discoveryCacheMaxEntries, err := getEnvPositiveIntStrict("API_DISCOVERY_CACHE_MAX_ENTRIES", 256)
 	if err != nil {
 		return APIConfig{}, err
@@ -267,11 +275,8 @@ func LoadAPI() (APIConfig, error) {
 	}
 	profileFallbackURLs := parseCSVEnv("API_RELAY_FALLBACK_PROFILE_URLS")
 	if len(profileFallbackURLs) == 0 {
-		// Two independent directory relays: a single default was a single
-		// point of failure (purplepag.es went down for days and took 100%
-		// of profile fallback with it). The lookup client additionally
-		// pads profile lookups with general event relays at query time.
-		profileFallbackURLs = []string{"wss://purplepag.es", "wss://user.kindpag.es"}
+		// The profile directory is supplemented with general event relays.
+		profileFallbackURLs = []string{"wss://purplepag.es"}
 	}
 	normalizedProfileFallbackURLs, err := normalizeFallbackRelayURLs(profileFallbackURLs)
 	if err != nil {
@@ -348,6 +353,7 @@ func LoadAPI() (APIConfig, error) {
 			ProfileURLs:     normalizedProfileFallbackURLs,
 			Timeout:         relayFallbackTimeout,
 			MaxFanout:       relayFallbackMaxFanout,
+			LookupSlots:     relayFallbackLookupSlots,
 			UseRegistry:     getEnvBool("API_RELAY_FALLBACK_USE_REGISTRY", true),
 			RefreshInterval: fallbackRefreshInterval,
 		},
