@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,21 +23,24 @@ import (
 )
 
 type Client struct {
-	mu            sync.RWMutex
-	eventRelays   []string
-	profileRelays []string
-	timeout       time.Duration
-	maxFanout     int
-	log           *slog.Logger
-	lookupSlots   chan struct{}
-	optionalSlots chan struct{}
-	pageBytes     int
-	profileHedge  bool
-	publicOnly    bool
-	preferEvent   func(context.Context, readmodel.EventLookupHint, []string) string
+	mu                  sync.RWMutex
+	eventRelays         []string
+	registryRelays      []string
+	registryRefreshedAt time.Time
+	profileRelays       []string
+	timeout             time.Duration
+	maxFanout           int
+	log                 *slog.Logger
+	lookupSlots         chan struct{}
+	optionalSlots       chan struct{}
+	pageBytes           int
+	profileHedge        bool
+	publicOnly          bool
+	preferEvent         func(context.Context, readmodel.EventLookupHint, []string) string
 
 	profiles profileLookups
 	refresh  *profileRefresh
+	ranking  *relayRanking
 
 	// dialCooldownUntil tracks relays whose last dial failed. A dead
 	// relay otherwise pins every lookup to the full per-relay timeout,
@@ -136,9 +140,14 @@ func (c *Client) LookupCapacity() (int, int) {
 // is returned so lookups degrade to trying (and re-probing) dead relays
 // rather than silently skipping fallback entirely.
 func (c *Client) withoutCooledDownRelays(relays []string) []string {
-	if len(relays) == 0 {
+	ready := c.readyRelays(relays)
+	if len(ready) == 0 {
 		return relays
 	}
+	return ready
+}
+
+func (c *Client) readyRelays(relays []string) []string {
 	now := c.now()
 	c.cooldownMu.Lock()
 	defer c.cooldownMu.Unlock()
@@ -148,9 +157,6 @@ func (c *Client) withoutCooledDownRelays(relays []string) []string {
 			continue
 		}
 		out = append(out, relay)
-	}
-	if len(out) == 0 {
-		return relays
 	}
 	return out
 }
@@ -227,15 +233,17 @@ func (c *Client) profileLookupRelays() []string {
 	return out
 }
 
-// SetEventRelays replaces the event-lookup relay list. Directory relays are dropped.
-func (c *Client) SetEventRelays(relays []string) {
-	if c == nil {
-		return
-	}
-	normalized := WithoutDirectoryRelays(normalizeRelays(relays))
+// SetRegistryRelays replaces the runtime pool and records which candidates
+// came from the eligible registry snapshot rather than the configured floor.
+func (c *Client) SetRegistryRelays(relays, floor []string, limit int) []string {
+	eligible := MergeEventFallbackRelays(relays, nil, limit)
+	merged := MergeEventFallbackRelays(eligible, floor, limit)
 	c.mu.Lock()
-	c.eventRelays = normalized
+	c.eventRelays = merged
+	c.registryRelays = eligible
+	c.registryRefreshedAt = c.now()
 	c.mu.Unlock()
+	return slices.Clone(merged)
 }
 
 func (c *Client) FetchEventsByIDs(ctx context.Context, ids []string) (map[string]json.RawMessage, error) {
@@ -270,7 +278,13 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	budget := lookupEvaluationBudget(ctx, c.timeout)
+	defer func() {
+		release()
+		if len(ids) == 1 {
+			c.maybeEvaluateLookup(ctx, "event", ids[0], relays, budget)
+		}
+	}()
 
 	var preferred string
 	if c.preferEvent != nil && len(ids) == 1 && c.maxFanout >= 2 && len(relays) > c.maxFanout {

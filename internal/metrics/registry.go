@@ -43,6 +43,7 @@ var (
 	lookupRelayReadIssues            *prometheus.CounterVec
 	profileRelayRefresh              *prometheus.CounterVec
 	profileRelayHedge                *prometheus.CounterVec
+	lookupRelayEvaluation            *prometheus.CounterVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
 
@@ -272,6 +273,13 @@ func registerCoreMetrics() {
 		},
 		[]string{"result"},
 	)
+	lookupRelayEvaluation = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_relay_evaluation_total",
+			Help: "Registry relay trials and selections based on their observations.",
+		},
+		[]string{"entity", "result"},
+	)
 	publicResponseCacheLookupsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_public_response_cache_lookups_total",
@@ -305,6 +313,7 @@ func registerCoreMetrics() {
 		lookupRelayReadIssues,
 		profileRelayRefresh,
 		profileRelayHedge,
+		lookupRelayEvaluation,
 		publicResponseCacheLookupsTotal,
 	)
 }
@@ -462,6 +471,11 @@ func IncProfileRelayRefresh(result string) {
 func IncProfileRelayHedge(result string) {
 	ensureRegistered()
 	profileRelayHedge.WithLabelValues(result).Inc()
+}
+
+func IncLookupRelayEvaluation(entity, result string) {
+	ensureRegistered()
+	lookupRelayEvaluation.WithLabelValues(entity, result).Inc()
 }
 
 func ObservePublicResponseCacheLookup(family, endpoint string, hit bool) {

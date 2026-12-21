@@ -160,6 +160,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups.",
 		},
 		{
+			Name:         "API_RELAY_FALLBACK_ADAPTIVE_RANKING",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Enable the registry-backed lookup-ranking canary. Bounded samples in the optional slot compare the last relay separately for exact events and profiles.",
+		},
+		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_HEDGE",
 			Runtimes:     []string{"api"},
 			Required:     false,

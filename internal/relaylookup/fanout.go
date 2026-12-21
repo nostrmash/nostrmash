@@ -37,6 +37,10 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 	if c.lookupSlots != nil && (fanout < 1 || fanout > c.maxFanout) {
 		fanout = c.maxFanout
 	}
+	if c.ranking != nil && opts.targets != nil && len(opts.targets.wanted) == 1 && opts.preferred == "" && !opts.hedge &&
+		readmodel.DirectLookupCaller(ctx, entity) != "" {
+		relays = c.rankLookupRelays(entity, relays, fanout)
+	}
 	configured := relayPrefix(relays, fanout)
 	healthy := c.withoutCooledDownRelays(relays)
 	relays = selectLookupRelays(healthy, fanout, opts.preferred)

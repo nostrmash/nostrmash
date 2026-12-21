@@ -26,6 +26,7 @@ Do not hand-edit this file.
 | `API_OPEN_RANKING_SEARCH_ENABLED` | `api` | optional | `false` | Enable and advertise the indexed profile search extension when the Open Ranking provider is enabled. |
 | `API_RANKED_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking. |
 | `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
+| `API_RELAY_FALLBACK_ADAPTIVE_RANKING` | `api` | optional | `false` | Enable the registry-backed lookup-ranking canary. Bounded samples in the optional slot compare the last relay separately for exact events and profiles. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_LOOKUP_SLOTS` | `api` | optional | `2` | Total concurrent bounded fallback lookups. Accepts 2 or 3. Optional lookups may use at most one slot in either configuration. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |

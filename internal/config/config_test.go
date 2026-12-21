@@ -549,6 +549,22 @@ func TestLoadAPI_RegistryOnlyFallback(t *testing.T) {
 	}
 }
 
+func TestLoadAPI_AdaptiveRankingRequiresRegistry(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("API_RELAY_FALLBACK_ENABLED", "true")
+	t.Setenv("API_RELAY_FALLBACK_URLS", "wss://fallback.example")
+	t.Setenv("API_RELAY_FALLBACK_ADAPTIVE_RANKING", "true")
+	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "false")
+	if _, err := LoadAPI(); err == nil || !strings.Contains(err.Error(), "API_RELAY_FALLBACK_ADAPTIVE_RANKING") {
+		t.Fatalf("configured-only mode should reject adaptive routing: %v", err)
+	}
+	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "true")
+	cfg, err := LoadAPI()
+	if err != nil || !cfg.RelayFallback.AdaptiveRanking {
+		t.Fatalf("registry canary configuration: %+v, %v", cfg.RelayFallback, err)
+	}
+}
+
 func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	t.Setenv("API_RELAY_FALLBACK_ENABLED", "true")
