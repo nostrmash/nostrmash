@@ -360,6 +360,44 @@ func (c *surfaceRelayReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, in
 
 func (c *surfaceRelayReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func TestDailyPropagationPreservesKindMixAndExclusiveSightings(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	s := store.NewPostgresStore(pool)
+	h := derivation.NewHandlers(pool)
+	at := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
+	first := at.Add(-24 * time.Hour)
+	key := strings.Repeat("c", 64)
+	one := newEventForTest("mix-one", key, first.Unix(), 1, nil, "one", first)
+	three := newEventForTest("mix-three", key, first.Unix(), 3, nil, "", first)
+	if err := insertEvents(t, ctx, s, one, three); err != nil {
+		t.Fatal(err)
+	}
+	const a = "wss://a.example"
+	const b = "wss://b.example"
+	for _, sighting := range [][2]string{{one.ID, a}, {one.ID, b}, {three.ID, a}} {
+		if err := s.InsertEventRelayProvenance(ctx, sighting[0], sighting[1], at, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err := h.RefreshEcosystemDailyRollup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var matches int
+		err := pool.QueryRow(ctx, `
+			SELECT count(*) FROM relay_propagation_daily
+			WHERE day=$1::date AND (
+				(relay_url=$2 AND events_seen=2 AND exclusive_count=1 AND kind_mix='{"1":1,"3":1}'::jsonb)
+				OR (relay_url=$3 AND events_seen=1 AND exclusive_count=0 AND kind_mix='{"1":1}'::jsonb))
+		`, at.Format(time.DateOnly), a, b).Scan(&matches)
+		if err != nil || matches != 2 {
+			t.Fatalf("iteration %d, matching summaries=%d: %v", i, matches, err)
+		}
+	}
+}
+
 func TestRefreshEcosystemDailyRollup(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))

@@ -236,6 +236,8 @@ jobs:
           docker compose -f docker-compose.coolify.yml config --format json > "$RUNNER_TEMP/compose-base.json"
           docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --format json > "$RUNNER_TEMP/compose-guarded.json"
           docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
+          NOSTRMASH_EPOCH_VERSIONED_AUDIENCE_ENABLED=true \
+            docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-audience.json"
           docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
           NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
             NOSTRMASH_EVENT_ADMISSION_ENABLED=true \
@@ -258,6 +260,10 @@ jobs:
                          for role in ('api', 'trust_worker'))
               assert services['ingestor']['environment']['NOSTRMASH_DATASET_EPOCH'] == 'synthetic-current'
           included = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-epoch.json').read_text())
+          public = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-audience.json').read_text())
+          assert public['services']['api']['environment']['API_VERSIONED_AUDIENCE_ENABLED'] == 'true'
+          public['services']['api']['environment']['API_VERSIONED_AUDIENCE_ENABLED'] = 'false'
+          assert public == included, 'epoch publication must change only the audience reader'
           observer_target = '/run/nostrmash/continuous'
           observer_source = '/data/nostrmash-cutover-eca49f6/continuous-live/control'
           guarded_mount, = (mount for mount in services['ingestor']['volumes'] if mount['target'] == observer_target)

@@ -5,7 +5,8 @@ services:
     environment:
       ANALYTICS_WEEKLY_COVERAGE_START: ${ANALYTICS_WEEKLY_COVERAGE_START:?set the start of observed analytics coverage}
       TRUST_REDIS_KEY_PREFIX: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
-      API_VERSIONED_AUDIENCE_ENABLED: "false"
+      # A reset must hold publication even if the ordinary API switch is set.
+      API_VERSIONED_AUDIENCE_ENABLED: ${NOSTRMASH_EPOCH_VERSIONED_AUDIENCE_ENABLED:-false}
       # Only the optional private socket can persist profiles in this stack.
       API_RELAY_FALLBACK_ENABLED: ${NOSTRMASH_BOUNDED_RELAY_FALLBACK:-false}
       API_RELAY_FALLBACK_READ_ONLY: "true"
