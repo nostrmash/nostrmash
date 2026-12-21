@@ -229,7 +229,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		}
 		profilePersister = client
 		if lookupClient != nil {
-			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, client.PersistFallbackProfile)
+			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, client.PersistProfileRefresh)
 		}
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
@@ -237,10 +237,13 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			observeNoteLocalLookup = evidence.observe
 			recovery := &noteRecovery{
 				ctx: ctx, reader: queryStore, write: client.PersistFallbackEventObservations,
-				evidence: evidence, tasks: make(chan noteRecoveryTask, noteRecoveryQueueLimit),
-				pending: make(map[string]struct{}), approved: canonicalPublicHints(cfg.Relay.URLs),
+				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
 			}
-			go recovery.run()
+			if cfg.DeferredNoteRecovery {
+				recovery.tasks = make(chan noteRecoveryTask, noteRecoveryQueueLimit)
+				recovery.pending = make(map[string]struct{})
+				go recovery.run()
+			}
 			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
 				observations, err := lookupClient.FetchObservedEventsByIDs(ctx, []string{eventID})
 				if err != nil {
@@ -290,7 +293,11 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if len(observation.RelayObservations) == 0 {
 					return nil, readmodel.ErrEventWithheld
 				}
-				if err := client.PersistFallbackEventObservations(ctx, eventID, observation.RelayObservations); err != nil {
+				writeCtx := ctx
+				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
+					writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
+				}
+				if err := client.PersistFallbackEventObservations(writeCtx, eventID, observation.RelayObservations); err != nil {
 					if errors.Is(err, readmodel.ErrLookupReadThrough) {
 						return observation.RawJSON, err
 					}

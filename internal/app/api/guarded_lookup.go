@@ -100,7 +100,8 @@ func (r *noteRecovery) admitPrimary(
 		return observation.RawJSON, nil
 	}
 
-	err := r.persist(ctx, note.ID, observation.RelayObservations)
+	writeCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
+	err := r.persist(writeCtx, note.ID, observation.RelayObservations)
 	switch {
 	case err == nil:
 		metrics.IncNoteSummaryAdmission("admitted")

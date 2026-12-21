@@ -28,10 +28,15 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	stopped := make(chan error, 1)
 	events := make(chan EventObservation, 3)
+	workloads := make(chan readmodel.AdmissionWorkload, 4)
 	go func() {
 		stopped <- ServeLookupAdmission(ctx, listener, time.Hour,
-			func(context.Context, ProfileObservation) error { return nil },
-			func(_ context.Context, obs EventObservation) error {
+			func(ctx context.Context, _ ProfileObservation) error {
+				workloads <- readmodel.AdmissionWorkloadFrom(ctx)
+				return nil
+			},
+			func(ctx context.Context, obs EventObservation) error {
+				workloads <- readmodel.AdmissionWorkloadFrom(ctx)
 				events <- obs
 				return nil
 			})
@@ -48,11 +53,12 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 	}
 	receipt := readmodel.RelayEventObservation{RawJSON: []byte(`{"sig":"original"}`), RelayURL: "wss://one.example", ObservedAt: time.Now()}
 	profile := readmodel.ObservedProfile{RelayObservations: []readmodel.RelayEventObservation{receipt}}
-	if err := client.PersistFallbackProfile(ctx, profile); err != nil {
+	if err := client.PersistProfileRefresh(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		if err := client.PersistFallbackEventObservations(ctx, "wanted", []readmodel.RelayEventObservation{receipt}); err != nil {
+	for _, workload := range []readmodel.AdmissionWorkload{readmodel.AdmissionDeferredNote, readmodel.AdmissionProfileRefresh} {
+		writeCtx := readmodel.WithAdmissionWorkload(ctx, workload)
+		if err := client.PersistFallbackEventObservations(writeCtx, "wanted", []readmodel.RelayEventObservation{receipt}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -63,6 +69,11 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 	}
 	if len(events) != 2 || (<-events).EventID != "wanted" || (<-events).EventID != "wanted" {
 		t.Fatal("incorrect event observation reached the shared listener")
+	}
+	for _, want := range []readmodel.AdmissionWorkload{readmodel.AdmissionProfileRefresh, readmodel.AdmissionDeferredNote, readmodel.AdmissionOtherNote} {
+		if got := <-workloads; got != want {
+			t.Fatalf("admission workload = %q, want %q", got, want)
+		}
 	}
 }
 

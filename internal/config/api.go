@@ -35,6 +35,8 @@ type APIConfig struct {
 	// RelayIntel serves role-aware relay recommendations. The API copy of this
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
+	// DeferredNoteRecovery controls background attempts after a failed guarded note write.
+	DeferredNoteRecovery bool
 }
 
 type OpenRankingConfig struct {
@@ -386,6 +388,7 @@ func LoadAPI() (APIConfig, error) {
 		RelayCatalogFreshness: relayCatalogFreshness,
 		Personalized:          personalized,
 		AudienceEnabled:       getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
+		DeferredNoteRecovery:  getEnvBool("NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED", true),
 		AudienceQualified:     getEnvBool("API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED", false),
 		OpenRanking: OpenRankingConfig{
 			Enabled:                getEnvBool("API_OPEN_RANKING_ENABLED", false),

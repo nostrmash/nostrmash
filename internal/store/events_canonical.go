@@ -120,7 +120,14 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 	if err != nil {
 		return outcome, fmt.Errorf("begin tx: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	workload := string(readmodel.AdmissionWorkloadFrom(ctx))
+	txStarted := time.Now()
+	defer func() {
+		_ = tx.Rollback(ctx)
+		if workload != "" {
+			metrics.ObserveLookupAdmission(workload, "canonical_transaction", time.Since(txStarted))
+		}
+	}()
 	switch path {
 	case canonicalBackfill:
 		if err := requireLegacyBackfill(ctx, tx); err != nil {
@@ -144,7 +151,25 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		return outcome, err
 	}
 	if err := tx.Commit(ctx); err != nil {
+		if workload != "" {
+			metrics.IncLookupAdmission(workload, "canonical", "unconfirmed_commit")
+		}
 		return outcome, fmt.Errorf("commit tx: %w", err)
+	}
+	if workload != "" {
+		switch {
+		case outcome.ReplyBlocked:
+			metrics.IncLookupAdmission(workload, "canonical", "blocked")
+		case outcome.EventInserted:
+			metrics.IncLookupAdmission(workload, "canonical", "inserted")
+		default:
+			metrics.IncLookupAdmission(workload, "canonical", "already_local")
+		}
+		if outcome.RelayRecorded {
+			metrics.IncLookupAdmission(workload, "provenance", "recorded")
+		} else {
+			metrics.IncLookupAdmission(workload, "provenance", "not_recorded")
+		}
 	}
 	return outcome, nil
 }
@@ -284,6 +309,7 @@ func insertCanonicalEventTx(
 	if err != nil {
 		return outcome, fmt.Errorf("upsert event relay: %w", err)
 	}
+	outcome.RelayRecorded = true
 
 	if outcome.EventInserted {
 		authoredDay := time.Unix(event.CreatedAt, 0).UTC().Format(time.DateOnly)

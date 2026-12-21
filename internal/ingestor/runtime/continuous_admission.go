@@ -12,6 +12,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 const (
@@ -147,33 +148,50 @@ func (g *continuousAdmission) wrap(handler relay.MessageHandler) relay.MessageHa
 func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor func(string) string) relay.MessageHandler {
 	return func(ctx context.Context, url string, payload []byte) error {
 		lane := laneFor(url)
+		workload := string(readmodel.AdmissionWorkloadFrom(ctx))
+		observe := func(phase string, started time.Time) {
+			elapsed := time.Since(started)
+			metrics.ObserveContinuousIngestPhase(lane, phase, elapsed)
+			if workload != "" {
+				metrics.ObserveLookupAdmission(workload, phase, elapsed)
+			}
+		}
+		interrupted := func(phase string) {
+			if workload != "" {
+				metrics.IncLookupAdmission(workload, phase, "interrupted")
+			}
+		}
 		metrics.IncContinuousIngestFrame(lane, "received")
 		for {
 			started := time.Now()
 			err := g.await(ctx)
-			metrics.ObserveContinuousIngestPhase(lane, "lease_wait", time.Since(started))
+			observe("lease_wait", started)
 			if err != nil {
+				interrupted("lease_wait")
 				return err
 			}
 			started = time.Now()
 			select {
 			case <-ctx.Done():
-				metrics.ObserveContinuousIngestPhase(lane, "slot_wait", time.Since(started))
+				observe("slot_wait", started)
+				interrupted("slot_wait")
 				return ctx.Err()
 			case g.slot <- struct{}{}:
 			}
-			metrics.ObserveContinuousIngestPhase(lane, "slot_wait", time.Since(started))
+			observe("slot_wait", started)
 			started = time.Now()
 			select {
 			case <-ctx.Done():
 				<-g.slot
-				metrics.ObserveContinuousIngestPhase(lane, "rate_wait", time.Since(started))
+				observe("rate_wait", started)
+				interrupted("rate_wait")
 				return ctx.Err()
 			case <-g.attempts:
 			}
-			metrics.ObserveContinuousIngestPhase(lane, "rate_wait", time.Since(started))
+			observe("rate_wait", started)
 			if ctx.Err() != nil || g.check(time.Now()) != nil {
 				<-g.slot
+				interrupted("lease_recheck")
 				continue
 			}
 			metrics.IncContinuousIngestFrame(lane, "attempted")
@@ -182,7 +200,7 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 			}
 			started = time.Now()
 			err = g.write(live.WithEvidenceLane(ctx, lane), handler, url, payload)
-			metrics.ObserveContinuousIngestPhase(lane, "processing", time.Since(started))
+			observe("processing", started)
 			if err != nil {
 				metrics.IncContinuousIngestFrame(lane, "failed")
 				return err

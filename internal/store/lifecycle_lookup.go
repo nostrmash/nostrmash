@@ -72,7 +72,8 @@ func (s *PostgresStore) hydrateVerifiedLifecycleEvent(ctx context.Context, tx pg
 		}
 		if !current {
 			if retained {
-				return CanonicalInsertResult{}, insertEventRelayProvenance(ctx, tx, event.ID, relayURL, seenAt, event.Pubkey)
+				err := insertEventRelayProvenance(ctx, tx, event.ID, relayURL, seenAt, event.Pubkey)
+				return CanonicalInsertResult{RelayRecorded: err == nil}, err
 			}
 			return CanonicalInsertResult{}, readmodel.ErrEventWithheld
 		}

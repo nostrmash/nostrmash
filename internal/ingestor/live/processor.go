@@ -335,8 +335,11 @@ func (p *Processor) observeLifecyclePreview(ctx context.Context, kind int, looku
 
 func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
 	now := time.Now()
-	if seenAt.IsZero() || seenAt.After(now) || (lookup.profile == nil && now.Sub(seenAt) > 10*time.Second) {
+	if seenAt.IsZero() || seenAt.After(now) {
 		return fmt.Errorf("%w: invalid relay observation time", readmodel.ErrInvalidLookupReceipt)
+	}
+	if lookup.profile == nil && now.Sub(seenAt) > 10*time.Second {
+		return readmodel.ErrLookupReceiptExpired
 	}
 	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup, nil)
 }

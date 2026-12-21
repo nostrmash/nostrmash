@@ -32,6 +32,7 @@ type PostgresStore struct {
 // CanonicalInsertResult exposes idempotent upsert outcomes for metrics.
 type CanonicalInsertResult struct {
 	EventInserted      bool
+	RelayRecorded      bool
 	SkipRelaySightings bool
 	ReplyBlocked       bool
 }
