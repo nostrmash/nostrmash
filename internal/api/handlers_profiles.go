@@ -231,7 +231,7 @@ func (h Handlers) BatchGetProfiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profiles, err := h.service.GetProfiles(r.Context(), normalizedPubkeys)
+	profiles, err := h.service.GetProfiles(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginNative), normalizedPubkeys)
 	if err != nil {
 		recordDiscoveryDegrade(r.Context(), "profiles_batch", "backend", err, nil)
 		resp := batchProfilesResponse{

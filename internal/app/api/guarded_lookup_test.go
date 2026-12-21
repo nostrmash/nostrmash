@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/hydration"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
@@ -26,7 +28,9 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 		noReceipt     bool
 		visibleChecks int
 		write         bool
+		writeResult   hydration.NoteAdmission
 		writeErr      error
+		queued        bool
 		wantErr       error
 	}{
 		{name: "public note", visibleChecks: 1, write: true},
@@ -38,6 +42,10 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 			writeErr: readmodel.ErrEventWithheld, wantErr: readmodel.ErrEventWithheld},
 		{name: "writer allows read-through", visibleChecks: 1, write: true, writeErr: readmodel.ErrLookupReadThrough},
 		{name: "busy writer and visible note", visibleChecks: 2, write: true, writeErr: writerBusy},
+		{name: "timeout before an acknowledgement", visibleChecks: 2, write: true,
+			writeErr: context.DeadlineExceeded, queued: true},
+		{name: "timeout after an acknowledged insertion", visibleChecks: 2, write: true,
+			writeResult: hydration.NoteAdmission{Present: true, Inserted: true}, writeErr: context.DeadlineExceeded},
 		{name: "concurrent deletion while writer is busy", visibleChecks: 1, write: true,
 			writeErr: writerBusy, wantErr: readmodel.ErrEventWithheld},
 	} {
@@ -56,15 +64,16 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 				}
 				return map[string]bool{note.ID: checks <= tc.visibleChecks}, nil
 			})
-			persist := func(_ context.Context, id string, receipts []readmodel.RelayEventObservation) error {
+			persist := func(_ context.Context, id string, receipts []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
 				writes++
 				if id != note.ID || len(receipts) != 1 || string(receipts[0].RawJSON) != string(raw) {
 					t.Fatalf("unexpected admission arguments: %q, %v", id, receipts)
 				}
-				return tc.writeErr
+				return tc.writeResult, tc.writeErr
 			}
 			recovery := &noteRecovery{ctx: t.Context(), reader: retryNoteReader{noteVisibilityCheck: reader},
-				write: persist, evidence: newNoteLookupEvidence(nil)}
+				write: persist, evidence: newNoteLookupEvidence(nil), tasks: make(chan noteRecoveryTask, 1),
+				pending: make(map[string]struct{})}
 			found, err := recovery.admitPrimary(t.Context(), note, tc.tags, observation)
 			if !errors.Is(err, tc.wantErr) || (err == nil && string(found) != string(raw)) || (err != nil && len(found) != 0) {
 				t.Fatalf("lookup got %s, %v, want %v", found, err, tc.wantErr)
@@ -74,6 +83,9 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 			}
 			if tc.writeErr == writerBusy && checks != 2 {
 				t.Fatalf("write failure must recheck visibility, got %d checks", checks)
+			}
+			if queued := len(recovery.tasks) != 0; queued != tc.queued {
+				t.Fatalf("retry queue outcome %t, want %t", queued, tc.queued)
 			}
 		})
 	}
@@ -105,16 +117,16 @@ func TestNoteRecoveryRetriesOnlyFreshApprovedVisibleReceipts(t *testing.T) {
 			return map[string]bool{note.ID: visible}, nil
 		}}
 		writes := 0
-		r.write = func(_ context.Context, id string, receipts []readmodel.RelayEventObservation) error {
+		r.write = func(_ context.Context, id string, receipts []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
 			writes++
 			if id != note.ID || len(receipts) != 1 || receipts[0].RelayURL != approved ||
 				!receipts[0].ObservedAt.Equal(receipt.ObservedAt) || string(receipts[0].RawJSON) != "signed" {
 				t.Fatalf("unexpected receipts for %s: %v", id, receipts)
 			}
 			if writes == 1 {
-				return context.DeadlineExceeded
+				return hydration.NoteAdmission{}, context.DeadlineExceeded
 			}
-			return nil
+			return hydration.NoteAdmission{Present: true, Inserted: true}, nil
 		}
 
 		unknown := receipt
@@ -141,4 +153,38 @@ func TestNoteRecoveryRetriesOnlyFreshApprovedVisibleReceipts(t *testing.T) {
 			t.Fatal("retry wrote a note that was already present locally")
 		}
 	})
+}
+
+func TestSampledNoteReadOnlyChecksEligibilityAfterConfirmedInsertion(t *testing.T) {
+	evidence := newNoteLookupEvidence(nil)
+	note := store.GuardedNoteSource{}
+	for i := 0; ; i++ {
+		note.ID = strconv.Itoa(i)
+		evidence.observe(t.Context(), note.ID, false)
+		if _, ok := evidence.samples[note.ID]; ok {
+			break
+		}
+	}
+	now := time.Now()
+	receipts := []readmodel.RelayEventObservation{{RelayURL: "wss://public.example", ObservedAt: now}}
+	evidence.recovered(note, nil, receipts)
+	evidence.record(note.ID, noteAlreadyLocal)
+	checks := 0
+	evidence.reader = noteVisibilityCheck(func(_ context.Context, notes []store.GuardedNoteSource) (map[string]bool, error) {
+		checks++
+		if len(notes) != 1 || notes[0] != note {
+			t.Fatalf("eligibility checked a different note: %+v", notes)
+		}
+		return map[string]bool{note.ID: true}, nil
+	})
+	evidence.observe(t.Context(), note.ID, false)
+	if checks != 0 {
+		t.Fatal("presence from another writer counted as a confirmed sampled insertion")
+	}
+	evidence.admitted(note.ID)
+	evidence.admitted(note.ID)
+	evidence.observe(t.Context(), note.ID, true)
+	if checks != 1 {
+		t.Fatalf("confirmed insertion should check one subsequent read, got %d checks", checks)
+	}
 }

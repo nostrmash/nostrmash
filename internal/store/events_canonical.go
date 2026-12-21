@@ -161,6 +161,7 @@ func (s *PostgresStore) insertCanonicalEvent(ctx context.Context, event model.Ev
 		case outcome.ReplyBlocked:
 			metrics.IncLookupAdmission(workload, "canonical", "blocked")
 		case outcome.EventInserted:
+			readmodel.ObserveAdmissionInsertion(ctx)
 			metrics.IncLookupAdmission(workload, "canonical", "inserted")
 		default:
 			metrics.IncLookupAdmission(workload, "canonical", "already_local")

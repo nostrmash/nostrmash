@@ -103,7 +103,7 @@ func (h Handlers) BatchGetEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	foundByID, err := h.service.GetEventBatch(r.Context(), normalizedIDs)
+	foundByID, err := h.service.GetEventBatch(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginNative), normalizedIDs)
 	if err != nil {
 		recordDiscoveryDegrade(r.Context(), "events_batch", "backend", err, nil)
 		resp := batchEventsResponse{

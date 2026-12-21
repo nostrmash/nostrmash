@@ -32,6 +32,7 @@ var (
 
 	ingestCheckpointFreshnessSeconds *prometheus.GaugeVec
 	lookupLocalTotal                 *prometheus.CounterVec
+	lookupInitialLocal               *prometheus.CounterVec
 	exactEventRelayReuse             *prometheus.CounterVec
 	noteRecovery                     *prometheus.CounterVec
 	noteLookupLocality               *prometheus.CounterVec
@@ -196,6 +197,10 @@ func registerCoreMetrics() {
 		},
 		[]string{"surface", "result"},
 	)
+	lookupInitialLocal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_lookup_initial_local_total",
+		Help: "Initial canonical reads, by surface, origin and outcome. Batch reads count one request.",
+	}, []string{"surface", "origin", "result"})
 	exactEventRelayReuse = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nostrmash_lookup_event_relay_reuse_total",
 		Help: "Exact event relay lookups served from an in-flight lookup or a completed miss.",
@@ -338,6 +343,7 @@ func registerCoreMetrics() {
 		primalWSRequestDuration,
 		ingestCheckpointFreshnessSeconds,
 		lookupLocalTotal,
+		lookupInitialLocal,
 		exactEventRelayReuse,
 		noteRecovery,
 		noteLookupLocality,
@@ -483,6 +489,11 @@ func IncLookupFallbackTimeout(entity, surface string) {
 func IncDirectLookupOutcome(surface, caller, result string) {
 	ensureRegistered()
 	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func IncLookupInitialLocal(surface, origin, result string) {
+	ensureRegistered()
+	lookupInitialLocal.WithLabelValues(surface, origin, result).Inc()
 }
 
 func IncExactEventRelayReuse(result string) {

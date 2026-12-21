@@ -55,6 +55,7 @@ func (s profileService) GetProfile(ctx context.Context, pubkey string) (Profile,
 
 func (s profileService) lookupLocalProfile(ctx context.Context, key string) (Profile, error) {
 	row, err := s.reader.GetProfileByPubkey(ctx, key)
+	observeInitialLocal(ctx, readmodel.FallbackProfileByPubkey, err)
 	if err == nil || errors.Is(err, readmodel.ErrNotFound) {
 		metrics.ObserveLookupLocal("profile_by_pubkey", err == nil)
 	}
@@ -130,6 +131,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 	}
 	profilesByPubkey, err := s.reader.GetProfilesByPubkeys(ctx, normalized)
 	if err != nil {
+		observeInitialLocal(ctx, readmodel.FallbackProfileBatch, err)
 		return UserInfosResult{}, err
 	}
 	missing := make([]string, 0)
@@ -141,8 +143,10 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 	}
 	if len(missing) == 0 {
 		metrics.ObserveLookupLocal("profile_batch", true)
+		observeInitialLocal(ctx, readmodel.FallbackProfileBatch, nil)
 	} else {
 		metrics.ObserveLookupLocal("profile_batch", false)
+		observeInitialLocal(ctx, readmodel.FallbackProfileBatch, readmodel.ErrNotFound)
 	}
 	if len(missing) > 0 && s.fallback != nil {
 		allowedPubkeys, allTrusted := s.policy.admitProfiles(ctx, missing, fallbackLookupDirect)

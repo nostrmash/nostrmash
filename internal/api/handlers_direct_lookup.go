@@ -24,7 +24,7 @@ func directLookupContext(r *http.Request, surface readmodel.FallbackSurface) con
 	case agent == "":
 		caller = "unspecified"
 	}
-	return readmodel.WithDirectLookup(r.Context(), surface, caller)
+	return readmodel.WithDirectLookup(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginNative), surface, caller)
 }
 
 func writeDirectLookupUnavailable(w http.ResponseWriter, r *http.Request, err error, notFoundMessage string) bool {

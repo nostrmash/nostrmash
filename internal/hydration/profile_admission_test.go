@@ -36,8 +36,12 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 				return nil
 			},
 			func(ctx context.Context, obs EventObservation) error {
-				workloads <- readmodel.AdmissionWorkloadFrom(ctx)
+				workload := readmodel.AdmissionWorkloadFrom(ctx)
+				workloads <- workload
 				events <- obs
+				if workload == readmodel.AdmissionDeferredNote {
+					readmodel.ObserveAdmissionInsertion(ctx)
+				}
 				return nil
 			})
 	}()
@@ -56,11 +60,18 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 	if err := client.PersistProfileRefresh(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
-	for _, workload := range []readmodel.AdmissionWorkload{readmodel.AdmissionDeferredNote, readmodel.AdmissionProfileRefresh} {
-		writeCtx := readmodel.WithAdmissionWorkload(ctx, workload)
-		if err := client.PersistFallbackEventObservations(writeCtx, "wanted", []readmodel.RelayEventObservation{receipt}); err != nil {
-			t.Fatal(err)
-		}
+	invalidFollowUp := receipt
+	invalidFollowUp.ObservedAt = receipt.ObservedAt.Add(time.Millisecond)
+	invalidFollowUp.RawJSON = make([]byte, maxProfileObservationSize+1)
+	deferred := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionDeferredNote)
+	outcome, err := client.AdmitFallbackNote(deferred, "wanted", []readmodel.RelayEventObservation{receipt, invalidFollowUp})
+	if !outcome.Inserted || !outcome.Present || !errors.Is(err, readmodel.ErrInvalidLookupReceipt) {
+		t.Fatalf("confirmed insertion was lost after a later receipt error: %+v, %v", outcome, err)
+	}
+	other := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionProfileRefresh)
+	outcome, err = client.AdmitFallbackNote(other, "wanted", []readmodel.RelayEventObservation{receipt})
+	if outcome.Inserted || !outcome.Present || err != nil {
+		t.Fatalf("acknowledged presence was misreported as an insertion: %+v, %v", outcome, err)
 	}
 	err = client.PersistFallbackEventObservations(ctx, "wanted", []readmodel.RelayEventObservation{receipt})
 	reason, retryable := LookupAdmissionFailure(err)

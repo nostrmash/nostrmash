@@ -114,7 +114,7 @@ type Service struct {
 	fallbackPersister               FallbackProfilePersister
 	fallbackEventPersister          FallbackEventPersister
 	guardedEventLookup              func(context.Context, string) (json.RawMessage, error)
-	observeNoteLocalLookup          func(string, bool)
+	observeNoteLocalLookup          func(context.Context, string, bool)
 	threadAdmissionEnabled          bool
 	fallbackFetchMode               string
 	fallbackFetchPolicy             TrustQualificationPolicy
@@ -171,7 +171,7 @@ type ServiceOptions struct {
 	// GuardedEventLookup applies to direct single-event and opted-in first-page
 	// thread requests.
 	GuardedEventLookup             func(context.Context, string) (json.RawMessage, error)
-	ObserveNoteLocalLookup         func(string, bool)
+	ObserveNoteLocalLookup         func(context.Context, string, bool)
 	ThreadAdmissionEnabled         bool
 	FallbackFetchTrustMode         string
 	FallbackFetchMinimumScore      float64

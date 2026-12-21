@@ -221,7 +221,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
 	var guardedEventLookup func(context.Context, string) (json.RawMessage, error)
-	var observeNoteLocalLookup func(string, bool)
+	var observeNoteLocalLookup func(context.Context, string, bool)
 	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
 		client, err := hydration.NewProfileAdmissionClient(path)
 		if err != nil {
@@ -234,9 +234,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
 			evidence := newNoteLookupEvidence(canonicalPublicHints(lookupClient.EventRelays()))
+			evidence.reader = queryStore
 			observeNoteLocalLookup = evidence.observe
 			recovery := &noteRecovery{
-				ctx: ctx, reader: queryStore, write: client.PersistFallbackEventObservations,
+				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote,
 				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
 			}
 			if cfg.DeferredNoteRecovery {

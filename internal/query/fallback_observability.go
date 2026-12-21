@@ -40,6 +40,35 @@ func observeDirectLookup(ctx context.Context, entity, result string) {
 	}
 }
 
+func observeInitialLocal(ctx context.Context, lookup readmodel.FallbackSurface, err error) {
+	surface := lookup
+	switch outer := readmodel.FallbackSurfaceFrom(ctx); outer {
+	case readmodel.FallbackNoteEnrichment:
+		if lookup == readmodel.FallbackEventByID || lookup == readmodel.FallbackEventBatch {
+			surface = "note_enrichment_events"
+		} else {
+			surface = "note_enrichment_profiles"
+		}
+	case readmodel.FallbackNoteSummary, readmodel.FallbackProfileSummary,
+		readmodel.FallbackThreadFocus, readmodel.FallbackThreadAncestors:
+		surface = outer
+	case readmodel.FallbackSearch, readmodel.FallbackSearchNotes, readmodel.FallbackSearchProfiles, readmodel.FallbackSuggestions:
+		if lookup == readmodel.FallbackEventByID {
+			surface = "search_exact_event"
+		} else {
+			surface = "search_profile"
+		}
+	}
+	result := "hit"
+	switch {
+	case errors.Is(err, readmodel.ErrNotFound):
+		result = "miss"
+	case err != nil:
+		result = "error"
+	}
+	metrics.IncLookupInitialLocal(string(surface), string(readmodel.LookupOriginFrom(ctx)), result)
+}
+
 func directFallbackFailure(ctx context.Context, surface, entity, key string, err, miss error) error {
 	if readmodel.DirectLookupCaller(ctx, entity) == "" {
 		logFallbackInfraFailure(ctx, surface, entity, key, err, true)
