@@ -160,6 +160,7 @@ Fallback lookup metrics:
 - `nostrmash_lookup_relay_read_issues_total{entity,relay_group,issue}` counts each protocol or validation issue once per relay read.
 - `nostrmash_lookup_profile_hedge_total{result}` counts lookups that started the third profile relay or skipped it after the first two delivered recent, attributable metadata.
 - `nostrmash_lookup_profile_refresh_total{result}` counts background refresh outcomes. `recovered` and `updated` mean the guarded writer accepted a profile that was missing or had an older foreground version.
+- `nostrmash_lookup_relay_evaluation_total{entity,result}` identifies adaptive-ranking samples started or shed, the candidate contribution outcome, and foreground selections that used learned evidence. Relay phase metrics use `ranking_event` and `ranking_profile` for trial traffic so those reads are distinguishable from production lookups. The ranking retains rolling counts and timings per approved relay in the API process. `nostrmash_lookup_relay_ranking_candidates{entity,state}` reports the number of eligible candidates and the number with enough recent samples for comparison. `fallback_relay_ranking_changed` logs changes to the chosen relay.
 - fallback sub-step spans under query orchestration:
   - `query.get_event_by_id.fallback`
   - `query.get_event_batch.fallback`

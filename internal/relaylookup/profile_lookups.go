@@ -144,7 +144,9 @@ func (c *Client) queryProfiles(ctx context.Context, pubkeys, relays []string, fa
 }
 
 func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch, release func()) {
-	found, page, err := c.queryProfiles(ctx, keys, c.profileLookupRelays(), c.maxFanout)
+	relays := c.profileLookupRelays()
+	budget := lookupEvaluationBudget(ctx, c.timeout)
+	found, page, err := c.queryProfiles(ctx, keys, relays, c.maxFanout)
 	release()
 	c.profiles.mu.Lock()
 	batch.found, batch.err = found, err
@@ -167,6 +169,7 @@ func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *p
 
 	if len(keys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
 		c.maybeRefreshProfile(keys[0], found[keys[0]], page.relays)
+		c.maybeEvaluateLookup(ctx, "profile", keys[0], relays, budget)
 	}
 	close(batch.done)
 }

@@ -15,15 +15,7 @@ type eventFallbackRanker interface {
 
 var _ eventFallbackRanker = (*relayregistry.Store)(nil)
 
-func runEventFallbackRefreshLoop(
-	ctx context.Context,
-	log *slog.Logger,
-	client *relaylookup.Client,
-	ranker eventFallbackRanker,
-	staticURLs []string,
-	fanout int,
-	interval time.Duration,
-) {
+func runFallbackRefreshLoop(ctx context.Context, interval time.Duration, refresh func(context.Context)) {
 	if interval <= 0 {
 		interval = 5 * time.Minute
 	}
@@ -34,7 +26,7 @@ func runEventFallbackRefreshLoop(
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			refreshEventFallbackRelays(ctx, log, client, ranker, staticURLs, fanout)
+			refresh(ctx)
 		}
 	}
 }
@@ -57,7 +49,19 @@ func refreshEventFallbackRelays(
 		log.Error("relay_fallback_registry_refresh_failed", "error", err)
 		return
 	}
-	merged := relaylookup.MergeEventFallbackRelays(ranked, staticURLs, max(fanout, 8))
-	client.SetEventRelays(merged)
+	merged := client.SetRegistryRelays(ranked, staticURLs, max(fanout, 8))
 	log.Info("relay_fallback_event_relays", "relays", merged, "ranked_count", len(ranked))
+}
+
+func refreshConfiguredRankingEligibility(ctx context.Context, log *slog.Logger, client *relaylookup.Client, registry lookupRelayHealth) {
+	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	configured := canonicalPublicHints(append(client.EventRelays(), client.ProfileRelays()...))
+	healthy, err := registry.FreshLookupRelaySet(refreshCtx, configured, time.Now().Add(-30*time.Minute))
+	if err != nil {
+		log.Warn("relay_fallback_ranking_health_refresh_failed", "error", err)
+		return
+	}
+	client.SetConfiguredRankingEligibility(healthy)
+	log.Info("relay_fallback_ranking_eligibility", "configured_count", len(configured), "healthy_count", len(healthy))
 }
