@@ -236,8 +236,17 @@ ingestor. Keep the API mount read-only, the ingestor mount writable and
 
 | Recovery mode | `NOSTRMASH_EVENT_ADMISSION_ENABLED` | `NOSTRMASH_THREAD_ADMISSION_ENABLED` |
 |---|---|---|
-| Direct public kind-1 persistence and local threads | `true` | `false` |
+| Direct public kind-1 and primary note summary persistence, local threads | `true` | `false` |
 | Read-only event fallback and local threads | `false` | `false` |
+
+The primary note summary uses guarded admission for recovered public kind-1
+notes. Protected notes, unconfirmed relay receipts, and summary references
+continue through read-through checks. Successful admission should turn the
+next uncached request for that note into a local hit. Check
+`nostrmash_note_summary_guarded_admission_total` and the `note_summary` series
+in `nostrmash_direct_lookup_outcomes_total`. An indexed counts lookup can
+confirm that a recovered note is now local without starting another relay
+lookup.
 
 Set both values explicitly, keep the current reviewed source revision and
 redeploy with Coolify. A Compose deployment can recreate containers and build
