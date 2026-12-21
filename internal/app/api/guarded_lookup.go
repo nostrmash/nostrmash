@@ -3,9 +3,13 @@ package appapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/relaylookup"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
@@ -56,4 +60,65 @@ func (r guardedFallbackReader) FetchEventsByIDs(ctx context.Context, ids []strin
 		}
 	}
 	return found, nil
+}
+
+type guardedNoteReader interface {
+	GuardedNoteReadThrough(context.Context, []store.GuardedNoteSource) (map[string]bool, error)
+}
+
+// admitRecoveredPrimaryNote keeps the summary's existing read-through visibility
+// check while offering attributable, public notes to the bounded writer.
+func admitRecoveredPrimaryNote(
+	ctx context.Context,
+	reader guardedNoteReader,
+	persist func(context.Context, string, []readmodel.RelayEventObservation) error,
+	note store.GuardedNoteSource,
+	tags [][]string,
+	observation readmodel.ObservedEvent,
+) (json.RawMessage, error) {
+	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
+		metrics.IncNoteSummaryAdmission("withheld")
+		return nil, readmodel.ErrEventWithheld
+	}
+	if err := checkPrimaryNoteReadThrough(ctx, reader, note); err != nil {
+		return nil, err
+	}
+	protected := slices.ContainsFunc(tags, func(tag []string) bool {
+		return len(tag) != 0 && tag[0] == "-"
+	})
+	if protected || len(observation.RelayObservations) == 0 {
+		metrics.IncNoteSummaryAdmission("read_through")
+		return observation.RawJSON, nil
+	}
+
+	err := persist(ctx, note.ID, observation.RelayObservations)
+	switch {
+	case err == nil:
+		metrics.IncNoteSummaryAdmission("admitted")
+	case errors.Is(err, readmodel.ErrEventWithheld):
+		metrics.IncNoteSummaryAdmission("withheld")
+		return nil, err
+	case errors.Is(err, readmodel.ErrLookupReadThrough):
+		metrics.IncNoteSummaryAdmission("read_through")
+	default:
+		// Pressure or an admission failure can leave a note readable by
+		// the existing summary policy. Recheck for a concurrent deletion.
+		if err := checkPrimaryNoteReadThrough(ctx, reader, note); err != nil {
+			return nil, err
+		}
+		metrics.IncNoteSummaryAdmission("write_failed")
+	}
+	return observation.RawJSON, nil
+}
+
+func checkPrimaryNoteReadThrough(ctx context.Context, reader guardedNoteReader, note store.GuardedNoteSource) error {
+	visible, err := reader.GuardedNoteReadThrough(ctx, []store.GuardedNoteSource{note})
+	if err != nil {
+		return err
+	}
+	if !visible[note.ID] {
+		metrics.IncNoteSummaryAdmission("withheld")
+		return readmodel.ErrEventWithheld
+	}
+	return nil
 }

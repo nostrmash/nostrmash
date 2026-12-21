@@ -53,7 +53,7 @@ func (s Service) GetNotePageSummary(ctx context.Context, eventID string, include
 	if normalizedEventID == "" {
 		return NoteSummary{}, fmt.Errorf("event id is required")
 	}
-	raw, err := s.GetEventByID(ctx, normalizedEventID)
+	raw, err := s.GetDirectEventByID(ctx, normalizedEventID)
 	if err != nil {
 		return NoteSummary{}, err
 	}

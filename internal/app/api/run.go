@@ -226,6 +226,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if event.Kind != 1 {
 					return observation.RawJSON, nil
 				}
+				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary {
+					note := store.GuardedNoteSource{ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt}
+					return admitRecoveredPrimaryNote(ctx, queryStore, client.PersistFallbackEventObservations, note, event.Tags, observation)
+				}
 				visible, err := queryStore.GuardedNoteVisible(ctx, eventID, event.Pubkey, event.CreatedAt)
 				if err != nil {
 					return nil, err

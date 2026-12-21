@@ -37,6 +37,7 @@ var (
 	lookupFallbackRejections         *prometheus.CounterVec
 	lookupFallbackTimeouts           *prometheus.CounterVec
 	directLookupOutcomes             *prometheus.CounterVec
+	noteSummaryAdmission             *prometheus.CounterVec
 	lookupRelayPhaseDuration         *prometheus.HistogramVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
@@ -223,6 +224,13 @@ func registerCoreMetrics() {
 		},
 		[]string{"surface", "caller", "result"},
 	)
+	noteSummaryAdmission = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_note_summary_guarded_admission_total",
+			Help: "Guarded admission outcomes for recovered primary notes.",
+		},
+		[]string{"result"},
+	)
 	lookupRelayPhaseDuration = prometheus.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "nostrmash_lookup_relay_phase_duration_seconds",
@@ -258,6 +266,7 @@ func registerCoreMetrics() {
 		lookupFallbackRejections,
 		lookupFallbackTimeouts,
 		directLookupOutcomes,
+		noteSummaryAdmission,
 		lookupRelayPhaseDuration,
 		publicResponseCacheLookupsTotal,
 	)
@@ -386,6 +395,11 @@ func IncLookupFallbackTimeout(entity, surface string) {
 func IncDirectLookupOutcome(surface, caller, result string) {
 	ensureRegistered()
 	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func IncNoteSummaryAdmission(result string) {
+	ensureRegistered()
+	noteSummaryAdmission.WithLabelValues(result).Inc()
 }
 
 func ObserveLookupRelayPhase(entity, relayGroup, phase, result string, d time.Duration) {
