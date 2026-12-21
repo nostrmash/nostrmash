@@ -20,6 +20,10 @@ const (
 // before entering the canonical transaction.
 var ErrDeferredAdmissionPressure = errors.New("shared writer busy with primary or continuous work")
 
+// ErrLookupTrustExcluded means a verified receipt does not satisfy current
+// admission trust rules. Its caller must still check its own visibility policy.
+var ErrLookupTrustExcluded = errors.New("relay receipt excluded by current canonical trust policy")
+
 type admissionWorkloadKey struct{}
 
 func WithAdmissionWorkload(ctx context.Context, workload AdmissionWorkload) context.Context {
