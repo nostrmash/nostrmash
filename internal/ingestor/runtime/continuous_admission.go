@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
@@ -44,6 +45,7 @@ type continuousAdmission struct {
 	// relay connections. Waiting holds the connection's current message in place.
 	attempts <-chan time.Time
 	slot     chan struct{}
+	demand   atomic.Int32
 }
 
 func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, func(), error) {
@@ -149,6 +151,11 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 	return func(ctx context.Context, url string, payload []byte) error {
 		lane := laneFor(url)
 		workload := string(readmodel.AdmissionWorkloadFrom(ctx))
+		if readmodel.AdmissionWorkload(workload) == readmodel.AdmissionDeferredNote {
+			return g.tryDeferred(ctx, handler, lane, url, payload)
+		}
+		g.demand.Add(1)
+		defer g.demand.Add(-1)
 		observe := func(phase string, started time.Time) {
 			elapsed := time.Since(started)
 			metrics.ObserveContinuousIngestPhase(lane, phase, elapsed)
@@ -209,6 +216,64 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 			return nil
 		}
 	}
+}
+
+// Deferred recovery shares the same lease, slot and ticker. It takes only
+// immediately available capacity and never makes a live frame wait for a token.
+func (g *continuousAdmission) tryDeferred(ctx context.Context, handler relay.MessageHandler, lane, url string, payload []byte) error {
+	workload := string(readmodel.AdmissionDeferredNote)
+	yield := func(phase string) error {
+		metrics.IncLookupAdmission(workload, phase, "shed")
+		return readmodel.ErrDeferredAdmissionPressure
+	}
+	metrics.IncContinuousIngestFrame(lane, "received")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if g.demand.Load() != 0 {
+		return yield("foreground_or_ingest_pressure")
+	}
+	started := time.Now()
+	leaseErr := g.check(started)
+	metrics.ObserveLookupAdmission(workload, "lease_wait", time.Since(started))
+	if leaseErr != nil {
+		return yield("lease_wait")
+	}
+	select {
+	case g.slot <- struct{}{}:
+	default:
+		return yield("slot_wait")
+	}
+	if g.demand.Load() != 0 {
+		<-g.slot
+		return yield("foreground_or_ingest_pressure")
+	}
+	select {
+	case <-g.attempts:
+	default:
+		<-g.slot
+		return yield("rate_wait")
+	}
+	if err := ctx.Err(); err != nil {
+		<-g.slot
+		return err
+	}
+	if g.check(time.Now()) != nil {
+		<-g.slot
+		return yield("lease_recheck")
+	}
+	metrics.IncContinuousIngestFrame(lane, "attempted")
+	started = time.Now()
+	err := g.write(live.WithEvidenceLane(ctx, lane), handler, url, payload)
+	elapsed := time.Since(started)
+	metrics.ObserveContinuousIngestPhase(lane, "processing", elapsed)
+	metrics.ObserveLookupAdmission(workload, "processing", elapsed)
+	if err != nil {
+		metrics.IncContinuousIngestFrame(lane, "failed")
+		return err
+	}
+	metrics.IncContinuousIngestFrame(lane, "handled")
+	return nil
 }
 
 func (g *continuousAdmission) write(ctx context.Context, handler relay.MessageHandler, url string, payload []byte) error {

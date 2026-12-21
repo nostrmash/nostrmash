@@ -1,6 +1,9 @@
 package readmodel
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // AdmissionWorkload identifies a bounded class of work on the guarded writer.
 type AdmissionWorkload string
@@ -13,6 +16,10 @@ const (
 	AdmissionOtherNote      AdmissionWorkload = "other_note"
 )
 
+// ErrDeferredAdmissionPressure means deferred work yielded a shared resource
+// before entering the canonical transaction.
+var ErrDeferredAdmissionPressure = errors.New("shared writer busy with primary or continuous work")
+
 type admissionWorkloadKey struct{}
 
 func WithAdmissionWorkload(ctx context.Context, workload AdmissionWorkload) context.Context {
@@ -22,4 +29,17 @@ func WithAdmissionWorkload(ctx context.Context, workload AdmissionWorkload) cont
 func AdmissionWorkloadFrom(ctx context.Context) AdmissionWorkload {
 	workload, _ := ctx.Value(admissionWorkloadKey{}).(AdmissionWorkload)
 	return workload
+}
+
+type admissionInsertionObserverKey struct{}
+
+// WithAdmissionInsertionObserver reports a committed insertion to the socket handler.
+func WithAdmissionInsertionObserver(ctx context.Context, observe func()) context.Context {
+	return context.WithValue(ctx, admissionInsertionObserverKey{}, observe)
+}
+
+func ObserveAdmissionInsertion(ctx context.Context) {
+	if observe, ok := ctx.Value(admissionInsertionObserverKey{}).(func()); ok {
+		observe()
+	}
 }

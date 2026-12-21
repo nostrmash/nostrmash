@@ -201,8 +201,9 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	if err := client.PersistFallbackEventObservations(ctx, id, noteReceipts[:1]); err == nil {
 		t.Fatal("event lookup accepted a different signed event")
 	}
-	if err := client.PersistFallbackEventObservations(ctx, noteID, noteReceipts); err != nil {
-		t.Fatal(err)
+	persisted, err := client.AdmitFallbackNote(ctx, noteID, noteReceipts)
+	if err != nil || !persisted.Present || !persisted.Inserted {
+		t.Fatalf("canonical note insertion not acknowledged: %+v, %v", persisted, err)
 	}
 	var sameNote bool
 	if err := pool.QueryRow(ctx, `
