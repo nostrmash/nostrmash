@@ -160,6 +160,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups.",
 		},
 		{
+			Name:         "API_RELAY_FALLBACK_PROFILE_REFRESH_URLS",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "CSV secondary relays for bounded background profile refreshes. Requires the guarded profile admission socket. These URLs are outside the foreground pool.",
+		},
+		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_URLS",
 			Runtimes:     []string{"api"},
 			Required:     false,

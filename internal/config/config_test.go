@@ -536,6 +536,7 @@ func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	t.Setenv("API_RELAY_FALLBACK_URLS", "wss://nos.lol")
 	t.Setenv("API_RELAY_FALLBACK_PROFILE_URLS", "wss://directory.example,wss://purplepag.es")
 	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "false")
+	t.Setenv("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS", "WSS://Secondary.Example/,wss://secondary.example")
 
 	cfg, err := LoadAPI()
 	if err != nil {
@@ -547,6 +548,9 @@ func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	want := []string{"wss://directory.example", "wss://purplepag.es"}
 	if !reflect.DeepEqual(cfg.RelayFallback.ProfileURLs, want) {
 		t.Fatalf("profile urls: got %#v want %#v", cfg.RelayFallback.ProfileURLs, want)
+	}
+	if !reflect.DeepEqual(cfg.RelayFallback.ProfileRefreshURLs, []string{"wss://secondary.example"}) {
+		t.Fatalf("profile refresh urls: got %#v", cfg.RelayFallback.ProfileRefreshURLs)
 	}
 }
 

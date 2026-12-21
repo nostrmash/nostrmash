@@ -105,16 +105,17 @@ type APIRelayConfig struct {
 }
 
 type APIRelayFallbackConfig struct {
-	Enabled         bool
-	ReadOnly        bool
-	ThreadAdmission bool
-	URLs            []string
-	ProfileURLs     []string
-	Timeout         time.Duration
-	LookupSlots     int
-	MaxFanout       int
-	UseRegistry     bool
-	RefreshInterval time.Duration
+	Enabled            bool
+	ReadOnly           bool
+	ThreadAdmission    bool
+	URLs               []string
+	ProfileURLs        []string
+	ProfileRefreshURLs []string
+	Timeout            time.Duration
+	LookupSlots        int
+	MaxFanout          int
+	UseRegistry        bool
+	RefreshInterval    time.Duration
 }
 
 type APIDiscoveryCacheConfig struct {
@@ -282,6 +283,10 @@ func LoadAPI() (APIConfig, error) {
 	if err != nil {
 		return APIConfig{}, err
 	}
+	profileRefreshURLs, err := normalizeFallbackRelayURLs(parseCSVEnv("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS"))
+	if err != nil {
+		return APIConfig{}, fmt.Errorf("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS: %w", err)
+	}
 	fallbackRefreshInterval, err := getEnvPositiveDurationStrict("API_RELAY_FALLBACK_REFRESH_INTERVAL", 5*time.Minute)
 	if err != nil {
 		return APIConfig{}, err
@@ -346,16 +351,17 @@ func LoadAPI() (APIConfig, error) {
 			Disabled: parseCSVEnv("INGESTOR_RELAY_DISABLED"),
 		},
 		RelayFallback: APIRelayFallbackConfig{
-			Enabled:         getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
-			ReadOnly:        getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
-			ThreadAdmission: getEnvBool("NOSTRMASH_THREAD_ADMISSION_ENABLED", false),
-			URLs:            normalizedFallbackURLs,
-			ProfileURLs:     normalizedProfileFallbackURLs,
-			Timeout:         relayFallbackTimeout,
-			MaxFanout:       relayFallbackMaxFanout,
-			LookupSlots:     relayFallbackLookupSlots,
-			UseRegistry:     getEnvBool("API_RELAY_FALLBACK_USE_REGISTRY", true),
-			RefreshInterval: fallbackRefreshInterval,
+			Enabled:            getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
+			ReadOnly:           getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
+			ThreadAdmission:    getEnvBool("NOSTRMASH_THREAD_ADMISSION_ENABLED", false),
+			URLs:               normalizedFallbackURLs,
+			ProfileURLs:        normalizedProfileFallbackURLs,
+			ProfileRefreshURLs: profileRefreshURLs,
+			Timeout:            relayFallbackTimeout,
+			MaxFanout:          relayFallbackMaxFanout,
+			LookupSlots:        relayFallbackLookupSlots,
+			UseRegistry:        getEnvBool("API_RELAY_FALLBACK_USE_REGISTRY", true),
+			RefreshInterval:    fallbackRefreshInterval,
 		},
 		DiscoveryCache: APIDiscoveryCacheConfig{
 			Enabled:        getEnvBool("API_DISCOVERY_CACHE_ENABLED", true),

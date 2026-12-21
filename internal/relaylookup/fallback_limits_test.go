@@ -100,7 +100,7 @@ func TestFallbackCountsRelayTimeoutOnceAndPreservesPartialProfile(t *testing.T) 
 	stalled := profileLookupRelay(t, func(conn *websocket.Conn, _ string, _ []string) {
 		_, _, _ = conn.ReadMessage()
 	})
-	client := NewSplitClient(Config{ProfileURLs: []string{partial, stalled}, Timeout: 300 * time.Millisecond, Bounded: true})
+	client := NewSplitClient(Config{ProfileURLs: []string{partial, stalled}, Timeout: 125 * time.Millisecond, Bounded: true})
 	const timeouts = "nostrmash_lookup_fallback_timeouts_total"
 	before := fallbackCounter(t, timeouts, "profile", readmodel.FallbackProfileByPubkey)
 	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")

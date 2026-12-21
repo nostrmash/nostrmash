@@ -207,6 +207,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			return err
 		}
 		profilePersister = client
+		if lookupClient != nil {
+			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, client.PersistFallbackProfile)
+		}
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
 			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {

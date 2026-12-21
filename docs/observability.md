@@ -155,6 +155,10 @@ Fallback lookup metrics:
 - `nostrmash_lookup_fallback_latency_seconds{entity}`
 - `nostrmash_lookup_fallback_rejections_total{entity,surface}` counts lookups rejected before relay I/O by the bounded concurrency limit.
 - `nostrmash_lookup_fallback_timeouts_total{entity,surface}` counts admitted lookups with at least one relay deadline exceeded, including lookups that returned partial results. A fanout counts once, and callers sharing a profile lookup share its observation.
+- `nostrmash_lookup_fallback_execution_duration_seconds{entity,surface,result}` measures admitted relay work. The histogram count separates satisfied targets, completed reads, profile comparison windows, substituted relay coverage, and timeouts.
+- `nostrmash_lookup_relay_phase_duration_seconds{entity,relay_group,phase,result}` measures connect, first attributable validated match, and response termination. Response results distinguish matching EOSE, relay closures, read errors, timeouts, cancellations, and frame, byte, or author-page limits.
+- `nostrmash_lookup_relay_read_issues_total{entity,relay_group,issue}` counts each protocol or validation issue once per relay read.
+- `nostrmash_lookup_profile_refresh_total{result}` counts background refresh outcomes. `recovered` and `updated` mean the guarded writer accepted a profile that was missing or had an older foreground version.
 - fallback sub-step spans under query orchestration:
   - `query.get_event_by_id.fallback`
   - `query.get_event_batch.fallback`

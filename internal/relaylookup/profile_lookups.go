@@ -10,7 +10,10 @@ import (
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
-const maxProfileMisses = 4096
+const (
+	maxProfileMisses       = 4096
+	profileFreshnessWindow = 200 * time.Millisecond
+)
 
 type profileBatch struct {
 	done  chan struct{}
@@ -115,11 +118,23 @@ func profileLookupDeadline(ctx context.Context, timeout time.Duration) time.Time
 	return deadline
 }
 
+func (c *Client) queryProfiles(ctx context.Context, pubkeys, relays []string, fanout int) (map[string]readmodel.ObservedProfile, relayPage, error) {
+	targets := newLookupTargets(pubkeys, true)
+	page, err := c.queryRelayPages(ctx, "profile", relays, map[string]any{
+		"kinds":   []int{0},
+		"authors": pubkeys,
+		"limit":   len(pubkeys) * 2,
+	}, relayQueryOptions{targets: targets, fanout: fanout, freshness: profileFreshnessWindow})
+	if err != nil {
+		return nil, page, err
+	}
+	return targets.observedProfiles(), page, page.incompleteError()
+}
+
 func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch, release func()) {
-	found, err := c.fetchProfileBatch(ctx, keys)
+	found, page, err := c.queryProfiles(ctx, keys, c.profileLookupRelays(), c.maxFanout)
 	release()
 	c.profiles.mu.Lock()
-	defer c.profiles.mu.Unlock()
 	batch.found, batch.err = found, err
 	expires := c.now().Add(time.Minute)
 	for _, key := range keys {
@@ -135,6 +150,11 @@ func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *p
 			}
 		}
 		c.profiles.misses[key] = expires
+	}
+	c.profiles.mu.Unlock()
+
+	if len(keys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
+		c.maybeRefreshProfile(keys[0], found[keys[0]], page.relays)
 	}
 	close(batch.done)
 }
