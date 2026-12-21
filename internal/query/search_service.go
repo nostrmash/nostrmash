@@ -43,7 +43,7 @@ func (s Service) enrichProfilesFromNoteAuthors(ctx context.Context, events []jso
 }
 
 func (s Service) searchByEventIdentifier(ctx context.Context, eid normalizedEventIdentifier) (SearchResult, error) {
-	raw, err := s.GetEventByID(ctx, eid.EventID)
+	raw, err := s.GetEventByID(eid.lookupContext(ctx), eid.EventID)
 	if err != nil {
 		if IsNotFound(err) {
 			return SearchResult{
@@ -243,7 +243,7 @@ func (s Service) SearchNotes(ctx context.Context, params NotesSearchParams) (out
 
 	stripped := strings.TrimSpace(strings.TrimPrefix(normalized.Query, "nostr:"))
 	if eid := canonicalizeEventIdentifier(stripped); eid.EventID != "" {
-		raw, getErr := s.GetEventByID(ctx, eid.EventID)
+		raw, getErr := s.GetEventByID(eid.lookupContext(ctx), eid.EventID)
 		if getErr != nil {
 			if IsNotFound(getErr) {
 				return []json.RawMessage{}, nil

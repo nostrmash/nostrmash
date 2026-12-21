@@ -35,7 +35,11 @@ func (h Handlers) GetNoteSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summary, err := h.service.GetNotePageSummary(directLookupContext(r, readmodel.FallbackNoteSummary), eventID, includeActivity)
+	reference := query.EventLookupReference(eventID, r.URL.Query().Get("nevent"))
+	if reference != eventID {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	summary, err := h.service.GetNotePageSummary(directLookupContext(r, readmodel.FallbackNoteSummary), reference, includeActivity)
 	if err != nil {
 		if writeDirectLookupUnavailable(w, r, err, "event not found") {
 			return

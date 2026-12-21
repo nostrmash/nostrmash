@@ -39,6 +39,10 @@ var (
 	directLookupOutcomes             *prometheus.CounterVec
 	noteSummaryAdmission             *prometheus.CounterVec
 	lookupRelayPhaseDuration         *prometheus.HistogramVec
+	lookupFallbackExecutionDuration  *prometheus.HistogramVec
+	lookupRelayReadIssues            *prometheus.CounterVec
+	profileRelayRefresh              *prometheus.CounterVec
+	profileRelayHedge                *prometheus.CounterVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
 
@@ -239,6 +243,35 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "relay_group", "phase", "result"},
 	)
+	lookupFallbackExecutionDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "nostrmash_lookup_fallback_execution_duration_seconds",
+			Help:    "Time spent querying relays after lookup admission, by entity, surface, and stop reason.",
+			Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 1.5, 2, 2.5, 5},
+		},
+		[]string{"entity", "surface", "result"},
+	)
+	lookupRelayReadIssues = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_relay_read_issues_total",
+			Help: "Reads with a protocol or validation issue, counted once per issue per relay read.",
+		},
+		[]string{"entity", "relay_group", "issue"},
+	)
+	profileRelayRefresh = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_profile_refresh_total",
+			Help: "Outcomes of bounded background profile relay refreshes.",
+		},
+		[]string{"result"},
+	)
+	profileRelayHedge = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_profile_hedge_total",
+			Help: "Whether the final relay was started or skipped after fresh profile results.",
+		},
+		[]string{"result"},
+	)
 	publicResponseCacheLookupsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_public_response_cache_lookups_total",
@@ -268,6 +301,10 @@ func registerCoreMetrics() {
 		directLookupOutcomes,
 		noteSummaryAdmission,
 		lookupRelayPhaseDuration,
+		lookupFallbackExecutionDuration,
+		lookupRelayReadIssues,
+		profileRelayRefresh,
+		profileRelayHedge,
 		publicResponseCacheLookupsTotal,
 	)
 }
@@ -405,6 +442,26 @@ func IncNoteSummaryAdmission(result string) {
 func ObserveLookupRelayPhase(entity, relayGroup, phase, result string, d time.Duration) {
 	ensureRegistered()
 	lookupRelayPhaseDuration.WithLabelValues(entity, relayGroup, phase, result).Observe(d.Seconds())
+}
+
+func ObserveLookupFallbackExecution(entity, surface, result string, d time.Duration) {
+	ensureRegistered()
+	lookupFallbackExecutionDuration.WithLabelValues(entity, surface, result).Observe(d.Seconds())
+}
+
+func IncLookupRelayReadIssue(entity, relayGroup, issue string) {
+	ensureRegistered()
+	lookupRelayReadIssues.WithLabelValues(entity, relayGroup, issue).Inc()
+}
+
+func IncProfileRelayRefresh(result string) {
+	ensureRegistered()
+	profileRelayRefresh.WithLabelValues(result).Inc()
+}
+
+func IncProfileRelayHedge(result string) {
+	ensureRegistered()
+	profileRelayHedge.WithLabelValues(result).Inc()
 }
 
 func ObservePublicResponseCacheLookup(family, endpoint string, hit bool) {

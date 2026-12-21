@@ -346,6 +346,7 @@ paths:
       summary: Get canonical event plus relay provenance
       parameters:
         - $ref: '#/components/parameters/LookupStatus'
+        - $ref: '#/components/parameters/EventRelayHint'
         - in: path
           name: id
           required: true
@@ -634,6 +635,7 @@ paths:
       summary: Product-shaped summary payload for one note page
       parameters:
         - $ref: '#/components/parameters/LookupStatus'
+        - $ref: '#/components/parameters/EventRelayHint'
         - in: query
           name: include_report_count
           description: Include an optional report_status with an exact NIP-56 target count and RFC 3339 checked_at time. A missing status means the reports endpoint must be consulted.
@@ -4799,6 +4801,11 @@ components:
       in: query
       description: Set to explicit to receive 503 lookup_unavailable when relay fallback cannot resolve the primary entity. Without this option, temporary failures return a non-cacheable compatibility 404.
       schema: { type: string, enum: [explicit] }
+    EventRelayHint:
+      name: nevent
+      in: query
+      description: Optional NIP-19 reference for the same event ID. The API can prefer one healthy relay from its configured or admitted pool on a local miss.
+      schema: { type: string, maxLength: 5000 }
     Viewer:
       name: viewer
       in: query
