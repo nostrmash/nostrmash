@@ -34,6 +34,8 @@ var (
 	lookupLocalTotal                 *prometheus.CounterVec
 	lookupFallbackTotal              *prometheus.CounterVec
 	lookupFallbackLatency            *prometheus.HistogramVec
+	lookupFallbackRejections         *prometheus.CounterVec
+	lookupFallbackTimeouts           *prometheus.CounterVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
 
@@ -198,6 +200,20 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity"},
 	)
+	lookupFallbackRejections = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_fallback_rejections_total",
+			Help: "Relay fallback lookups rejected before network work because lookup capacity was exhausted.",
+		},
+		[]string{"entity", "surface"},
+	)
+	lookupFallbackTimeouts = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_fallback_timeouts_total",
+			Help: "Relay fallback lookups with at least one relay deadline exceeded, including lookups with partial results.",
+		},
+		[]string{"entity", "surface"},
+	)
 	publicResponseCacheLookupsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_public_response_cache_lookups_total",
@@ -222,6 +238,8 @@ func registerCoreMetrics() {
 		lookupLocalTotal,
 		lookupFallbackTotal,
 		lookupFallbackLatency,
+		lookupFallbackRejections,
+		lookupFallbackTimeouts,
 		publicResponseCacheLookupsTotal,
 	)
 }
@@ -334,6 +352,16 @@ func IncLookupFallbackFailure(entity string) {
 func ObserveLookupFallbackLatency(entity string, d time.Duration) {
 	ensureRegistered()
 	lookupFallbackLatency.WithLabelValues(entity).Observe(d.Seconds())
+}
+
+func IncLookupFallbackRejection(entity, surface string) {
+	ensureRegistered()
+	lookupFallbackRejections.WithLabelValues(entity, surface).Inc()
+}
+
+func IncLookupFallbackTimeout(entity, surface string) {
+	ensureRegistered()
+	lookupFallbackTimeouts.WithLabelValues(entity, surface).Inc()
 }
 
 func ObservePublicResponseCacheLookup(family, endpoint string, hit bool) {

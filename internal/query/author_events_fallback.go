@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
@@ -119,6 +120,7 @@ func (s Service) maybeAugmentAuthorEventsFromRelays(
 	maxAttempts, maxTimeBudget := policy.executionBounds(strict)
 
 	started := time.Now()
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackAuthorEvents)
 	fallbackCtx, fallbackSpan := traceutil.StartSpan(
 		ctx,
 		"query.get_author_events.fallback",

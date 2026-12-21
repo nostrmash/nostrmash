@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
@@ -44,6 +45,7 @@ func (s Service) GetIndexedNoteCounts(ctx context.Context, ids []string) ([]Inde
 }
 
 func (s Service) GetNotePageSummary(ctx context.Context, eventID string, includeConversation bool) (out NoteSummary, err error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackNoteSummary)
 	ctx, span := traceutil.StartSpan(ctx, "query.get_note_page_summary")
 	defer func() { span.End(err) }()
 

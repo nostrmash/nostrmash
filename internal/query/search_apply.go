@@ -69,6 +69,7 @@ func CurrentSearchDiagnostics(ctx context.Context) SearchDiagnosticsSnapshot {
 // and the shared ranker. A failed section becomes an empty slice; the caller
 // reads surface errors from the diagnostics bag.
 func (s Service) SearchPrepared(ctx context.Context, params GlobalSearchParams) (out SearchResult, err error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackSearch)
 	ctx, span := traceutil.StartSpan(ctx, "query.search")
 	defer func() { span.End(err) }()
 	limit := params.Limit
@@ -210,6 +211,7 @@ func (s Service) emptySearchResult() SearchResult {
 // SearchSuggestionsPrepared ranks profiles and note previews with the same
 // functions as /search. Hashtags stay on the suggestion index.
 func (s Service) SearchSuggestionsPrepared(ctx context.Context, params SuggestionParams) (out SearchSuggestionsResult, err error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackSuggestions)
 	ctx, span := traceutil.StartSpan(ctx, "query.search_suggestions")
 	defer func() { span.End(err) }()
 	started := time.Now()

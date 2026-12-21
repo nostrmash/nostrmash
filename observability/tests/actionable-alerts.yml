@@ -6,6 +6,63 @@ evaluation_interval: 30s
 tests:
   - interval: 1m
     input_series:
+      - series: 'nostrmash_lookup_fallback_total{entity="profile",result="attempt"}'
+        values: '0+60x45'
+      - series: 'nostrmash_lookup_fallback_total{entity="profile",result="error"}'
+        values: '0+12x45'
+      - series: 'nostrmash_lookup_fallback_latency_seconds_bucket{entity="profile",le="1.5"}'
+        values: '0+30x19 630+60x24'
+      - series: 'nostrmash_lookup_fallback_latency_seconds_bucket{entity="profile",le="2"}'
+        values: '0+60x45'
+      - series: 'nostrmash_lookup_fallback_latency_seconds_bucket{entity="profile",le="+Inf"}'
+        values: '0+60x45'
+      - series: 'nostrmash_lookup_local_total{surface="profile_by_pubkey",result="miss"}'
+        values: '0+36x45'
+      - series: 'nostrmash_lookup_local_total{surface="profile_by_pubkey",result="hit"}'
+        values: '0+24x45'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: NostrMashFallbackLatencyHigh
+        exp_alerts:
+          - exp_labels: {entity: profile, severity: warning, slo: api-latency}
+            exp_annotations:
+              summary: "Relay fallback latency p95 is elevated"
+              description: "Fallback p95 exceeds 1.5s for 10m. Check relay timeouts and lookup capacity rejections."
+              observed: "p95 1.95s"
+              volume: "1.00 attempts/s (5m)"
+              runbook: "docs/operations.md#alert-response-playbook"
+      - eval_time: 18m
+        alertname: NostrMashFallbackFailureRatioHigh
+        exp_alerts:
+          - exp_labels: {entity: profile, severity: warning, slo: api-latency}
+            exp_annotations:
+              summary: "Relay fallback infra errors are sustained"
+              description: "Fallback error ratio exceeds 10% for 15m. Check lookup capacity rejections, relay timeouts, and degraded_to_not_found logs."
+              observed: "20% errors"
+              volume: "1.00 attempts/s (5m)"
+              runbook: "docs/operations.md#alert-response-playbook"
+      - eval_time: 25m
+        alertname: NostrMashLocalMissRatioHigh
+        exp_alerts:
+          - exp_labels: {surface: profile_by_pubkey, severity: warning, slo: api-availability}
+            exp_annotations:
+              summary: "Local lookup miss ratio is elevated"
+              description: "More than half of fallback-enabled lookups are local misses for 20m. Investigate ingest freshness and hot-data locality."
+              observed: "60% local misses"
+              volume: "1.00 lookups/s (5m)"
+              runbook: "docs/operations.md#alert-response-playbook"
+    promql_expr_test:
+      - expr: 'count(nostrmash:lookup:fallback_latency_p95_seconds:5m_by_entity < 1.5)'
+        eval_time: 30m
+        exp_samples: [{labels: '{}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashFallbackLatencyHigh",alertstate="firing"}) by (entity)'
+        eval_time: 30m
+        exp_samples: [{labels: '{entity="profile"}', value: 1}]
+      - expr: 'count(ALERTS{alertname="NostrMashFallbackLatencyHigh",alertstate="firing"})'
+        eval_time: 42m
+        exp_samples: []
+  - interval: 1m
+    input_series:
       - series: 'process_start_time_seconds{job="nostrmash-worker",instance="worker"}'
         values: '0x5 360x9'
       - series: 'nostrmash_retention_run_interval_seconds{job="nostrmash-worker",instance="worker",target="active"}'

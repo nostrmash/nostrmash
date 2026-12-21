@@ -37,6 +37,7 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(strict)
 
 	started := time.Now()
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackEventByID)
 	fallbackCtx, fallbackSpan := traceutil.StartSpan(ctx, "query.get_event_by_id.fallback", traceutil.KV("fallback.surface", "event_by_id"))
 	budgetCtx, cancel := withFallbackTimeBudget(fallbackCtx, maxTimeBudget)
 	defer cancel()
@@ -129,6 +130,7 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(strict)
 
 	started := time.Now()
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackEventBatch)
 	fallbackCtx, fallbackSpan := traceutil.StartSpan(ctx, "query.get_event_batch.fallback", traceutil.KV("fallback.surface", "event_batch"))
 	budgetCtx, cancel := withFallbackTimeBudget(fallbackCtx, maxTimeBudget)
 	defer cancel()

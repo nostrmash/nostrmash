@@ -1180,10 +1180,10 @@ Alert rules are defined in `observability/alerts/core_workflow_alerts.yml`. Use 
   - Check next: retry-heavy `job_type` values, trust phase error fields, Redis reachability, and backing store latency.
 - `NostrMashFallbackFailureRatioHigh`
   - Meaning: per-entity fallback `error` ratio is elevated relative to `attempt`.
-  - Check next: relay availability, timeout/fanout tuning, and `query_fallback_lookup_failed` logs (especially `error_class` + `degraded_to_not_found`).
+  - Check next: compare `nostrmash_lookup_fallback_rejections_total` and `nostrmash_lookup_fallback_timeouts_total` by `entity` and `surface`. Bounded fallback reserves one of two slots for direct lookups. The `capacity_exhausted` error class identifies work shed before a relay connection. Check `degraded_to_not_found` in the API logs for the user-visible outcome.
 - `NostrMashFallbackLatencyHigh`
-  - Meaning: per-entity fallback p95 latency is elevated.
-  - Check next: confirm event fallback is using the fastest healthy registry relays (`relay_fallback_event_relays` logs), not ingest popularity or directory relays. Profile fallback should stay on `API_RELAY_FALLBACK_PROFILE_URLS` (default `wss://purplepag.es`). Then check relay response speed, network path, and the fallback timeout budget.
+  - Meaning: per-entity fallback p95 is above 1.5 seconds for 10 minutes with sustained volume. Prometheus waits 15 minutes after the condition clears before resolving the warning.
+  - Check next: inspect timeout counts by surface and the relay pool in the `relay_fallback_enabled` startup log. Deployments with registry selection enabled also log refreshed event relays in `relay_fallback_event_relays`. Compare relay response times and the timeout budget with successful fallback lookups.
 - `NostrMashLocalMissRatioHigh`
   - Meaning: per-surface local cache/index hit ratio degraded for fallback-enabled lookups.
   - Check next: ingest freshness/checkpoints and recent data locality.

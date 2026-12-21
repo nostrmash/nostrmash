@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/languagelabel"
@@ -74,23 +73,22 @@ func (s Service) searchByHexIdentifier(ctx context.Context, key string, includeS
 	diag.AddDuration("profiles", time.Since(started))
 
 	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil && ctx.Err() == nil {
-		// Global search permits an event fallback. The optional profile
-		// suggestion also permits a profile fallback on the same deadline.
+		// Give the event lookup first use of the shared search budget so
+		// its profile suggestion does not compete for optional capacity.
 		policy := s.fallbackPolicy()
-		var wg sync.WaitGroup
-		if includeSuggestions && IsNotFound(profileErr) {
-			wg.Go(func() {
-				start := time.Now()
-				profiles := profileService{reader: s.reader, fallback: s.fallback, persister: s.fallbackPersister, policy: policy}
-				profile, profileErr = profiles.fetchMissingProfile(ctx, key, profileErr)
-				diag.AddDuration("profiles", time.Since(start))
-			})
-		}
+		_, budget := policy.executionBounds(false)
+		relayCtx, cancel := withFallbackTimeBudget(ctx, budget)
+		defer cancel()
 		start := time.Now()
 		events := eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: policy}
-		event, eventErr = events.fetchMissingEvent(ctx, key, eventErr)
+		event, eventErr = events.fetchMissingEvent(relayCtx, key, eventErr)
 		diag.AddDuration("notes", time.Since(start))
-		wg.Wait()
+		if includeSuggestions && IsNotFound(profileErr) && relayCtx.Err() == nil {
+			start := time.Now()
+			profiles := profileService{reader: s.reader, fallback: s.fallback, persister: s.fallbackPersister, policy: policy}
+			profile, profileErr = profiles.fetchMissingProfile(relayCtx, key, profileErr)
+			diag.AddDuration("profiles", time.Since(start))
+		}
 	}
 
 	result := s.emptySearchResult()
@@ -131,6 +129,7 @@ type ProfileSearchPage struct {
 const profileSearchRelayBudget = 600 * time.Millisecond
 
 func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchParams, afterExact bool) (ProfileSearchPage, error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackSearchProfiles)
 	pageType := "first"
 	if afterExact || params.Offset > 0 {
 		pageType = "continuation"
@@ -226,6 +225,7 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 }
 
 func (s Service) SearchNotes(ctx context.Context, params NotesSearchParams) (out []json.RawMessage, err error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackSearchNotes)
 	ctx, span := traceutil.StartSpan(ctx, "query.search_notes")
 	defer func() { span.End(err) }()
 	started := time.Now()
@@ -278,6 +278,7 @@ func (s Service) SearchIndexedProfiles(ctx context.Context, params ProfileSearch
 }
 
 func (s Service) SearchProfiles(ctx context.Context, params ProfileSearchParams) (out []Profile, err error) {
+	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackSearchProfiles)
 	ctx, span := traceutil.StartSpan(ctx, "query.search_profiles")
 	defer func() { span.End(err) }()
 	started := time.Now()
