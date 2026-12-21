@@ -16,14 +16,17 @@ const (
 )
 
 type exactEventKey struct {
-	id   string
-	pool string
+	id    string
+	pool  string
+	ready string
 }
 
 type exactEventLookup struct {
-	done  chan struct{}
-	found map[string]readmodel.ObservedEvent
-	err   error
+	done    chan struct{}
+	found   map[string]readmodel.ObservedEvent
+	err     error
+	cancel  context.CancelFunc
+	waiters int
 }
 
 type exactEventLookups struct {
@@ -49,44 +52,72 @@ func (c *Client) fetchSharedExactEvent(ctx context.Context, id string, relays []
 	if c.ranking != nil {
 		serving = c.rankLookupRelays("event", relays, c.maxFanout)
 	}
-	key := exactEventKey{id: id, pool: strings.Join(serving, "\x00")}
-	c.events.mu.Lock()
-	if c.now().Before(c.events.misses[key]) {
-		c.events.mu.Unlock()
-		metrics.IncExactEventRelayReuse("cached_miss")
-		return nil, nil
-	}
-	active := c.events.pending[key]
-	if active != nil {
-		metrics.IncExactEventRelayReuse("shared_in_flight")
-	} else if len(c.events.pending) < cap(c.lookupSlots)+cap(c.directWaiters) {
-		active = &exactEventLookup{done: make(chan struct{})}
-		c.events.pending[key] = active
-		deadline := sharedLookupDeadline(ctx, c.timeout)
-		work, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-		go func() {
-			defer cancel()
-			active.found, active.err = c.fetchObservedEvents(work, []string{id}, relays, serving)
-			c.events.mu.Lock()
-			defer c.events.mu.Unlock()
-			delete(c.events.pending, key)
-			if active.err == nil && len(active.found) == 0 && work.Err() == nil {
-				if len(c.events.misses) >= maxExactEventMisses {
-					for victim := range c.events.misses {
-						delete(c.events.misses, victim)
-						break
-					}
-				}
-				c.events.misses[key] = c.now().Add(exactEventMissTTL)
+	key := exactEventKey{id: id, pool: strings.Join(serving, "\x00"), ready: strings.Join(c.readyRelays(serving), "\x00")}
+	for {
+		c.events.mu.Lock()
+		if c.now().Before(c.events.misses[key]) {
+			c.events.mu.Unlock()
+			metrics.IncExactEventRelayReuse("cached_miss")
+			return nil, nil
+		}
+		active := c.events.pending[key]
+		if active != nil && active.waiters == 0 {
+			// A fully abandoned flight is releasing its slot. Never share
+			// its canceled result or start a second flight in its place.
+			c.events.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-active.done:
 			}
-			close(active.done)
-		}()
+			continue
+		}
+		if active != nil {
+			metrics.IncExactEventRelayReuse("shared_in_flight")
+		} else if len(c.events.pending) < cap(c.lookupSlots)+cap(c.directWaiters) {
+			work, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
+			active = &exactEventLookup{done: make(chan struct{}), cancel: cancel}
+			c.events.pending[key] = active
+			go c.finishExactEventLookup(work, key, active, relays, serving)
+		}
+		if active == nil {
+			c.events.mu.Unlock()
+			return c.fetchObservedEvents(ctx, []string{id}, relays, serving)
+		}
+		active.waiters++
+		c.events.mu.Unlock()
+		return c.waitExactEventLookup(ctx, active)
 	}
-	c.events.mu.Unlock()
+}
 
-	if active == nil {
-		return c.fetchObservedEvents(ctx, []string{id}, relays, serving)
+func (c *Client) finishExactEventLookup(ctx context.Context, key exactEventKey, active *exactEventLookup, relays, serving []string) {
+	defer active.cancel()
+	active.found, active.err = c.fetchObservedEvents(ctx, []string{key.id}, relays, serving)
+	ready := strings.Join(c.readyRelays(serving), "\x00")
+	c.events.mu.Lock()
+	defer c.events.mu.Unlock()
+	delete(c.events.pending, key)
+	if active.waiters > 0 && active.err == nil && len(active.found) == 0 && ctx.Err() == nil && ready == key.ready {
+		if len(c.events.misses) >= maxExactEventMisses {
+			for victim := range c.events.misses {
+				delete(c.events.misses, victim)
+				break
+			}
+		}
+		c.events.misses[key] = c.now().Add(exactEventMissTTL)
 	}
+	close(active.done)
+}
+
+func (c *Client) waitExactEventLookup(ctx context.Context, active *exactEventLookup) (map[string]readmodel.ObservedEvent, error) {
+	defer func() {
+		c.events.mu.Lock()
+		defer c.events.mu.Unlock()
+		active.waiters--
+		if active.waiters == 0 {
+			active.cancel()
+		}
+	}()
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()

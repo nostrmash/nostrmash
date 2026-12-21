@@ -51,6 +51,8 @@ var (
 	profileRelayHedge                *prometheus.CounterVec
 	lookupRelayEvaluation            *prometheus.CounterVec
 	lookupRelayRankingCandidates     *prometheus.GaugeVec
+	lookupRelayRankingEvidence       *prometheus.GaugeVec
+	lookupRelayTrialUsableDuration   *prometheus.HistogramVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
 
@@ -321,6 +323,15 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "state"},
 	)
+	lookupRelayRankingEvidence = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_lookup_relay_ranking_evidence",
+		Help: "Retained and distinct sampled observations for each bounded candidate position. Position one is the incumbent.",
+	}, []string{"entity", "position", "measure"})
+	lookupRelayTrialUsableDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_lookup_relay_trial_usable_seconds",
+		Help:    "Time to a validated exact-event result or the usable profile comparison boundary in a read-only trial.",
+		Buckets: []float64{.025, .05, .1, .2, .4, .75, 1, 1.5, 2, 3},
+	}, []string{"entity"})
 	publicResponseCacheLookupsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_public_response_cache_lookups_total",
@@ -362,6 +373,8 @@ func registerCoreMetrics() {
 		profileRelayHedge,
 		lookupRelayEvaluation,
 		lookupRelayRankingCandidates,
+		lookupRelayRankingEvidence,
+		lookupRelayTrialUsableDuration,
 		publicResponseCacheLookupsTotal,
 	)
 }
@@ -554,6 +567,17 @@ func IncProfileRelayHedge(result string) {
 func IncLookupRelayEvaluation(entity, result string) {
 	ensureRegistered()
 	lookupRelayEvaluation.WithLabelValues(entity, result).Inc()
+}
+
+func SetLookupRelayRankingEvidence(entity, position string, samples, distinct int) {
+	ensureRegistered()
+	lookupRelayRankingEvidence.WithLabelValues(entity, position, "retained").Set(float64(samples))
+	lookupRelayRankingEvidence.WithLabelValues(entity, position, "distinct").Set(float64(distinct))
+}
+
+func ObserveLookupRelayTrialUsable(entity string, elapsed time.Duration) {
+	ensureRegistered()
+	lookupRelayTrialUsableDuration.WithLabelValues(entity).Observe(elapsed.Seconds())
 }
 
 func SetLookupRelayRankingCandidates(entity string, eligible, ready int) {
