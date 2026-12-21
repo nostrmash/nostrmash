@@ -154,8 +154,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			Timeout:      cfg.RelayFallback.Timeout,
 			MaxFanout:    maxFanout,
 			LookupSlots:  cfg.RelayFallback.LookupSlots,
-			Bounded:      cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "" || cfg.RelayFallback.AdaptiveRanking || cfg.RelayFallback.DirectWait,
-			DirectWait:   cfg.RelayFallback.DirectWait,
+			Bounded:      cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "" || cfg.RelayFallback.AdaptiveRanking,
 			ProfileHedge: cfg.RelayFallback.ProfileHedge,
 			PublicOnly:   cfg.RelayFallback.UseRegistry,
 			PreferEventRelay: preferredEventRelay(registry, func(ctx context.Context, author string) ([]string, error) {
@@ -178,7 +177,6 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			"use_registry", cfg.RelayFallback.UseRegistry,
 			"profile_hedge", cfg.RelayFallback.ProfileHedge,
 			"adaptive_ranking", cfg.RelayFallback.AdaptiveRanking,
-			"direct_wait", cfg.RelayFallback.DirectWait,
 		)
 		var refresh func(context.Context)
 		if cfg.RelayFallback.UseRegistry {

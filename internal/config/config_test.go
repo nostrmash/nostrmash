@@ -600,9 +600,8 @@ func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 func TestLoadAPI_FallbackLookupSlots(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	t.Setenv("API_RELAY_FALLBACK_LOOKUP_SLOTS", "3")
-	t.Setenv("API_RELAY_FALLBACK_DIRECT_WAIT", "true")
 	cfg, err := LoadAPI()
-	if err != nil || cfg.RelayFallback.LookupSlots != 3 || !cfg.RelayFallback.DirectWait {
+	if err != nil || cfg.RelayFallback.LookupSlots != 3 {
 		t.Fatalf("three-slot setting loaded %d, %v", cfg.RelayFallback.LookupSlots, err)
 	}
 

@@ -78,7 +78,6 @@ type Config struct {
 	Timeout          time.Duration
 	MaxFanout        int
 	LookupSlots      int
-	DirectWait       bool
 	Bounded          bool
 	ProfileHedge     bool
 	PublicOnly       bool
@@ -129,9 +128,7 @@ func NewSplitClient(cfg Config) *Client {
 		client.lookupSlots = make(chan struct{}, min(max(cfg.LookupSlots, boundedLookupSlots), maxBoundedLookupSlots))
 		client.optionalSlots = make(chan struct{}, optionalLookupSlots)
 		client.events = newExactEventLookups()
-		if cfg.DirectWait {
-			client.directWaiters = make(chan struct{}, cap(client.lookupSlots))
-		}
+		client.directWaiters = make(chan struct{}, cap(client.lookupSlots))
 		client.pageBytes = boundedPageBytes
 		client.maxFanout = min(client.maxFanout, boundedRelayFanout)
 	}
@@ -547,7 +544,7 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 		err := readmodel.ErrFallbackLookupBusy
 		if optional {
 			<-c.optionalSlots
-		} else if c.directWaiters != nil && readmodel.DirectLookupCaller(ctx, entity) != "" {
+		} else if readmodel.DirectLookupCaller(ctx, entity) != "" {
 			err = c.waitForDirectLookupSlot(ctx)
 		}
 		if err != nil {

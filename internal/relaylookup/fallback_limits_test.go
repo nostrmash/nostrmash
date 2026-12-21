@@ -21,7 +21,7 @@ import (
 
 func TestBoundedDirectLookupWaitsForCapacity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		client := NewSplitClient(Config{Bounded: true, DirectWait: true})
+		client := NewSplitClient(Config{Bounded: true})
 		ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackNoteSummary, "http_client")
 		held := make([]func(), cap(client.lookupSlots))
 		for i := range held {

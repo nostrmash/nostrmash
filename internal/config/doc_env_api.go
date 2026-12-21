@@ -167,12 +167,6 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "Enable the lookup-ranking canary. Bounded samples compare the last relay for exact events and profiles. Configured-only mode uses recent registry health inside the configured pool.",
 		},
 		{
-			Name:         "API_RELAY_FALLBACK_DIRECT_WAIT",
-			Runtimes:     []string{"api"},
-			DefaultValue: "false",
-			Description:  "Allow native exact lookups to wait up to 175ms for a relay slot. The number of waiters is capped at the number of active slots.",
-		},
-		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_HEDGE",
 			Runtimes:     []string{"api"},
 			Required:     false,

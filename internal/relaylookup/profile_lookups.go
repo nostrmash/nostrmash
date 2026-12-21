@@ -70,7 +70,7 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 		// Optional admission stays under the lock so other callers can only
 		// join admitted optional work. A direct lookup can wait for a slot
 		// without blocking callers that are checking other profile keys.
-		direct := c.directWaiters != nil && readmodel.DirectLookupCaller(ctx, "profile") != ""
+		direct := readmodel.DirectLookupCaller(ctx, "profile") != ""
 		if direct {
 			c.profiles.mu.Unlock()
 		}

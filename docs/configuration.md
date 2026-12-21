@@ -27,7 +27,6 @@ Do not hand-edit this file.
 | `API_RANKED_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking. |
 | `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
 | `API_RELAY_FALLBACK_ADAPTIVE_RANKING` | `api` | optional | `false` | Enable the lookup-ranking canary. Bounded samples compare the last relay for exact events and profiles. Configured-only mode uses recent registry health inside the configured pool. |
-| `API_RELAY_FALLBACK_DIRECT_WAIT` | `api` | optional | `false` | Allow native exact lookups to wait up to 175ms for a relay slot. The number of waiters is capped at the number of active slots. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_LOOKUP_SLOTS` | `api` | optional | `2` | Total concurrent bounded fallback lookups. Accepts 2 or 3. Optional lookups may use at most one slot in either configuration. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |
