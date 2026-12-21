@@ -135,7 +135,7 @@ func TestQueryRelay_CollectsEventsUntilEOSE(t *testing.T) {
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	got, err := queryRelay(context.Background(), wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0)
+	got, err := queryRelay(context.Background(), "event", wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0)
 	if err != nil {
 		t.Fatalf("query relay: %v", err)
 	}
@@ -176,7 +176,7 @@ func TestBoundedRelayPagePreservesPartialResults(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			page, err := queryRelay(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget)
+			page, err := queryRelay(ctx, "event", "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget)
 			if err != nil || page.complete || len(page.events) != 1 || string(page.events[0].RawJSON) != `{"id":"a"}` {
 				t.Fatalf("expected the partial first result, got %v with %v", page, err)
 			}
@@ -216,7 +216,7 @@ func TestCollectFromRelays_AllowsPartialRelaySuccess(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	client := NewClient([]string{wsURL, "ws://127.0.0.1:1"}, 500*time.Millisecond, 2)
-	got, err := client.collectFromRelays(context.Background(), client.EventRelays(), map[string]any{"ids": []string{"evt_1"}}, 5)
+	got, err := client.collectFromRelaysFanout(context.Background(), client.EventRelays(), map[string]any{"ids": []string{"evt_1"}}, 5, client.maxFanout)
 	if err != nil {
 		t.Fatalf("collect from relays should succeed with one healthy relay: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestCollectFromRelays_AllowsPartialRelaySuccess(t *testing.T) {
 
 func TestCollectFromRelays_AllRelayFailuresReturnError(t *testing.T) {
 	client := NewClient([]string{"ws://127.0.0.1:1"}, 200*time.Millisecond, 1)
-	_, err := client.collectFromRelays(context.Background(), client.EventRelays(), map[string]any{"ids": []string{"evt_1"}}, 1)
+	_, err := client.collectFromRelaysFanout(context.Background(), client.EventRelays(), map[string]any{"ids": []string{"evt_1"}}, 1, client.maxFanout)
 	if err == nil {
 		t.Fatalf("expected all-relay-failure error")
 	}
@@ -496,7 +496,7 @@ func minString(a, b string) string {
 
 func TestCollectFromRelays_DeadRelayEntersDialCooldown(t *testing.T) {
 	client := NewClient([]string{"ws://127.0.0.1:1"}, 200*time.Millisecond, 1)
-	_, err := client.collectFromRelays(context.Background(), client.EventRelays(), map[string]any{"ids": []string{"evt_1"}}, 1)
+	_, err := client.collectFromRelaysFanout(context.Background(), client.EventRelays(), map[string]any{"ids": []string{"evt_1"}}, 1, client.maxFanout)
 	if err == nil {
 		t.Fatalf("expected dial failure")
 	}

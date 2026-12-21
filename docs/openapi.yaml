@@ -345,6 +345,7 @@ paths:
       tags: [public]
       summary: Get canonical event plus relay provenance
       parameters:
+        - $ref: '#/components/parameters/LookupStatus'
         - in: path
           name: id
           required: true
@@ -374,6 +375,8 @@ paths:
                 required: [event, provenance, consistency]
         '404':
           $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/LookupUnavailable'
   /api/v1/events/batch:
     post:
       tags: [public]
@@ -630,6 +633,7 @@ paths:
       tags: [public]
       summary: Product-shaped summary payload for one note page
       parameters:
+        - $ref: '#/components/parameters/LookupStatus'
         - in: query
           name: include_report_count
           description: Include an optional report_status with an exact NIP-56 target count and RFC 3339 checked_at time. A missing status means the reports endpoint must be consulted.
@@ -652,6 +656,8 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/LookupUnavailable'
   /api/v1/notes/{event_id}/related:
     get:
       tags: [public]
@@ -676,6 +682,7 @@ paths:
       tags: [public]
       summary: Get projected latest profile
       parameters:
+        - $ref: '#/components/parameters/LookupStatus'
         - in: path
           name: pubkey
           required: true
@@ -685,6 +692,8 @@ paths:
           description: Profile projection
         '404':
           $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/LookupUnavailable'
   /api/v1/profiles/{pubkey}/audience:
     get:
       tags: [public]
@@ -4136,6 +4145,7 @@ paths:
       tags: [public]
       summary: Public profile explorer summary for one user
       parameters:
+        - $ref: '#/components/parameters/LookupStatus'
         - in: query
           name: include_report_count
           description: Include an optional report_status with an exact NIP-56 target count and RFC 3339 checked_at time. A missing status means the reports endpoint must be consulted.
@@ -4175,6 +4185,8 @@ paths:
             - `identity_details` (truncated/copy-friendly metadata primitives)
         '404':
           $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/LookupUnavailable'
   /api/v1/trust/scores/{pubkey}:
     get:
       tags: [public]
@@ -4782,6 +4794,11 @@ paths:
 
 components:
   parameters:
+    LookupStatus:
+      name: lookup_status
+      in: query
+      description: Set to explicit to receive 503 lookup_unavailable when relay fallback cannot resolve the primary entity. Without this option, temporary failures return a non-cacheable compatibility 404.
+      schema: { type: string, enum: [explicit] }
     Viewer:
       name: viewer
       in: query
@@ -5793,6 +5810,14 @@ components:
                   items: { $ref: '#/components/schemas/DiscoveryRankedItem' }
         personalization: { $ref: '#/components/schemas/Personalization' }
   responses:
+    LookupUnavailable:
+      description: The local index missed and relay fallback could not determine availability for this lookup. The error code is lookup_unavailable.
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: [no-store] }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
     OpenRankingBuilding:
       description: Initial scores are being built. Retry the identical request.
       headers:

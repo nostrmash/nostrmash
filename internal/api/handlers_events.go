@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func (h Handlers) GetEventByID(w http.ResponseWriter, r *http.Request) {
@@ -16,8 +17,11 @@ func (h Handlers) GetEventByID(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "event id is required")
 		return
 	}
-	event, err := h.service.GetEventWithProvenance(r.Context(), eventID)
+	event, err := h.service.GetEventWithProvenance(directLookupContext(r, readmodel.FallbackEventByID), eventID)
 	if err != nil {
+		if writeDirectLookupUnavailable(w, r, err, "event not found") {
+			return
+		}
 		if query.IsNotFound(err) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "event not found")
 			return

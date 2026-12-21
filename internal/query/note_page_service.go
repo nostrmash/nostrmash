@@ -57,6 +57,7 @@ func (s Service) GetNotePageSummary(ctx context.Context, eventID string, include
 	if err != nil {
 		return NoteSummary{}, err
 	}
+	ctx = readmodel.WithoutDirectLookup(ctx)
 	parsed, err := parseNotePageEvent(raw)
 	if err != nil {
 		return NoteSummary{}, fmt.Errorf("parse note event: %w", err)

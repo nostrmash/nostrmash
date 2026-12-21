@@ -36,6 +36,8 @@ var (
 	lookupFallbackLatency            *prometheus.HistogramVec
 	lookupFallbackRejections         *prometheus.CounterVec
 	lookupFallbackTimeouts           *prometheus.CounterVec
+	directLookupOutcomes             *prometheus.CounterVec
+	lookupRelayPhaseDuration         *prometheus.HistogramVec
 	publicResponseCacheLookupsTotal  *prometheus.CounterVec
 )
 
@@ -214,6 +216,21 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "surface"},
 	)
+	directLookupOutcomes = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_direct_lookup_outcomes_total",
+			Help: "Primary entity lookup outcomes by native API surface and coarse client type.",
+		},
+		[]string{"surface", "caller", "result"},
+	)
+	lookupRelayPhaseDuration = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "nostrmash_lookup_relay_phase_duration_seconds",
+			Help:    "Relay lookup connection and response duration by entity, relay group, phase, and result.",
+			Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 1.5, 2, 2.5, 5},
+		},
+		[]string{"entity", "relay_group", "phase", "result"},
+	)
 	publicResponseCacheLookupsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_public_response_cache_lookups_total",
@@ -240,6 +257,8 @@ func registerCoreMetrics() {
 		lookupFallbackLatency,
 		lookupFallbackRejections,
 		lookupFallbackTimeouts,
+		directLookupOutcomes,
+		lookupRelayPhaseDuration,
 		publicResponseCacheLookupsTotal,
 	)
 }
@@ -362,6 +381,16 @@ func IncLookupFallbackRejection(entity, surface string) {
 func IncLookupFallbackTimeout(entity, surface string) {
 	ensureRegistered()
 	lookupFallbackTimeouts.WithLabelValues(entity, surface).Inc()
+}
+
+func IncDirectLookupOutcome(surface, caller, result string) {
+	ensureRegistered()
+	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func ObserveLookupRelayPhase(entity, relayGroup, phase, result string, d time.Duration) {
+	ensureRegistered()
+	lookupRelayPhaseDuration.WithLabelValues(entity, relayGroup, phase, result).Observe(d.Seconds())
 }
 
 func ObservePublicResponseCacheLookup(family, endpoint string, hit bool) {

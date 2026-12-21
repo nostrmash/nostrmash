@@ -8,6 +8,12 @@ import (
 // ErrFallbackLookupBusy reports that lookup capacity was exhausted before relay I/O.
 var ErrFallbackLookupBusy = errors.New("relay fallback lookup capacity exhausted")
 
+// ErrFallbackLookupIncomplete reports that the selected relay queries could not confirm a miss.
+var ErrFallbackLookupIncomplete = errors.New("relay fallback lookup incomplete")
+
+// ErrDirectLookupUnavailable reports that a direct lookup could not establish whether the entity exists.
+var ErrDirectLookupUnavailable = errors.New("direct lookup temporarily unavailable")
+
 // FallbackSurface identifies a bounded set of lookup callers for admission and metrics.
 type FallbackSurface string
 
@@ -54,4 +60,33 @@ func (s FallbackSurface) Optional() bool {
 	default:
 		return false
 	}
+}
+
+type directLookupCallerKey struct{}
+
+// WithDirectLookup enables detailed outcomes for the primary entity of a native lookup route.
+func WithDirectLookup(ctx context.Context, surface FallbackSurface, caller string) context.Context {
+	return context.WithValue(WithFallbackSurface(ctx, surface), directLookupCallerKey{}, caller)
+}
+
+// WithoutDirectLookup keeps the surface for admission while disabling detailed outcomes for enrichment.
+func WithoutDirectLookup(ctx context.Context) context.Context {
+	return context.WithValue(ctx, directLookupCallerKey{}, "")
+}
+
+func DirectLookupCaller(ctx context.Context, entity string) string {
+	switch FallbackSurfaceFrom(ctx) {
+	case FallbackEventByID, FallbackNoteSummary:
+		if entity != "event" {
+			return ""
+		}
+	case FallbackProfileByPubkey, FallbackProfileSummary:
+		if entity != "profile" {
+			return ""
+		}
+	default:
+		return ""
+	}
+	caller, _ := ctx.Value(directLookupCallerKey{}).(string)
+	return caller
 }
