@@ -224,3 +224,58 @@ func TestSampledNoteReadOnlyChecksEligibilityAfterConfirmedInsertion(t *testing.
 		t.Fatalf("confirmed insertion should check one subsequent read, got %d checks", checks)
 	}
 }
+
+func TestAmbiguousNoteAdmissionReconcilesPresenceWithoutInsertionCredit(t *testing.T) {
+	note := store.GuardedNoteSource{ID: "note"}
+	ambiguous := errors.New("transport response lost around commit")
+	for _, tc := range []struct {
+		name    string
+		local   bool
+		visible bool
+		present bool
+		err     error
+	}{
+		{name: "indexed local read confirms presence", local: true, visible: true, present: true},
+		{name: "concurrent deletion withholds local presence", local: true, err: readmodel.ErrEventWithheld},
+		{name: "uncommitted write stays unconfirmed", visible: true, err: ambiguous},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := retryNoteReader{local: tc.local, noteVisibilityCheck: func(context.Context, []store.GuardedNoteSource) (map[string]bool, error) {
+				return map[string]bool{note.ID: tc.visible}, nil
+			}}
+			recovery := &noteRecovery{reader: reader}
+			ctx := readmodel.WithAdmissionWorkload(t.Context(), readmodel.AdmissionPrimaryNote)
+			outcome, err := recovery.reconcile(ctx, note, ambiguous)
+			if !errors.Is(err, tc.err) || outcome.Present != tc.present || outcome.Inserted {
+				t.Fatalf("reconciled admission = %+v, %v", outcome, err)
+			}
+		})
+	}
+}
+
+func TestNoteRecoveryShutdownCancelsTheActiveAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		note := store.GuardedNoteSource{ID: "note"}
+		reader := retryNoteReader{noteVisibilityCheck: func(context.Context, []store.GuardedNoteSource) (map[string]bool, error) {
+			return map[string]bool{note.ID: true}, nil
+		}}
+		recovery := &noteRecovery{ctx: ctx, reader: reader, evidence: newNoteLookupEvidence(nil),
+			wake: make(chan struct{}, 1), pending: make(map[string]*noteRecoveryTask)}
+		started, stopped := make(chan struct{}), make(chan struct{})
+		recovery.write = func(writeCtx context.Context, _ string, _ []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
+			close(started)
+			<-writeCtx.Done()
+			return hydration.NoteAdmission{}, writeCtx.Err()
+		}
+		recovery.enqueue(note, []readmodel.RelayEventObservation{{ObservedAt: time.Now(), RelayURL: "wss://public.example"}})
+		go func() {
+			defer close(stopped)
+			recovery.run()
+		}()
+		<-started
+		cancel()
+		<-stopped
+	})
+}
