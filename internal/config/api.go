@@ -113,6 +113,7 @@ type APIRelayFallbackConfig struct {
 	ProfileRefreshURLs []string
 	ProfileHedge       bool
 	AdaptiveRanking    bool
+	DirectWait         bool
 	Timeout            time.Duration
 	LookupSlots        int
 	MaxFanout          int
@@ -356,6 +357,7 @@ func LoadAPI() (APIConfig, error) {
 			ProfileURLs:        normalizedProfileFallbackURLs,
 			ProfileRefreshURLs: profileRefreshURLs,
 			ProfileHedge:       getEnvBool("API_RELAY_FALLBACK_PROFILE_HEDGE", false),
+			DirectWait:         getEnvBool("API_RELAY_FALLBACK_DIRECT_WAIT", false),
 			AdaptiveRanking:    getEnvBool("API_RELAY_FALLBACK_ADAPTIVE_RANKING", false),
 			Timeout:            relayFallbackTimeout,
 			MaxFanout:          relayFallbackMaxFanout,

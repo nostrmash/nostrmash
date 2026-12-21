@@ -18,6 +18,7 @@ type relayQueryOptions struct {
 	freshness time.Duration
 	hedge     bool
 	preferred string
+	ranked    bool
 }
 
 type relayResult struct {
@@ -37,9 +38,13 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 	if c.lookupSlots != nil && (fanout < 1 || fanout > c.maxFanout) {
 		fanout = c.maxFanout
 	}
-	if c.ranking != nil && opts.targets != nil && len(opts.targets.wanted) == 1 && opts.preferred == "" && !opts.hedge &&
+	if !opts.ranked && c.ranking != nil && opts.targets != nil && len(opts.targets.wanted) == 1 && opts.preferred == "" && !opts.hedge &&
 		readmodel.DirectLookupCaller(ctx, entity) != "" {
-		relays = c.rankLookupRelays(entity, relays, fanout)
+		ranked := c.rankLookupRelays(entity, relays, fanout)
+		if !slices.Equal(relays, ranked) {
+			metrics.IncLookupRelayEvaluation(entity, "selected")
+		}
+		relays = ranked
 	}
 	configured := relayPrefix(relays, fanout)
 	healthy := c.withoutCooledDownRelays(relays)

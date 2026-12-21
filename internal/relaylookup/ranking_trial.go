@@ -28,11 +28,13 @@ func (c *Client) evaluateEligibleLookup(entity, key string, relays []string, bud
 	}
 	anchors, candidates := c.rankingPool(relays, c.maxFanout)
 	if len(candidates) < 2 {
+		metrics.IncLookupRelayEvaluation(entity, "skip_pool")
 		return
 	}
 	healthy := c.readyRelays(relays)
 	for _, anchor := range anchors {
 		if !slices.Contains(healthy, anchor) {
+			metrics.IncLookupRelayEvaluation(entity, "skip_control_cooldown")
 			return
 		}
 	}
@@ -41,6 +43,7 @@ func (c *Client) evaluateEligibleLookup(entity, key string, relays []string, bud
 	defer r.mu.Unlock()
 	now := c.now()
 	if now.Before(r.nextTrial) {
+		metrics.IncLookupRelayEvaluation(entity, "skip_rate")
 		return
 	}
 	group := r.group(entity, anchors, candidates)
@@ -59,6 +62,7 @@ func (c *Client) evaluateEligibleLookup(entity, key string, relays []string, bud
 		}
 	}
 	if candidate == "" {
+		metrics.IncLookupRelayEvaluation(entity, "skip_candidate_cooldown")
 		return
 	}
 	ctx := readmodel.WithFallbackSurface(r.ctx, readmodel.FallbackRelayEvaluation)

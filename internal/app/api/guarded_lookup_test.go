@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -61,7 +63,9 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 				}
 				return tc.writeErr
 			}
-			found, err := admitRecoveredPrimaryNote(t.Context(), reader, persist, note, tc.tags, observation)
+			recovery := &noteRecovery{ctx: t.Context(), reader: retryNoteReader{noteVisibilityCheck: reader},
+				write: persist, evidence: newNoteLookupEvidence(nil)}
+			found, err := recovery.admitPrimary(t.Context(), note, tc.tags, observation)
 			if !errors.Is(err, tc.wantErr) || (err == nil && string(found) != string(raw)) || (err != nil && len(found) != 0) {
 				t.Fatalf("lookup got %s, %v, want %v", found, err, tc.wantErr)
 			}
@@ -73,4 +77,68 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 			}
 		})
 	}
+}
+
+type retryNoteReader struct {
+	noteVisibilityCheck
+	local bool
+}
+
+func (r retryNoteReader) GetEventRawByID(context.Context, string) (json.RawMessage, error) {
+	if r.local {
+		return json.RawMessage("{}"), nil
+	}
+	return nil, readmodel.ErrNotFound
+}
+
+func TestNoteRecoveryRetriesOnlyFreshApprovedVisibleReceipts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		note := store.GuardedNoteSource{ID: "note"}
+		approved := "wss://approved.example"
+		receipt := readmodel.RelayEventObservation{RelayURL: approved, RawJSON: []byte("signed"), ObservedAt: time.Now()}
+		r := &noteRecovery{
+			ctx: t.Context(), evidence: newNoteLookupEvidence(nil), approved: []string{approved},
+			tasks: make(chan noteRecoveryTask, noteRecoveryQueueLimit), pending: make(map[string]struct{}),
+		}
+		visible := true
+		r.reader = retryNoteReader{noteVisibilityCheck: func(context.Context, []store.GuardedNoteSource) (map[string]bool, error) {
+			return map[string]bool{note.ID: visible}, nil
+		}}
+		writes := 0
+		r.write = func(_ context.Context, id string, receipts []readmodel.RelayEventObservation) error {
+			writes++
+			if id != note.ID || len(receipts) != 1 || receipts[0].RelayURL != approved ||
+				!receipts[0].ObservedAt.Equal(receipt.ObservedAt) || string(receipts[0].RawJSON) != "signed" {
+				t.Fatalf("unexpected receipts for %s: %v", id, receipts)
+			}
+			if writes == 1 {
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+
+		unknown := receipt
+		unknown.RelayURL = "wss://unapproved.example"
+		stale := receipt
+		stale.ObservedAt = stale.ObservedAt.Add(-10 * time.Second)
+		r.enqueue(note, []readmodel.RelayEventObservation{unknown, stale, receipt})
+		r.enqueue(note, []readmodel.RelayEventObservation{receipt})
+		if len(r.tasks) != 1 {
+			t.Fatalf("duplicate queued writes: %d", len(r.tasks))
+		}
+		r.retry(<-r.tasks)
+		if writes != 2 {
+			t.Fatalf("want two bounded attempts, got %d", writes)
+		}
+		visible = false
+		r.retry(noteRecoveryTask{note: note, receipts: []readmodel.RelayEventObservation{receipt}})
+		if writes != 2 {
+			t.Fatal("retry wrote after a deletion")
+		}
+		r.reader = retryNoteReader{local: true}
+		r.retry(noteRecoveryTask{note: note, receipts: []readmodel.RelayEventObservation{receipt}})
+		if writes != 2 {
+			t.Fatal("retry wrote a note that was already present locally")
+		}
+	})
 }

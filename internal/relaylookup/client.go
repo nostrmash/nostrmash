@@ -33,11 +33,13 @@ type Client struct {
 	log                 *slog.Logger
 	lookupSlots         chan struct{}
 	optionalSlots       chan struct{}
+	directWaiters       chan struct{}
 	pageBytes           int
 	profileHedge        bool
 	publicOnly          bool
 	preferEvent         func(context.Context, readmodel.EventLookupHint, []string) string
 
+	events   exactEventLookups
 	profiles profileLookups
 	refresh  *profileRefresh
 	ranking  *relayRanking
@@ -63,6 +65,7 @@ const (
 	boundedLookupSlots    = 2
 	maxBoundedLookupSlots = 3
 	optionalLookupSlots   = 1
+	directLookupSlotWait  = 175 * time.Millisecond
 	boundedRelayFanout    = 3
 	boundedFrameBytes     = 256 << 10
 	boundedPageBytes      = 1 << 20
@@ -75,6 +78,7 @@ type Config struct {
 	Timeout          time.Duration
 	MaxFanout        int
 	LookupSlots      int
+	DirectWait       bool
 	Bounded          bool
 	ProfileHedge     bool
 	PublicOnly       bool
@@ -124,6 +128,10 @@ func NewSplitClient(cfg Config) *Client {
 	if cfg.Bounded {
 		client.lookupSlots = make(chan struct{}, min(max(cfg.LookupSlots, boundedLookupSlots), maxBoundedLookupSlots))
 		client.optionalSlots = make(chan struct{}, optionalLookupSlots)
+		client.events = newExactEventLookups()
+		if cfg.DirectWait {
+			client.directWaiters = make(chan struct{}, cap(client.lookupSlots))
+		}
 		client.pageBytes = boundedPageBytes
 		client.maxFanout = min(client.maxFanout, boundedRelayFanout)
 	}
@@ -292,31 +300,47 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 		}
 		return out, nil
 	}
+	if c.lookupSlots != nil && len(ids) == 1 && isLookupKey(ids[0]) && readmodel.DirectLookupCaller(ctx, "event") != "" {
+		if _, hinted := readmodel.EventLookupHintFor(ctx, ids[0]); !hinted {
+			return c.fetchSharedExactEvent(ctx, ids[0], relays)
+		}
+	}
+	return c.fetchObservedEvents(ctx, ids, relays, nil)
+}
+
+func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving []string) (map[string]readmodel.ObservedEvent, error) {
 	release, err := c.reserveLookup(ctx, "event")
 	if err != nil {
 		return nil, err
 	}
 	budget := lookupEvaluationBudget(ctx, c.timeout)
+	var preferred string
 	defer func() {
 		release()
 		if len(ids) == 1 {
-			c.maybeEvaluateLookup(ctx, "event", ids[0], relays, budget)
+			c.maybeEvaluateLookup(ctx, "event", ids[0], relays, budget, preferred != "")
 		}
 	}()
 
-	var preferred string
 	if c.preferEvent != nil && len(ids) == 1 && c.maxFanout >= 2 && len(relays) > c.maxFanout {
 		if hint, ok := readmodel.EventLookupHintFor(ctx, ids[0]); ok {
 			preferred = c.preferEvent(ctx, hint, relays)
 		}
 	}
 	targets := newLookupTargets(ids, false)
-	page, err := c.queryRelayPages(ctx, "event", relays, map[string]any{"ids": ids}, relayQueryOptions{
-		fanout: c.maxFanout, targets: targets, preferred: preferred,
+	ranked := serving != nil
+	if !ranked {
+		serving = relays
+	} else if !slices.Equal(relays, serving) {
+		metrics.IncLookupRelayEvaluation("event", "selected")
+	}
+	page, err := c.queryRelayPages(ctx, "event", serving, map[string]any{"ids": ids}, relayQueryOptions{
+		fanout: c.maxFanout, targets: targets, preferred: preferred, ranked: ranked,
 	})
 	if err != nil {
 		return nil, err
 	}
+	out := make(map[string]readmodel.ObservedEvent, len(targets.winners))
 	for id, match := range targets.winners {
 		out[id] = readmodel.ObservedEvent{RawJSON: match.raw, RelayObservations: match.receipts}
 	}
@@ -505,6 +529,10 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 	surface := readmodel.FallbackSurfaceFrom(ctx)
 	optional := surface.Optional()
 	if optional {
+		if len(c.directWaiters) > 0 {
+			metrics.IncLookupFallbackRejection(entity, string(surface))
+			return nil, readmodel.ErrFallbackLookupBusy
+		}
 		// Hold one of the shared slots open for direct lookups.
 		select {
 		case c.optionalSlots <- struct{}{}:
@@ -515,18 +543,44 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 	}
 	select {
 	case c.lookupSlots <- struct{}{}:
-		return func() {
-			<-c.lookupSlots
-			if optional {
-				<-c.optionalSlots
-			}
-		}, nil
 	default:
+		err := readmodel.ErrFallbackLookupBusy
+		if optional {
+			<-c.optionalSlots
+		} else if c.directWaiters != nil && readmodel.DirectLookupCaller(ctx, entity) != "" {
+			err = c.waitForDirectLookupSlot(ctx)
+		}
+		if err != nil {
+			if errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+				metrics.IncLookupFallbackRejection(entity, string(surface))
+			}
+			return nil, err
+		}
+	}
+	return func() {
+		<-c.lookupSlots
 		if optional {
 			<-c.optionalSlots
 		}
-		metrics.IncLookupFallbackRejection(entity, string(surface))
-		return nil, readmodel.ErrFallbackLookupBusy
+	}, nil
+}
+
+func (c *Client) waitForDirectLookupSlot(ctx context.Context) error {
+	select {
+	case c.directWaiters <- struct{}{}:
+		defer func() { <-c.directWaiters }()
+	default:
+		return readmodel.ErrFallbackLookupBusy
+	}
+	timer := time.NewTimer(directLookupSlotWait)
+	defer timer.Stop()
+	select {
+	case c.lookupSlots <- struct{}{}:
+		return nil
+	case <-timer.C:
+		return readmodel.ErrFallbackLookupBusy
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

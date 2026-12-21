@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/hydration"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
@@ -66,12 +67,10 @@ type guardedNoteReader interface {
 	GuardedNoteReadThrough(context.Context, []store.GuardedNoteSource) (map[string]bool, error)
 }
 
-// admitRecoveredPrimaryNote keeps the summary's existing read-through visibility
+// admitPrimary keeps the summary's existing read-through visibility
 // check while offering attributable, public notes to the bounded writer.
-func admitRecoveredPrimaryNote(
+func (r *noteRecovery) admitPrimary(
 	ctx context.Context,
-	reader guardedNoteReader,
-	persist func(context.Context, string, []readmodel.RelayEventObservation) error,
 	note store.GuardedNoteSource,
 	tags [][]string,
 	observation readmodel.ObservedEvent,
@@ -80,30 +79,56 @@ func admitRecoveredPrimaryNote(
 		metrics.IncNoteSummaryAdmission("withheld")
 		return nil, readmodel.ErrEventWithheld
 	}
-	if err := checkPrimaryNoteReadThrough(ctx, reader, note); err != nil {
+	if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
+		if errors.Is(err, readmodel.ErrEventWithheld) {
+			metrics.IncNoteSummaryAdmission("withheld")
+		}
 		return nil, err
 	}
+	r.evidence.recovered(note, observation.RelayObservations)
+	age := time.Since(time.Unix(note.CreatedAt, 0))
 	protected := slices.ContainsFunc(tags, func(tag []string) bool {
 		return len(tag) != 0 && tag[0] == "-"
 	})
 	if protected || len(observation.RelayObservations) == 0 {
 		metrics.IncNoteSummaryAdmission("read_through")
+		reason := "unattributed"
+		if protected {
+			reason = "protected"
+		}
+		metrics.ObserveRecoveredNoteAge(reason, age)
 		return observation.RawJSON, nil
 	}
 
-	err := persist(ctx, note.ID, observation.RelayObservations)
+	err := r.persist(ctx, note.ID, observation.RelayObservations)
 	switch {
 	case err == nil:
 		metrics.IncNoteSummaryAdmission("admitted")
+		metrics.ObserveRecoveredNoteAge("admitted", age)
 	case errors.Is(err, readmodel.ErrEventWithheld):
 		metrics.IncNoteSummaryAdmission("withheld")
+		metrics.ObserveRecoveredNoteAge("withheld", age)
 		return nil, err
 	case errors.Is(err, readmodel.ErrLookupReadThrough):
 		metrics.IncNoteSummaryAdmission("read_through")
+		reason := "read_through"
+		if errors.Is(err, readmodel.ErrLookupOutsideRetention) {
+			reason = "outside_retention"
+		}
+		metrics.ObserveRecoveredNoteAge(reason, age)
 	default:
-		// Pressure or an admission failure can leave a note readable by
-		// the existing summary policy. Recheck for a concurrent deletion.
-		if err := checkPrimaryNoteReadThrough(ctx, reader, note); err != nil {
+		reason, transient := hydration.LookupAdmissionFailure(err)
+		metrics.IncNoteRecovery("foreground", reason)
+		metrics.ObserveRecoveredNoteAge("write_failed", age)
+		if transient {
+			r.enqueue(note, observation.RelayObservations)
+		}
+		// Pressure can leave the note readable under the existing policy.
+		// Recheck for a deletion before returning it to the caller.
+		if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
+			if errors.Is(err, readmodel.ErrEventWithheld) {
+				metrics.IncNoteSummaryAdmission("withheld")
+			}
 			return nil, err
 		}
 		metrics.IncNoteSummaryAdmission("write_failed")
@@ -117,7 +142,6 @@ func checkPrimaryNoteReadThrough(ctx context.Context, reader guardedNoteReader, 
 		return err
 	}
 	if !visible[note.ID] {
-		metrics.IncNoteSummaryAdmission("withheld")
 		return readmodel.ErrEventWithheld
 	}
 	return nil

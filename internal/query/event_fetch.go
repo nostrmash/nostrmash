@@ -43,7 +43,7 @@ func (s Service) GetDirectEventByID(ctx context.Context, id string) (json.RawMes
 
 func (s Service) directEventService() eventService {
 	return eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister,
-		guardedLookup: s.guardedEventLookup, policy: s.fallbackPolicy()}
+		guardedLookup: s.guardedEventLookup, policy: s.fallbackPolicy(), observeNoteLocalLookup: s.observeNoteLocalLookup}
 }
 
 func (s Service) GetEventBatch(ctx context.Context, ids []string) (out map[string]json.RawMessage, err error) {

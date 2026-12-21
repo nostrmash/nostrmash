@@ -336,7 +336,7 @@ func (p *Processor) observeLifecyclePreview(ctx context.Context, kind int, looku
 func (p *Processor) handleObservation(ctx context.Context, relayURL string, payload []byte, seenAt time.Time, lookup requestedObservation) error {
 	now := time.Now()
 	if seenAt.IsZero() || seenAt.After(now) || (lookup.profile == nil && now.Sub(seenAt) > 10*time.Second) {
-		return errors.New("invalid relay observation time")
+		return fmt.Errorf("%w: invalid relay observation time", readmodel.ErrInvalidLookupReceipt)
 	}
 	return p.handle(ctx, relayURL, payload, seenAt, nil, &lookup, nil)
 }
@@ -363,14 +363,14 @@ func (p *Processor) handle(ctx context.Context, relayURL string, payload []byte,
 	}
 	if lookup != nil {
 		if !result.Valid() || result.Event.ID != lookup.eventID {
-			return errors.New("signed observation does not match the requested event")
+			return fmt.Errorf("%w: signed observation does not match the requested event", readmodel.ErrInvalidLookupReceipt)
 		}
 		if profile := lookup.profile; profile != nil && (result.Event.Kind != 0 ||
 			result.Event.Pubkey != profile.pubkey || result.Event.CreatedAt != profile.createdAt) {
-			return errors.New("signed observation does not match the requested profile")
+			return fmt.Errorf("%w: signed observation does not match the requested profile", readmodel.ErrInvalidLookupReceipt)
 		}
 		if len(lookup.kinds) > 0 && !slices.Contains(lookup.kinds, result.Event.Kind) {
-			return errors.New("signed observation is outside the configured event kinds")
+			return fmt.Errorf("%w: signed observation is outside the configured event kinds", readmodel.ErrInvalidLookupReceipt)
 		}
 		if lookup.profile == nil {
 			if result.Event.Kind != 1 || slices.ContainsFunc(result.Event.Tags, func(tag []string) bool {
