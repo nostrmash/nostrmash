@@ -314,6 +314,9 @@ func (r *noteRecovery) observeNoteRetry(id string, outcome hydration.NoteAdmissi
 	case errors.Is(err, readmodel.ErrEventWithheld):
 		metrics.IncNoteRecovery("retry", "withheld")
 		r.evidence.record(id, noteWithheld)
+	case errors.Is(err, readmodel.ErrLookupTrustExcluded):
+		metrics.IncNoteRecovery("retry", "trust_excluded")
+		r.evidence.record(id, noteTrustExcluded)
 	case errors.Is(err, readmodel.ErrLookupOutsideRetention):
 		metrics.IncNoteRecovery("retry", "outside_retention")
 		r.evidence.record(id, noteOutsideRetention)
