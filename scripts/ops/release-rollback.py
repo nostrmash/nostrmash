@@ -352,11 +352,12 @@ def inventory_locked(args):
                 if "configuration-or-schema-boundary" not in entry["keep"]:
                     entry["keep"].append("configuration-or-schema-boundary")
     stock = sum(row["bytes"] for row in entries + staging)
-    review = sum(row["bytes"] for row in entries if not row["keep"])
+    candidates = [row for row in entries if not row["keep"]]
     reservation = args.next_archive_limit + METADATA_RESERVATION
     return {"archive_bytes": stock, "pool_limit": args.pool_limit, "staging": staging,
             "next_capture_reservation": reservation, "remaining_after_reservation": args.pool_limit - stock - reservation,
-            "bytes_eligible_for_operator_review": review, "archives": entries}
+            "retirement_candidates": [row["source"] for row in candidates],
+            "bytes_eligible_for_operator_review": sum(row["bytes"] for row in candidates), "archives": entries}
 
 
 def require_retirement_lease(args):
@@ -372,8 +373,9 @@ def require_retirement_lease(args):
 
 def retire(args):
     private_directory(args.directory)
-    approved = set(args.approved)
-    if (not approved or len(approved) != len(args.approved) or len(approved) > 16
+    approved = set(args.approved or ())
+    if ((args.approved is not None and (not approved or len(approved) != len(args.approved)))
+            or len(approved) > 16
             or not all(COMMIT.fullmatch(sha) for sha in [*approved, args.deployed, args.previous, *args.protect])
             or args.deployed == args.previous or not MIGRATION.fullmatch(args.schema)
             or min(args.reserve, args.pool_limit, args.next_archive_limit) <= 0
@@ -391,13 +393,29 @@ def retire_locked(args, approved):
     report = inventory_locked(args)
     live = {entry["source"]: entry for entry in report["archives"]}
     staging = {row["directory"] for row in report["staging"]}
+    receipt = json.loads(read_bounded(journal, 16 * 1024)) if journal.exists() else None
+    rolling = args.approved is None
+    if rolling:
+        if receipt is None:
+            if next(reversed(live)) != args.deployed or staging:
+                raise ValueError("rotation requires the latest archive to be the deployed release and clean staging")
+            approved = set(report["retirement_candidates"])
+            if not approved:
+                return {"remaining_bytes": report["archive_bytes"], "retired_bytes": 0}
+        else:
+            if receipt["context"].get("rolling") is not True:
+                raise ValueError("interrupted retirement needs exact operator reconciliation")
+            approved = set(receipt["context"]["approved"])
+        if not 1 <= len(approved) <= 16 or not all(COMMIT.fullmatch(sha) for sha in approved):
+            raise ValueError("rotation exceeds the bounded retirement batch")
     allowed_staging = {".stage-retire-" + sha for sha in approved}
     retained = {sha: [entry["archive_sha256"], entry["compose_sha256"]]
                 for sha, entry in live.items() if sha not in approved}
     context = {"version": 1, "deployed": args.deployed, "previous": args.previous, "schema": args.schema,
                "protect": sorted(args.protect), "approved": sorted(approved), "retained": retained}
-    if journal.exists():
-        receipt = json.loads(read_bounded(journal, 16 * 1024))
+    if rolling:
+        context["rolling"] = True
+    if receipt is not None:
         if receipt["context"] != context or not staging <= allowed_staging:
             raise ValueError("interrupted retirement needs exact operator reconciliation")
     else:
@@ -526,7 +544,9 @@ def main():
         command.add_argument("--protect", action="append", default=[])
         command.add_argument("--pool-limit", type=int, required=True)
         command.add_argument("--next-archive-limit", type=int, required=True)
-    prune.add_argument("--approved", action="append", required=True, help="exact source approved for retirement")
+    retirement = prune.add_mutually_exclusive_group(required=True)
+    retirement.add_argument("--approved", action="append", help="exact source approved for retirement")
+    retirement.add_argument("--rotate", action="store_true", help="retire archives outside the two-release rotation and recovery holds")
     prune.add_argument("--lease", type=Path, required=True)
     prune.add_argument("--verify-live", type=Path, required=True)
     prune.add_argument("--reserve", type=int, required=True)

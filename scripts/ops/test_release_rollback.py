@@ -162,6 +162,7 @@ class ReleaseRollbackTest(unittest.TestCase):
             self.assertEqual(["configuration-or-schema-boundary"], c["keep"])
             self.assertEqual(["previous-compatible", "configuration-or-schema-boundary"], d["keep"])
             self.assertEqual(["deployed"], e["keep"])
+            self.assertEqual([sources[1]], report["retirement_candidates"])
             self.assertEqual(b["bytes"], report["bytes_eligible_for_operator_review"])
             self.assertGreater(report["staging"][0]["bytes"], 0)
             self.assertLess(report["remaining_after_reservation"], 0)
@@ -213,6 +214,11 @@ class ReleaseRollbackTest(unittest.TestCase):
                     real_rename(before, after)
                     raise OSError("fixture interrupted after staging")
 
+                args.approved = None
+                args.deployed, args.previous = previous, current
+                with self.assertRaisesRegex(ValueError, "latest archive to be the deployed release"):
+                    rollback.retire(args)
+                args.deployed, args.previous = current, previous
                 with patch.object(rollback.os, "rename", side_effect=interrupt_after_stage):
                     with self.assertRaisesRegex(OSError, "fixture interrupted"):
                         rollback.retire(args)
@@ -220,12 +226,14 @@ class ReleaseRollbackTest(unittest.TestCase):
                 args.approved = [baseline]
                 with self.assertRaisesRegex(ValueError, "operator reconciliation"):
                     rollback.retire(args)
-                args.approved = [approved]
+                args.approved = None
                 result = rollback.retire(args)
                 self.assertGreater(result["retired_bytes"], 0)
+                self.assertEqual([approved], result["context"]["approved"])
                 self.assertEqual({baseline, previous, current}, {p.name for p in rollback.archive_directories(root)})
                 self.assertFalse((root / ".retirement.json").exists())
                 self.assertTrue((root / ".retirement-last.json").is_file())
+                self.assertEqual(0, rollback.retire(args)["retired_bytes"])
 
 
 if __name__ == "__main__":

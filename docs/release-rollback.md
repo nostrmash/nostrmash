@@ -38,7 +38,7 @@ Use the classifier in a deployment trigger only with a trusted source for the li
 
 ## Archive custody and release funding
 
-Inventory the private pool before scheduling another release. Provide the current and previous compatible source from verified deployment history. List every separate recovery hold with `--protect`. Repeat the flag for additional sources.
+Keep two routine rollback archives, for the current known-good release and its previous schema-compatible release. Retain the archives that cover schema or runtime configuration changes and every separate recovery hold. Inventory the private pool after capturing the new known-good release and before scheduling another release. Provide both exact revisions from verified deployment history. Repeat `--protect` for every additional recovery hold.
 
 ```sh
 python3 scripts/ops/release-rollback.py inventory "$ARCHIVE_ROOT" \
@@ -49,7 +49,7 @@ python3 scripts/ops/release-rollback.py inventory "$ARCHIVE_ROOT" \
 
 The inventory checks archive length, exact image identities and the configuration checksum. It retains the required releases and both sides of observed schema or runtime configuration changes. It distinguishes per-release container identities from the operational configuration used for rollback, and accounts for interrupted captures and temporary config exports. Exact archival configuration remains private. The comparison digest never replaces the exact configuration hash in recovery.
 
-An empty `keep` list marks a review candidate. Check known incidents, first-known-good boundaries and ownership outside the archive directory before seeking authority to retire a candidate. Use full `verify` on the retained current and previous artifacts and other affected recovery dependencies. Only retire specifically approved exact sources. Investigate abandoned staging before clearing it. Automatic deletion is absent from both capture and inventory. Capture reserves metadata as well as payload and rechecks allocated bytes before publishing the archive.
+`retirement_candidates` lists exact sources with an empty `keep` list. Review known incidents, first-known-good boundaries and ownership outside the archive directory before applying retirement. Use full `verify` on the retained current and previous artifacts and other affected recovery dependencies. Investigate abandoned staging before clearing it. Capture reserves metadata as well as payload and rechecks allocated bytes before publishing the archive.
 
 ## Serialized deployment qualification
 
@@ -59,6 +59,6 @@ A lock serializes dispatch through confirmation. A durable receipt records a dis
 
 ### Bounded retirement and exact Coolify staging
 
-The `retire` command takes the same inventory arguments and one `--approved` per exact source. It also requires the active `--lease`, a `--reserve` in bytes and an absolute `--verify-live` hook receiving the deployed source, previous compatible source and schema. Confirm those values against the running roles and the candidate current recovery image before returning success. A pending retirement blocks capture. Recovery after interruption uses the same approval list and current identities, re-verifies retained hashes and only completes the recorded stage. The pool keeps one completed retirement receipt. Review required schema and configuration boundary holds explicitly before every operation.
+After reviewing the inventory, run `retire --rotate` with the same inventory arguments to apply the two-release policy. Rotation requires the deployed release to be the newest verified capture and deletes only the unprotected entries selected while holding the archive lock. For a smaller batch, pass `--approved` once per exact source instead of `--rotate`. Both modes require the active `--lease`, a `--reserve` in bytes and an absolute `--verify-live` hook receiving the deployed source, previous compatible source and schema. Confirm those values against the running roles and the current recovery image before returning success. A pending retirement blocks capture. Retry an interrupted rotation with the same mode, release identities and hold list. The tool re-verifies retained hashes and completes the recorded batch. The pool keeps one completed retirement receipt.
 
 Use `scripts/release/coolify-deploy.py` as the deployment hook for a separately configured Coolify staging target. It requires the origin, application ID, repository, branch and private token file through the `NOSTRMASH_COOLIFY_STAGING_*` environment. Give the staging credential only the permissions required to read, pin and deploy that target. The hook checks the exact source configuration and external deployment ownership before pinning. It validates the pin before queuing and verifies the returned deployment belongs to the expected application and exact commit. The controller's `--alert-hook` takes project, proposed source and a bounded failure class. Keep the current production trigger until the isolated staging application verifies pinning, restart recovery and alert delivery through the actual service. Coolify's application update, deployment and status APIs are version-specific contracts.
