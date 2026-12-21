@@ -14,9 +14,10 @@ import (
 
 func (s eventService) getEventWithFallback(ctx context.Context, eventID string) (json.RawMessage, bool, error) {
 	raw, err := s.reader.GetEventRawByID(ctx, eventID)
+	observeInitialLocal(ctx, readmodel.FallbackEventByID, err)
 	if s.observeNoteLocalLookup != nil && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary &&
 		(err == nil || errors.Is(err, readmodel.ErrNotFound)) {
-		s.observeNoteLocalLookup(eventID, err == nil)
+		s.observeNoteLocalLookup(ctx, eventID, err == nil)
 	}
 	if err == nil {
 		metrics.ObserveLookupLocal("event_by_id", true)
@@ -134,9 +135,11 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 	}
 	if len(missing) == 0 {
 		metrics.ObserveLookupLocal("event_batch", true)
+		observeInitialLocal(ctx, readmodel.FallbackEventBatch, nil)
 		return found, nil
 	}
 	metrics.ObserveLookupLocal("event_batch", false)
+	observeInitialLocal(ctx, readmodel.FallbackEventBatch, readmodel.ErrNotFound)
 	if s.fallback == nil {
 		return found, nil
 	}

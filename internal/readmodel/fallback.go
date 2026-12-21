@@ -66,6 +66,29 @@ func (s FallbackSurface) Optional() bool {
 	}
 }
 
+// LookupOrigin attributes initial locality without changing fallback priority.
+type LookupOrigin string
+
+const (
+	LookupOriginNative LookupOrigin = "native"
+	LookupOriginPrimal LookupOrigin = "primal"
+)
+
+type lookupOriginKey struct{}
+
+func WithLookupOrigin(ctx context.Context, origin LookupOrigin) context.Context {
+	return context.WithValue(ctx, lookupOriginKey{}, origin)
+}
+
+func LookupOriginFrom(ctx context.Context) LookupOrigin {
+	switch origin, _ := ctx.Value(lookupOriginKey{}).(LookupOrigin); origin {
+	case LookupOriginNative, LookupOriginPrimal:
+		return origin
+	default:
+		return "internal"
+	}
+}
+
 type directLookupCallerKey struct{}
 
 // WithDirectLookup enables detailed outcomes for the primary entity of a native lookup route.

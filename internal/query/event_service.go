@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 type eventService struct {
@@ -13,7 +15,7 @@ type eventService struct {
 	persister              FallbackEventPersister
 	guardedLookup          func(context.Context, string) (json.RawMessage, error)
 	policy                 fallbackPolicyRuntime
-	observeNoteLocalLookup func(string, bool)
+	observeNoteLocalLookup func(context.Context, string, bool)
 }
 
 // NewEventService constructs an event-only orchestration service from a narrow dependency.
@@ -58,6 +60,7 @@ func (s eventService) GetEventBatch(ctx context.Context, ids []string) (map[stri
 	}
 	found, err := s.reader.GetEventRawsByIDs(ctx, normalized)
 	if err != nil {
+		observeInitialLocal(ctx, readmodel.FallbackEventBatch, err)
 		return nil, err
 	}
 	return s.mergeEventsWithFallback(ctx, normalized, found)

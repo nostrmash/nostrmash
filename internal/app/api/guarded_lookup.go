@@ -75,22 +75,25 @@ func (r *noteRecovery) admitPrimary(
 	tags [][]string,
 	observation readmodel.ObservedEvent,
 ) (json.RawMessage, error) {
+	r.evidence.recovered(note, tags, observation.RelayObservations)
 	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
+		r.evidence.record(note.ID, noteWithheld)
 		metrics.IncNoteSummaryAdmission("withheld")
 		return nil, readmodel.ErrEventWithheld
 	}
 	if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
 		if errors.Is(err, readmodel.ErrEventWithheld) {
+			r.evidence.record(note.ID, noteWithheld)
 			metrics.IncNoteSummaryAdmission("withheld")
 		}
 		return nil, err
 	}
-	r.evidence.recovered(note, observation.RelayObservations)
 	age := time.Since(time.Unix(note.CreatedAt, 0))
 	protected := slices.ContainsFunc(tags, func(tag []string) bool {
 		return len(tag) != 0 && tag[0] == "-"
 	})
 	if protected || len(observation.RelayObservations) == 0 {
+		r.evidence.record(note.ID, noteReadThrough)
 		metrics.IncNoteSummaryAdmission("read_through")
 		reason := "unattributed"
 		if protected {
@@ -101,12 +104,13 @@ func (r *noteRecovery) admitPrimary(
 	}
 
 	writeCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
-	err := r.persist(writeCtx, note.ID, observation.RelayObservations)
+	_, err := r.persist(writeCtx, note.ID, observation.RelayObservations)
 	switch {
 	case err == nil:
 		metrics.IncNoteSummaryAdmission("admitted")
 		metrics.ObserveRecoveredNoteAge("admitted", age)
 	case errors.Is(err, readmodel.ErrEventWithheld):
+		r.evidence.record(note.ID, noteWithheld)
 		metrics.IncNoteSummaryAdmission("withheld")
 		metrics.ObserveRecoveredNoteAge("withheld", age)
 		return nil, err
@@ -115,19 +119,27 @@ func (r *noteRecovery) admitPrimary(
 		reason := "read_through"
 		if errors.Is(err, readmodel.ErrLookupOutsideRetention) {
 			reason = "outside_retention"
+			r.evidence.record(note.ID, noteOutsideRetention)
+		} else {
+			r.evidence.record(note.ID, noteReadThrough)
 		}
 		metrics.ObserveRecoveredNoteAge(reason, age)
 	default:
 		reason, transient := hydration.LookupAdmissionFailure(err)
 		metrics.IncNoteRecovery("foreground", reason)
 		metrics.ObserveRecoveredNoteAge("write_failed", age)
-		if transient {
+		if errors.Is(err, readmodel.ErrLookupTrustExcluded) {
+			r.evidence.record(note.ID, noteTrustExcluded)
+		} else if transient {
 			r.enqueue(note, observation.RelayObservations)
+		} else {
+			r.evidence.record(note.ID, noteAdmissionUnsuccessful)
 		}
 		// Pressure can leave the note readable under the existing policy.
 		// Recheck for a deletion before returning it to the caller.
 		if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
 			if errors.Is(err, readmodel.ErrEventWithheld) {
+				r.evidence.record(note.ID, noteWithheld)
 				metrics.IncNoteSummaryAdmission("withheld")
 			}
 			return nil, err

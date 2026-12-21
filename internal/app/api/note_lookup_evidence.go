@@ -1,12 +1,14 @@
 package appapi
 
 import (
+	"context"
 	"hash/maphash"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
@@ -18,10 +20,31 @@ const (
 	maxNoteRelayLabels     = 20
 )
 
+type noteLookupDisposition uint8
+
+const (
+	noteRelayRecovered noteLookupDisposition = iota
+	noteCanonicalInserted
+	noteAlreadyLocal
+	noteReadThrough
+	noteOutsideRetention
+	noteWithheld
+	noteDeferred
+	noteAdmissionUnsuccessful
+	noteTrustExcluded
+)
+
+var noteLookupDispositionLabels = [...]string{
+	"relay_recovered", "canonical_inserted", "already_local", "read_through",
+	"outside_retention", "withheld", "deferred", "admission_unsuccessful", "trust_excluded",
+}
+
 type sampledNoteLookup struct {
-	until     time.Time
-	admitted  bool
-	recovered bool
+	until       time.Time
+	admitted    bool
+	note        store.GuardedNoteSource
+	expiration  *int64
+	disposition uint16
 }
 
 // Track a stable sample of note IDs inside this process. Only aggregate
@@ -30,6 +53,7 @@ type noteLookupEvidence struct {
 	seed    maphash.Seed
 	mu      sync.Mutex
 	samples map[string]sampledNoteLookup
+	reader  guardedNoteReader
 	relays  []string
 }
 
@@ -40,15 +64,15 @@ func newNoteLookupEvidence(relays []string) *noteLookupEvidence {
 	}
 }
 
-func (e *noteLookupEvidence) observe(id string, hit bool) {
+func (e *noteLookupEvidence) observe(ctx context.Context, id string, hit bool) {
 	if maphash.String(e.seed, id)%noteLookupSampleSize != 0 {
 		return
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	now := time.Now()
 	sample := e.samples[id]
 	tracked := now.Before(sample.until)
+	justAdmitted := tracked && sample.admitted
 	switch {
 	case tracked && sample.admitted && hit:
 		metrics.IncNoteLookupLocality("admitted_local_hit")
@@ -63,9 +87,7 @@ func (e *noteLookupEvidence) observe(id string, hit bool) {
 	}
 	if hit {
 		delete(e.samples, id)
-		return
-	}
-	if !tracked {
+	} else if !tracked {
 		if len(e.samples) >= maxSampledNoteLookups {
 			for victim := range e.samples {
 				delete(e.samples, victim)
@@ -77,18 +99,65 @@ func (e *noteLookupEvidence) observe(id string, hit bool) {
 		sample.admitted = false
 		e.samples[id] = sample
 	}
+	e.mu.Unlock()
+	if justAdmitted && sample.note.ID != "" {
+		e.observeEligibleRead(ctx, sample, hit, now)
+	}
+}
+
+// Use the original signed expiration and an indexed visibility check for
+// the first observed local read after a confirmed insertion.
+func (e *noteLookupEvidence) observeEligibleRead(ctx context.Context, sample sampledNoteLookup, hit bool, now time.Time) {
+	if sample.expiration != nil && *sample.expiration <= now.Unix() {
+		metrics.IncNoteLookupLocality("next_expired")
+		return
+	}
+	if e.reader == nil {
+		return
+	}
+	bounded, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	visible, err := e.reader.GuardedNoteReadThrough(bounded, []store.GuardedNoteSource{sample.note})
+	switch {
+	case err != nil:
+		metrics.IncNoteLookupLocality("next_eligibility_unknown")
+	case !visible[sample.note.ID]:
+		metrics.IncNoteLookupLocality("next_withheld_or_unproven")
+	case hit:
+		metrics.IncNoteLookupLocality("next_eligible_local_hit")
+	default:
+		metrics.IncNoteLookupLocality("next_eligible_local_miss")
+	}
 }
 
 func (e *noteLookupEvidence) admitted(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if sample := e.samples[id]; time.Now().Before(sample.until) {
+	if sample := e.samples[id]; time.Now().Before(sample.until) && sample.record(noteCanonicalInserted) {
 		sample.admitted = true
 		e.samples[id] = sample
 	}
 }
 
-func (e *noteLookupEvidence) recovered(note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) {
+func (e *noteLookupEvidence) record(id string, disposition noteLookupDisposition) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if sample := e.samples[id]; time.Now().Before(sample.until) && sample.record(disposition) {
+		e.samples[id] = sample
+	}
+}
+
+func (s *sampledNoteLookup) record(disposition noteLookupDisposition) bool {
+	bit := uint16(1 << disposition)
+	if s.disposition&bit != 0 {
+		return false
+	}
+	s.disposition |= bit
+	metrics.IncNoteLookupLocality(noteLookupDispositionLabels[disposition])
+	return true
+}
+
+func (e *noteLookupEvidence) recovered(note store.GuardedNoteSource, tags [][]string, receipts []readmodel.RelayEventObservation) {
 	if len(receipts) == 0 || maphash.String(e.seed, note.ID)%noteLookupSampleSize != 0 {
 		return
 	}
@@ -101,11 +170,12 @@ func (e *noteLookupEvidence) recovered(note store.GuardedNoteSource, receipts []
 	now := time.Now()
 	e.mu.Lock()
 	sample := e.samples[note.ID]
-	if !now.Before(sample.until) || sample.recovered {
+	if !now.Before(sample.until) || !sample.record(noteRelayRecovered) {
 		e.mu.Unlock()
 		return
 	}
-	sample.recovered = true
+	sample.note = note
+	sample.expiration = nostr.ParseEventAttributes(note.ID, tags).ExpiresAt
 	e.samples[note.ID] = sample
 	e.mu.Unlock()
 	label := "other"
