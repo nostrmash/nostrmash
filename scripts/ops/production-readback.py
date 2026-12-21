@@ -2,6 +2,7 @@
 """Report serving identities and known operational settings without exporting environment data."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import re
 import subprocess
@@ -47,20 +48,28 @@ def docker(*args):
     return result.stdout
 
 
+def stamp():
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
 def report(project):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,62}", project):
         raise ValueError("invalid project name")
     rows = []
     for role in RUNTIME_FIELDS:
+        observed_at = stamp()
         ids = docker("ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
                      "--filter", f"label=com.docker.compose.service={role}").splitlines()
         if len(ids) != 1:
-            rows.append({"role": role, "container_count": len(ids)})
+            rows.append({"role": role, "container_count": len(ids), "observed_at": observed_at})
             continue
         if not re.fullmatch(r"[a-f0-9]{12,64}", ids[0]):
             raise ValueError("invalid container identity")
         record, = json.loads(docker("inspect", ids[0]))
-        rows.append(summarize(role, record))
+        row = summarize(role, record)
+        row["container_count"] = 1
+        row["observed_at"] = observed_at
+        rows.append(row)
     return rows
 
 

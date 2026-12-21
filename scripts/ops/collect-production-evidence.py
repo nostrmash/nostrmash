@@ -4,6 +4,7 @@
 This helper uses the existing production readback and HTTP health interfaces.
 It does not deploy, restart, or change Coolify state. The expected revision
 must be supplied by the operator and is never inferred from the observation.
+Copied operational files keep their original observation timestamps.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 READBACK = ROOT / "scripts" / "ops" / "production-readback.py"
+REQUIRED_ROLES = ("api", "ingestor", "worker", "edge")
 
 
 def valid_sha(value: str) -> bool:
@@ -49,17 +51,30 @@ def normalize_readback(rows: list) -> list:
         if not isinstance(row, dict):
             raise ValueError("readback row is not an object")
         item = dict(row)
-        if "container_count" not in item and item.get("source"):
-            item["container_count"] = 1
+        if not isinstance(item.get("observed_at"), str) or not item["observed_at"].strip():
+            raise ValueError("readback row is missing an observation timestamp")
+        if "container_count" not in item:
+            raise ValueError("readback row is missing a container count")
         normalized.append(item)
     return normalized
 
 
 def copy_or_unavailable(source: Path | None, target: Path, kind: str) -> None:
     if source is None:
-        target.write_text(json.dumps({"observation": "unavailable", "reason": f"{kind} was not collected"}) + "\n")
+        target.write_text(json.dumps({
+            "observation": "unavailable",
+            "reason": f"{kind} was not collected",
+            "observed_at": stamp(),
+        }) + "\n")
         return
     target.write_text(source.read_text())
+
+
+def write_collection(out: Path, status: str, reason: str | None = None) -> None:
+    payload = {"status": status, "live": True, "observed_at": stamp()}
+    if reason:
+        payload["reason"] = reason
+    (out / "collection.json").write_text(json.dumps(payload) + "\n")
 
 
 def main() -> None:
@@ -78,6 +93,10 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "expected_sha").write_text(expected + "\n")
+    now_path = out / "now"
+    if now_path.exists():
+        now_path.unlink()
+    write_collection(out, "collecting")
     try:
         raw = subprocess.check_output(
             [sys.executable, "-B", str(READBACK), "--project", args.project],
@@ -87,18 +106,29 @@ def main() -> None:
         rows = json.loads(raw)
         if not isinstance(rows, list):
             raise ValueError("production readback did not return a list")
-        (out / "readback.json").write_text(json.dumps(normalize_readback(rows), indent=2) + "\n")
+        normalized = normalize_readback(rows)
+        (out / "readback.json").write_text(json.dumps(normalized, indent=2) + "\n")
+        observed = {row.get("role"): row for row in normalized if isinstance(row, dict)}
+        missing = [
+            role for role in REQUIRED_ROLES
+            if role not in observed or observed[role].get("container_count") != 1 or not observed[role].get("source")
+        ]
+        if missing:
+            raise ValueError("required serving roles are unavailable: " + ",".join(missing))
     except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError) as exc:
+        write_collection(out, "failed", str(exc))
         raise SystemExit(f"serving readback is unavailable: {exc}") from exc
     api = args.api_url.rstrip("/")
     try:
         (out / "health.json").write_text(json.dumps(fetch_json(api + "/health")) + "\n")
         (out / "ready.json").write_text(json.dumps(fetch_json(api + "/ready")) + "\n")
     except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+        write_collection(out, "failed", str(exc))
         raise SystemExit(f"health or readiness observation is unavailable: {exc}") from exc
     copy_or_unavailable(Path(args.storage) if args.storage else None, out / "storage.json", "storage")
     copy_or_unavailable(Path(args.workers) if args.workers else None, out / "workers.json", "workers")
     copy_or_unavailable(Path(args.coverage) if args.coverage else None, out / "coverage.json", "coverage")
+    write_collection(out, "collected")
     print(out)
 
 
