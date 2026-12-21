@@ -31,6 +31,11 @@ func TestVersionedAudienceContract(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The large disposable fixture is upgraded under NOWAIT DDL locks.
+	// Keep background autoanalyze off the seeded relations during this test.
+	for _, relation := range []string{"events", "replaceable_state", "contact_lists_latest", "follower_edges"} {
+		exec("ALTER TABLE " + relation + " SET (autovacuum_enabled = false)")
+	}
 	target, zero, unknown, hub := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), strings.Repeat("d", 64)
 	follower := strings.Repeat("e", 64)
 	exec(`

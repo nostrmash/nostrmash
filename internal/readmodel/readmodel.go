@@ -29,6 +29,9 @@ var ErrLookupOutsideRetention = fmt.Errorf("outside the note retention frontier:
 // ErrInvalidLookupReceipt identifies a receipt the writer will never admit.
 var ErrInvalidLookupReceipt = errors.New("invalid or ineligible lookup receipt")
 
+// ErrLookupReceiptExpired identifies an authentic observation that is too old for admission.
+var ErrLookupReceiptExpired = errors.Join(ErrInvalidLookupReceipt, errors.New("lookup receipt expired"))
+
 // Profile is a projected profile read model (metadata event plus provenance).
 type Profile struct {
 	Pubkey            string

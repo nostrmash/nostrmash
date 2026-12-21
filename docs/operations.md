@@ -248,7 +248,23 @@ in `nostrmash_direct_lookup_outcomes_total`. An indexed counts lookup can
 confirm that a recovered note is now local without starting another relay
 lookup.
 
-Set both values explicitly, keep the current reviewed source revision and
+Use `NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED=false` to disable background
+note retries while preserving foreground admission, profile persistence, and
+guarded relay read-through. It defaults to `true`. For a recovery experiment,
+compare matched windows with the same revision, relay settings and traffic mix.
+Compare canonical insertions and subsequent local hits with primary admission
+outcomes and continuous intake progress.
+
+Use `nostrmash_lookup_admission_outcomes_total` with `workload` and `stage`
+to distinguish API client pressure, Unix-socket server pressure, receipt quota,
+canonical completion and provenance. `stage="receipt_response", result="ambiguous_transport"`
+is a transport result and does not establish whether the write committed.
+Use `nostrmash_lookup_admission_phase_seconds` with `workload` and `phase`
+for lease, slot and rate waits and time inside the canonical transaction after
+its connection was acquired. The existing continuous ingest phase histogram
+still reports the aggregate hydration lane alongside the live lanes.
+
+Set both mode values explicitly, keep the current reviewed source revision and
 redeploy with Coolify. A Compose deployment can recreate containers and build
 new image IDs when environment variables change. Check the deployment log,
 then verify the running revision, role health, schema, socket bindings, receipt

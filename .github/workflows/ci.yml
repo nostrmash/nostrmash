@@ -245,6 +245,7 @@ jobs:
           docker compose -f docker-compose.epoch.yml config --no-interpolate --no-path-resolution --no-normalize --format json > "$RUNNER_TEMP/compose-controller.json"
           NOSTRMASH_PROFILE_ADMISSION_SOCKET=/run/nostrmash/profile-admission/admit.sock \
             NOSTRMASH_EVENT_ADMISSION_ENABLED=true \
+            NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED=false \
             NOSTRMASH_THREAD_ADMISSION_ENABLED=true \
             docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-profile.json"
           if env -u NOSTRMASH_DATASET_EPOCH docker compose -f docker-compose.epoch.yml config --quiet; then
@@ -284,10 +285,13 @@ jobs:
           profile_source = '/data/nostrmash-cutover-eca49f6/continuous-live/profile-admission'
           for role, service in included['services'].items():
               if role == 'api':
+                  assert service['environment'].pop('NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED') == 'true'
+                  assert profile[role]['environment']['NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED'] == 'false'
                   assert service['environment'].pop('NOSTRMASH_THREAD_ADMISSION_ENABLED') == 'false'
                   assert profile[role]['environment']['NOSTRMASH_THREAD_ADMISSION_ENABLED'] == 'true'
               else:
                   assert 'NOSTRMASH_THREAD_ADMISSION_ENABLED' not in service.get('environment', {})
+                  assert 'NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED' not in service.get('environment', {})
               mounts = [m for m in service.get('volumes', []) if m['target'] == profile_target]
               if role in ('api', 'ingestor'):
                   mount, = mounts

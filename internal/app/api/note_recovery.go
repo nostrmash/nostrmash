@@ -65,6 +65,10 @@ func (r *noteRecovery) persist(ctx context.Context, id string, receipts []readmo
 }
 
 func (r *noteRecovery) enqueue(note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) {
+	if r.tasks == nil {
+		metrics.IncNoteRecovery("queue", "disabled")
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.pending[note.ID]; ok {
@@ -120,11 +124,10 @@ func (r *noteRecovery) retry(task noteRecoveryTask) {
 				deadline = expires
 			}
 		}
-		ctx, cancel := context.WithDeadline(r.ctx, deadline)
+		ctx, cancel := context.WithDeadline(readmodel.WithAdmissionWorkload(r.ctx, readmodel.AdmissionDeferredNote), deadline)
 		_, err := r.reader.GetEventRawByID(ctx, task.note.ID)
 		if err == nil {
 			cancel()
-			r.evidence.admitted(task.note.ID)
 			metrics.IncNoteRecovery("retry", "already_local")
 			return
 		}

@@ -59,6 +59,12 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Enable guarded persistence for direct exact-ID public kind-1 lookups through the existing profile admission socket.",
 		},
 		{
+			Name:         "NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "true",
+			Description:  "Retry transient guarded primary note admission failures in the background. Disabling retries preserves foreground note admission, profile persistence and guarded relay read-through.",
+		},
+		{
 			Name:         "NOSTRMASH_THREAD_ADMISSION_ENABLED",
 			Runtimes:     []string{"api"},
 			Required:     false,
