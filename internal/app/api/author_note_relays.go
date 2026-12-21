@@ -35,15 +35,10 @@ func authorNoteRelays(
 	disabled []string,
 ) func(context.Context, string) ([]string, error) {
 	return func(ctx context.Context, pubkey string) ([]string, error) {
-		kind10002, err := eventStore.LatestKind10002Raw(ctx, pubkey)
+		candidates, err := storedAuthorWriteRelays(ctx, eventStore, pubkey)
 		if err != nil {
 			return nil, err
 		}
-		kind3, err := eventStore.LatestKind3Raw(ctx, pubkey)
-		if err != nil {
-			return nil, err
-		}
-		candidates := nostr.NormalizedAuthorWriteRelays(kind10002, kind3, true)
 		if len(candidates) == 0 {
 			return nil, nil
 		}

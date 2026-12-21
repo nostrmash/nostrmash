@@ -58,7 +58,7 @@ func (s Service) GetEventAncestors(ctx context.Context, eventID string, maxDepth
 }
 
 func (s Service) GetEventWithProvenance(ctx context.Context, eventID string) (EventWithProvenanceResult, error) {
-	eventID = strings.TrimSpace(eventID)
+	ctx, eventID = normalizeExactEventLookup(ctx, eventID)
 	if eventID == "" {
 		return EventWithProvenanceResult{}, fmt.Errorf("event id is required")
 	}

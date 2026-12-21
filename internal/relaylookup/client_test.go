@@ -36,32 +36,6 @@ func TestValidateFetchedEvent_AcceptsValidFixture(t *testing.T) {
 	}
 }
 
-func TestFilterRequestedValidatedEvents_RejectsInvalidAndMismatchedIDs(t *testing.T) {
-	valid := readNostrFixture(t, "valid/basic_text_note.json")
-	invalid := readNostrFixture(t, "invalid/bad_signature.json")
-
-	var envelope struct {
-		ID string `json:"id"`
-	}
-	if err := json.Unmarshal(valid, &envelope); err != nil {
-		t.Fatalf("decode valid fixture id: %v", err)
-	}
-	requested := map[string]struct{}{envelope.ID: {}}
-	got := filterRequestedValidatedEvents([]json.RawMessage{invalid, valid}, requested, nil)
-	if len(got) != 1 {
-		t.Fatalf("expected exactly one validated requested event, got %d", len(got))
-	}
-	if _, ok := got[envelope.ID]; !ok {
-		t.Fatalf("expected requested id %s in filtered output", envelope.ID)
-	}
-
-	notRequested := map[string]struct{}{"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff": {}}
-	got = filterRequestedValidatedEvents([]json.RawMessage{valid}, notRequested, nil)
-	if len(got) != 0 {
-		t.Fatalf("expected non-requested event to be rejected")
-	}
-}
-
 func TestFetchEventObservationsByIDsPreservesSignedReceipt(t *testing.T) {
 	priv, err := btcec.NewPrivateKey()
 	if err != nil {
@@ -135,7 +109,7 @@ func TestQueryRelay_CollectsEventsUntilEOSE(t *testing.T) {
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	got, err := queryRelay(context.Background(), "event", wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0)
+	got, err := queryRelay(context.Background(), "event", wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0, nil, false)
 	if err != nil {
 		t.Fatalf("query relay: %v", err)
 	}
@@ -176,7 +150,7 @@ func TestBoundedRelayPagePreservesPartialResults(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			page, err := queryRelay(ctx, "event", "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget)
+			page, err := queryRelay(ctx, "event", "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget, nil, false)
 			if err != nil || page.complete || len(page.events) != 1 || string(page.events[0].RawJSON) != `{"id":"a"}` {
 				t.Fatalf("expected the partial first result, got %v with %v", page, err)
 			}

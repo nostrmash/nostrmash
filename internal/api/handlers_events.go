@@ -17,7 +17,11 @@ func (h Handlers) GetEventByID(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "event id is required")
 		return
 	}
-	event, err := h.service.GetEventWithProvenance(directLookupContext(r, readmodel.FallbackEventByID), eventID)
+	reference := query.EventLookupReference(eventID, r.URL.Query().Get("nevent"))
+	if reference != eventID {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	event, err := h.service.GetEventWithProvenance(directLookupContext(r, readmodel.FallbackEventByID), reference)
 	if err != nil {
 		if writeDirectLookupUnavailable(w, r, err, "event not found") {
 			return

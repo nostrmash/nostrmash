@@ -105,16 +105,18 @@ type APIRelayConfig struct {
 }
 
 type APIRelayFallbackConfig struct {
-	Enabled         bool
-	ReadOnly        bool
-	ThreadAdmission bool
-	URLs            []string
-	ProfileURLs     []string
-	Timeout         time.Duration
-	LookupSlots     int
-	MaxFanout       int
-	UseRegistry     bool
-	RefreshInterval time.Duration
+	Enabled            bool
+	ReadOnly           bool
+	ThreadAdmission    bool
+	URLs               []string
+	ProfileURLs        []string
+	ProfileRefreshURLs []string
+	ProfileHedge       bool
+	Timeout            time.Duration
+	LookupSlots        int
+	MaxFanout          int
+	UseRegistry        bool
+	RefreshInterval    time.Duration
 }
 
 type APIDiscoveryCacheConfig struct {
@@ -274,13 +276,13 @@ func LoadAPI() (APIConfig, error) {
 		return APIConfig{}, err
 	}
 	profileFallbackURLs := parseCSVEnv("API_RELAY_FALLBACK_PROFILE_URLS")
-	if len(profileFallbackURLs) == 0 {
-		// The profile directory is supplemented with general event relays.
-		profileFallbackURLs = []string{"wss://purplepag.es"}
-	}
 	normalizedProfileFallbackURLs, err := normalizeFallbackRelayURLs(profileFallbackURLs)
 	if err != nil {
 		return APIConfig{}, err
+	}
+	profileRefreshURLs, err := normalizeFallbackRelayURLs(parseCSVEnv("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS"))
+	if err != nil {
+		return APIConfig{}, fmt.Errorf("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS: %w", err)
 	}
 	fallbackRefreshInterval, err := getEnvPositiveDurationStrict("API_RELAY_FALLBACK_REFRESH_INTERVAL", 5*time.Minute)
 	if err != nil {
@@ -346,16 +348,18 @@ func LoadAPI() (APIConfig, error) {
 			Disabled: parseCSVEnv("INGESTOR_RELAY_DISABLED"),
 		},
 		RelayFallback: APIRelayFallbackConfig{
-			Enabled:         getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
-			ReadOnly:        getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
-			ThreadAdmission: getEnvBool("NOSTRMASH_THREAD_ADMISSION_ENABLED", false),
-			URLs:            normalizedFallbackURLs,
-			ProfileURLs:     normalizedProfileFallbackURLs,
-			Timeout:         relayFallbackTimeout,
-			MaxFanout:       relayFallbackMaxFanout,
-			LookupSlots:     relayFallbackLookupSlots,
-			UseRegistry:     getEnvBool("API_RELAY_FALLBACK_USE_REGISTRY", true),
-			RefreshInterval: fallbackRefreshInterval,
+			Enabled:            getEnvBool("API_RELAY_FALLBACK_ENABLED", false),
+			ReadOnly:           getEnvBool("API_RELAY_FALLBACK_READ_ONLY", false),
+			ThreadAdmission:    getEnvBool("NOSTRMASH_THREAD_ADMISSION_ENABLED", false),
+			URLs:               normalizedFallbackURLs,
+			ProfileURLs:        normalizedProfileFallbackURLs,
+			ProfileRefreshURLs: profileRefreshURLs,
+			ProfileHedge:       getEnvBool("API_RELAY_FALLBACK_PROFILE_HEDGE", false),
+			Timeout:            relayFallbackTimeout,
+			MaxFanout:          relayFallbackMaxFanout,
+			LookupSlots:        relayFallbackLookupSlots,
+			UseRegistry:        getEnvBool("API_RELAY_FALLBACK_USE_REGISTRY", true),
+			RefreshInterval:    fallbackRefreshInterval,
 		},
 		DiscoveryCache: APIDiscoveryCacheConfig{
 			Enabled:        getEnvBool("API_DISCOVERY_CACHE_ENABLED", true),
@@ -427,8 +431,8 @@ func validateAPIConfig(cfg APIConfig) error {
 			}
 		}
 	}
-	if cfg.RelayFallback.Enabled && len(cfg.RelayFallback.URLs) == 0 {
-		return fmt.Errorf("API_RELAY_FALLBACK_ENABLED requires API_RELAY_FALLBACK_URLS or INGESTOR_RELAY_URLS")
+	if cfg.RelayFallback.Enabled && len(cfg.RelayFallback.URLs) == 0 && !cfg.RelayFallback.UseRegistry {
+		return fmt.Errorf("API_RELAY_FALLBACK_ENABLED requires registry selection or a configured API_RELAY_FALLBACK_URLS or INGESTOR_RELAY_URLS pool")
 	}
 	if cfg.RelayFallback.Enabled && cfg.RelayFallback.MaxFanout <= 0 {
 		return fmt.Errorf("API_RELAY_FALLBACK_MAX_FANOUT must be > 0")

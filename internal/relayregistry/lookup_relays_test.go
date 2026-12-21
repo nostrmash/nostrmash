@@ -15,22 +15,24 @@ func TestListFastHealthyLookupRelays_OrdersByLatencyNotScore(t *testing.T) {
 		INSERT INTO relay_registry (
 			url_key, normalized_url, admission_state, manual_policy, score,
 			last_probe_status, last_connect_ok, last_eose_ok,
-			avg_connect_latency_ms, avg_eose_latency_ms
+			avg_connect_latency_ms, avg_eose_latency_ms, last_probe_at
 		) VALUES
 			('slow-popular', 'wss://relay.primal.net', 'active', 'none', 900,
-			 'ok', TRUE, TRUE, 599, 40),
+			 'ok', TRUE, TRUE, 599, 40, now()),
 			('fast-mom', 'wss://nostr.mom', 'active', 'none', 50,
-			 'ok', TRUE, TRUE, 7, 1),
+			 'ok', TRUE, TRUE, 7, 1, now()),
 			('directory', 'wss://purplepag.es', 'active', 'none', 134,
-			 'ok', TRUE, TRUE, 91, 27),
+			 'ok', TRUE, TRUE, 91, 27, now()),
 			('blocked-fast', 'wss://blocked.example', 'active', 'blocked', 10,
-			 'ok', TRUE, TRUE, 1, 1),
+			 'ok', TRUE, TRUE, 1, 1, now()),
 			('candidate-fast', 'wss://candidate.example', 'candidate', 'none', 10,
-			 'ok', TRUE, TRUE, 2, 1),
+			 'ok', TRUE, TRUE, 2, 1, now()),
 			('healthy-pinned', 'wss://twinkle.lol', 'pinned', 'none', 20,
-			 'ok', TRUE, TRUE, 100, 94),
+			 'ok', TRUE, TRUE, 100, 94, now()),
 			('flaky-connect-only', 'wss://flaky.example', 'active', 'none', 999,
-			 'eose_timeout', TRUE, FALSE, 1, NULL)
+			 'eose_timeout', TRUE, FALSE, 1, NULL, now()),
+			('stale-probe', 'wss://stale.example', 'active', 'none', 999,
+			 'ok', TRUE, TRUE, 1, 1, now() - interval '1 hour')
 	`); err != nil {
 		t.Fatalf("seed lookup relays: %v", err)
 	}

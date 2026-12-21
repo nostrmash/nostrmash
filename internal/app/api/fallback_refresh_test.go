@@ -68,3 +68,15 @@ func TestRefreshEventFallbackRelays_KeepsStaticFloorOnRegistryError(t *testing.T
 		t.Fatalf("expected static floor to remain, got %#v want %#v", got, before)
 	}
 }
+
+func TestRefreshEventFallbackRelays_StartsFromRegistryOnly(t *testing.T) {
+	client := relaylookup.NewSplitClient(relaylookup.Config{Bounded: true, MaxFanout: 3, PublicOnly: true})
+	if client.Enabled() {
+		t.Fatal("expected no lookup endpoints before discovery")
+	}
+	urls := []string{"wss://first.example", "wss://second.example", "wss://third.example", "wss://backup.example"}
+	refreshEventFallbackRelays(t.Context(), slog.Default(), client, stubEventFallbackRanker{urls: urls}, nil, 3)
+	if !client.Enabled() || !reflect.DeepEqual(client.EventRelays(), urls) {
+		t.Fatalf("registry candidates = %v", client.EventRelays())
+	}
+}

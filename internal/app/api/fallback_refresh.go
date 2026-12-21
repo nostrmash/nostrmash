@@ -57,7 +57,7 @@ func refreshEventFallbackRelays(
 		log.Error("relay_fallback_registry_refresh_failed", "error", err)
 		return
 	}
-	merged := relaylookup.MergeEventFallbackRelays(ranked, staticURLs, fanout)
+	merged := relaylookup.MergeEventFallbackRelays(ranked, staticURLs, max(fanout, 8))
 	client.SetEventRelays(merged)
 	log.Info("relay_fallback_event_relays", "relays", merged, "ranked_count", len(ranked))
 }

@@ -37,6 +37,7 @@ func (s Service) HasLocalEventForRepublish(ctx context.Context, id string) bool 
 
 // GetDirectEventByID is reserved for the public single-event handler.
 func (s Service) GetDirectEventByID(ctx context.Context, id string) (json.RawMessage, error) {
+	ctx, id = normalizeExactEventLookup(ctx, id)
 	return s.directEventService().GetEventByID(ctx, id)
 }
 

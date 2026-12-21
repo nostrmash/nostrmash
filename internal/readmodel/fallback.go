@@ -22,6 +22,7 @@ const (
 	FallbackEventBatch      FallbackSurface = "event_batch"
 	FallbackProfileByPubkey FallbackSurface = "profile_by_pubkey"
 	FallbackProfileBatch    FallbackSurface = "profile_batch"
+	FallbackProfileRefresh  FallbackSurface = "profile_refresh"
 	FallbackProfileSummary  FallbackSurface = "profile_summary"
 	FallbackNoteSummary     FallbackSurface = "note_summary"
 	FallbackNoteEnrichment  FallbackSurface = "note_summary_enrichment"
@@ -57,7 +58,7 @@ func FallbackSurfaceFrom(ctx context.Context) FallbackSurface {
 func (s FallbackSurface) Optional() bool {
 	switch s {
 	case FallbackAuthorEvents, FallbackSearch, FallbackSearchNotes, FallbackSearchProfiles,
-		FallbackSuggestions, FallbackThreadAncestors, FallbackNoteEnrichment:
+		FallbackSuggestions, FallbackThreadAncestors, FallbackNoteEnrichment, FallbackProfileRefresh:
 		return true
 	default:
 		return false

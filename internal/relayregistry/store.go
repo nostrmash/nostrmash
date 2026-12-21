@@ -594,6 +594,12 @@ func (s *Store) GetActiveAndPinnedRelayURLs(ctx context.Context) ([]string, erro
 // firehose is still a valid on-demand target. urls must already be normalized.
 // The result set preserves nothing about order; callers walk their own list.
 func (s *Store) ProbeOKRelaySet(ctx context.Context, urls []string) (map[string]struct{}, error) {
+	return s.FreshLookupRelaySet(ctx, urls, time.Time{})
+}
+
+// FreshLookupRelaySet checks recent completed probes for already shortlisted
+// URLs. Callers remain responsible for their own configured or admitted pool.
+func (s *Store) FreshLookupRelaySet(ctx context.Context, urls []string, since time.Time) (map[string]struct{}, error) {
 	out := make(map[string]struct{})
 	if s == nil || s.pool == nil || len(urls) == 0 {
 		return out, nil
@@ -605,7 +611,8 @@ func (s *Store) ProbeOKRelaySet(ctx context.Context, urls []string) (map[string]
 		  AND manual_policy NOT IN ('blocked', 'drained')
 		  AND last_probe_status = 'ok'
 		  AND last_eose_ok IS TRUE
-	`, urls)
+		  AND ($2::timestamptz IS NULL OR last_probe_at >= $2)
+	`, urls, nullableProbeTime(since))
 	if err != nil {
 		return nil, fmt.Errorf("probe-ok relays: %w", err)
 	}
@@ -621,6 +628,13 @@ func (s *Store) ProbeOKRelaySet(ctx context.Context, urls []string) (map[string]
 		return nil, fmt.Errorf("read probe-ok relays: %w", err)
 	}
 	return out, nil
+}
+
+func nullableProbeTime(since time.Time) any {
+	if since.IsZero() {
+		return nil
+	}
+	return since
 }
 
 // ListFastHealthyLookupRelays returns active/pinned relays whose most recent
@@ -646,9 +660,10 @@ func (s *Store) ListFastHealthyLookupRelays(ctx context.Context, limit int) ([]s
 		SELECT normalized_url
 		FROM relay_registry
 		WHERE admission_state IN ('active', 'pinned')
-		  AND manual_policy != 'blocked'
-		  AND manual_policy != 'drained'
+		  AND manual_policy NOT IN ('blocked', 'drained')
+		  AND normalized_url LIKE 'wss://%'
 		  AND last_eose_ok IS TRUE
+		  AND last_probe_at >= now() - interval '30 minutes'
 		ORDER BY
 		  (COALESCE(avg_connect_latency_ms, 10000) + COALESCE(avg_eose_latency_ms, 10000)) ASC,
 		  score DESC,

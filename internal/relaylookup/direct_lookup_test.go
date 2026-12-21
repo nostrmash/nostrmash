@@ -64,3 +64,36 @@ func TestDirectEventLookupRequiresCompleteRelayMiss(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectLookupRelaysPromotesOneRelayWithinExistingFanout(t *testing.T) {
+	pool := []string{"a", "b", "c", "d", "e"}
+	for _, test := range []struct {
+		wanted string
+		last   string
+	}{
+		{wanted: "d", last: "d"},
+		{wanted: "a", last: "c"},
+		{wanted: "outside", last: "c"},
+	} {
+		got := selectLookupRelays(pool, 3, test.wanted)
+		if len(got) != 3 || got[0] != "a" || got[1] != "b" || got[2] != test.last {
+			t.Fatalf("relay %s produced %v", test.wanted, got)
+		}
+	}
+	if pool[2] != "c" {
+		t.Fatal("routing changed the default pool for other callers")
+	}
+}
+
+func TestRegistryOnlyColdStartDoesNotConfirmMisses(t *testing.T) {
+	client := NewSplitClient(Config{PublicOnly: true, Bounded: true, MaxFanout: 3})
+	key := strings.Repeat("a", 64)
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackEventByID, "http_client")
+	if _, err := client.FetchObservedEventsByIDs(ctx, []string{key}); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		t.Fatalf("registry cold start event lookup = %v", err)
+	}
+	ctx = readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
+	if _, err := client.FetchProfilesByPubkeys(ctx, []string{key}); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		t.Fatalf("registry cold start profile lookup = %v", err)
+	}
+}
