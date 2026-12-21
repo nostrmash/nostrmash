@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 type primalEventResponse struct {
@@ -21,7 +22,7 @@ func (h Handlers) GetEventByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, err := h.service.GetDirectEventByID(r.Context(), eventID)
+	raw, err := h.service.GetDirectEventByID(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginPrimal), eventID)
 	if err != nil {
 		if query.IsNotFound(err) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "event not found")
@@ -73,7 +74,7 @@ func (h Handlers) BatchGetEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	foundByID, err := h.service.GetEventBatch(r.Context(), normalizedIDs)
+	foundByID, err := h.service.GetEventBatch(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginPrimal), normalizedIDs)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return

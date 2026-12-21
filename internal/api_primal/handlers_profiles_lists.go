@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 type primalProfileResponse struct {
@@ -23,7 +24,7 @@ func (h Handlers) GetProfileByPubkey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	profile, err := h.service.GetProfile(r.Context(), pubkey)
+	profile, err := h.service.GetProfile(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginPrimal), pubkey)
 	if err != nil {
 		if query.IsNotFound(err) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "profile not found")
@@ -67,7 +68,7 @@ func (h Handlers) BatchGetUserInfos(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", "pubkeys must include at least one non-empty value")
 		return
 	}
-	profiles, err := h.service.GetProfiles(r.Context(), pubkeys)
+	profiles, err := h.service.GetProfiles(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginPrimal), pubkeys)
 	if err != nil {
 		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
