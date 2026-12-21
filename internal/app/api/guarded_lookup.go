@@ -133,6 +133,8 @@ func (r *noteRecovery) admitPrimary(
 		metrics.ObserveRecoveredNoteAge("write_failed", age)
 		if transient {
 			r.enqueue(note, observation.RelayObservations)
+		} else if errors.Is(err, readmodel.ErrLookupTrustExcluded) {
+			r.evidence.record(note.ID, noteTrustExcluded)
 		} else {
 			r.evidence.record(note.ID, noteAdmissionUnsuccessful)
 		}

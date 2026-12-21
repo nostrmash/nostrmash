@@ -64,6 +64,8 @@ func LookupAdmissionFailure(err error) (reason string, retryable bool) {
 		return "canceled", true
 	case errors.Is(err, readmodel.ErrDeferredAdmissionPressure):
 		return "shared_pressure", true
+	case errors.Is(err, readmodel.ErrLookupTrustExcluded):
+		return "trust_excluded", false
 	case errors.Is(err, readmodel.ErrLookupReceiptExpired):
 		return "expired_receipt", false
 	case errors.Is(err, readmodel.ErrInvalidLookupReceipt):
@@ -381,10 +383,14 @@ func admissionResponseError(resp *http.Response) error {
 	case http.StatusServiceUnavailable:
 		return lookupAdmissionError{"writer_unavailable", statusError}
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		if resp.Header.Get(admissionResultHeader) == "expired_receipt" {
+		switch resp.Header.Get(admissionResultHeader) {
+		case "expired_receipt":
 			return readmodel.ErrLookupReceiptExpired
+		case "trust_excluded":
+			return readmodel.ErrLookupTrustExcluded
+		default:
+			return fmt.Errorf("%w: %v", readmodel.ErrInvalidLookupReceipt, statusError)
 		}
-		return fmt.Errorf("%w: %v", readmodel.ErrInvalidLookupReceipt, statusError)
 	default:
 		return statusError
 	}
@@ -571,6 +577,9 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 			case errors.Is(err, readmodel.ErrDeferredAdmissionPressure):
 				w.Header().Set(admissionResultHeader, "shared_pressure")
 				w.WriteHeader(http.StatusTooManyRequests)
+			case errors.Is(err, readmodel.ErrLookupTrustExcluded):
+				w.Header().Set(admissionResultHeader, "trust_excluded")
+				w.WriteHeader(http.StatusUnprocessableEntity)
 			case errors.Is(err, readmodel.ErrLookupReceiptExpired):
 				w.Header().Set(admissionResultHeader, "expired_receipt")
 				w.WriteHeader(http.StatusUnprocessableEntity)
