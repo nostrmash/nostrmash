@@ -49,7 +49,7 @@ func (s Service) GetNotePageSummary(ctx context.Context, eventID string, include
 	ctx, span := traceutil.StartSpan(ctx, "query.get_note_page_summary")
 	defer func() { span.End(err) }()
 
-	normalizedEventID := strings.TrimSpace(eventID)
+	ctx, normalizedEventID := normalizeExactEventLookup(ctx, eventID)
 	if normalizedEventID == "" {
 		return NoteSummary{}, fmt.Errorf("event id is required")
 	}

@@ -516,8 +516,8 @@ func TestLoadAPI_FallbackRelayURLsNormalizeAndDeduplicate(t *testing.T) {
 	if len(cfg.RelayFallback.URLs) != 1 || cfg.RelayFallback.URLs[0] != "wss://relay.example.com" {
 		t.Fatalf("unexpected normalized fallback urls: %#v", cfg.RelayFallback.URLs)
 	}
-	if !reflect.DeepEqual(cfg.RelayFallback.ProfileURLs, []string{"wss://purplepag.es"}) {
-		t.Fatalf("expected default profile fallback urls, got %#v", cfg.RelayFallback.ProfileURLs)
+	if len(cfg.RelayFallback.ProfileURLs) != 0 || cfg.RelayFallback.ProfileHedge {
+		t.Fatalf("expected derived profile relays with hedging opt-in, got %+v", cfg.RelayFallback)
 	}
 	if cfg.RelayFallback.LookupSlots != 2 {
 		t.Fatalf("expected two lookup slots by default, got %d", cfg.RelayFallback.LookupSlots)
@@ -530,6 +530,25 @@ func TestLoadAPI_FallbackRelayURLsNormalizeAndDeduplicate(t *testing.T) {
 	}
 }
 
+func TestLoadAPI_RegistryOnlyFallback(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://example")
+	t.Setenv("API_RELAY_FALLBACK_ENABLED", "true")
+	t.Setenv("API_RELAY_FALLBACK_URLS", "")
+	t.Setenv("INGESTOR_RELAY_URLS", "")
+	t.Setenv("API_RELAY_FALLBACK_PROFILE_URLS", "")
+	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "true")
+
+	cfg, err := LoadAPI()
+	if err != nil || len(cfg.RelayFallback.URLs) != 0 || len(cfg.RelayFallback.ProfileURLs) != 0 {
+		t.Fatalf("expected a registry-only pool without preset endpoints: %+v, %v", cfg.RelayFallback, err)
+	}
+
+	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "false")
+	if _, err := LoadAPI(); err == nil {
+		t.Fatal("configured-only fallback should require an explicit pool")
+	}
+}
+
 func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://example")
 	t.Setenv("API_RELAY_FALLBACK_ENABLED", "true")
@@ -537,6 +556,7 @@ func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	t.Setenv("API_RELAY_FALLBACK_PROFILE_URLS", "wss://directory.example,wss://purplepag.es")
 	t.Setenv("API_RELAY_FALLBACK_USE_REGISTRY", "false")
 	t.Setenv("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS", "WSS://Secondary.Example/,wss://secondary.example")
+	t.Setenv("API_RELAY_FALLBACK_PROFILE_HEDGE", "true")
 
 	cfg, err := LoadAPI()
 	if err != nil {
@@ -544,6 +564,9 @@ func TestLoadAPI_FallbackProfileURLsOverrideDefault(t *testing.T) {
 	}
 	if cfg.RelayFallback.UseRegistry {
 		t.Fatal("expected registry-backed event fallback to honor explicit false")
+	}
+	if !cfg.RelayFallback.ProfileHedge {
+		t.Fatal("expected the explicit profile hedge to be enabled")
 	}
 	want := []string{"wss://directory.example", "wss://purplepag.es"}
 	if !reflect.DeepEqual(cfg.RelayFallback.ProfileURLs, want) {

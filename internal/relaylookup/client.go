@@ -18,6 +18,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
 type Client struct {
@@ -30,6 +31,9 @@ type Client struct {
 	lookupSlots   chan struct{}
 	optionalSlots chan struct{}
 	pageBytes     int
+	profileHedge  bool
+	publicOnly    bool
+	preferEvent   func(context.Context, readmodel.EventLookupHint, []string) string
 
 	profiles profileLookups
 	refresh  *profileRefresh
@@ -62,12 +66,15 @@ const (
 
 // Config configures a split event/profile fallback client.
 type Config struct {
-	EventURLs   []string
-	ProfileURLs []string
-	Timeout     time.Duration
-	MaxFanout   int
-	LookupSlots int
-	Bounded     bool
+	EventURLs        []string
+	ProfileURLs      []string
+	Timeout          time.Duration
+	MaxFanout        int
+	LookupSlots      int
+	Bounded          bool
+	ProfileHedge     bool
+	PublicOnly       bool
+	PreferEventRelay func(context.Context, readmodel.EventLookupHint, []string) string
 }
 
 func NewClient(relays []string, timeout time.Duration, maxFanout int) *Client {
@@ -82,6 +89,13 @@ func NewClient(relays []string, timeout time.Duration, maxFanout int) *Client {
 func NewSplitClient(cfg Config) *Client {
 	eventRelays := WithoutDirectoryRelays(normalizeRelays(cfg.EventURLs))
 	profileRelays := normalizeRelays(cfg.ProfileURLs)
+	if len(profileRelays) == 0 {
+		for _, url := range normalizeRelays(cfg.EventURLs) {
+			if IsDirectoryRelay(url) {
+				profileRelays = append(profileRelays, url)
+			}
+		}
+	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = 2 * time.Second
@@ -92,6 +106,9 @@ func NewSplitClient(cfg Config) *Client {
 	}
 	client := &Client{
 		profiles:          newProfileLookups(),
+		profileHedge:      cfg.ProfileHedge,
+		publicOnly:        cfg.PublicOnly,
+		preferEvent:       cfg.PreferEventRelay,
 		eventRelays:       eventRelays,
 		profileRelays:     profileRelays,
 		timeout:           timeout,
@@ -240,11 +257,11 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 	ids = normalizeStrings(ids)
 	out := make(map[string]readmodel.ObservedEvent, len(ids))
 	relays := c.EventRelays()
-	if !c.Enabled() || len(ids) == 0 {
+	if c == nil || len(ids) == 0 {
 		return out, nil
 	}
 	if len(relays) == 0 {
-		if readmodel.DirectLookupCaller(ctx, "event") != "" {
+		if (c.publicOnly || c.Enabled()) && readmodel.DirectLookupCaller(ctx, "event") != "" {
 			return out, readmodel.ErrFallbackLookupIncomplete
 		}
 		return out, nil
@@ -255,9 +272,15 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 	}
 	defer release()
 
+	var preferred string
+	if c.preferEvent != nil && len(ids) == 1 && c.maxFanout >= 2 && len(relays) > c.maxFanout {
+		if hint, ok := readmodel.EventLookupHintFor(ctx, ids[0]); ok {
+			preferred = c.preferEvent(ctx, hint, relays)
+		}
+	}
 	targets := newLookupTargets(ids, false)
 	page, err := c.queryRelayPages(ctx, "event", relays, map[string]any{"ids": ids}, relayQueryOptions{
-		fanout: c.maxFanout, targets: targets,
+		fanout: c.maxFanout, targets: targets, preferred: preferred,
 	})
 	if err != nil {
 		return nil, err
@@ -500,10 +523,14 @@ func queryRelay(
 	filter map[string]any,
 	maxEvents, maxBytes int,
 	accept func(readmodel.RelayEventObservation) string,
+	publicOnly bool,
 ) (relayPage, error) {
 	group := relayMetricsGroup(relayURL)
 	connectStarted := time.Now()
 	dialer := websocket.Dialer{}
+	if publicOnly {
+		dialer.NetDialContext = relayurl.DialPublic
+	}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
 	connectResult := "connected"
 	if err != nil {

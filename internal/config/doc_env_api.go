@@ -160,6 +160,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "CSV static floor for event fallback relays. Used when the registry has no healthy candidates, and to pad a short ranked list. If empty, API falls back to INGESTOR_RELAY_URLS. Directory relays (e.g. purplepag.es) are excluded from event lookups.",
 		},
 		{
+			Name:         "API_RELAY_FALLBACK_PROFILE_HEDGE",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "false",
+			Description:  "Start two foreground profile relay reads and defer the third until results are missing or old after 250ms. The third uses the same lookup deadline.",
+		},
+		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_REFRESH_URLS",
 			Runtimes:     []string{"api"},
 			Required:     false,
@@ -170,15 +177,15 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Name:         "API_RELAY_FALLBACK_PROFILE_URLS",
 			Runtimes:     []string{"api"},
 			Required:     false,
-			DefaultValue: "wss://purplepag.es",
-			Description:  "CSV relays used only for profile (kind 0) fallback lookups. Defaults to the purplepag.es directory. The client fills unused fan-out positions from the general relay pool.",
+			DefaultValue: "",
+			Description:  "Ordered CSV relay preferences for profile (kind 0) lookups. If unset, use configured directory relays followed by the general pool. With hedging, place the coverage relay third.",
 		},
 		{
 			Name:         "API_RELAY_FALLBACK_USE_REGISTRY",
 			Runtimes:     []string{"api"},
 			Required:     false,
 			DefaultValue: "true",
-			Description:  "When true, event fallback prefers the fastest healthy active/pinned registry relays (probe OK, lowest connect+EOSE latency) instead of the static URL list order.",
+			Description:  "Allows a registry-only public lookup pool. Prefers active or pinned TLS relays with recent successful probes, ordered by connect plus EOSE latency. Configured URLs supply a fallback pool.",
 		},
 		{
 			Name:         "API_RELAY_FALLBACK_READ_ONLY",

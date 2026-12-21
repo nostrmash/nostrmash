@@ -1,11 +1,14 @@
 package query
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"strings"
 
 	"github.com/btcsuite/btcd/btcutil/bech32"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 type normalizedProfileSearchQuery struct {
@@ -72,11 +75,41 @@ type normalizedEventIdentifier struct {
 	Kind         *int
 }
 
+// EventLookupReference accepts optional share-link metadata only for the path ID.
+// Keeping the ID in the path lets callers use the same URL with older APIs.
+func EventLookupReference(id, reference string) string {
+	if reference == "" {
+		return id
+	}
+	base := canonicalizeEventIdentifier(id)
+	hinted := canonicalizeEventIdentifier(reference)
+	if base.EventID != "" && base.EventID == hinted.EventID && (len(hinted.RelayHints) != 0 || hinted.AuthorPubkey != "") {
+		return reference
+	}
+	return id
+}
+
+func (id normalizedEventIdentifier) lookupContext(ctx context.Context) context.Context {
+	return readmodel.WithEventLookupHint(ctx, readmodel.EventLookupHint{
+		ID: id.EventID, Author: id.AuthorPubkey, Relays: id.RelayHints,
+	})
+}
+
+func normalizeExactEventLookup(ctx context.Context, raw string) (context.Context, string) {
+	if id := canonicalizeEventIdentifier(raw); id.EventID != "" {
+		return id.lookupContext(ctx), id.EventID
+	}
+	return ctx, strings.TrimSpace(raw)
+}
+
 // canonicalizeEventIdentifier decodes a note1 or nevent1 bech32 string
 // into a hex event ID (and optional TLV fields for nevent). Returns
 // zero-value if the input is not a valid event identifier.
 func canonicalizeEventIdentifier(raw string) normalizedEventIdentifier {
-	value := strings.TrimSpace(strings.ToLower(raw))
+	if len(raw) > 5000 {
+		return normalizedEventIdentifier{}
+	}
+	value := strings.TrimPrefix(strings.TrimSpace(strings.ToLower(raw)), "nostr:")
 	if value == "" {
 		return normalizedEventIdentifier{}
 	}
@@ -134,7 +167,7 @@ func decodeNevent1(value string) normalizedEventIdentifier {
 				out.EventID = hex.EncodeToString(tlvValue)
 			}
 		case 1:
-			if relay := strings.TrimSpace(string(tlvValue)); relay != "" {
+			if relay := strings.TrimSpace(string(tlvValue)); relay != "" && len(out.RelayHints) < 8 {
 				out.RelayHints = append(out.RelayHints, relay)
 			}
 		case 2:

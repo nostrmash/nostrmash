@@ -13,6 +13,7 @@ import (
 const (
 	maxProfileMisses       = 4096
 	profileFreshnessWindow = 200 * time.Millisecond
+	profileHedgeDelay      = 250 * time.Millisecond
 )
 
 type profileBatch struct {
@@ -39,6 +40,9 @@ func newProfileLookups() profileLookups {
 func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
 	found := make(map[string]readmodel.ObservedProfile)
 	if !c.Enabled() {
+		if c != nil && c.publicOnly && len(pubkeys) != 0 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
+			return found, readmodel.ErrFallbackLookupIncomplete
+		}
 		return found, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -125,7 +129,7 @@ func (c *Client) queryProfiles(ctx context.Context, pubkeys, relays []string, fa
 		"kinds":   []int{0},
 		"authors": pubkeys,
 		"limit":   len(pubkeys) * 2,
-	}, relayQueryOptions{targets: targets, fanout: fanout, freshness: profileFreshnessWindow})
+	}, relayQueryOptions{targets: targets, fanout: fanout, freshness: profileFreshnessWindow, hedge: c.profileHedge})
 	if err != nil {
 		return nil, page, err
 	}

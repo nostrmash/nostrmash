@@ -120,7 +120,7 @@ Fallback is explicitly controlled by API config:
 
 - enabled flag
 - event fallback URL floor (`API_RELAY_FALLBACK_URLS`, else `INGESTOR_RELAY_URLS`) plus optional live ranking from the fastest healthy registry relays
-- profile fallback URL set (`API_RELAY_FALLBACK_PROFILE_URLS`, default `wss://purplepag.es`)
+- ordered profile relay preferences from `API_RELAY_FALLBACK_PROFILE_URLS` or the available configured and registry relay pool
 - request timeout
 - relay fanout bound
 

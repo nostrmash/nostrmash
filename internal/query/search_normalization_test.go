@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"github.com/nostrmash/nostrmash/internal/readmodel"
+
 	"github.com/btcsuite/btcd/btcutil/bech32"
 )
 
@@ -51,6 +53,24 @@ func TestCanonicalizeEventIdentifier_Nevent1(t *testing.T) {
 	}
 	if len(out.RelayHints) != 1 || out.RelayHints[0] != relayURL {
 		t.Fatalf("expected relay hint %q, got %v", relayURL, out.RelayHints)
+	}
+}
+
+func TestEventLookupReferenceOnlyRoutesMatchingEvent(t *testing.T) {
+	id := "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	otherID := "b1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	relay := "wss://known.example"
+	ref := mustEncodeNevent1(t, id, relay)
+	if got := EventLookupReference(otherID, ref); got != otherID {
+		t.Fatalf("mismatched relay reference changed the target to %s", got)
+	}
+	ctx, gotID := normalizeExactEventLookup(t.Context(), EventLookupReference(id, ref))
+	hint, ok := readmodel.EventLookupHintFor(ctx, gotID)
+	if gotID != id || !ok || len(hint.Relays) != 1 || hint.Relays[0] != relay {
+		t.Fatalf("expected the canonical ID and its scoped routing advice: %s, %+v", gotID, hint)
+	}
+	if _, ok := readmodel.EventLookupHintFor(ctx, otherID); ok {
+		t.Fatal("routing advice leaked into a different exact lookup")
 	}
 }
 

@@ -147,13 +147,19 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		if policyMax := cfg.Shared.TrustPolicy.FallbackFetchMaxRelaysPerAttempt; policyMax > 0 && policyMax < maxFanout {
 			maxFanout = policyMax
 		}
+		registry := relayregistry.NewStore(pool)
 		lookupClient = relaylookup.NewSplitClient(relaylookup.Config{
-			EventURLs:   cfg.RelayFallback.URLs,
-			ProfileURLs: cfg.RelayFallback.ProfileURLs,
-			Timeout:     cfg.RelayFallback.Timeout,
-			MaxFanout:   maxFanout,
-			LookupSlots: cfg.RelayFallback.LookupSlots,
-			Bounded:     cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "",
+			EventURLs:    cfg.RelayFallback.URLs,
+			ProfileURLs:  cfg.RelayFallback.ProfileURLs,
+			Timeout:      cfg.RelayFallback.Timeout,
+			MaxFanout:    maxFanout,
+			LookupSlots:  cfg.RelayFallback.LookupSlots,
+			Bounded:      cfg.RelayFallback.ReadOnly || cfg.Shared.ProfileAdmissionSocket != "",
+			ProfileHedge: cfg.RelayFallback.ProfileHedge,
+			PublicOnly:   cfg.RelayFallback.UseRegistry,
+			PreferEventRelay: preferredEventRelay(registry, func(ctx context.Context, author string) ([]string, error) {
+				return storedAuthorWriteRelays(ctx, queryStore, author)
+			}, cfg.Relay.Disabled),
 		})
 		fallbackReader = lookupClient
 		lookupSlots, optionalSlots := lookupClient.LookupCapacity()
@@ -166,9 +172,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			"lookup_slots", lookupSlots,
 			"optional_lookup_slots", optionalSlots,
 			"use_registry", cfg.RelayFallback.UseRegistry,
+			"profile_hedge", cfg.RelayFallback.ProfileHedge,
 		)
 		if cfg.RelayFallback.UseRegistry {
-			registry := relayregistry.NewStore(pool)
 			refreshEventFallbackRelays(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout)
 			go runEventFallbackRefreshLoop(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout, cfg.RelayFallback.RefreshInterval)
 		}

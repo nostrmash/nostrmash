@@ -109,7 +109,7 @@ func TestQueryRelay_CollectsEventsUntilEOSE(t *testing.T) {
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	got, err := queryRelay(context.Background(), "event", wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0, nil)
+	got, err := queryRelay(context.Background(), "event", wsURL, map[string]any{"ids": []string{"evt_1"}}, 10, 0, nil, false)
 	if err != nil {
 		t.Fatalf("query relay: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestBoundedRelayPagePreservesPartialResults(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			page, err := queryRelay(ctx, "event", "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget, nil)
+			page, err := queryRelay(ctx, "event", "ws"+strings.TrimPrefix(server.URL, "http"), nil, 0, tc.budget, nil, false)
 			if err != nil || page.complete || len(page.events) != 1 || string(page.events[0].RawJSON) != `{"id":"a"}` {
 				t.Fatalf("expected the partial first result, got %v with %v", page, err)
 			}

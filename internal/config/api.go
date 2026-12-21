@@ -111,6 +111,7 @@ type APIRelayFallbackConfig struct {
 	URLs               []string
 	ProfileURLs        []string
 	ProfileRefreshURLs []string
+	ProfileHedge       bool
 	Timeout            time.Duration
 	LookupSlots        int
 	MaxFanout          int
@@ -275,10 +276,6 @@ func LoadAPI() (APIConfig, error) {
 		return APIConfig{}, err
 	}
 	profileFallbackURLs := parseCSVEnv("API_RELAY_FALLBACK_PROFILE_URLS")
-	if len(profileFallbackURLs) == 0 {
-		// The profile directory is supplemented with general event relays.
-		profileFallbackURLs = []string{"wss://purplepag.es"}
-	}
 	normalizedProfileFallbackURLs, err := normalizeFallbackRelayURLs(profileFallbackURLs)
 	if err != nil {
 		return APIConfig{}, err
@@ -357,6 +354,7 @@ func LoadAPI() (APIConfig, error) {
 			URLs:               normalizedFallbackURLs,
 			ProfileURLs:        normalizedProfileFallbackURLs,
 			ProfileRefreshURLs: profileRefreshURLs,
+			ProfileHedge:       getEnvBool("API_RELAY_FALLBACK_PROFILE_HEDGE", false),
 			Timeout:            relayFallbackTimeout,
 			MaxFanout:          relayFallbackMaxFanout,
 			LookupSlots:        relayFallbackLookupSlots,
@@ -433,8 +431,8 @@ func validateAPIConfig(cfg APIConfig) error {
 			}
 		}
 	}
-	if cfg.RelayFallback.Enabled && len(cfg.RelayFallback.URLs) == 0 {
-		return fmt.Errorf("API_RELAY_FALLBACK_ENABLED requires API_RELAY_FALLBACK_URLS or INGESTOR_RELAY_URLS")
+	if cfg.RelayFallback.Enabled && len(cfg.RelayFallback.URLs) == 0 && !cfg.RelayFallback.UseRegistry {
+		return fmt.Errorf("API_RELAY_FALLBACK_ENABLED requires registry selection or a configured API_RELAY_FALLBACK_URLS or INGESTOR_RELAY_URLS pool")
 	}
 	if cfg.RelayFallback.Enabled && cfg.RelayFallback.MaxFanout <= 0 {
 		return fmt.Errorf("API_RELAY_FALLBACK_MAX_FANOUT must be > 0")

@@ -16,6 +16,8 @@ type relayQueryOptions struct {
 	maxEvents int // Raw page cap for author feeds. Target lookups use byte and time limits.
 	targets   *lookupTargets
 	freshness time.Duration
+	hedge     bool
+	preferred string
 }
 
 type relayResult struct {
@@ -36,7 +38,8 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 		fanout = c.maxFanout
 	}
 	configured := relayPrefix(relays, fanout)
-	relays = relayPrefix(c.withoutCooledDownRelays(relays), fanout)
+	healthy := c.withoutCooledDownRelays(relays)
+	relays = selectLookupRelays(healthy, fanout, opts.preferred)
 	surface := string(readmodel.FallbackSurfaceFrom(ctx))
 	started := time.Now()
 	reason := "no_relays"
@@ -50,12 +53,43 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 	relayCtx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
 	updates := make(chan relayUpdate, len(relays))
-	for _, relayURL := range relays {
-		go c.readSelectedRelay(relayCtx, entity, relayURL, filter, opts, updates)
-	}
-
 	coverageChanged := !slices.Equal(configured, relays)
-	out := relayPage{complete: !coverageChanged, relays: relays}
+	out := relayPage{complete: !coverageChanged}
+
+	lead := relays
+	var spare string
+	var hedgeDone <-chan time.Time
+	if opts.hedge && len(relays) == 3 {
+		lead, spare = relays[:2], relays[2]
+		timer := time.NewTimer(profileHedgeDelay)
+		defer timer.Stop()
+		hedgeDone = timer.C
+	}
+	pending := 0
+	startRelay := func(url string) {
+		out.relays = append(out.relays, url)
+		pending++
+		go c.readSelectedRelay(relayCtx, entity, url, filter, opts, updates)
+	}
+	for _, url := range lead {
+		startRelay(url)
+	}
+	decideHedge := func() {
+		hedgeDone = nil
+		if spare == "" {
+			return
+		}
+		if opts.targets.satisfied() {
+			metrics.IncProfileRelayHedge("skipped_fresh")
+		} else if relayCtx.Err() == nil {
+			metrics.IncProfileRelayHedge("started")
+			startRelay(spare)
+		} else {
+			out.complete = false
+			out.timedOut = out.timedOut || errors.Is(relayCtx.Err(), context.DeadlineExceeded)
+		}
+		spare = ""
+	}
 	var freshness *time.Timer
 	var freshnessDone <-chan time.Time
 	defer func() {
@@ -65,11 +99,18 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 	}()
 	stop := ""
 	successes := 0
-	for pending := len(relays); pending > 0; {
+	for pending > 0 || spare != "" {
+		if pending == 0 {
+			decideHedge()
+			continue
+		}
 		select {
+		case <-hedgeDone:
+			decideHedge()
 		case <-freshnessDone:
 			freshnessDone = nil
 			stop = "freshness_window"
+			decideHedge()
 			cancelAll()
 		case update := <-updates:
 			if update.match.event != nil {
@@ -158,7 +199,7 @@ func (c *Client) readSelectedRelay(ctx context.Context, entity, url string, filt
 			return issue
 		}
 	}
-	page, err := queryRelay(callCtx, entity, url, filter, opts.maxEvents, c.pageBytes, accept)
+	page, err := queryRelay(callCtx, entity, url, filter, opts.maxEvents, c.pageBytes, accept, c.publicOnly || (opts.preferred != "" && url == opts.preferred))
 	var dialErr *relayDialError
 	switch {
 	case errors.As(err, &dialErr) && ctx.Err() == nil:
@@ -174,4 +215,16 @@ func relayPrefix(relays []string, fanout int) []string {
 		return relays[:fanout]
 	}
 	return relays
+}
+
+// Preserve the two baseline positions. A vetted destination outside the
+// normal fan-out can replace its last member, never expand it.
+func selectLookupRelays(healthy []string, fanout int, preferred string) []string {
+	selected := relayPrefix(healthy, fanout)
+	if preferred == "" || len(selected) < 2 || slices.Contains(selected, preferred) || !slices.Contains(healthy, preferred) {
+		return selected
+	}
+	selected = slices.Clone(selected)
+	selected[len(selected)-1] = preferred
+	return selected
 }

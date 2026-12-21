@@ -75,7 +75,7 @@ func (t *lookupTargets) add(next targetMatch) bool {
 		receipt := next.receipts[0]
 		for _, seen := range current.receipts {
 			if seen.RelayURL == receipt.RelayURL {
-				return len(t.matched) == len(t.wanted)
+				return t.satisfied()
 			}
 		}
 		if len(current.receipts) == 0 {
@@ -84,6 +84,10 @@ func (t *lookupTargets) add(next targetMatch) bool {
 		current.receipts = append(current.receipts, receipt)
 		t.winners[key] = current
 	}
+	return t.satisfied()
+}
+
+func (t *lookupTargets) satisfied() bool {
 	return len(t.matched) == len(t.wanted)
 }
 
