@@ -146,9 +146,7 @@ func (c *Client) readSelectedRelay(ctx context.Context, entity, url string, filt
 	callCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	var accept func(readmodel.RelayEventObservation) string
-	maxBytes := c.pageBytes
 	if opts.targets != nil {
-		maxBytes = boundedPageBytes
 		accept = func(obs readmodel.RelayEventObservation) string {
 			match, issue := opts.targets.match(obs)
 			if match.event != nil {
@@ -160,7 +158,7 @@ func (c *Client) readSelectedRelay(ctx context.Context, entity, url string, filt
 			return issue
 		}
 	}
-	page, err := queryRelay(callCtx, entity, url, filter, opts.maxEvents, maxBytes, accept)
+	page, err := queryRelay(callCtx, entity, url, filter, opts.maxEvents, c.pageBytes, accept)
 	var dialErr *relayDialError
 	switch {
 	case errors.As(err, &dialErr) && ctx.Err() == nil:
