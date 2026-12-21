@@ -12,6 +12,7 @@ const (
 	AdmissionPrimaryNote    AdmissionWorkload = "primary_note"
 	AdmissionPrimaryProfile AdmissionWorkload = "primary_profile"
 	AdmissionProfileRefresh AdmissionWorkload = "profile_refresh"
+	AdmissionOtherProfile   AdmissionWorkload = "other_profile"
 	AdmissionDeferredNote   AdmissionWorkload = "deferred_note"
 	AdmissionOtherNote      AdmissionWorkload = "other_note"
 )

@@ -271,12 +271,18 @@ func (s Service) GetProfilePublicSummary(ctx context.Context, pubkey string) (ou
 	return out, nil
 }
 
-func (s profileService) persistFallbackProfile(_ context.Context, profile readmodel.ObservedProfile) {
+func (s profileService) persistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) {
 	if s.persister == nil {
 		return
 	}
+	workload := readmodel.AdmissionOtherProfile
+	switch readmodel.FallbackSurfaceFrom(ctx) {
+	case readmodel.FallbackProfileByPubkey, readmodel.FallbackProfileSummary:
+		workload = readmodel.AdmissionPrimaryProfile
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		admission := readmodel.WithAdmissionWorkload(context.Background(), workload)
+		ctx, cancel := context.WithTimeout(admission, 10*time.Second)
 		defer cancel()
 		if err := s.persister.PersistFallbackProfile(ctx, profile); err != nil {
 			slog.Warn("persist_fallback_profile_failed",
