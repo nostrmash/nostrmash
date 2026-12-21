@@ -72,11 +72,9 @@ def parse_time(value: object) -> datetime | None:
     text = value.strip().replace("Z", "+00:00")
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError:
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo is not None else None
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        return None
-    return parsed.astimezone(timezone.utc)
 
 
 def observation_now(root: Path, live: bool) -> datetime:
@@ -102,6 +100,47 @@ def freshness_state(document: dict, now: datetime, window: timedelta) -> str:
     if now - observed > window:
         return "stale"
     return "current"
+
+
+def collection_object(pairs: list[tuple]) -> dict:
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("duplicate collection keys")
+    return document
+
+
+def invalid_json_constant(token: str) -> None:
+    raise ValueError(f"{token} is not a JSON value")
+
+
+def judge_collection(path: Path, now: datetime, failures: list[str]) -> None:
+    try:
+        collection = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=collection_object,
+            parse_constant=invalid_json_constant,
+        )
+    except FileNotFoundError:
+        failures.append("live qualification requires collection.json")
+        return
+    except (OSError, ValueError, RecursionError):
+        failures.append("collection record is unreadable or malformed JSON")
+        return
+
+    if not isinstance(collection, dict):
+        failures.append("collection record must be a JSON object")
+    elif collection.get("live") is not True:
+        failures.append("collection record must have live set to true")
+    elif collection.get("status") != "collected":
+        failures.append("evidence collection did not complete")
+    else:
+        state = freshness_state(collection, now, CORRECTNESS_FRESHNESS)
+        if state == "malformed":
+            failures.append("collection completion timestamp is missing or malformed")
+        elif state == "future":
+            failures.append("collection completion is future-dated")
+        elif state == "stale" or collection.get("stale") is True:
+            failures.append("collection completion is stale")
 
 
 def load_expected(root: Path, failures: list[str], unavailable: list[str]) -> tuple[str | None, dict[str, str] | None]:
@@ -233,25 +272,17 @@ def judge(root: Path, live: bool = False) -> dict:
     notes: list[str] = []
 
     collection_path = root / "collection.json"
-    if collection_path.exists():
-        try:
-            collection = json.loads(collection_path.read_text())
-        except json.JSONDecodeError:
-            failures.append("collection status is malformed")
-            collection = None
-        if collection is not None:
-            if not isinstance(collection, dict) or collection.get("status") != "collected":
-                failures.append("evidence collection did not complete")
-            if isinstance(collection, dict) and collection.get("live") is True:
-                live = True
-            elif live:
-                failures.append("live qualification requires a live collection record")
+    # Select live mode before parsing so damaged collector output cannot enable the fixture clock.
+    live = live or collection_path.exists() or collection_path.is_symlink()
 
     try:
         now = observation_now(root, live)
     except Unavailable as exc:
         now = datetime.now(timezone.utc)
         failures.append(str(exc))
+
+    if live:
+        judge_collection(collection_path, now, failures)
 
     expected, manifest = load_expected(root, failures, unavailable)
 
@@ -490,7 +521,7 @@ def safe_judge(root: Path, live: bool = False) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", required=True, help="Directory of captured sanitized evidence")
-    parser.add_argument("--live", action="store_true", help="Qualify live evidence against the wall clock")
+    parser.add_argument("--live", action="store_true", help="Require a completed live collection and use the wall clock")
     parser.add_argument("--json", action="store_true", help="Emit the bounded structured judgment")
     args = parser.parse_args()
     result = safe_judge(Path(args.fixture), live=args.live)
