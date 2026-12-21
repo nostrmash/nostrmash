@@ -39,6 +39,8 @@ STORAGE_LEVELS = {
     "protect",
     "emergency",
 }
+ROLE_HEALTH = {"healthy", "unhealthy", "starting", "none", "unknown"}
+MONITOR_STATUSES = {"healthy", "unhealthy", "down", "degraded", "unavailable", "unknown"}
 
 
 class Unavailable(Exception):
@@ -77,8 +79,12 @@ def parse_time(value: object) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def observation_now(root: Path) -> datetime:
+def observation_now(root: Path, live: bool) -> datetime:
     path = root / "now"
+    if live:
+        if path.exists():
+            raise Unavailable("historical fixture clock cannot be used for live qualification")
+        return datetime.now(timezone.utc)
     if path.exists():
         parsed = parse_time(path.read_text().strip())
         if parsed is None:
@@ -138,27 +144,33 @@ def load_expected(root: Path, failures: list[str], unavailable: list[str]) -> tu
         unavailable.append("expected_sha")
         failures.append("expected serving revision is unavailable")
     if expected and manifest:
-        mismatched = [role for role, sha in manifest.items() if role in REQUIRED_ROLES and sha != expected]
-        if mismatched and len(set(manifest[role] for role in REQUIRED_ROLES)) == 1:
-            failures.append("expected serving revision is ambiguous")
+        if any(manifest[role] != expected for role in REQUIRED_ROLES):
+            failures.append("expected serving revision contradicts the authorized per-role manifest")
     return expected, manifest
 
 
-def load_roles(readback, failures: list[str]) -> dict[str, dict]:
+def load_roles(readback, failures: list[str]) -> tuple[dict[str, dict], str | None]:
+    envelope_observed = None
     rows = None
     if isinstance(readback, list):
         rows = readback
     elif isinstance(readback, dict) and isinstance(readback.get("roles"), list):
         rows = readback["roles"]
+        envelope_observed = readback.get("observed_at")
+        if envelope_observed is not None and parse_time(envelope_observed) is None:
+            failures.append("serving readback timestamp is malformed")
     else:
         failures.append("serving readback has an unexpected shape")
-        return {}
+        return {}, None
     roles: dict[str, dict] = {}
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("role"), str) or not row["role"]:
             failures.append("serving readback contains a malformed role record")
             continue
         role = row["role"]
+        if role not in KNOWN_ROLES:
+            failures.append(f"unknown serving role {role}")
+            continue
         if role in roles:
             previous = roles[role]
             if previous != row:
@@ -167,26 +179,76 @@ def load_roles(readback, failures: list[str]) -> dict[str, dict]:
                 failures.append(f"{role} serving observations are duplicated")
             continue
         roles[role] = row
-    return roles
+    return roles, envelope_observed if isinstance(envelope_observed, str) else None
 
 
 def container_count(row: dict) -> int | None:
     if "container_count" not in row:
         return None
     value = row["container_count"]
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
 
 
-def judge(root: Path) -> dict:
+def role_observation(row: dict, envelope_observed: str | None) -> dict:
+    observed = dict(row)
+    if "observed_at" not in observed and envelope_observed:
+        observed["observed_at"] = envelope_observed
+    return observed
+
+
+def judge_role_freshness(role: str, row: dict, now: datetime, failures: list[str]) -> bool:
+    state = freshness_state(row, now, CORRECTNESS_FRESHNESS)
+    if state == "malformed":
+        failures.append(f"{role} observation timestamp is missing or malformed")
+        return False
+    if state == "future":
+        failures.append(f"{role} observation is future-dated")
+        return False
+    if state == "stale" or row.get("stale") is True:
+        failures.append(f"{role} observation is stale")
+        return False
+    return True
+
+
+def load_operational(root: Path, name: str, label: str, warnings: list[str], unavailable: list[str]):
+    try:
+        value = read_json(root, name)
+    except Unavailable:
+        unavailable.append(name)
+        warnings.append(f"{label} observation is unavailable")
+        return None
+    if value is None or not isinstance(value, dict) or not value:
+        unavailable.append(name.replace(".json", ""))
+        warnings.append(f"{label} observation is unavailable")
+        return None
+    return value
+
+
+def judge(root: Path, live: bool = False) -> dict:
     failures: list[str] = []
     warnings: list[str] = []
     unavailable: list[str] = []
     notes: list[str] = []
 
+    collection_path = root / "collection.json"
+    if collection_path.exists():
+        try:
+            collection = json.loads(collection_path.read_text())
+        except json.JSONDecodeError:
+            failures.append("collection status is malformed")
+            collection = None
+        if collection is not None:
+            if not isinstance(collection, dict) or collection.get("status") != "collected":
+                failures.append("evidence collection did not complete")
+            if isinstance(collection, dict) and collection.get("live") is True:
+                live = True
+            elif live:
+                failures.append("live qualification requires a live collection record")
+
     try:
-        now = observation_now(root)
+        now = observation_now(root, live)
     except Unavailable as exc:
         now = datetime.now(timezone.utc)
         failures.append(str(exc))
@@ -202,7 +264,11 @@ def judge(root: Path) -> dict:
             failures.append("disabled role list is malformed")
             document = None
         if document is not None:
-            if not isinstance(document, list) or any(role not in KNOWN_ROLES for role in document):
+            if (
+                not isinstance(document, list)
+                or any(not isinstance(role, str) or role not in KNOWN_ROLES for role in document)
+                or len(document) != len(set(document))
+            ):
                 failures.append("disabled role list is malformed")
             else:
                 disabled = set(document)
@@ -216,7 +282,7 @@ def judge(root: Path) -> dict:
         unavailable.append(str(exc))
         failures.append("serving readback is unavailable")
 
-    roles = load_roles(readback, failures)
+    roles, envelope_observed = load_roles(readback, failures)
     observed_sources = set()
     for role in REQUIRED_ROLES:
         if role in disabled:
@@ -224,6 +290,9 @@ def judge(root: Path) -> dict:
         row = roles.get(role)
         if row is None:
             failures.append(f"{role} serving identity is unavailable")
+            continue
+        observed = role_observation(row, envelope_observed)
+        if not judge_role_freshness(role, observed, now, failures):
             continue
         count = container_count(row)
         if "container_count" in row and count is None:
@@ -244,7 +313,7 @@ def judge(root: Path) -> dict:
             want = manifest[role] if manifest else expected
             if want and source != want:
                 failures.append(f"{role} serving revision does not match the expected source")
-        if not isinstance(health, str) or not health:
+        if not isinstance(health, str) or health not in ROLE_HEALTH:
             failures.append(f"{role} health is unavailable")
         elif health != "healthy":
             failures.append(f"{role} health is {health}")
@@ -258,19 +327,28 @@ def judge(root: Path) -> dict:
         if row is None:
             warnings.append(f"{role} serving identity was not observed")
             continue
+        observed = role_observation(row, envelope_observed)
+        state = freshness_state(observed, now, CORRECTNESS_FRESHNESS)
+        if state != "current" or observed.get("stale") is True:
+            warnings.append(f"{role} observation is {state if state != 'current' else 'stale'}")
         count = container_count(row)
         if "container_count" in row and count is None:
             warnings.append(f"{role} container count is malformed")
             continue
-        if count is not None and count != 1:
+        if count is None:
+            warnings.append(f"{role} running container count is missing")
+        elif count != 1:
             warnings.append(f"{role} does not have exactly one running container")
         source = row.get("source")
         health = row.get("health")
-        if role != "meilisearch" and valid_sha(source):
-            observed_sources.add(source)
-            want = manifest[role] if manifest and role in manifest else expected
-            if want and source != want:
-                failures.append(f"{role} serving revision does not match the expected source")
+        if role != "meilisearch":
+            if not valid_sha(source):
+                warnings.append(f"{role} serving identity is unavailable")
+            else:
+                observed_sources.add(source)
+                want = manifest[role] if manifest and role in manifest else expected
+                if want and source != want:
+                    failures.append(f"{role} serving revision does not match the expected source")
         if health not in ("healthy", "none"):
             warnings.append(f"{role} health is {health or 'unavailable'}")
 
@@ -304,17 +382,9 @@ def judge(root: Path) -> dict:
         if document.get(key) != want:
             failures.append(f"{name} did not report {want}")
 
-    try:
-        storage = read_json(root, "storage.json")
-    except Unavailable:
-        unavailable.append("storage.json")
-        warnings.append("storage pressure observation is unavailable")
-        storage = None
-    if storage is not None:
-        if not isinstance(storage, dict) or not storage:
-            unavailable.append("storage")
-            warnings.append("storage pressure observation is unavailable")
-        elif storage.get("observation") == "unavailable":
+    storage = load_operational(root, "storage.json", "storage pressure", warnings, unavailable)
+    if isinstance(storage, dict):
+        if storage.get("observation") == "unavailable":
             unavailable.append("storage")
             warnings.append("storage pressure observation is unavailable")
         else:
@@ -331,17 +401,9 @@ def judge(root: Path) -> dict:
             elif level != "normal":
                 warnings.append(f"storage pressure is {level}")
 
-    try:
-        workers = read_json(root, "workers.json")
-    except Unavailable:
-        unavailable.append("workers.json")
-        warnings.append("scheduler or worker progress observation is unavailable")
-        workers = None
-    if workers is not None:
-        if not isinstance(workers, dict) or not workers:
-            unavailable.append("workers")
-            warnings.append("scheduler or worker progress observation is unavailable")
-        elif workers.get("observation") == "unavailable":
+    workers = load_operational(root, "workers.json", "scheduler or worker progress", warnings, unavailable)
+    if isinstance(workers, dict):
+        if workers.get("observation") == "unavailable":
             unavailable.append("workers")
             warnings.append("scheduler or worker progress observation is unavailable")
         else:
@@ -361,17 +423,9 @@ def judge(root: Path) -> dict:
             if coverage != "complete":
                 warnings.append(f"worker monitoring coverage is {coverage or 'unavailable'}")
 
-    try:
-        coverage = read_json(root, "coverage.json")
-    except Unavailable:
-        unavailable.append("coverage.json")
-        warnings.append("monitoring coverage observation is unavailable")
-        coverage = None
-    if coverage is not None:
-        if not isinstance(coverage, dict) or not coverage:
-            unavailable.append("coverage")
-            warnings.append("monitoring coverage observation is unavailable")
-        elif coverage.get("observation") == "unavailable":
+    coverage = load_operational(root, "coverage.json", "monitoring coverage", warnings, unavailable)
+    if isinstance(coverage, dict):
+        if coverage.get("observation") == "unavailable":
             unavailable.append("coverage")
             warnings.append("monitoring coverage observation is unavailable")
         else:
@@ -391,9 +445,11 @@ def judge(root: Path) -> dict:
                         warnings.append("monitoring coverage observation is malformed")
                         continue
                     status = item.get("status")
-                    ident = item.get("id") or "monitor"
-                    if status in ("unavailable", "unknown", None):
-                        warnings.append(f"{ident} observation is {status or 'unavailable'}")
+                    ident = item.get("id") if isinstance(item.get("id"), str) and item.get("id") else "monitor"
+                    if status not in MONITOR_STATUSES:
+                        warnings.append(f"{ident} observation is unrecognized")
+                    elif status in ("unavailable", "unknown"):
+                        warnings.append(f"{ident} observation is {status}")
                     elif status != "healthy":
                         kind = item.get("failure_kind") or "operational"
                         if kind in ("deploy", "schema", "revision"):
@@ -415,12 +471,29 @@ def judge(root: Path) -> dict:
     }
 
 
+def safe_judge(root: Path, live: bool = False) -> dict:
+    try:
+        return judge(root, live=live)
+    except Exception as exc:  # Fail closed on unexpected malformed evidence.
+        return {
+            "correctness": "fail",
+            "operational": "warning",
+            "expected_sha": None,
+            "expected_revisions": None,
+            "failures": [f"qualification input is malformed: {exc}"],
+            "warnings": ["qualification could not complete"],
+            "unavailable": ["qualification"],
+            "notes": [],
+        }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", required=True, help="Directory of captured sanitized evidence")
+    parser.add_argument("--live", action="store_true", help="Qualify live evidence against the wall clock")
     parser.add_argument("--json", action="store_true", help="Emit the bounded structured judgment")
     args = parser.parse_args()
-    result = judge(Path(args.fixture))
+    result = safe_judge(Path(args.fixture), live=args.live)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
