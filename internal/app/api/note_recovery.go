@@ -19,17 +19,11 @@ const (
 	// The canonical event writer accepts receipts up to ten seconds old.
 	noteRecoveryReceiptLifetime = 9 * time.Second
 	noteRecoveryAttemptTimeout  = 2 * time.Second
-	noteRecoveryMinimumBudget   = 500 * time.Millisecond
-	noteRecoveryReceiptLimit    = 8
-	noteRecoveryMaxAttempts     = 2
 )
 
 type noteRecoveryTask struct {
 	note     store.GuardedNoteSource
 	receipts []readmodel.RelayEventObservation
-	readyAt  time.Time
-	stopAt   time.Time
-	attempts int
 }
 
 type noteRecoveryReader interface {
@@ -40,11 +34,11 @@ type noteRecoveryReader interface {
 type noteRecovery struct {
 	ctx      context.Context
 	reader   noteRecoveryReader
-	write    func(context.Context, string, []readmodel.RelayEventObservation) (hydration.NoteAdmission, error)
+	write    func(context.Context, string, []readmodel.RelayEventObservation) error
 	evidence *noteLookupEvidence
-	wake     chan struct{}
+	tasks    chan noteRecoveryTask
 	mu       sync.Mutex
-	pending  map[string]*noteRecoveryTask
+	pending  map[string]struct{}
 	approved []string
 }
 
@@ -57,262 +51,113 @@ func (r *noteRecovery) approvedReceipts(receipts []readmodel.RelayEventObservati
 	})
 }
 
-func (r *noteRecovery) persist(ctx context.Context, note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
+func (r *noteRecovery) persist(ctx context.Context, id string, receipts []readmodel.RelayEventObservation) error {
 	receipts = r.approvedReceipts(receipts)
 	if len(receipts) == 0 {
 		metrics.IncNoteRecovery("foreground", "unapproved_source")
-		return hydration.NoteAdmission{}, readmodel.ErrLookupReadThrough
+		return readmodel.ErrLookupReadThrough
 	}
-	outcome, err := r.write(ctx, note.ID, receipts)
-	if outcome.Inserted {
-		r.evidence.admitted(note.ID)
+	err := r.write(ctx, id, receipts)
+	if err == nil {
+		r.evidence.admitted(id)
 	}
-	if hydration.AmbiguousAdmission(err) {
-		return r.reconcile(ctx, note, err)
-	}
-	return outcome, err
-}
-
-func (r *noteRecovery) reconcile(ctx context.Context, note store.GuardedNoteSource, original error) (hydration.NoteAdmission, error) {
-	if ctx.Err() == nil {
-		check, cancel := context.WithTimeout(ctx, noteRecoveryMinimumBudget)
-		defer cancel()
-		if _, err := r.reader.GetEventRawByID(check, note.ID); err == nil {
-			switch err := checkPrimaryNoteReadThrough(check, r.reader, note); {
-			case err == nil:
-				metrics.IncLookupAdmission(string(readmodel.AdmissionWorkloadFrom(ctx)), "reconcile", "observed_local")
-				return hydration.NoteAdmission{Present: true}, nil
-			case errors.Is(err, readmodel.ErrEventWithheld):
-				return hydration.NoteAdmission{}, err
-			}
-		}
-	}
-	metrics.IncLookupAdmission(string(readmodel.AdmissionWorkloadFrom(ctx)), "reconcile", "unconfirmed")
-	return hydration.NoteAdmission{}, original
+	return err
 }
 
 func (r *noteRecovery) enqueue(note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) {
-	if r.wake == nil {
+	if r.tasks == nil {
 		metrics.IncNoteRecovery("queue", "disabled")
 		return
 	}
-	now := time.Now()
-	receipts = r.approvedReceipts(receipts)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.ctx.Err() != nil {
-		return
-	}
-	if task := r.pending[note.ID]; task != nil {
-		task.receipts = mergeFreshNoteReceipts(now, task.receipts, receipts)
+	if _, ok := r.pending[note.ID]; ok {
 		metrics.IncNoteRecovery("queue", "duplicate")
-		r.signal()
 		return
 	}
-	if len(r.pending) >= noteRecoveryQueueLimit {
+	if r.ctx.Err() != nil || len(r.pending) >= noteRecoveryQueueLimit {
 		metrics.IncNoteRecovery("queue", "shed")
 		return
 	}
-	receipts = mergeFreshNoteReceipts(now, nil, receipts)
-	if len(receipts) == 0 {
-		metrics.IncNoteRecovery("queue", "expired_receipt")
-		return
-	}
-	r.pending[note.ID] = &noteRecoveryTask{
-		note: note, receipts: receipts, readyAt: now.Add(250 * time.Millisecond), stopAt: now.Add(noteRecoveryReceiptLifetime),
-	}
+	r.pending[note.ID] = struct{}{}
+	r.tasks <- noteRecoveryTask{note: note, receipts: slices.Clone(r.approvedReceipts(receipts))}
 	metrics.IncNoteRecovery("queue", "queued")
-	r.signal()
-}
-
-func (r *noteRecovery) signal() {
-	select {
-	case r.wake <- struct{}{}:
-	default:
-	}
-}
-
-// A newer real observation of the same relay can replace an older one. The
-// receipt timestamp itself and the task's original age limit are immutable.
-func mergeFreshNoteReceipts(now time.Time, current, extra []readmodel.RelayEventObservation) []readmodel.RelayEventObservation {
-	fresh := slices.DeleteFunc(slices.Clone(current), func(receipt readmodel.RelayEventObservation) bool {
-		return !usableNoteReceipt(receipt, now)
-	})
-	for _, receipt := range extra {
-		if !usableNoteReceipt(receipt, now) {
-			continue
-		}
-		index := slices.IndexFunc(fresh, func(existing readmodel.RelayEventObservation) bool {
-			return existing.RelayURL == receipt.RelayURL
-		})
-		switch {
-		case index >= 0:
-			if receipt.ObservedAt.After(fresh[index].ObservedAt) {
-				fresh[index] = receipt
-				metrics.IncNoteRecovery("queue", "newer_receipt")
-			}
-		case len(fresh) < noteRecoveryReceiptLimit:
-			fresh = append(fresh, receipt)
-		}
-	}
-	return fresh
-}
-
-func usableNoteReceipt(receipt readmodel.RelayEventObservation, now time.Time) bool {
-	return !receipt.ObservedAt.IsZero() && !receipt.ObservedAt.After(now) &&
-		receipt.ObservedAt.Add(noteRecoveryReceiptLifetime).Sub(now) >= noteRecoveryMinimumBudget
 }
 
 func (r *noteRecovery) run() {
-	for r.ctx.Err() == nil {
-		now := time.Now()
-		task, wakeAt := r.next(now)
-		if task != nil {
-			r.finish(task.note.ID, r.attempt(*task, now))
-			continue
-		}
-		var timer *time.Timer
-		var timerC <-chan time.Time
-		if !wakeAt.IsZero() {
-			timer = time.NewTimer(max(0, time.Until(wakeAt)))
-			timerC = timer.C
-		}
+	for {
 		select {
 		case <-r.ctx.Done():
-		case <-r.wake:
-		case <-timerC:
+			return
+		case task := <-r.tasks:
+			r.retry(task)
+			r.mu.Lock()
+			delete(r.pending, task.note.ID)
+			r.mu.Unlock()
 		}
-		if timer != nil {
+	}
+}
+
+// Retry only the original recent receipts. Every attempt rechecks visibility
+// and still goes through the ingestor's canonical write authority and quota.
+func (r *noteRecovery) retry(task noteRecoveryTask) {
+	for _, delay := range []time.Duration{250 * time.Millisecond, time.Second} {
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-r.ctx.Done():
 			timer.Stop()
+			return
 		}
-	}
-}
-
-// The bounded queue is scanned once per wake. A backoff on one note does not
-// block another. Among ready tasks, prefer the earliest viability deadline.
-func (r *noteRecovery) next(now time.Time) (*noteRecoveryTask, time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var selected *noteRecoveryTask
-	var deadline, wake time.Time
-	for id, task := range r.pending {
-		var latestValidUntil time.Time
-		for _, receipt := range task.receipts {
-			if usableNoteReceipt(receipt, now) {
-				expires := receipt.ObservedAt.Add(noteRecoveryReceiptLifetime)
-				if expires.After(latestValidUntil) {
-					latestValidUntil = expires
-				}
-			}
-		}
-		if task.stopAt.Before(latestValidUntil) {
-			latestValidUntil = task.stopAt
-		}
-		if latestValidUntil.Sub(now) <= noteRecoveryMinimumBudget {
-			delete(r.pending, id)
+		now := time.Now()
+		receipts := slices.DeleteFunc(slices.Clone(task.receipts), func(receipt readmodel.RelayEventObservation) bool {
+			return receipt.ObservedAt.IsZero() || receipt.ObservedAt.After(now) ||
+				now.Sub(receipt.ObservedAt) >= noteRecoveryReceiptLifetime
+		})
+		if len(receipts) == 0 {
 			metrics.IncNoteRecovery("retry", "expired_receipt")
-			continue
+			return
 		}
-		if task.readyAt.After(now) {
-			due := task.readyAt
-			if expires := latestValidUntil.Add(-noteRecoveryMinimumBudget); expires.Before(due) {
-				due = expires
+		deadline := now.Add(noteRecoveryAttemptTimeout)
+		for _, receipt := range receipts {
+			if expires := receipt.ObservedAt.Add(noteRecoveryReceiptLifetime); expires.Before(deadline) {
+				deadline = expires
 			}
-			if wake.IsZero() || due.Before(wake) {
-				wake = due
+		}
+		ctx, cancel := context.WithDeadline(readmodel.WithAdmissionWorkload(r.ctx, readmodel.AdmissionDeferredNote), deadline)
+		_, err := r.reader.GetEventRawByID(ctx, task.note.ID)
+		if err == nil {
+			cancel()
+			metrics.IncNoteRecovery("retry", "already_local")
+			return
+		}
+		if errors.Is(err, readmodel.ErrNotFound) {
+			err = checkPrimaryNoteReadThrough(ctx, r.reader, task.note)
+			if err == nil {
+				err = r.persist(ctx, task.note.ID, receipts)
 			}
-			continue
 		}
-		if selected == nil || latestValidUntil.Before(deadline) {
-			selected = task
-			deadline = latestValidUntil
-		}
-	}
-	if selected == nil {
-		return nil, wake
-	}
-	snapshot := *selected
-	return &snapshot, wake
-}
-
-func maxNoteTime(a, b time.Time) time.Time {
-	if b.After(a) {
-		return b
-	}
-	return a
-}
-
-func (r *noteRecovery) finish(id string, retry bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	task := r.pending[id]
-	if !retry {
-		delete(r.pending, id)
-		return
-	}
-	task.attempts++
-	if task.attempts >= noteRecoveryMaxAttempts {
-		delete(r.pending, id)
-		metrics.IncNoteRecovery("retry", "exhausted")
-		return
-	}
-	task.readyAt = time.Now().Add(time.Second)
-}
-
-func (r *noteRecovery) attempt(task noteRecoveryTask, now time.Time) (retry bool) {
-	receipts := slices.DeleteFunc(slices.Clone(task.receipts), func(receipt readmodel.RelayEventObservation) bool {
-		return !usableNoteReceipt(receipt, now)
-	})
-	if len(receipts) == 0 {
-		metrics.IncNoteRecovery("retry", "expired_receipt")
-		return false
-	}
-	// The freshest receipt establishes the useful deadline. Older receipts
-	// remain genuine, but the canonical writer still enforces their own age.
-	var validUntil time.Time
-	for _, receipt := range receipts {
-		validUntil = maxNoteTime(validUntil, receipt.ObservedAt.Add(noteRecoveryReceiptLifetime))
-	}
-	deadline := now.Add(noteRecoveryAttemptTimeout)
-	for _, limit := range []time.Time{task.stopAt, validUntil} {
-		if limit.Before(deadline) {
-			deadline = limit
+		cancel()
+		switch {
+		case err == nil:
+			metrics.IncNoteRecovery("retry", "admitted")
+			return
+		case errors.Is(err, readmodel.ErrEventWithheld):
+			metrics.IncNoteRecovery("retry", "withheld")
+			return
+		case errors.Is(err, readmodel.ErrLookupOutsideRetention):
+			metrics.IncNoteRecovery("retry", "outside_retention")
+			return
+		case errors.Is(err, readmodel.ErrLookupReadThrough):
+			metrics.IncNoteRecovery("retry", "read_through")
+			return
+		default:
+			reason, transient := hydration.LookupAdmissionFailure(err)
+			metrics.IncNoteRecovery("retry", reason)
+			if !transient {
+				return
+			}
 		}
 	}
-	ctx, cancel := context.WithDeadline(readmodel.WithAdmissionWorkload(r.ctx, readmodel.AdmissionDeferredNote), deadline)
-	defer cancel()
-	if _, err := r.reader.GetEventRawByID(ctx, task.note.ID); !errors.Is(err, readmodel.ErrNotFound) {
-		return observeNoteRetry(hydration.NoteAdmission{Present: err == nil}, err)
-	}
-	if err := checkPrimaryNoteReadThrough(ctx, r.reader, task.note); err != nil {
-		return observeNoteRetry(hydration.NoteAdmission{}, err)
-	}
-	if time.Until(deadline) < noteRecoveryMinimumBudget {
-		metrics.IncNoteRecovery("retry", "expired_receipt")
-		return false
-	}
-	outcome, err := r.persist(ctx, task.note, receipts)
-	return observeNoteRetry(outcome, err)
-}
-
-func observeNoteRetry(outcome hydration.NoteAdmission, err error) bool {
-	switch {
-	case err == nil:
-		result := "already_local"
-		if outcome.Inserted {
-			result = "admitted"
-		}
-		metrics.IncNoteRecovery("retry", result)
-	case errors.Is(err, readmodel.ErrEventWithheld):
-		metrics.IncNoteRecovery("retry", "withheld")
-	case errors.Is(err, readmodel.ErrLookupOutsideRetention):
-		metrics.IncNoteRecovery("retry", "outside_retention")
-	case errors.Is(err, readmodel.ErrLookupReadThrough):
-		metrics.IncNoteRecovery("retry", "read_through")
-	default:
-		reason, transient := hydration.LookupAdmissionFailure(err)
-		metrics.IncNoteRecovery("retry", reason)
-		return transient
-	}
-	return false
+	metrics.IncNoteRecovery("retry", "exhausted")
 }

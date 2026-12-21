@@ -101,7 +101,7 @@ func (r *noteRecovery) admitPrimary(
 	}
 
 	writeCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
-	_, err := r.persist(writeCtx, note, observation.RelayObservations)
+	err := r.persist(writeCtx, note.ID, observation.RelayObservations)
 	switch {
 	case err == nil:
 		metrics.IncNoteSummaryAdmission("admitted")
@@ -124,14 +124,15 @@ func (r *noteRecovery) admitPrimary(
 		if transient {
 			r.enqueue(note, observation.RelayObservations)
 		}
+		// Pressure can leave the note readable under the existing policy.
+		// Recheck for a deletion before returning it to the caller.
+		if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
+			if errors.Is(err, readmodel.ErrEventWithheld) {
+				metrics.IncNoteSummaryAdmission("withheld")
+			}
+			return nil, err
+		}
 		metrics.IncNoteSummaryAdmission("write_failed")
-	}
-	// A shared writer result never carries the caller's visibility decision.
-	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
-		return nil, readmodel.ErrEventWithheld
-	}
-	if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
-		return nil, err
 	}
 	return observation.RawJSON, nil
 }
