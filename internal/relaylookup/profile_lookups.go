@@ -67,10 +67,17 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	}
 	var release func()
 	if len(owned) > 0 {
-		// Reserve before making this batch visible to other callers. A
-		// direct lookup can share admitted work from search without
-		// inheriting a rejection from the optional slot limit.
+		// Optional admission stays under the lock so other callers can only
+		// join admitted optional work. A direct lookup can wait for a slot
+		// without blocking callers that are checking other profile keys.
+		direct := readmodel.DirectLookupCaller(ctx, "profile") != ""
+		if direct {
+			c.profiles.mu.Unlock()
+		}
 		release, batch.err = c.reserveLookup(ctx, "profile")
+		if direct {
+			c.profiles.mu.Lock()
+		}
 		if batch.err != nil {
 			for _, key := range owned {
 				delete(c.profiles.pending, key)
