@@ -17,15 +17,19 @@ const (
 )
 
 type profileBatch struct {
-	done  chan struct{}
-	found map[string]readmodel.ObservedProfile
-	err   error
+	done    chan struct{}
+	found   map[string]readmodel.ObservedProfile
+	err     error
+	cancel  context.CancelFunc
+	waiters int
+	drained bool
 }
 
 type profileLookups struct {
 	mu      sync.Mutex
 	pending map[string]*profileBatch
 	misses  map[string]time.Time
+	batches int
 }
 
 func newProfileLookups() profileLookups {
@@ -52,52 +56,40 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	batch := &profileBatch{done: make(chan struct{})}
 	owned := make([]string, 0, len(pubkeys))
 	wait := make(map[string]*profileBatch, len(pubkeys))
+	joined := make(map[*profileBatch]struct{})
 	c.profiles.mu.Lock()
 	now := c.now()
 	for _, key := range pubkeys {
 		if now.Before(c.profiles.misses[key]) {
 			continue
 		}
-		if active := c.profiles.pending[key]; active != nil {
-			wait[key] = active
-			continue
+		active := c.profiles.pending[key]
+		if active == nil || active.drained {
+			active = batch
+			owned = append(owned, key)
 		}
-		wait[key], c.profiles.pending[key] = batch, batch
-		owned = append(owned, key)
+		wait[key] = active
+		joined[active] = struct{}{}
 	}
-	var release func()
+	for active := range joined {
+		active.waiters++
+	}
 	if len(owned) > 0 {
-		// Optional admission stays under the lock so other callers can only
-		// join admitted optional work. A direct lookup can wait for a slot
-		// without blocking callers that are checking other profile keys.
-		direct := readmodel.DirectLookupCaller(ctx, "profile") != ""
-		if direct {
-			c.profiles.mu.Unlock()
-		}
-		release, batch.err = c.reserveLookup(ctx, "profile")
-		if direct {
-			c.profiles.mu.Lock()
-		}
-		if batch.err != nil {
-			for _, key := range owned {
-				delete(c.profiles.pending, key)
-			}
-			close(batch.done)
-		}
+		c.startProfileBatch(ctx, owned, batch)
 	}
 	c.profiles.mu.Unlock()
+	defer func() {
+		c.profiles.mu.Lock()
+		defer c.profiles.mu.Unlock()
+		for active := range joined {
+			active.waiters--
+			if active.waiters == 0 && active.cancel != nil {
+				active.drained = true
+				active.cancel()
+			}
+		}
+	}()
 	metrics.ObserveProfileRelayReuse(len(pubkeys)-len(wait), len(wait)-len(owned))
-
-	if release != nil {
-		// Waiters can cancel independently. The owner's original budget and the
-		// relay timeout still bound the shared network operation.
-		deadline := sharedLookupDeadline(ctx, c.timeout)
-		workCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-		go func() {
-			defer cancel()
-			c.finishProfileBatch(workCtx, owned, batch, release)
-		}()
-	}
 
 	var firstErr error
 	for key, active := range wait {
@@ -121,12 +113,46 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	return found, firstErr
 }
 
-func sharedLookupDeadline(ctx context.Context, timeout time.Duration) time.Time {
-	deadline := time.Now().Add(timeout)
-	if parent, ok := ctx.Deadline(); ok && parent.Before(deadline) {
-		return parent
+// A batch uses the configured relay budget while at least one request
+// remains interested. Direct batches can wait for admission within the same
+// bounded slot and waiter limits, independent of the first caller.
+func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *profileBatch) {
+	if c.lookupSlots != nil && c.profiles.batches >= cap(c.lookupSlots)+cap(c.directWaiters) {
+		batch.err = readmodel.ErrFallbackLookupBusy
+		close(batch.done)
+		metrics.IncLookupFallbackRejection("profile", string(readmodel.FallbackSurfaceFrom(ctx)))
+		return
 	}
-	return deadline
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
+	batch.cancel = cancel
+	direct := readmodel.DirectLookupCaller(ctx, "profile") != ""
+	var release func()
+	if !direct {
+		// Best-effort callers must acquire capacity before their work can
+		// be shared with a primary profile request.
+		release, batch.err = c.reserveLookup(ctx, "profile")
+		if batch.err != nil {
+			cancel()
+			close(batch.done)
+			return
+		}
+	}
+	for _, key := range keys {
+		c.profiles.pending[key] = batch
+	}
+	c.profiles.batches++
+	go func() {
+		defer cancel()
+		if direct {
+			var err error
+			release, err = c.reserveLookup(work, "profile")
+			if err != nil {
+				c.completeProfileBatch(work, keys, batch, nil, err)
+				return
+			}
+		}
+		c.finishProfileBatch(work, keys, batch, release)
+	}()
 }
 
 func (c *Client) queryProfiles(ctx context.Context, pubkeys, relays []string, fanout int) (map[string]readmodel.ObservedProfile, relayPage, error) {
@@ -148,13 +174,26 @@ func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *p
 	budget := lookupEvaluationBudget(ctx, c.timeout)
 	found, page, err := c.queryProfiles(ctx, keys, relays, c.maxFanout)
 	release()
+	if ctx.Err() == nil && len(keys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
+		c.maybeRefreshProfile(keys[0], found[keys[0]], page.relays)
+		c.maybeEvaluateLookup(ctx, "profile", keys[0], relays, budget, false)
+	}
+	c.completeProfileBatch(ctx, keys, batch, found, err)
+}
+
+func (c *Client) completeProfileBatch(ctx context.Context, keys []string, batch *profileBatch,
+	found map[string]readmodel.ObservedProfile, err error) {
 	c.profiles.mu.Lock()
+	defer c.profiles.mu.Unlock()
 	batch.found, batch.err = found, err
+	c.profiles.batches--
 	expires := c.now().Add(time.Minute)
 	for _, key := range keys {
-		delete(c.profiles.pending, key)
+		if c.profiles.pending[key] == batch {
+			delete(c.profiles.pending, key)
+		}
 		_, hit := found[key]
-		if hit || err != nil || ctx.Err() != nil || len(key) != 64 {
+		if hit || err != nil || ctx.Err() != nil || batch.waiters == 0 || len(key) != 64 {
 			continue
 		}
 		if len(c.profiles.misses) >= maxProfileMisses {
@@ -164,12 +203,6 @@ func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *p
 			}
 		}
 		c.profiles.misses[key] = expires
-	}
-	c.profiles.mu.Unlock()
-
-	if len(keys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
-		c.maybeRefreshProfile(keys[0], found[keys[0]], page.relays)
-		c.maybeEvaluateLookup(ctx, "profile", keys[0], relays, budget, false)
 	}
 	close(batch.done)
 }

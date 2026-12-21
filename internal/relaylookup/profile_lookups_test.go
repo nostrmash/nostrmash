@@ -156,3 +156,41 @@ func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
+	ready, release := make(chan struct{}), make(chan struct{})
+	relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+		close(ready)
+		select {
+		case <-release:
+			_ = conn.WriteJSON([]any{"EOSE", sub})
+		case <-t.Context().Done():
+		}
+	})
+	client := NewSplitClient(Config{ProfileURLs: []string{relay}, Bounded: true, Timeout: 2 * time.Second})
+	key := strings.Repeat("a", 64)
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
+	owner, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	first, follower := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := client.FetchProfilesByPubkeys(owner, []string{key}); first <- err }()
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("profile lookup did not reach relay")
+	}
+	go func() { _, err := client.FetchProfilesByPubkeys(ctx, []string{key}); follower <- err }()
+	waitLookupTestCondition(t, func() bool {
+		client.profiles.mu.Lock()
+		defer client.profiles.mu.Unlock()
+		batch := client.profiles.pending[key]
+		return batch != nil && batch.waiters == 2
+	})
+	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("owner returned %v", err)
+	}
+	close(release)
+	if err := <-follower; err != nil {
+		t.Fatalf("follower failed after independent owner canceled: %v", err)
+	}
+}
