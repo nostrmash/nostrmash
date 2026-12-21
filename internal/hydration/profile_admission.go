@@ -124,7 +124,7 @@ func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
 // header only attributes work. Both routes still use the same guarded writer.
 func admissionWorkload(route string, workload readmodel.AdmissionWorkload) readmodel.AdmissionWorkload {
 	if route == "/profile" {
-		if workload == readmodel.AdmissionProfileRefresh {
+		if workload == readmodel.AdmissionProfileRefresh || workload == readmodel.AdmissionOtherProfile {
 			return workload
 		}
 		return readmodel.AdmissionPrimaryProfile
