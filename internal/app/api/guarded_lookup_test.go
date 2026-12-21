@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -188,4 +189,38 @@ func TestNoteRecoverySchedulesReadyWorkAndUsesOnlyGenuineNewerReceipts(t *testin
 			t.Fatal("stale receipt remained eligible for admission")
 		}
 	})
+}
+
+func TestSampledNoteReadOnlyChecksEligibilityAfterConfirmedInsertion(t *testing.T) {
+	evidence := newNoteLookupEvidence(nil)
+	note := store.GuardedNoteSource{}
+	for i := 0; ; i++ {
+		note.ID = strconv.Itoa(i)
+		evidence.observe(t.Context(), note.ID, false)
+		if _, ok := evidence.samples[note.ID]; ok {
+			break
+		}
+	}
+	now := time.Now()
+	receipts := []readmodel.RelayEventObservation{{RelayURL: "wss://public.example", ObservedAt: now}}
+	evidence.recovered(note, nil, receipts)
+	evidence.record(note.ID, noteAlreadyLocal)
+	checks := 0
+	evidence.reader = noteVisibilityCheck(func(_ context.Context, notes []store.GuardedNoteSource) (map[string]bool, error) {
+		checks++
+		if len(notes) != 1 || notes[0] != note {
+			t.Fatalf("eligibility checked a different note: %+v", notes)
+		}
+		return map[string]bool{note.ID: true}, nil
+	})
+	evidence.observe(t.Context(), note.ID, false)
+	if checks != 0 {
+		t.Fatal("presence from another writer counted as a confirmed sampled insertion")
+	}
+	evidence.admitted(note.ID)
+	evidence.admitted(note.ID)
+	evidence.observe(t.Context(), note.ID, true)
+	if checks != 1 {
+		t.Fatalf("confirmed insertion should check one subsequent read, got %d checks", checks)
+	}
 }

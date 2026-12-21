@@ -3,11 +3,13 @@ package api_primal
 import (
 	"context"
 	"errors"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func (g WSGateway) cacheDispatchEvents(ctx context.Context, kwargs map[string]any) ([]any, error) {
 	ids := toStringSlice(kwargs["event_ids"])
-	found, err := g.query.GetEventBatch(ctx, ids)
+	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
 		return nil, errors.New("event fetch failed")
 	}
@@ -22,7 +24,7 @@ func (g WSGateway) cacheDispatchEvents(ctx context.Context, kwargs map[string]an
 
 func (g WSGateway) cacheDispatchUserProfile(ctx context.Context, kwargs map[string]any) ([]any, error) {
 	pubkey, _ := kwargs["pubkey"].(string)
-	profile, err := g.query.GetProfile(ctx, pubkey)
+	profile, err := g.query.GetProfile(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), pubkey)
 	if err != nil {
 		return nil, errors.New("profile fetch failed")
 	}
@@ -36,7 +38,7 @@ func (g WSGateway) cacheDispatchUserProfile(ctx context.Context, kwargs map[stri
 
 func (g WSGateway) cacheDispatchUserInfos(ctx context.Context, kwargs map[string]any) ([]any, error) {
 	pubkeys := toStringSlice(kwargs["pubkeys"])
-	result, err := g.query.GetUserInfos(ctx, pubkeys)
+	result, err := g.query.GetUserInfos(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), pubkeys)
 	if err != nil {
 		return nil, errors.New("profile batch fetch failed")
 	}

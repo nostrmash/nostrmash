@@ -67,6 +67,9 @@ func (s Service) GetEventWithProvenance(ctx context.Context, eventID string) (Ev
 
 func (s Service) getEventWithProvenance(ctx context.Context, eventID string, useFallback bool) (EventWithProvenanceResult, error) {
 	event, err := s.reader.GetEventWithProvenance(ctx, eventID)
+	if useFallback {
+		observeInitialLocal(ctx, readmodel.FallbackEventByID, err)
+	}
 	if err == nil {
 		if useFallback {
 			observeDirectLookup(ctx, fallbackEntityEvent, "local_hit")

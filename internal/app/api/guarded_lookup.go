@@ -75,22 +75,25 @@ func (r *noteRecovery) admitPrimary(
 	tags [][]string,
 	observation readmodel.ObservedEvent,
 ) (json.RawMessage, error) {
+	r.evidence.recovered(note, tags, observation.RelayObservations)
 	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
+		r.evidence.record(note.ID, noteWithheld)
 		metrics.IncNoteSummaryAdmission("withheld")
 		return nil, readmodel.ErrEventWithheld
 	}
 	if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
 		if errors.Is(err, readmodel.ErrEventWithheld) {
+			r.evidence.record(note.ID, noteWithheld)
 			metrics.IncNoteSummaryAdmission("withheld")
 		}
 		return nil, err
 	}
-	r.evidence.recovered(note, observation.RelayObservations)
 	age := time.Since(time.Unix(note.CreatedAt, 0))
 	protected := slices.ContainsFunc(tags, func(tag []string) bool {
 		return len(tag) != 0 && tag[0] == "-"
 	})
 	if protected || len(observation.RelayObservations) == 0 {
+		r.evidence.record(note.ID, noteReadThrough)
 		metrics.IncNoteSummaryAdmission("read_through")
 		reason := "unattributed"
 		if protected {
@@ -101,12 +104,16 @@ func (r *noteRecovery) admitPrimary(
 	}
 
 	writeCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
-	_, err := r.persist(writeCtx, note, observation.RelayObservations)
+	outcome, err := r.persist(writeCtx, note, observation.RelayObservations)
 	switch {
 	case err == nil:
+		if outcome.Present && !outcome.Inserted {
+			r.evidence.record(note.ID, noteAlreadyLocal)
+		}
 		metrics.IncNoteSummaryAdmission("admitted")
 		metrics.ObserveRecoveredNoteAge("admitted", age)
 	case errors.Is(err, readmodel.ErrEventWithheld):
+		r.evidence.record(note.ID, noteWithheld)
 		metrics.IncNoteSummaryAdmission("withheld")
 		metrics.ObserveRecoveredNoteAge("withheld", age)
 		return nil, err
@@ -115,6 +122,9 @@ func (r *noteRecovery) admitPrimary(
 		reason := "read_through"
 		if errors.Is(err, readmodel.ErrLookupOutsideRetention) {
 			reason = "outside_retention"
+			r.evidence.record(note.ID, noteOutsideRetention)
+		} else {
+			r.evidence.record(note.ID, noteReadThrough)
 		}
 		metrics.ObserveRecoveredNoteAge(reason, age)
 	default:
@@ -123,14 +133,20 @@ func (r *noteRecovery) admitPrimary(
 		metrics.ObserveRecoveredNoteAge("write_failed", age)
 		if transient {
 			r.enqueue(note, observation.RelayObservations)
+		} else {
+			r.evidence.record(note.ID, noteAdmissionUnsuccessful)
 		}
 		metrics.IncNoteSummaryAdmission("write_failed")
 	}
 	// A shared writer result never carries the caller's visibility decision.
 	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
+		r.evidence.record(note.ID, noteWithheld)
 		return nil, readmodel.ErrEventWithheld
 	}
 	if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
+		if errors.Is(err, readmodel.ErrEventWithheld) {
+			r.evidence.record(note.ID, noteWithheld)
+		}
 		return nil, err
 	}
 	return observation.RawJSON, nil
