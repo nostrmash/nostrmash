@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
@@ -17,6 +18,67 @@ import (
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
+
+func TestBoundedDirectLookupWaitsForCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := NewSplitClient(Config{Bounded: true})
+		ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackNoteSummary, "http_client")
+		held := make([]func(), cap(client.lookupSlots))
+		for i := range held {
+			release, err := client.reserveLookup(ctx, "event")
+			if err != nil {
+				t.Fatal(err)
+			}
+			held[i] = release
+		}
+
+		done := make(chan error, cap(client.directWaiters))
+		for range cap(done) {
+			go func() {
+				release, err := client.reserveLookup(ctx, "event")
+				if err == nil {
+					release()
+				}
+				done <- err
+			}()
+		}
+		synctest.Wait()
+		if got := len(client.directWaiters); got != cap(done) {
+			t.Errorf("queued %d direct lookups, want %d", got, cap(done))
+		}
+		if release, err := client.reserveLookup(ctx, "event"); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+			if release != nil {
+				release()
+			}
+			t.Errorf("a full waiting queue should reject new lookups: %v", err)
+		}
+
+		held[0]()
+		for range cap(done) {
+			if err := <-done; err != nil {
+				t.Errorf("waiter did not acquire the released lookup slot: %v", err)
+			}
+		}
+		release, err := client.reserveLookup(ctx, "event")
+		if err != nil {
+			held[1]()
+			t.Fatal(err)
+		}
+		defer held[1]()
+		defer release()
+
+		start := time.Now()
+		if release, err := client.reserveLookup(ctx, "event"); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+			if release != nil {
+				release()
+			}
+			t.Errorf("a lookup must be rejected when capacity stays full: %v", err)
+		}
+		if got := time.Since(start); got != directLookupSlotWait {
+			t.Errorf("waited %s for capacity, want %s", got, directLookupSlotWait)
+		}
+	})
+}
 
 func TestBoundedFallbackReservesDirectCapacity(t *testing.T) {
 	firstKey := strings.Repeat("a", 64)

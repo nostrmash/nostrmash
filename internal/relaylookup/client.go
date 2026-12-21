@@ -33,6 +33,7 @@ type Client struct {
 	log                 *slog.Logger
 	lookupSlots         chan struct{}
 	optionalSlots       chan struct{}
+	directWaiters       chan struct{}
 	pageBytes           int
 	profileHedge        bool
 	publicOnly          bool
@@ -63,6 +64,7 @@ const (
 	boundedLookupSlots    = 2
 	maxBoundedLookupSlots = 3
 	optionalLookupSlots   = 1
+	directLookupSlotWait  = 175 * time.Millisecond
 	boundedRelayFanout    = 3
 	boundedFrameBytes     = 256 << 10
 	boundedPageBytes      = 1 << 20
@@ -124,6 +126,7 @@ func NewSplitClient(cfg Config) *Client {
 	if cfg.Bounded {
 		client.lookupSlots = make(chan struct{}, min(max(cfg.LookupSlots, boundedLookupSlots), maxBoundedLookupSlots))
 		client.optionalSlots = make(chan struct{}, optionalLookupSlots)
+		client.directWaiters = make(chan struct{}, cap(client.lookupSlots))
 		client.pageBytes = boundedPageBytes
 		client.maxFanout = min(client.maxFanout, boundedRelayFanout)
 	}
@@ -515,18 +518,44 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 	}
 	select {
 	case c.lookupSlots <- struct{}{}:
-		return func() {
-			<-c.lookupSlots
-			if optional {
-				<-c.optionalSlots
-			}
-		}, nil
 	default:
+		err := readmodel.ErrFallbackLookupBusy
+		if optional {
+			<-c.optionalSlots
+		} else if readmodel.DirectLookupCaller(ctx, entity) != "" {
+			err = c.waitForDirectLookupSlot(ctx)
+		}
+		if err != nil {
+			if errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+				metrics.IncLookupFallbackRejection(entity, string(surface))
+			}
+			return nil, err
+		}
+	}
+	return func() {
+		<-c.lookupSlots
 		if optional {
 			<-c.optionalSlots
 		}
-		metrics.IncLookupFallbackRejection(entity, string(surface))
-		return nil, readmodel.ErrFallbackLookupBusy
+	}, nil
+}
+
+func (c *Client) waitForDirectLookupSlot(ctx context.Context) error {
+	select {
+	case c.directWaiters <- struct{}{}:
+		defer func() { <-c.directWaiters }()
+	default:
+		return readmodel.ErrFallbackLookupBusy
+	}
+	timer := time.NewTimer(directLookupSlotWait)
+	defer timer.Stop()
+	select {
+	case c.lookupSlots <- struct{}{}:
+		return nil
+	case <-timer.C:
+		return readmodel.ErrFallbackLookupBusy
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
