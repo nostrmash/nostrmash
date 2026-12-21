@@ -8,6 +8,7 @@ package readmodel
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -21,6 +22,12 @@ var ErrEventWithheld = errors.New("event observation withheld")
 // ErrLookupReadThrough means a verified receipt can be returned without a
 // durable write. It must not be reported as a successful local persistence.
 var ErrLookupReadThrough = errors.New("event observation is read-through only")
+
+// ErrLookupOutsideRetention is read-through for a note below the serving frontier.
+var ErrLookupOutsideRetention = fmt.Errorf("outside the note retention frontier: %w", ErrLookupReadThrough)
+
+// ErrInvalidLookupReceipt identifies a receipt the writer will never admit.
+var ErrInvalidLookupReceipt = errors.New("invalid or ineligible lookup receipt")
 
 // Profile is a projected profile read model (metadata event plus provenance).
 type Profile struct {

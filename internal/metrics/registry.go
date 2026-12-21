@@ -32,6 +32,11 @@ var (
 
 	ingestCheckpointFreshnessSeconds *prometheus.GaugeVec
 	lookupLocalTotal                 *prometheus.CounterVec
+	exactEventRelayReuse             *prometheus.CounterVec
+	noteRecovery                     *prometheus.CounterVec
+	noteLookupLocality               *prometheus.CounterVec
+	recoveredNoteRelayAge            *prometheus.HistogramVec
+	recoveredNoteAge                 *prometheus.HistogramVec
 	lookupFallbackTotal              *prometheus.CounterVec
 	lookupFallbackLatency            *prometheus.HistogramVec
 	lookupFallbackRejections         *prometheus.CounterVec
@@ -190,6 +195,28 @@ func registerCoreMetrics() {
 		},
 		[]string{"surface", "result"},
 	)
+	exactEventRelayReuse = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_lookup_event_relay_reuse_total",
+		Help: "Exact event relay lookups served from an in-flight lookup or a completed miss.",
+	}, []string{"result"})
+	noteRecovery = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_note_recovery_total",
+		Help: "Guarded note recovery outcomes by operation and failure reason.",
+	}, []string{"stage", "result"})
+	noteLookupLocality = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_note_lookup_locality_total",
+		Help: "Local outcomes for sampled repeat exact note lookups.",
+	}, []string{"result"})
+	recoveredNoteAge = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_recovered_note_age_seconds",
+		Help:    "Age of a verified kind-1 note recovered after a local miss, by admission disposition.",
+		Buckets: []float64{300, 3600, 21600, 86400, 604800, 2592000},
+	}, []string{"result"})
+	recoveredNoteRelayAge = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_sampled_recovered_note_relay_age_seconds",
+		Help:    "Age at the first attributable recovery of a sampled missing note, by configured lookup relay.",
+		Buckets: []float64{300, 3600, 21600, 86400, 604800, 2592000},
+	}, []string{"relay"})
 	lookupFallbackTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_lookup_fallback_total",
@@ -310,6 +337,11 @@ func registerCoreMetrics() {
 		primalWSRequestDuration,
 		ingestCheckpointFreshnessSeconds,
 		lookupLocalTotal,
+		exactEventRelayReuse,
+		noteRecovery,
+		noteLookupLocality,
+		recoveredNoteAge,
+		recoveredNoteRelayAge,
 		lookupFallbackTotal,
 		lookupFallbackLatency,
 		lookupFallbackRejections,
@@ -450,6 +482,31 @@ func IncLookupFallbackTimeout(entity, surface string) {
 func IncDirectLookupOutcome(surface, caller, result string) {
 	ensureRegistered()
 	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func IncExactEventRelayReuse(result string) {
+	ensureRegistered()
+	exactEventRelayReuse.WithLabelValues(result).Inc()
+}
+
+func IncNoteRecovery(stage, result string) {
+	ensureRegistered()
+	noteRecovery.WithLabelValues(stage, result).Inc()
+}
+
+func IncNoteLookupLocality(result string) {
+	ensureRegistered()
+	noteLookupLocality.WithLabelValues(result).Inc()
+}
+
+func ObserveSampledRecoveredNoteRelayAge(relay string, age time.Duration) {
+	ensureRegistered()
+	recoveredNoteRelayAge.WithLabelValues(relay).Observe(max(0, age.Seconds()))
+}
+
+func ObserveRecoveredNoteAge(result string, age time.Duration) {
+	ensureRegistered()
+	recoveredNoteAge.WithLabelValues(result).Observe(max(0, age.Seconds()))
 }
 
 func IncNoteSummaryAdmission(result string) {

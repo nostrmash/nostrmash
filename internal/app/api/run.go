@@ -221,6 +221,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
 	var guardedEventLookup func(context.Context, string) (json.RawMessage, error)
+	var observeNoteLocalLookup func(string, bool)
 	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
 		client, err := hydration.NewProfileAdmissionClient(path)
 		if err != nil {
@@ -232,6 +233,14 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		}
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
+			evidence := newNoteLookupEvidence(canonicalPublicHints(lookupClient.EventRelays()))
+			observeNoteLocalLookup = evidence.observe
+			recovery := &noteRecovery{
+				ctx: ctx, reader: queryStore, write: client.PersistFallbackEventObservations,
+				evidence: evidence, tasks: make(chan noteRecoveryTask, noteRecoveryQueueLimit),
+				pending: make(map[string]struct{}), approved: canonicalPublicHints(cfg.Relay.URLs),
+			}
+			go recovery.run()
 			guardedEventLookup = func(ctx context.Context, eventID string) (json.RawMessage, error) {
 				observations, err := lookupClient.FetchObservedEventsByIDs(ctx, []string{eventID})
 				if err != nil {
@@ -255,7 +264,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				}
 				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary {
 					note := store.GuardedNoteSource{ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt}
-					return admitRecoveredPrimaryNote(ctx, queryStore, client.PersistFallbackEventObservations, note, event.Tags, observation)
+					return recovery.admitPrimary(ctx, note, event.Tags, observation)
 				}
 				visible, err := queryStore.GuardedNoteVisible(ctx, eventID, event.Pubkey, event.CreatedAt)
 				if err != nil {
@@ -299,6 +308,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		FallbackProfilePersister:        profilePersister,
 		FallbackEventPersister:          eventPersister,
 		GuardedEventLookup:              guardedEventLookup,
+		ObserveNoteLocalLookup:          observeNoteLocalLookup,
 		ThreadAdmissionEnabled:          cfg.RelayFallback.ThreadAdmission,
 		FallbackFetchTrustMode:          cfg.Shared.TrustPolicy.FallbackFetchMode,
 		FallbackFetchMinimumScore:       cfg.Shared.TrustPolicy.MinimumScore,

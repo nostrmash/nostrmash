@@ -60,7 +60,7 @@ func TestLifecycleServingHydrationUsesCurrentPolicyAndSignedDeletionEvidence(t *
 	apply(newer, profile, nil)
 	apply(older, profile, readmodel.ErrEventWithheld)
 	id, closed := lifecycleSigned(t, 1, now.Add(-2*time.Hour), "verified lookup behind the canonical frontier")
-	apply(closed, note, readmodel.ErrLookupReadThrough)
+	apply(closed, note, readmodel.ErrLookupOutsideRetention)
 	_, deletion := lifecycleSigned(t, 5, now, "deletion", []string{"e", id})
 	apply(deletion, publish, nil)
 	apply(closed, note, readmodel.ErrEventWithheld)

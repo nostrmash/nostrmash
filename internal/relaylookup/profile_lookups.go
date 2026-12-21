@@ -91,7 +91,7 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	if release != nil {
 		// Waiters can cancel independently. The owner's original budget and the
 		// relay timeout still bound the shared network operation.
-		deadline := profileLookupDeadline(ctx, c.timeout)
+		deadline := sharedLookupDeadline(ctx, c.timeout)
 		workCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 		go func() {
 			defer cancel()
@@ -121,7 +121,7 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	return found, firstErr
 }
 
-func profileLookupDeadline(ctx context.Context, timeout time.Duration) time.Time {
+func sharedLookupDeadline(ctx context.Context, timeout time.Duration) time.Time {
 	deadline := time.Now().Add(timeout)
 	if parent, ok := ctx.Deadline(); ok && parent.Before(deadline) {
 		return parent
@@ -169,7 +169,7 @@ func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *p
 
 	if len(keys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
 		c.maybeRefreshProfile(keys[0], found[keys[0]], page.relays)
-		c.maybeEvaluateLookup(ctx, "profile", keys[0], relays, budget)
+		c.maybeEvaluateLookup(ctx, "profile", keys[0], relays, budget, false)
 	}
 	close(batch.done)
 }

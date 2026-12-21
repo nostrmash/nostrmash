@@ -14,6 +14,10 @@ import (
 
 func (s eventService) getEventWithFallback(ctx context.Context, eventID string) (json.RawMessage, bool, error) {
 	raw, err := s.reader.GetEventRawByID(ctx, eventID)
+	if s.observeNoteLocalLookup != nil && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary &&
+		(err == nil || errors.Is(err, readmodel.ErrNotFound)) {
+		s.observeNoteLocalLookup(eventID, err == nil)
+	}
 	if err == nil {
 		metrics.ObserveLookupLocal("event_by_id", true)
 		observeDirectLookup(ctx, fallbackEntityEvent, "local_hit")

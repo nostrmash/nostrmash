@@ -22,6 +22,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/relayregistry"
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 	"github.com/nostrmash/nostrmash/internal/replay"
@@ -786,7 +787,7 @@ func (r runner) admitProfileObservation(ctx context.Context, observation hydrati
 
 func (r runner) admitEventObservation(ctx context.Context, observation hydration.EventObservation) error {
 	if !slices.Contains(r.kinds, 1) || !slices.Contains(r.admission.baseline, observation.Receipt.RelayURL) {
-		return errors.New("event lookup admission requires a configured public-note relay")
+		return fmt.Errorf("%w: event lookup admission requires a configured public-note relay", readmodel.ErrInvalidLookupReceipt)
 	}
 	return r.admitLookupObservation(ctx, observation.Receipt.RelayURL, observation.Receipt.RawJSON,
 		func(write context.Context, relayURL string, payload []byte) error {

@@ -60,6 +60,9 @@ func (s *PostgresStore) hydrateVerifiedLifecycleEvent(ctx context.Context, tx pg
 		if pending || !complete {
 			return CanonicalInsertResult{}, readmodel.ErrEventWithheld
 		}
+		if closed {
+			return CanonicalInsertResult{}, readmodel.ErrLookupOutsideRetention
+		}
 		return CanonicalInsertResult{}, readmodel.ErrLookupReadThrough
 	}
 	if intent == lifecycle.CurrentCandidate {

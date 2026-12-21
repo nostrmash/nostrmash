@@ -39,6 +39,33 @@ type EventObservation struct {
 	Receipt readmodel.RelayEventObservation
 }
 
+type lookupAdmissionError struct {
+	reason string
+	err    error
+}
+
+func (e lookupAdmissionError) Error() string { return e.err.Error() }
+func (e lookupAdmissionError) Unwrap() error { return e.err }
+
+// LookupAdmissionFailure separates transient intake pressure from a receipt
+// that the canonical writer rejected. All reason labels are fixed here.
+func LookupAdmissionFailure(err error) (reason string, retryable bool) {
+	var failure lookupAdmissionError
+	var timeout net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return "timeout", true
+	case errors.Is(err, context.Canceled):
+		return "canceled", true
+	case errors.Is(err, readmodel.ErrInvalidLookupReceipt):
+		return "invalid_receipt", false
+	case errors.As(err, &failure):
+		return failure.reason, true
+	default:
+		return "writer_error", false
+	}
+}
+
 type ProfileAdmissionClient struct {
 	client *http.Client
 	slot   chan struct{}
@@ -79,10 +106,10 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 	case c.slot <- struct{}{}:
 		defer func() { <-c.slot }()
 	default:
-		return errors.New("lookup admission caller is busy")
+		return lookupAdmissionError{"caller_busy", errors.New("lookup admission caller is busy")}
 	}
 	if len(observations) == 0 || len(observations) > maxProfileObservations {
-		return errors.New("lookup admission requires bounded signed relay observations")
+		return fmt.Errorf("%w: lookup admission requires bounded signed relay observations", readmodel.ErrInvalidLookupReceipt)
 	}
 	ctx, cancel := context.WithTimeout(ctx, profileAdmissionTimeout)
 	defer cancel()
@@ -92,7 +119,7 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 	})
 	for _, receipt := range receipts {
 		if len(receipt.RawJSON) > maxProfileObservationSize {
-			return errors.New("relay observation exceeds the frame limit")
+			return fmt.Errorf("%w: relay observation exceeds the frame limit", readmodel.ErrInvalidLookupReceipt)
 		}
 		payload, err := json.Marshal(envelope(receipt))
 		if err != nil {
@@ -105,17 +132,32 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := c.client.Do(req)
 		if err != nil {
-			return err
+			return lookupAdmissionError{"transport", err}
 		}
 		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusForbidden {
+		statusError := fmt.Errorf("lookup admission responded with HTTP %d", resp.StatusCode)
+		switch resp.StatusCode {
+		case http.StatusNoContent:
+		case http.StatusForbidden:
 			return readmodel.ErrEventWithheld
-		}
-		if resp.StatusCode == http.StatusAccepted {
+		case http.StatusAccepted:
+			if resp.Header.Get("X-Nostrmash-Admission-Result") == "outside_retention" {
+				return readmodel.ErrLookupOutsideRetention
+			}
 			return readmodel.ErrLookupReadThrough
-		}
-		if resp.StatusCode != http.StatusNoContent {
-			return fmt.Errorf("lookup admission responded with HTTP %d", resp.StatusCode)
+		case http.StatusTooManyRequests:
+			if resp.Header.Get("X-Nostrmash-Admission-Result") == "writer_busy" {
+				return lookupAdmissionError{"writer_busy", statusError}
+			}
+			return lookupAdmissionError{"rate_limited", statusError}
+		case http.StatusGatewayTimeout:
+			return lookupAdmissionError{"timeout", statusError}
+		case http.StatusServiceUnavailable:
+			return lookupAdmissionError{"writer_unavailable", statusError}
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			return fmt.Errorf("%w: %v", readmodel.ErrInvalidLookupReceipt, statusError)
+		default:
+			return statusError
 		}
 	}
 	return nil
@@ -247,6 +289,7 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		case slot <- struct{}{}:
 			defer func() { <-slot }()
 		default:
+			w.Header().Set("X-Nostrmash-Admission-Result", "writer_busy")
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
@@ -269,6 +312,13 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		defer cancel()
 		if err := admit(request, observation); err != nil {
 			switch {
+			case errors.Is(err, readmodel.ErrLookupOutsideRetention):
+				w.Header().Set("X-Nostrmash-Admission-Result", "outside_retention")
+				w.WriteHeader(http.StatusAccepted)
+			case errors.Is(err, readmodel.ErrInvalidLookupReceipt):
+				w.WriteHeader(http.StatusUnprocessableEntity)
+			case errors.Is(err, context.DeadlineExceeded):
+				w.WriteHeader(http.StatusGatewayTimeout)
 			case errors.Is(err, readmodel.ErrLookupReadThrough):
 				w.WriteHeader(http.StatusAccepted)
 			case r.URL.Path == "/event" && errors.Is(err, readmodel.ErrEventWithheld):

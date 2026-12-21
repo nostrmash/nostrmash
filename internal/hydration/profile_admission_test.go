@@ -56,9 +56,10 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := client.PersistFallbackEventObservations(ctx, "wanted", []readmodel.RelayEventObservation{receipt}); err == nil ||
-		!strings.Contains(err.Error(), "HTTP 429") {
-		t.Fatalf("event lookup received an independent quota: %v", err)
+	err = client.PersistFallbackEventObservations(ctx, "wanted", []readmodel.RelayEventObservation{receipt})
+	reason, retryable := LookupAdmissionFailure(err)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 429") || reason != "rate_limited" || !retryable {
+		t.Fatalf("event lookup received an independent quota or lost retry classification: %v", err)
 	}
 	if len(events) != 2 || (<-events).EventID != "wanted" || (<-events).EventID != "wanted" {
 		t.Fatal("incorrect event observation reached the shared listener")

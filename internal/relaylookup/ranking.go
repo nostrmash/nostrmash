@@ -129,7 +129,6 @@ func (c *Client) rankLookupRelays(entity string, relays []string, fanout int) []
 	if chosen == candidates[0] {
 		return relays
 	}
-	metrics.IncLookupRelayEvaluation(entity, "selected")
 	ordered := slices.Clone(relays)
 	i := slices.Index(ordered, chosen)
 	ordered[fanout-1], ordered[i] = ordered[i], ordered[fanout-1]
@@ -238,22 +237,27 @@ func lookupEvaluationBudget(ctx context.Context, timeout time.Duration) time.Dur
 // Sample completed primary lookups outside the request path. Counterpart
 // relays get the same deadline, so early cancellation on a successful
 // foreground read cannot turn an unobserved reply into a sampled miss.
-func (c *Client) maybeEvaluateLookup(ctx context.Context, entity, key string, relays []string, budget time.Duration) {
-	if c.ranking == nil || (entity == "profile" && c.profileHedge) || budget <= 0 || !isRankingKey(key) ||
-		readmodel.DirectLookupCaller(ctx, entity) == "" {
-		return
-	}
-	if _, hinted := readmodel.EventLookupHintFor(ctx, key); hinted {
+func (c *Client) maybeEvaluateLookup(ctx context.Context, entity, key string, relays []string, budget time.Duration, routedByHint bool) {
+	if c.ranking == nil || !isLookupKey(key) || readmodel.DirectLookupCaller(ctx, entity) == "" {
 		return
 	}
 	draw, err := rand.Int(rand.Reader, big.NewInt(rankingSampleEvery))
 	if err != nil || draw.Sign() != 0 {
 		return
 	}
-	c.evaluateEligibleLookup(entity, key, relays, budget)
+	switch {
+	case budget <= 0:
+		metrics.IncLookupRelayEvaluation(entity, "skip_budget")
+	case routedByHint:
+		metrics.IncLookupRelayEvaluation(entity, "skip_hint")
+	case entity == "profile" && c.profileHedge:
+		metrics.IncLookupRelayEvaluation(entity, "skip_hedge")
+	default:
+		c.evaluateEligibleLookup(entity, key, relays, budget)
+	}
 }
 
-func isRankingKey(key string) bool {
+func isLookupKey(key string) bool {
 	if len(key) != 64 {
 		return false
 	}

@@ -30,6 +30,14 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: alertmanager_notifications(_failed)?_total
+        action: keep
+
   - job_name: nostrmash-api
     metrics_path: /metrics
     static_configs:
