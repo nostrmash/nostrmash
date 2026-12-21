@@ -104,7 +104,7 @@ func (r *noteRecovery) admitPrimary(
 	}
 
 	writeCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
-	_, err := r.persist(writeCtx, note.ID, observation.RelayObservations)
+	outcome, err := r.persist(writeCtx, note.ID, observation.RelayObservations)
 	switch {
 	case err == nil:
 		metrics.IncNoteSummaryAdmission("admitted")
@@ -130,10 +130,12 @@ func (r *noteRecovery) admitPrimary(
 		metrics.ObserveRecoveredNoteAge("write_failed", age)
 		if errors.Is(err, readmodel.ErrLookupTrustExcluded) {
 			r.evidence.record(note.ID, noteTrustExcluded)
-		} else if transient {
-			r.enqueue(note, observation.RelayObservations)
-		} else {
-			r.evidence.record(note.ID, noteAdmissionUnsuccessful)
+		} else if !outcome.Present {
+			if transient {
+				r.enqueue(note, observation.RelayObservations)
+			} else {
+				r.evidence.record(note.ID, noteAdmissionUnsuccessful)
+			}
 		}
 		// Pressure can leave the note readable under the existing policy.
 		// Recheck for a deletion before returning it to the caller.
