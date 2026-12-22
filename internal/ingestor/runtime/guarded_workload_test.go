@@ -15,6 +15,7 @@ import (
 
 type guardedWorkloadRow struct {
 	requested   int
+	clientBusy  int
 	quotaDenied int
 	entered     int
 	completed   int
@@ -25,10 +26,10 @@ type guardedWorkloadRow struct {
 // historical scheduler. This uses the real continuous lease and writer path,
 // with a deterministic approximation of request arrival and receipt quota.
 func TestGuardedAdmissionWorkload(t *testing.T) {
-	runGuardedAdmissionWorkload(t, nil)
+	runGuardedAdmissionWorkload(t, nil, false)
 }
 
-func runGuardedAdmissionWorkload(t *testing.T, setup func(context.Context, *continuousAdmission)) map[readmodel.AdmissionWorkload]guardedWorkloadRow {
+func runGuardedAdmissionWorkload(t *testing.T, setup func(context.Context, *continuousAdmission), primaryBursts bool) map[readmodel.AdmissionWorkload]guardedWorkloadRow {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "admission.json")
 	results := make(map[readmodel.AdmissionWorkload]guardedWorkloadRow)
@@ -89,6 +90,9 @@ func runGuardedAdmissionWorkload(t *testing.T, setup func(context.Context, *cont
 				case lookupClient <- struct{}{}:
 					defer func() { <-lookupClient }()
 				default:
+					mu.Lock()
+					row.clientBusy++
+					mu.Unlock()
 					return
 				}
 				// Production consumes a receipt-window position before the
@@ -153,6 +157,20 @@ func runGuardedAdmissionWorkload(t *testing.T, setup func(context.Context, *cont
 					case <-ctx.Done():
 						return
 					case <-cadence.C:
+						if primaryBursts && stream.class == readmodel.AdmissionPrimaryNote {
+							// These are distinct notes after compatible same-note
+							// callers share their write on the API side. Exercise
+							// guarded contention at three arrivals within 110ms.
+							for _, delay := range []time.Duration{0, 30 * time.Millisecond, 110 * time.Millisecond} {
+								go func() {
+									time.Sleep(delay)
+									if ctx.Err() == nil {
+										attempt(stream.class, stream.lifetime)
+									}
+								}()
+							}
+							continue
+						}
 						attempt(stream.class, stream.lifetime)
 					}
 				}
@@ -170,8 +188,8 @@ func runGuardedAdmissionWorkload(t *testing.T, setup func(context.Context, *cont
 			if n := len(row.delays); n > 0 {
 				p95 = row.delays[(n-1)*95/100]
 			}
-			t.Logf("%q requested=%d quota_denied=%d entered=%d complete=%d p95=%s",
-				class, row.requested, row.quotaDenied, row.entered, row.completed, p95)
+			t.Logf("%q requested=%d client_busy=%d quota_denied=%d entered=%d complete=%d p95=%s",
+				class, row.requested, row.clientBusy, row.quotaDenied, row.entered, row.completed, p95)
 			events += row.entered
 		}
 		if events > int(measure/time.Second)*rate || workloads[""].completed < 900 {

@@ -10,10 +10,23 @@ import (
 )
 
 func TestFairGuardedAdmissionWorkload(t *testing.T) {
-	results := runGuardedAdmissionWorkload(t, func(ctx context.Context, guard *continuousAdmission) {
+	startDispatch := func(ctx context.Context, guard *continuousAdmission) {
 		guard.dispatch = newContinuousDispatch(guard)
 		go guard.dispatch.run(ctx)
+	}
+	t.Run("sustained", func(t *testing.T) {
+		assertGuardedClassProgress(t, runGuardedAdmissionWorkload(t, startDispatch, false))
 	})
+	t.Run("restored_primary_bursts", func(t *testing.T) {
+		runGuardedAdmissionWorkload(t, nil, true)
+	})
+	t.Run("fair_primary_bursts", func(t *testing.T) {
+		assertGuardedClassProgress(t, runGuardedAdmissionWorkload(t, startDispatch, true))
+	})
+}
+
+func assertGuardedClassProgress(t *testing.T, results map[readmodel.AdmissionWorkload]guardedWorkloadRow) {
+	t.Helper()
 	for _, class := range []readmodel.AdmissionWorkload{
 		readmodel.AdmissionPrimaryNote, readmodel.AdmissionPrimaryProfile,
 		readmodel.AdmissionDeferredNote, readmodel.AdmissionProfileRefresh,
