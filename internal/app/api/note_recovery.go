@@ -19,7 +19,6 @@ const (
 	// The canonical event writer accepts receipts up to ten seconds old.
 	noteRecoveryReceiptLifetime = 9 * time.Second
 	noteRecoveryAttemptTimeout  = 2 * time.Second
-	noteRecoveryReadbackTimeout = 50 * time.Millisecond
 )
 
 type noteRecoveryTask struct {
@@ -41,7 +40,6 @@ type noteRecovery struct {
 	mu       sync.Mutex
 	pending  map[string]struct{}
 	approved []string
-	primary  *primaryNoteAdmission
 }
 
 func (r *noteRecovery) approvedReceipts(receipts []readmodel.RelayEventObservation) []readmodel.RelayEventObservation {
@@ -53,55 +51,19 @@ func (r *noteRecovery) approvedReceipts(receipts []readmodel.RelayEventObservati
 	})
 }
 
-func (r *noteRecovery) persist(ctx context.Context, note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
+func (r *noteRecovery) persist(ctx context.Context, id string, receipts []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
 	receipts = r.approvedReceipts(receipts)
 	if len(receipts) == 0 {
 		metrics.IncNoteRecovery("foreground", "unapproved_source")
 		return hydration.NoteAdmission{}, readmodel.ErrLookupReadThrough
 	}
-	return r.persistApproved(ctx, note, receipts)
-}
-
-func (r *noteRecovery) persistApproved(ctx context.Context, note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
-	outcome, err := r.write(ctx, note.ID, receipts)
-	if !outcome.Present && hydration.AmbiguousLookupAdmission(err) {
-		outcome, err = r.reconcileAdmission(ctx, note, err)
-	}
+	outcome, err := r.write(ctx, id, receipts)
 	if outcome.Inserted {
-		r.evidence.admitted(note.ID)
+		r.evidence.admitted(id)
 	} else if outcome.Present {
-		r.evidence.record(note.ID, noteAlreadyLocal)
+		r.evidence.record(id, noteAlreadyLocal)
 	}
 	return outcome, err
-}
-
-func (r *noteRecovery) reconcileAdmission(ctx context.Context, note store.GuardedNoteSource, original error) (hydration.NoteAdmission, error) {
-	workload := string(readmodel.AdmissionWorkloadFrom(ctx))
-	if ctx.Err() != nil {
-		metrics.IncLookupAdmission(workload, "reconcile", "unconfirmed")
-		return hydration.NoteAdmission{}, original
-	}
-	check, cancel := context.WithTimeout(ctx, noteRecoveryReadbackTimeout)
-	defer cancel()
-	_, err := r.reader.GetEventRawByID(check, note.ID)
-	switch {
-	case err == nil:
-		switch visibilityErr := checkPrimaryNoteReadThrough(check, r.reader, note); {
-		case visibilityErr == nil:
-			metrics.IncLookupAdmission(workload, "reconcile", "observed_local")
-			return hydration.NoteAdmission{Present: true}, nil
-		case errors.Is(visibilityErr, readmodel.ErrEventWithheld):
-			metrics.IncLookupAdmission(workload, "reconcile", "withheld")
-			return hydration.NoteAdmission{}, visibilityErr
-		default:
-			metrics.IncLookupAdmission(workload, "reconcile", "unconfirmed")
-		}
-	case errors.Is(err, readmodel.ErrNotFound):
-		metrics.IncLookupAdmission(workload, "reconcile", "absent_at_check")
-	default:
-		metrics.IncLookupAdmission(workload, "reconcile", "unconfirmed")
-	}
-	return hydration.NoteAdmission{}, original
 }
 
 func (r *noteRecovery) enqueue(note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) {
@@ -178,7 +140,7 @@ func (r *noteRecovery) retry(task noteRecoveryTask) {
 		if errors.Is(err, readmodel.ErrNotFound) {
 			err = checkPrimaryNoteReadThrough(ctx, r.reader, task.note)
 			if err == nil {
-				outcome, err = r.persist(ctx, task.note, receipts)
+				outcome, err = r.persist(ctx, task.note.ID, receipts)
 			}
 		}
 		cancel()
