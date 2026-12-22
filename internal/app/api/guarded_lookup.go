@@ -104,11 +104,25 @@ func (r *noteRecovery) admitPrimary(
 	}
 
 	writeCtx := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
-	outcome, err := r.persist(writeCtx, note.ID, observation.RelayObservations)
+	outcome, shared, err := r.persistPrimary(writeCtx, note, observation.RelayObservations)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
+		err = readmodel.ErrEventWithheld
+	}
+	// An acknowledgement from a joined write cannot establish the waiting
+	// caller's eligibility to serve the note.
+	recheck := shared || err != nil && outcome.Present
+	if recheck && !errors.Is(err, readmodel.ErrEventWithheld) {
+		if visibilityErr := checkPrimaryNoteReadThrough(ctx, r.reader, note); visibilityErr != nil {
+			err = visibilityErr
+			if !errors.Is(err, readmodel.ErrEventWithheld) {
+				return nil, err
+			}
+		}
+	}
 	switch {
-	case err == nil:
-		metrics.IncNoteSummaryAdmission("admitted")
-		metrics.ObserveRecoveredNoteAge("admitted", age)
 	case errors.Is(err, readmodel.ErrEventWithheld):
 		r.evidence.record(note.ID, noteWithheld)
 		metrics.IncNoteSummaryAdmission("withheld")
@@ -124,8 +138,14 @@ func (r *noteRecovery) admitPrimary(
 			r.evidence.record(note.ID, noteReadThrough)
 		}
 		metrics.ObserveRecoveredNoteAge(reason, age)
+	case err == nil || outcome.Present:
+		metrics.IncNoteSummaryAdmission("admitted")
+		metrics.ObserveRecoveredNoteAge("admitted", age)
 	default:
 		reason, transient := hydration.LookupAdmissionFailure(err)
+		if errors.Is(err, errPrimaryAdmissionWaitersFull) {
+			reason, transient = "shared_waiter_busy", true
+		}
 		metrics.IncNoteRecovery("foreground", reason)
 		metrics.ObserveRecoveredNoteAge("write_failed", age)
 		if errors.Is(err, readmodel.ErrLookupTrustExcluded) {
@@ -139,7 +159,12 @@ func (r *noteRecovery) admitPrimary(
 		}
 		// Pressure can leave the note readable under the existing policy.
 		// Recheck for a deletion before returning it to the caller.
-		if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
+		if !recheck {
+			err = checkPrimaryNoteReadThrough(ctx, r.reader, note)
+		} else {
+			err = nil
+		}
+		if err != nil {
 			if errors.Is(err, readmodel.ErrEventWithheld) {
 				r.evidence.record(note.ID, noteWithheld)
 				metrics.IncNoteSummaryAdmission("withheld")
