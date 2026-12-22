@@ -128,14 +128,18 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
                 raise ValueError("dispatch receipt requires operator reconciliation")
             prior = json.loads(marker.read_text())
             ordinary = {"project", "from", "to"}
-            if (not isinstance(prior, dict) or set(prior) not in (ordinary, ordinary | {"finalize"})
+            finalizing = ordinary | {"finalize", "deploy_verified"}
+            if (not isinstance(prior, dict) or set(prior) not in (ordinary, finalizing)
                     or not SHA.fullmatch(str(prior["from"])) or prior["project"] != project or prior["to"] != deployed):
                 raise ValueError("deployment result is unresolved; reconcile Coolify before retrying")
             if prior["from"] == prior["to"]:
                 raise ValueError("same-source deployment needs configuration or migration evidence before retrying")
-            if reason := prior.get("finalize"):
+            if "finalize" in prior:
+                reason = prior["finalize"]
                 if finalize_hook is None or reason not in (*FORCED_REASONS, "runtime"):
                     raise ValueError("the deployment receipt requires its recovery finalizer")
+                if prior["deploy_verified"] is not True:
+                    raise ValueError("deployment success is unresolved; verify the deployment result before archive finalization")
                 subprocess.run([finalize_hook, prior["from"], deployed, reason], check=True, timeout=600)
                 if deployed_source(project) != deployed:
                     raise ValueError("deployed source changed during release finalization")
@@ -155,11 +159,14 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
         receipt = {"project": project, "from": deployed, "to": proposed}
         if finalize_hook is not None:
             receipt["finalize"] = reason
+            receipt["deploy_verified"] = False
         record_dispatch(marker, receipt)
         subprocess.run([deploy_hook, deployed, proposed, reason], check=True, timeout=1200)
         if deployed_source(project) != proposed:
             raise ValueError("healthy application roles have yet to confirm the proposed source")
         if finalize_hook is not None:
+            receipt["deploy_verified"] = True
+            record_dispatch(marker, receipt)
             subprocess.run([finalize_hook, deployed, proposed, reason], check=True, timeout=600)
             if deployed_source(project) != proposed:
                 raise ValueError("deployed source changed during release finalization")

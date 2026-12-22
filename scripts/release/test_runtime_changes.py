@@ -191,17 +191,29 @@ class RuntimeChangesTest(unittest.TestCase):
                     dispatch()
                 self.assertEqual([prepare, deploy], [call.args[0][0] for call in called.call_args_list])
             with mock.patch.object(classifier, "deployed_source", return_value=proposed), \
-                    mock.patch.object(classifier.subprocess, "run", side_effect=[subprocess.TimeoutExpired("finalize", 1), None]) as called:
+                    mock.patch.object(classifier.subprocess, "run") as called:
+                with self.assertRaisesRegex(ValueError, "deployment success is unresolved"):
+                    dispatch()
+                self.assertTrue(marker.exists())
+                called.assert_not_called()
+
+            # Use a new isolated release attempt after operator reconciliation.
+            marker.unlink()
+            with mock.patch.object(classifier, "deployed_source", side_effect=[old, old, proposed]), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy"}), \
+                    mock.patch.object(classifier.subprocess, "run", side_effect=[None, None, subprocess.TimeoutExpired("finalize", 1)]) as called:
                 with self.assertRaises(subprocess.TimeoutExpired):
                     dispatch()
                 self.assertTrue(marker.exists())
+                self.assertTrue(json.loads(marker.read_text())["deploy_verified"])
+            with mock.patch.object(classifier, "deployed_source", return_value=proposed), \
+                    mock.patch.object(classifier.subprocess, "run") as called:
                 self.assertEqual("confirmed_after_restart", dispatch()["action"])
                 self.assertFalse(marker.exists())
-                self.assertEqual([[finalize, old, proposed, "runtime"]] * 2,
-                                 [call.args[0] for call in called.call_args_list])
+                self.assertEqual([finalize, old, proposed, "runtime"], called.call_args.args[0])
 
             classifier.record_dispatch(marker, {"project": "fixture", "from": proposed, "to": proposed,
-                                                "finalize": "infrastructure"})
+                                                "finalize": "infrastructure", "deploy_verified": True})
             with mock.patch.object(classifier, "deployed_source", return_value=proposed), \
                     mock.patch.object(classifier.subprocess, "run") as called:
                 with self.assertRaisesRegex(ValueError, "configuration or migration evidence"):
