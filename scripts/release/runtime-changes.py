@@ -109,15 +109,16 @@ def record_dispatch(marker, receipt):
             temporary.unlink(missing_ok=True)
 
 
-def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_hook):
+def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_hook, finalize_hook=None):
     """Hold release ownership through healthy exact-source confirmation."""
     if (directory.is_symlink() or not directory.is_dir()
             or directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.geteuid()):
         raise ValueError("a private release state directory is required")
     if not SHA.fullmatch(proposed):
         raise ValueError("give the exact proposed SHA")
-    if not all(hook.is_absolute() and hook.is_file() for hook in (prepare_hook, deploy_hook)):
-        raise ValueError("operator prepare and deploy hooks must be absolute files")
+    hooks = (prepare_hook, deploy_hook) if finalize_hook is None else (prepare_hook, deploy_hook, finalize_hook)
+    if not all(hook.is_absolute() and hook.is_file() for hook in hooks):
+        raise ValueError("operator release hooks must be absolute files")
     marker = directory / "in-flight.json"
     with (directory / ".deployment.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -126,11 +127,22 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
             if marker.stat().st_size > 1024:
                 raise ValueError("dispatch receipt requires operator reconciliation")
             prior = json.loads(marker.read_text())
-            if (not isinstance(prior, dict) or set(prior) != {"project", "from", "to"}
+            ordinary = {"project", "from", "to"}
+            finalizing = ordinary | {"finalize", "deploy_verified"}
+            if (not isinstance(prior, dict) or set(prior) not in (ordinary, finalizing)
                     or not SHA.fullmatch(str(prior["from"])) or prior["project"] != project or prior["to"] != deployed):
                 raise ValueError("deployment result is unresolved; reconcile Coolify before retrying")
             if prior["from"] == prior["to"]:
                 raise ValueError("same-source deployment needs configuration or migration evidence before retrying")
+            if "finalize" in prior:
+                reason = prior["finalize"]
+                if finalize_hook is None or reason not in (*FORCED_REASONS, "runtime"):
+                    raise ValueError("the deployment receipt requires its recovery finalizer")
+                if prior["deploy_verified"] is not True:
+                    raise ValueError("deployment success is unresolved; verify the deployment result before archive finalization")
+                subprocess.run([finalize_hook, prior["from"], deployed, reason], check=True, timeout=600)
+                if deployed_source(project) != deployed:
+                    raise ValueError("deployed source changed during release finalization")
             marker.unlink()
             sync_directory(directory)
             if proposed == deployed:
@@ -144,10 +156,20 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
         subprocess.run([prepare_hook, deployed, proposed, reason], check=True, timeout=600)
         if deployed_source(project) != deployed:
             raise ValueError("deployed source changed after release preparation")
-        record_dispatch(marker, {"project": project, "from": deployed, "to": proposed})
+        receipt = {"project": project, "from": deployed, "to": proposed}
+        if finalize_hook is not None:
+            receipt["finalize"] = reason
+            receipt["deploy_verified"] = False
+        record_dispatch(marker, receipt)
         subprocess.run([deploy_hook, deployed, proposed, reason], check=True, timeout=1200)
         if deployed_source(project) != proposed:
             raise ValueError("healthy application roles have yet to confirm the proposed source")
+        if finalize_hook is not None:
+            receipt["deploy_verified"] = True
+            record_dispatch(marker, receipt)
+            subprocess.run([finalize_hook, deployed, proposed, reason], check=True, timeout=600)
+            if deployed_source(project) != proposed:
+                raise ValueError("deployed source changed during release finalization")
         marker.unlink()
         sync_directory(directory)
         return {**decision, "deployed": proposed}
@@ -162,6 +184,7 @@ def main():
     parser.add_argument("--dispatch-state", type=Path, help="private release-lock and in-flight receipt directory")
     parser.add_argument("--prepare-hook", type=Path, help="operator hook that verifies funding and exact rollback custody")
     parser.add_argument("--deploy-hook", type=Path, help="operator hook that deploys the exact source and waits for completion")
+    parser.add_argument("--finalize-hook", type=Path, help="verify candidate custody and rotate after successful deployment")
     parser.add_argument("--alert-hook", type=Path, help="operator hook that delivers a bounded dispatch failure receipt")
     args = parser.parse_args()
     if (args.deployed is None) == (args.compose_project is None):
@@ -169,12 +192,14 @@ def main():
     hooks = (args.dispatch_state, args.prepare_hook, args.deploy_hook, args.alert_hook)
     if any(hooks) and (not all(hooks) or args.compose_project is None):
         parser.error("dispatch needs state, prepare, deploy and alert options and --compose-project")
+    if args.finalize_hook is not None and args.dispatch_state is None:
+        parser.error("release finalization requires the serialized dispatcher")
     if args.alert_hook is not None and (not args.alert_hook.is_absolute() or not args.alert_hook.is_file()):
         parser.error("the alert hook must be an absolute operator-owned file")
     try:
         if args.dispatch_state is not None:
             result = dispatch(args.dispatch_state, args.compose_project, args.proposed, args.force,
-                              args.prepare_hook, args.deploy_hook)
+                              args.prepare_hook, args.deploy_hook, args.finalize_hook)
             print(json.dumps(result, sort_keys=True))
             return
         deployed = args.deployed if args.compose_project is None else deployed_source(args.compose_project)
