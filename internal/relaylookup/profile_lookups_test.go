@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
@@ -152,6 +153,50 @@ func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
 			}
 			if calls.Load() != 2 {
 				t.Fatalf("relay requests = %d, want 2", calls.Load())
+			}
+		})
+	}
+}
+
+func TestProfileMissDoesNotHideMetadataAfterRelayScopeChanges(t *testing.T) {
+	for _, change := range []string{"pool", "cooldown"} {
+		t.Run(change, func(t *testing.T) {
+			key, err := btcec.NewPrivateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer := buildSignedKind0Event(t, key, time.Now().Unix(), `{"name":"new profile"}`)
+			pubkey := newer["pubkey"].(string)
+			var misses atomic.Int32
+			missing := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+				misses.Add(1)
+				if err := conn.WriteJSON([]any{"EOSE", sub}); err != nil {
+					t.Error(err)
+				}
+			})
+			covered := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+				if err := conn.WriteJSON([]any{"EVENT", sub, newer}); err != nil {
+					t.Error(err)
+				}
+			})
+			client := NewSplitClient(Config{EventURLs: []string{missing, covered}, Timeout: time.Second, MaxFanout: 1})
+			ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
+			for range 2 {
+				if found, err := client.FetchProfilesByPubkeys(ctx, []string{pubkey}); err != nil || len(found) != 0 {
+					t.Fatalf("initial completed miss: %v, %v", found, err)
+				}
+			}
+			if misses.Load() != 1 {
+				t.Fatalf("unchanged scope did not reuse a completed miss: %d relay lookups", misses.Load())
+			}
+			if change == "pool" {
+				client.SetRegistryRelays([]string{covered}, nil, 1)
+			} else {
+				client.markDialFailure(missing)
+			}
+			found, err := client.FetchProfilesByPubkeys(ctx, []string{pubkey})
+			if err != nil || found[pubkey].MetadataEventID != newer["id"] {
+				t.Fatalf("changed scope lost signed metadata: %v, %v", found, err)
 			}
 		})
 	}
