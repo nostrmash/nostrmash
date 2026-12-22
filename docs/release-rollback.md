@@ -57,6 +57,24 @@ The dispatcher accepts `--dispatch-state`, `--prepare-hook`, `--deploy-hook` and
 
 A lock serializes dispatch through confirmation. The dispatcher records the planned operation before calling the deployment hook. When a finalizer is configured, archive rotation requires a durable receipt that the deployment hook returned success and the running roles matched the target. An interruption before that receipt or during a same-source deployment requires operator reconciliation using the deployment record, running image IDs and configuration. An interrupted finalizer for a verified changed source can resume its archive journal. Use skip, ordinary runtime, migration, infrastructure, hook timeout and duplicate delivery cases against a separate deployment target before replacing the native Coolify trigger. The native trigger and the dispatcher must share one deployment owner before either is allowed to enqueue production releases.
 
+### Published-release input
+
+After both exact `main` CI workflows pass, create a stable `vX.Y.Z` tag or a production-eligible `vX.Y.Z-rc.N` tag at that commit. The tag workflow builds the release archives and image, attaches digests, signed checksums and SBOM with provenance, and creates a draft. Publish the draft after qualification. Main updates, tag pushes and drafts do not authorize a deployment through the dispatcher.
+
+Run the existing dispatcher periodically from its trusted checkout on the Compose owner host. A five-minute system timer can use the same release account, state, hooks and alert destination as the isolated rehearsal. The public GitHub release lookup needs no deployment credential and also sees releases published through `GITHUB_TOKEN`.
+
+```sh
+python3 scripts/release/runtime-changes.py --published --compose-project "$COMPOSE_PROJECT_NAME" \
+  --dispatch-state "$RELEASE_STATE" --prepare-hook "$PREPARE_HOOK" --deploy-hook "$DEPLOY_HOOK" \
+  --finalize-hook "$FINALIZE_HOOK" --alert-hook "$ALERT_HOOK"
+```
+
+The dispatcher selects the highest immutable published release, resolves its exact tag on `main`, and checks the security assets and successful CI and release preparation runs for that SHA. It records the release ID, tag and source under the existing lock. A prior completed release is acknowledged without another deployment and an older version cannot replace an accepted one. The prepare and finalize hooks remain mandatory. Failures before resolving a source use `published-release` in the alert's source field.
+
+Use the existing Coolify hook with `--target production` and the matching `NOSTRMASH_COOLIFY_PRODUCTION_*` environment in the operator-owned wrapper. Give it application-only read, write and deploy permissions. Before enabling the timer, verify that the production app has no queued deployment, pin the serving commit without deploying, and disable its push and preview deployments. The hook checks these settings and the exact pin before queuing. Keep the Coolify deployment ID, running role identities and production evidence with the release receipt. The published GHCR image provides a separate release artifact. Coolify still builds the epoch Compose stack from the exact source and its rollback archive records the running image identities.
+
+Pause the timer for emergency rollback and retain the release receipt. Recover the previous compatible set using this runbook. Once production is healthy, resume ordinary production releases with a higher qualified version. Retrying a failed or ambiguous deployment still uses the existing reconciliation procedure.
+
 ### Bounded retirement and exact Coolify staging
 
 After reviewing the inventory, run `retire --rotate --verified-pair` with the same inventory arguments. Rotation requires both retained sets to verify fully and the live verification hook to confirm deployed identities and compatibility regardless of capture order. It removes only the unprotected entries selected under the archive lock. For a smaller batch, pass `--approved` once per exact release set instead of `--rotate`. Both modes require an active `--lease`, a `--reserve` in bytes and an absolute `--verify-live` hook receiving the deployed release set, previous compatible release set and schema. Check the current serving roles, live schema and deployment queue against those identities. A pending retirement blocks capture. Retry an interrupted retirement with the same mode, release identities and hold list. The tool re-verifies retained archives before resuming the recorded batch. The pool keeps the last completed retirement receipt.

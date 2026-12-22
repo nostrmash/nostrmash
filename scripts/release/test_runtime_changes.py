@@ -15,6 +15,35 @@ spec.loader.exec_module(classifier)
 
 
 class RuntimeChangesTest(unittest.TestCase):
+    def test_publication_dispatches_once_and_holds_older_and_replayed_releases(self):
+        old, proposed = "a" * 40, "b" * 40
+        candidate = {"id": 2, "tag_name": "v1.0.0-rc.2"}
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            prepare, deploy, finalize = (state / hook for hook in ("prepare", "deploy", "finalize"))
+            for hook in (prepare, deploy, finalize):
+                hook.touch()
+
+            def poll():
+                return classifier.dispatch(state, "fixture", None, None, prepare, deploy, finalize,
+                                           publication=True)
+
+            with mock.patch.object(classifier.published_release, "latest_release", return_value=None):
+                self.assertEqual("no_eligible_release", poll()["action"])
+            with mock.patch.object(classifier.published_release, "latest_release", return_value=candidate), \
+                    mock.patch.object(classifier.published_release, "qualify", return_value=proposed), \
+                    mock.patch.object(classifier, "deployed_source", side_effect=[old, old, proposed, proposed]), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "skip"}), \
+                    mock.patch.object(classifier.subprocess, "run") as hooks:
+                # Even a test-only tagged diff serves the exact released commit.
+                self.assertEqual({"action": "deploy", "deployed": proposed, "release_id": 2,
+                                  "tag": "v1.0.0-rc.2"}, poll())
+                self.assertEqual("already_handled", poll()["action"])
+                self.assertEqual([prepare, deploy, finalize], [call.args[0][0] for call in hooks.call_args_list])
+            with mock.patch.object(classifier.published_release, "latest_release",
+                                   return_value={"id": 1, "tag_name": "v1.0.0-rc.1"}):
+                self.assertEqual("stale_release", poll()["action"])
+
     def test_exempts_only_reviewed_query_tests(self):
         self.assertEqual([], classifier.runtime_paths([
             "internal/query/search_quality_heldout_test.go", "docs/testing.md"

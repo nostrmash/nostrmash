@@ -9,6 +9,7 @@ on:
       - 'scripts/release/*runtime-changes*'
       - 'scripts/release/*runtime_changes*'
       - 'scripts/release/*coolify*'
+      - 'scripts/release/*published_release*'
   workflow_dispatch:
 
 permissions:
@@ -28,6 +29,7 @@ jobs:
           python3 -B scripts/ops/test_release_rollback.py
           python3 -B scripts/release/test_runtime_changes.py
           python3 -B scripts/release/test_coolify_deploy.py
+          python3 -B scripts/release/test_published_release.py
       - name: Match the production containerd image store
         run: |
           sudo python3 - <<'PY'

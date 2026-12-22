@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pin and verify one exact staged deployment through Coolify v4.7.12."""
+"""Pin and verify one exact deployment through Coolify."""
 
 import argparse
 import json
@@ -45,7 +45,8 @@ class Coolify:
         return json.loads(payload)
 
 
-def deploy(client, uuid, repository, branch, before, target, reason, *, sleep=time.sleep, clock=time.monotonic):
+def deploy(client, uuid, repository, branch, before, target, reason, *, production=False,
+           sleep=time.sleep, clock=time.monotonic):
     if not ID.fullmatch(uuid) or not all(SHA.fullmatch(sha) for sha in (before, target)):
         raise ValueError("require one application ID and exact releases")
     app_path = "/applications/" + uuid
@@ -53,13 +54,16 @@ def deploy(client, uuid, repository, branch, before, target, reason, *, sleep=ti
     def checked_application():
         app = client.request("GET", app_path)
         if (app["uuid"], app["git_repository"], app["git_branch"], app["build_pack"]) != (uuid, repository, branch, "dockercompose"):
-            raise ValueError("Coolify application, source or build pack differs from staging")
+            raise ValueError("Coolify application, source or build pack differs from the configured target")
         if app["settings"]["is_auto_deploy_enabled"] is not False:
             raise ValueError("a separate Coolify webhook still owns deployment")
+        if production and app["settings"]["is_preview_deployments_enabled"] is not False:
+            raise ValueError("production application still accepts preview deployments")
         return app
 
     application = checked_application()
-    if application["git_commit_sha"] not in (before, "HEAD"):
+    expected_pins = (before,) if production else (before, "HEAD")
+    if application["git_commit_sha"] not in expected_pins:
         raise ValueError("the configured release pin needs reconciliation")
     if application["git_commit_sha"] != target:
         result = client.request("PATCH", app_path, {"git_commit_sha": target})
@@ -71,7 +75,7 @@ def deploy(client, uuid, repository, branch, before, target, reason, *, sleep=ti
     opts = urllib.parse.urlencode({"uuid": uuid, "force": "true" if reason != "runtime" else "false"})
     result = client.request("POST", "/deploy?" + opts)["deployments"]
     if len(result) != 1 or result[0]["resource_uuid"] != uuid or not ID.fullmatch(result[0].get("deployment_uuid", "")):
-        raise ValueError("Coolify did not return one deployment receipt for this staging application")
+        raise ValueError("Coolify did not return one deployment receipt for the configured application")
     receipt = result[0]["deployment_uuid"]
     deadline = clock() + 1050  # Below the dispatcher's hook deadline.
     while clock() < deadline:
@@ -88,9 +92,9 @@ def deploy(client, uuid, repository, branch, before, target, reason, *, sleep=ti
                 raise ValueError("the confirmed deployment pin changed")
             return {"deployment_uuid": receipt, "source": target, "status": status}
         if status not in WAITING:
-            raise ValueError("Coolify did not finish the staged deployment")
+            raise ValueError("Coolify did not finish the deployment")
         sleep(5)
-    raise ValueError("Coolify did not confirm the staged deployment before its deadline")
+    raise ValueError("Coolify did not confirm the deployment before its deadline")
 
 
 def open_token(path):
@@ -103,19 +107,20 @@ def open_token(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before")
-    parser.add_argument("target")
+    parser.add_argument("source")
     parser.add_argument("reason", choices=("runtime", "rollback", "infrastructure", "migration"))
+    parser.add_argument("--target", choices=("staging", "production"), default="staging")
     args = parser.parse_args()
+    prefix = f"NOSTRMASH_COOLIFY_{args.target.upper()}_"
     try:
-        client = Coolify(os.environ["NOSTRMASH_COOLIFY_STAGING_ORIGIN"],
-                        open_token(Path(os.environ["NOSTRMASH_COOLIFY_STAGING_TOKEN_FILE"])))
-        result = deploy(client, os.environ["NOSTRMASH_COOLIFY_STAGING_UUID"],
-                        os.environ["NOSTRMASH_COOLIFY_STAGING_REPOSITORY"],
-                        os.environ["NOSTRMASH_COOLIFY_STAGING_BRANCH"], args.before, args.target, args.reason)
+        client = Coolify(os.environ[prefix + "ORIGIN"], open_token(Path(os.environ[prefix + "TOKEN_FILE"])))
+        result = deploy(client, os.environ[prefix + "UUID"], os.environ[prefix + "REPOSITORY"],
+                        os.environ[prefix + "BRANCH"], args.before, args.source, args.reason,
+                        production=args.target == "production")
     except (OSError, ValueError, TypeError, KeyError) as error:
         # Never echo HTTP response bodies or configuration into alerts.
         message = str(error) if type(error) is ValueError else type(error).__name__
-        parser.exit(1, f"Coolify staging did not confirm the deployment ({message})\n")
+        parser.exit(1, f"Coolify did not confirm the {args.target} deployment ({message})\n")
     print(json.dumps(result, sort_keys=True))
 
 

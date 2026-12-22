@@ -10,6 +10,8 @@ import tempfile
 import re
 import subprocess
 
+import published_release
+
 
 SHA = re.compile(r"[0-9a-f]{40}")
 QUERY_TEST = re.compile(r"internal/query/[^/]+_test\.go")
@@ -109,12 +111,13 @@ def record_dispatch(marker, receipt):
             temporary.unlink(missing_ok=True)
 
 
-def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_hook, finalize_hook=None):
+def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_hook, finalize_hook=None,
+             *, publication=False):
     """Hold release ownership through healthy exact-source confirmation."""
     if (directory.is_symlink() or not directory.is_dir()
             or directory.stat().st_mode & 0o077 or directory.stat().st_uid != os.geteuid()):
         raise ValueError("a private release state directory is required")
-    if not SHA.fullmatch(proposed):
+    if not publication and (not proposed or not SHA.fullmatch(proposed)):
         raise ValueError("give the exact proposed SHA")
     hooks = (prepare_hook, deploy_hook) if finalize_hook is None else (prepare_hook, deploy_hook, finalize_hook)
     if not all(hook.is_absolute() and hook.is_file() for hook in hooks):
@@ -122,6 +125,25 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
     marker = directory / "in-flight.json"
     with (directory / ".deployment.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        release_state = directory / "published-release.json"
+        ticket = None
+        if publication:
+            release = published_release.latest_release()
+            if release is None:
+                return {"action": "no_eligible_release"}
+            tag = release["tag_name"]
+            previous = json.loads(release_state.read_text()) if release_state.exists() else None
+            if previous and published_release.version(tag) < published_release.version(previous["tag"]):
+                return {"action": "stale_release", "tag": tag}
+            if previous and tag == previous["tag"]:
+                if release["id"] != previous["id"]:
+                    raise ValueError("published release identity changed")
+                if previous["handled"]:
+                    return {"action": "already_handled", "tag": tag, "source": previous["source"]}
+            proposed = published_release.qualify(release)
+            if previous and tag == previous["tag"] and proposed != previous["source"]:
+                raise ValueError("published source identity changed")
+            ticket = {"id": release["id"], "tag": tag, "source": proposed, "handled": False}
         deployed = deployed_source(project)
         if marker.exists():
             if marker.stat().st_size > 1024:
@@ -146,12 +168,17 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
             marker.unlink()
             sync_directory(directory)
             if proposed == deployed:
-                return {"action": "confirmed_after_restart", "deployed": deployed}
+                return confirm_release(release_state, ticket, {"action": "confirmed_after_restart", "deployed": deployed})
         decision = plan(deployed, proposed, forced_reason)
+        if ticket is not None and decision["action"] == "skip" and deployed != proposed:
+            # A published release serves its exact source, including test-only diffs.
+            decision["action"] = "deploy"
         if decision["action"] == "skip":
-            return {**decision, "deployed": deployed}
+            return confirm_release(release_state, ticket, {**decision, "deployed": deployed})
         if decision.get("reason") == "different_release_line":
             raise ValueError("deployment lineage diverged; use an explicit recovery override")
+        if ticket is not None:
+            record_dispatch(release_state, ticket)
         reason = decision.get("reason", "runtime")
         subprocess.run([prepare_hook, deployed, proposed, reason], check=True, timeout=600)
         if deployed_source(project) != deployed:
@@ -172,13 +199,21 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
                 raise ValueError("deployed source changed during release finalization")
         marker.unlink()
         sync_directory(directory)
-        return {**decision, "deployed": proposed}
+        return confirm_release(release_state, ticket, {**decision, "deployed": proposed})
+
+
+def confirm_release(path, ticket, result):
+    if ticket is not None:
+        record_dispatch(path, {**ticket, "handled": True})
+        result.update(release_id=ticket["id"], tag=ticket["tag"])
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("deployed", nargs="?", help="previously verified deployed source commit")
-    parser.add_argument("proposed")
+    parser.add_argument("sources", nargs="*", metavar="SHA",
+                        help="proposed SHA, or deployed SHA followed by proposed SHA without --compose-project")
+    parser.add_argument("--published", action="store_true", help="deploy the newest qualified immutable GitHub release")
     parser.add_argument("--compose-project", help="verify the deployed source directly from the running Compose project")
     parser.add_argument("--force", choices=FORCED_REASONS, help="record an explicit operator deployment reason")
     parser.add_argument("--dispatch-state", type=Path, help="private release-lock and in-flight receipt directory")
@@ -187,29 +222,33 @@ def main():
     parser.add_argument("--finalize-hook", type=Path, help="verify candidate custody and rotate after successful deployment")
     parser.add_argument("--alert-hook", type=Path, help="operator hook that delivers a bounded dispatch failure receipt")
     args = parser.parse_args()
-    if (args.deployed is None) == (args.compose_project is None):
-        parser.error("provide a deployed commit or --compose-project")
+    if not args.published and len(args.sources) != (1 if args.compose_project else 2):
+        parser.error("give the proposed SHA and either a deployed SHA or --compose-project")
+    proposed = args.sources[-1] if args.sources else None
     hooks = (args.dispatch_state, args.prepare_hook, args.deploy_hook, args.alert_hook)
     if any(hooks) and (not all(hooks) or args.compose_project is None):
         parser.error("dispatch needs state, prepare, deploy and alert options and --compose-project")
     if args.finalize_hook is not None and args.dispatch_state is None:
         parser.error("release finalization requires the serialized dispatcher")
+    if args.published:
+        if args.sources or args.force or not all(hooks) or args.finalize_hook is None:
+            parser.error("published releases require all dispatcher hooks and cannot take a revision or a force override")
     if args.alert_hook is not None and (not args.alert_hook.is_absolute() or not args.alert_hook.is_file()):
         parser.error("the alert hook must be an absolute operator-owned file")
     try:
         if args.dispatch_state is not None:
-            result = dispatch(args.dispatch_state, args.compose_project, args.proposed, args.force,
-                              args.prepare_hook, args.deploy_hook, args.finalize_hook)
+            result = dispatch(args.dispatch_state, args.compose_project, proposed, args.force,
+                              args.prepare_hook, args.deploy_hook, args.finalize_hook, publication=args.published)
             print(json.dumps(result, sort_keys=True))
             return
-        deployed = args.deployed if args.compose_project is None else deployed_source(args.compose_project)
-        result = plan(deployed, args.proposed, args.force)
+        deployed = args.sources[0] if args.compose_project is None else deployed_source(args.compose_project)
+        result = plan(deployed, proposed, args.force)
         if args.compose_project is not None:
             result["deployed"] = deployed
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         if args.alert_hook is not None:
             try:
-                subprocess.run([args.alert_hook, args.compose_project, args.proposed, type(error).__name__],
+                subprocess.run([args.alert_hook, args.compose_project, proposed or "published-release", type(error).__name__],
                                check=True, timeout=15)
             except (OSError, subprocess.SubprocessError):
                 parser.exit(1, f"Release dispatch failed and the alert did not confirm delivery ({type(error).__name__})\n")

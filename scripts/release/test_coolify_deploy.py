@@ -10,6 +10,21 @@ spec.loader.exec_module(coolify)
 
 
 class PinTest(unittest.TestCase):
+    def test_production_requires_existing_exact_pin_and_disabled_alternate_triggers(self):
+        app, target, _, _ = self.fixture()
+        client = Mock()
+        for preview, pin, reason in ((True, 'a' * 40, 'preview deployments'),
+                                     (False, 'HEAD', 'pin needs reconciliation')):
+            client.request.reset_mock()
+            client.request.return_value = dict(
+                app, git_commit_sha=pin,
+                settings={'is_auto_deploy_enabled': False, 'is_preview_deployments_enabled': preview},
+            )
+            with self.assertRaisesRegex(ValueError, reason):
+                coolify.deploy(client, app['uuid'], app['git_repository'], app['git_branch'],
+                               'a' * 40, target, 'runtime', production=True)
+            self.assertEqual(['GET'], [call.args[0] for call in client.request.call_args_list])
+
     def fixture(self):
         app = {'uuid': 'fixture-app', 'git_repository': 'fixture/worker',
                'git_branch': 'staging', 'build_pack': 'dockercompose', 'git_commit_sha': 'HEAD',
