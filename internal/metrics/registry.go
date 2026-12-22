@@ -41,6 +41,8 @@ var (
 	lookupFallbackTotal              *prometheus.CounterVec
 	lookupFallbackLatency            *prometheus.HistogramVec
 	lookupFallbackRejections         *prometheus.CounterVec
+	lookupFallbackSlots              *prometheus.GaugeVec
+	lookupFallbackSlotWait           *prometheus.HistogramVec
 	lookupFallbackTimeouts           *prometheus.CounterVec
 	directLookupOutcomes             *prometheus.CounterVec
 	noteSummaryAdmission             *prometheus.CounterVec
@@ -251,6 +253,15 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "surface"},
 	)
+	lookupFallbackSlots = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_lookup_fallback_slots_in_use",
+		Help: "In-use bounded relay lookup slots by admission lane.",
+	}, []string{"lane"})
+	lookupFallbackSlotWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_lookup_fallback_direct_slot_wait_seconds",
+		Help:    "Time spent obtaining a bounded wait position and slot after a direct lookup encountered full capacity.",
+		Buckets: []float64{.001, .005, .01, .025, .05, .1, .15, .175, .2, .5},
+	}, []string{"entity", "result"})
 	lookupFallbackTimeouts = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_lookup_fallback_timeouts_total",
@@ -363,6 +374,8 @@ func registerCoreMetrics() {
 		lookupFallbackTotal,
 		lookupFallbackLatency,
 		lookupFallbackRejections,
+		lookupFallbackSlots,
+		lookupFallbackSlotWait,
 		lookupFallbackTimeouts,
 		directLookupOutcomes,
 		noteSummaryAdmission,
@@ -492,6 +505,16 @@ func ObserveLookupFallbackLatency(entity string, d time.Duration) {
 func IncLookupFallbackRejection(entity, surface string) {
 	ensureRegistered()
 	lookupFallbackRejections.WithLabelValues(entity, surface).Inc()
+}
+
+func AddLookupFallbackSlots(lane string, change float64) {
+	ensureRegistered()
+	lookupFallbackSlots.WithLabelValues(lane).Add(change)
+}
+
+func ObserveLookupFallbackSlotWait(entity, result string, elapsed time.Duration) {
+	ensureRegistered()
+	lookupFallbackSlotWait.WithLabelValues(entity, result).Observe(elapsed.Seconds())
 }
 
 func IncLookupFallbackTimeout(entity, surface string) {

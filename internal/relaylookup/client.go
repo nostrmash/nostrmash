@@ -525,6 +525,7 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 	}
 	surface := readmodel.FallbackSurfaceFrom(ctx)
 	optional := surface.Optional()
+	direct := !optional && readmodel.DirectLookupCaller(ctx, entity) != ""
 	if optional {
 		if len(c.directWaiters) > 0 {
 			metrics.IncLookupFallbackRejection(entity, string(surface))
@@ -544,8 +545,8 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 		err := readmodel.ErrFallbackLookupBusy
 		if optional {
 			<-c.optionalSlots
-		} else if readmodel.DirectLookupCaller(ctx, entity) != "" {
-			err = c.waitForDirectLookupSlot(ctx)
+		} else if direct {
+			err = c.waitForDirectLookupSlot(ctx, entity)
 		}
 		if err != nil {
 			if errors.Is(err, readmodel.ErrFallbackLookupBusy) {
@@ -554,7 +555,15 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 			return nil, err
 		}
 	}
+	lane := "other"
+	if optional {
+		lane = "optional"
+	} else if direct {
+		lane = "direct"
+	}
+	metrics.AddLookupFallbackSlots(lane, 1)
 	return func() {
+		metrics.AddLookupFallbackSlots(lane, -1)
 		<-c.lookupSlots
 		if optional {
 			<-c.optionalSlots
@@ -562,7 +571,10 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 	}, nil
 }
 
-func (c *Client) waitForDirectLookupSlot(ctx context.Context) error {
+func (c *Client) waitForDirectLookupSlot(ctx context.Context, entity string) error {
+	started := time.Now()
+	result := "queue_full"
+	defer func() { metrics.ObserveLookupFallbackSlotWait(entity, result, time.Since(started)) }()
 	select {
 	case c.directWaiters <- struct{}{}:
 		defer func() { <-c.directWaiters }()
@@ -573,10 +585,13 @@ func (c *Client) waitForDirectLookupSlot(ctx context.Context) error {
 	defer timer.Stop()
 	select {
 	case c.lookupSlots <- struct{}{}:
+		result = "admitted"
 		return nil
 	case <-timer.C:
+		result = "wait_expired"
 		return readmodel.ErrFallbackLookupBusy
 	case <-ctx.Done():
+		result = "canceled"
 		return ctx.Err()
 	}
 }
