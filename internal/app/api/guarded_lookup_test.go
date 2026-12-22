@@ -31,6 +31,7 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 		writeResult   hydration.NoteAdmission
 		writeErr      error
 		queued        bool
+		alreadyLocal  bool
 		wantErr       error
 	}{
 		{name: "public note", visibleChecks: 1, write: true},
@@ -44,6 +45,10 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 		{name: "busy writer and visible note", visibleChecks: 2, write: true, writeErr: writerBusy},
 		{name: "timeout before an acknowledgement", visibleChecks: 2, write: true,
 			writeErr: context.DeadlineExceeded, queued: true},
+		{name: "lost acknowledgement with a locally visible event", visibleChecks: 2, write: true,
+			writeErr: context.DeadlineExceeded, alreadyLocal: true},
+		{name: "lost acknowledgement with local presence and a new deletion", visibleChecks: 1, write: true,
+			writeErr: context.DeadlineExceeded, alreadyLocal: true, wantErr: readmodel.ErrEventWithheld},
 		{name: "timeout after an acknowledged insertion", visibleChecks: 2, write: true,
 			writeResult: hydration.NoteAdmission{Present: true, Inserted: true}, writeErr: context.DeadlineExceeded},
 		{name: "concurrent deletion while writer is busy", visibleChecks: 1, write: true,
@@ -71,7 +76,7 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 				}
 				return tc.writeResult, tc.writeErr
 			}
-			recovery := &noteRecovery{ctx: t.Context(), reader: retryNoteReader{noteVisibilityCheck: reader},
+			recovery := &noteRecovery{ctx: t.Context(), reader: retryNoteReader{noteVisibilityCheck: reader, local: tc.alreadyLocal},
 				write: persist, evidence: newNoteLookupEvidence(nil), tasks: make(chan noteRecoveryTask, 1),
 				pending: make(map[string]struct{})}
 			found, err := recovery.admitPrimary(t.Context(), note, tc.tags, observation)
@@ -89,6 +94,90 @@ func TestAdmitRecoveredPrimaryNoteUsesGuardedReadThrough(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSharedPrimaryWriteSurvivesOwnerDeadlineAndRechecksFollowerVisibility(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		note := store.GuardedNoteSource{ID: "shared-note"}
+		raw := json.RawMessage(`{"id":"shared-note","kind":1}`)
+		observation := readmodel.ObservedEvent{RawJSON: raw, RelayObservations: []readmodel.RelayEventObservation{
+			{RelayURL: "wss://source.example", RawJSON: raw, ObservedAt: time.Now()},
+		}}
+		visible := true
+		started := make(chan struct{})
+		complete := make(chan struct{})
+		writes := 0
+		r := &noteRecovery{ctx: t.Context(), evidence: newNoteLookupEvidence(nil),
+			reader: retryNoteReader{noteVisibilityCheck: func(_ context.Context, _ []store.GuardedNoteSource) (map[string]bool, error) {
+				return map[string]bool{note.ID: visible}, nil
+			}},
+			write: func(ctx context.Context, _ string, _ []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
+				writes++
+				close(started)
+				select {
+				case <-ctx.Done():
+					return hydration.NoteAdmission{}, ctx.Err()
+				case <-complete:
+					return hydration.NoteAdmission{Present: true, Inserted: true}, nil
+				}
+			}}
+		owner, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		ownerErr, followerErr := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := r.admitPrimary(owner, note, nil, observation); ownerErr <- err }()
+		<-started
+		go func() { _, err := r.admitPrimary(t.Context(), note, nil, observation); followerErr <- err }()
+		synctest.Wait()
+		r.mu.Lock()
+		waiters := r.primary.waiters
+		r.mu.Unlock()
+		if waiters != 2 {
+			t.Fatalf("expected two independent callers, got %d", waiters)
+		}
+		if err := <-ownerErr; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("owner did not time out independently: %v", err)
+		}
+		visible = false
+		close(complete)
+		if err := <-followerErr; !errors.Is(err, readmodel.ErrEventWithheld) {
+			t.Fatalf("follower ignored a deletion after the shared write began: %v", err)
+		}
+		if writes != 1 {
+			t.Fatalf("expected one writer attempt, got %d", writes)
+		}
+	})
+}
+
+func TestPrimaryAdmissionCancelsAbandonedWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		note := store.GuardedNoteSource{ID: "abandoned"}
+		event := []readmodel.RelayEventObservation{{ObservedAt: time.Now()}}
+		canceled := make(chan error, 1)
+		r := &noteRecovery{ctx: t.Context(), evidence: newNoteLookupEvidence(nil),
+			write: func(work context.Context, _ string, _ []readmodel.RelayEventObservation) (hydration.NoteAdmission, error) {
+				<-work.Done()
+				canceled <- work.Err()
+				return hydration.NoteAdmission{}, work.Err()
+			}}
+		caller, cancel := context.WithCancel(t.Context())
+		returned := make(chan error, 1)
+		go func() {
+			_, _, err := r.persistPrimary(caller, note, event)
+			returned <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-returned; !errors.Is(err, context.Canceled) {
+			t.Fatalf("abandoned caller returned %v", err)
+		}
+		if err := <-canceled; !errors.Is(err, context.Canceled) {
+			t.Fatalf("last caller did not cancel guarded work: %v", err)
+		}
+		synctest.Wait()
+		if r.primary != nil {
+			t.Fatal("canceled operation remained registered")
+		}
+	})
 }
 
 type retryNoteReader struct {
