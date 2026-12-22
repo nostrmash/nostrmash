@@ -203,6 +203,12 @@ func TestProfileMissDoesNotHideMetadataAfterRelayScopeChanges(t *testing.T) {
 }
 
 func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
+	t.Run("direct_owner", func(t *testing.T) { testProfileBatchOwnerDeadline(t, false) })
+	t.Run("optional_owner", func(t *testing.T) { testProfileBatchOwnerDeadline(t, true) })
+}
+
+func testProfileBatchOwnerDeadline(t *testing.T, optionalOwner bool) {
+	t.Helper()
 	ready, release := make(chan struct{}), make(chan struct{})
 	relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
 		close(ready)
@@ -215,7 +221,11 @@ func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
 	client := NewSplitClient(Config{ProfileURLs: []string{relay}, Bounded: true, Timeout: 2 * time.Second})
 	key := strings.Repeat("a", 64)
 	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
-	owner, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	ownerParent := ctx
+	if optionalOwner {
+		ownerParent = readmodel.WithFallbackSurface(t.Context(), readmodel.FallbackNoteEnrichment)
+	}
+	owner, cancel := context.WithTimeout(ownerParent, 500*time.Millisecond)
 	defer cancel()
 	first, follower := make(chan error, 1), make(chan error, 1)
 	go func() { _, err := client.FetchProfilesByPubkeys(owner, []string{key}); first <- err }()
