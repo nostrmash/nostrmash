@@ -160,9 +160,16 @@ func TestPrimaryAdmissionCancelsAbandonedWork(t *testing.T) {
 				return hydration.NoteAdmission{}, work.Err()
 			}}
 		caller, cancel := context.WithCancel(t.Context())
-		go r.persistPrimary(caller, note, event)
+		returned := make(chan error, 1)
+		go func() {
+			_, _, err := r.persistPrimary(caller, note, event)
+			returned <- err
+		}()
 		synctest.Wait()
 		cancel()
+		if err := <-returned; !errors.Is(err, context.Canceled) {
+			t.Fatalf("abandoned caller returned %v", err)
+		}
 		if err := <-canceled; !errors.Is(err, context.Canceled) {
 			t.Fatalf("last caller did not cancel guarded work: %v", err)
 		}
