@@ -65,6 +65,12 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Retry transient guarded primary note admission failures in the background. Disabling retries preserves foreground note admission, profile persistence and guarded relay read-through.",
 		},
 		{
+			Name:         "NOSTRMASH_DEFERRED_NOTE_READY_QUEUE_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Canary deferred note ready-time scheduling within the existing queue and attempts limit.",
+		},
+		{
 			Name:         "NOSTRMASH_THREAD_ADMISSION_ENABLED",
 			Runtimes:     []string{"api"},
 			Required:     false,

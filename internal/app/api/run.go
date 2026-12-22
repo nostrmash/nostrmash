@@ -240,7 +240,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote,
 				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
 			}
-			if cfg.DeferredNoteRecovery {
+			if cfg.DeferredNoteRecovery && cfg.DeferredNoteReadyQueue {
+				recovery.readyQueue = newReadyNoteRecoveryQueue()
+				go recovery.runReadyQueue()
+			} else if cfg.DeferredNoteRecovery {
 				recovery.tasks = make(chan noteRecoveryTask, noteRecoveryQueueLimit)
 				recovery.pending = make(map[string]struct{})
 				go recovery.run()
