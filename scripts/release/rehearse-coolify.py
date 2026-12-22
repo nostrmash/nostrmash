@@ -259,7 +259,11 @@ def exercise(root, before, candidate, port):
 
     def pin_survived_restart():
         try:
-            return client.request("GET", "/applications/" + application)["git_commit_sha"] == candidate
+            ready = subprocess.run(["docker", "exec", "coolify", "php", "artisan", "horizon:status"],
+                                   check=False, capture_output=True, text=True, timeout=5)
+            return (ready.returncode == 0 and "Horizon is running" in ready.stdout
+                    and client.request("GET", "/applications/" + application)["git_commit_sha"] == candidate
+                    and running_marker() == "candidate")
         except OSError:
             return False
 
@@ -267,7 +271,11 @@ def exercise(root, before, candidate, port):
     assert dispatch(stage, "fixture", candidate, "infrastructure", prepare, ordinary_hook, finalize)["action"] == "confirmed_after_restart"
     assert not marker.exists()
     assert json.loads((root / "retirement.json").read_text())["retired_bytes"] == 0
-    dispatch(stage, "fixture", before, "rollback", prepare, ordinary_hook)
+    try:
+        dispatch(stage, "fixture", before, "rollback", prepare, ordinary_hook)
+    except subprocess.CalledProcessError:
+        deployment_diagnostic(client, application)
+        raise
     wait_for(lambda: running_marker() == "baseline")
 
     alert = root / "alert"
