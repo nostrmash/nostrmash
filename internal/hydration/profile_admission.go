@@ -73,13 +73,6 @@ func LookupAdmissionFailure(err error) (reason string, retryable bool) {
 	}
 }
 
-// AmbiguousLookupAdmission reports failures that can occur after the writer
-// has processed a receipt. A local read can establish presence independently.
-func AmbiguousLookupAdmission(err error) bool {
-	reason, _ := LookupAdmissionFailure(err)
-	return reason == "timeout" || reason == "transport" || reason == "canceled"
-}
-
 type ProfileAdmissionClient struct {
 	client *http.Client
 	slot   chan struct{}

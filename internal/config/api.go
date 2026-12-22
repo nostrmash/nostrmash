@@ -36,7 +36,8 @@ type APIConfig struct {
 	// config never contains the probe secret.
 	RelayIntel RelayIntelConfig
 	// DeferredNoteRecovery controls background attempts after a failed guarded note write.
-	DeferredNoteRecovery bool
+	DeferredNoteRecovery   bool
+	DeferredNoteReadyQueue bool
 }
 
 type OpenRankingConfig struct {
@@ -385,11 +386,12 @@ func LoadAPI() (APIConfig, error) {
 			URL:       strings.TrimSpace(getEnv("TRUST_REDIS_URL", "")),
 			KeyPrefix: strings.TrimSpace(getEnv("TRUST_REDIS_KEY_PREFIX", "nostrmash")),
 		},
-		RelayCatalogFreshness: relayCatalogFreshness,
-		Personalized:          personalized,
-		AudienceEnabled:       getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
-		DeferredNoteRecovery:  getEnvBool("NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED", true),
-		AudienceQualified:     getEnvBool("API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED", false),
+		RelayCatalogFreshness:  relayCatalogFreshness,
+		Personalized:           personalized,
+		AudienceEnabled:        getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
+		DeferredNoteRecovery:   getEnvBool("NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED", true),
+		DeferredNoteReadyQueue: getEnvBool("NOSTRMASH_DEFERRED_NOTE_READY_QUEUE_ENABLED", false),
+		AudienceQualified:      getEnvBool("API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED", false),
 		OpenRanking: OpenRankingConfig{
 			Enabled:                getEnvBool("API_OPEN_RANKING_ENABLED", false),
 			SearchEnabled:          getEnvBool("API_OPEN_RANKING_SEARCH_ENABLED", false),
