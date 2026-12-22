@@ -101,6 +101,7 @@ Do not hand-edit this file.
 | `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Wait after every relay fails before retrying that pubkey. Also how long a claimed row stays leased if the process stops mid-fetch. |
 | `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Hop-0 pubkeys queued per contact-list crawl cycle. Active trust seeds are queued first, then note authors who have no contact list yet. |
 | `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` | `ingestor` | optional | `6h` | After one full pass of profile_public_stats, wait this long before scanning for new authors again. |
+| `INGESTOR_CONTINUOUS_FAIR_DISPATCH` | `ingestor` | optional | `false` | Canary fair dispatch on the existing continuous admission rate and write limits. |
 | `INGESTOR_DEDUP_CACHE_SIZE` | `ingestor` | optional | `100000` | Entries in the in-memory duplicate short-circuit cache; repeat relay sightings of already-persisted events skip validation and the canonical insert (a provenance upsert still runs). 0 disables. |
 | `INGESTOR_DROP_BRIDGED` | `ingestor` | optional | `true` | Drop every event that carries a NIP-48 proxy tag (content copied in from ActivityPub, RSS, or another network) before the trust gate, in every gate mode. The author is not observed and nothing is stored; the drop is counted as nostrmash_ingest_gate_decisions_total{decision="reject_bridged"}. |
 | `INGESTOR_FILTER_GROUP` | `ingestor` | optional | `default_v1` | Active relay filter group name. |

@@ -339,6 +339,9 @@ func runLifecycle(
 	}
 	if runner.admission != nil {
 		spawn("continuous_resource_monitor", runner.admission.monitor)
+		if runner.admission.dispatch != nil {
+			spawn("continuous_admission_dispatch", runner.admission.dispatch.run)
+		}
 	}
 	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
 		if runner.admission == nil {
