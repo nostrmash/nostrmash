@@ -45,6 +45,7 @@ var (
 	lookupFallbackSlotWait           *prometheus.HistogramVec
 	lookupFallbackTimeouts           *prometheus.CounterVec
 	directLookupOutcomes             *prometheus.CounterVec
+	directLookupHTTPRejections       *prometheus.CounterVec
 	noteSummaryAdmission             *prometheus.CounterVec
 	lookupRelayPhaseDuration         *prometheus.HistogramVec
 	lookupFallbackExecutionDuration  *prometheus.HistogramVec
@@ -276,6 +277,13 @@ func registerCoreMetrics() {
 		},
 		[]string{"surface", "caller", "result"},
 	)
+	directLookupHTTPRejections = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_direct_lookup_http_rejections_total",
+			Help: "Native primary lookup requests refused by HTTP middleware before handler or relay admission.",
+		},
+		[]string{"surface", "caller", "reason"},
+	)
 	noteSummaryAdmission = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_note_summary_guarded_admission_total",
@@ -378,6 +386,7 @@ func registerCoreMetrics() {
 		lookupFallbackSlotWait,
 		lookupFallbackTimeouts,
 		directLookupOutcomes,
+		directLookupHTTPRejections,
 		noteSummaryAdmission,
 		lookupRelayPhaseDuration,
 		lookupFallbackExecutionDuration,
@@ -525,6 +534,11 @@ func IncLookupFallbackTimeout(entity, surface string) {
 func IncDirectLookupOutcome(surface, caller, result string) {
 	ensureRegistered()
 	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func IncDirectLookupHTTPRejection(surface, caller, reason string) {
+	ensureRegistered()
+	directLookupHTTPRejections.WithLabelValues(surface, caller, reason).Inc()
 }
 
 func IncLookupInitialLocal(surface, origin, result string) {
