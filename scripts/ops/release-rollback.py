@@ -284,6 +284,11 @@ def legacy_rebuilds(directory):
         if not re.fullmatch(r"[0-9a-f]{12,64}", group.name):
             raise ValueError("unrecognized legacy rebuild directory")
         for archive in group.iterdir():
+            if archive.name == ".capture.lock":
+                info = archive.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_size:
+                    raise ValueError("unexpected legacy rebuild lock")
+                continue
             if not COMMIT.fullmatch(archive.name):
                 raise ValueError("unrecognized legacy rebuild archive")
             private_directory(archive)
@@ -299,16 +304,19 @@ def import_rebuild(directory, archive):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if (directory / ".retirement.json").exists() or archive not in legacy_rebuilds(directory):
             raise ValueError("legacy import requires exact archive custody and clean retirement state")
-        manifest, _ = verified(archive, archive.name)
-        identity = release_set_id(manifest["source"], manifest["schema"], manifest["images"],
-                                  manifest["compose_sha256"])
-        target = directory / identity
-        if os.path.lexists(target):
-            raise ValueError("an archive already owns the exact release set")
-        os.rename(archive, target)
-        fsync_directory(archive.parent)
-        fsync_directory(directory)
-        return {"release_set": identity, "source": manifest["source"]}
+        legacy_lock = archive.parent / ".capture.lock"
+        with os.fdopen(os.open(legacy_lock, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "w") as old_lock:
+            fcntl.flock(old_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            manifest, _ = verified(archive, archive.name)
+            identity = release_set_id(manifest["source"], manifest["schema"], manifest["images"],
+                                      manifest["compose_sha256"])
+            target = directory / identity
+            if os.path.lexists(target):
+                raise ValueError("an archive already owns the exact release set")
+            os.rename(archive, target)
+            fsync_directory(archive.parent)
+            fsync_directory(directory)
+            return {"release_set": identity, "source": manifest["source"]}
 
 
 def archive_directories(directory):

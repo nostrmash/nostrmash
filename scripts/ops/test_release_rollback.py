@@ -316,6 +316,7 @@ class ReleaseRollbackTest(unittest.TestCase):
             archive.mkdir(parents=True, mode=0o700)
             group.chmod(0o700)
             group.parent.chmod(0o700)
+            (group / ".capture.lock").touch(mode=0o600)
             app, edge = image_archive(archive / "images.tar.gz")
             raw = json.dumps({"services": {role: {"image": "legacy:mutable"}
                                           for role in (*rollback.APP_ROLES, "edge")}}).encode()
@@ -328,6 +329,10 @@ class ReleaseRollbackTest(unittest.TestCase):
             }))
             size = rollback.archive_stock(root)
             self.assertGreater(size, 0)
+            with (group / ".capture.lock").open("a") as lock:
+                rollback.fcntl.flock(lock, rollback.fcntl.LOCK_EX | rollback.fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    rollback.import_rebuild(root, archive)
             moved = rollback.import_rebuild(root, archive)
             self.assertEqual(source, moved["source"])
             self.assertEqual(size, rollback.archive_stock(root))
