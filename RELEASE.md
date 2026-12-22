@@ -7,24 +7,31 @@ Operational rollout and alert-response references are in [docs/operations.md](do
 
 ## High-level flow
 
-1. Cut a release candidate from `main`.
-2. Run quality + operational validation (below).
-3. Create and push a version tag (`v*`, for example `v0.8.2`).
-4. GitHub Actions `release.yml` runs automatically from that tag and:
-   - builds release binaries and bundle checksums
-   - builds/pushes the container image to GHCR
-   - generates SBOM and release changelog
-   - signs security metadata and emits provenance attestation foundations
-   - publishes GitHub release assets and notes
-5. Monitor post-release health and be ready to roll back.
+1. Use PRs for `develop` and `main`. Where an existing isolated staging target
+   is available, qualify on it before promotion. The current Coolify project
+   has one production Compose application. Use the existing isolated and
+   funded rehearsal procedures before changing the production controller.
+2. Select an exact `main` SHA that passed the `ci` and `build` workflows.
+3. Tag that commit with the appropriate stable version or numbered RC.
+   The artifact workflow prepares a draft with the release binaries, signed
+   security metadata and immutable container digest. Review the draft, then
+   publish it explicitly. A versioned release is separate from merging a PR.
+4. Production cutover remains gated by [release rollback and staging
+   requirements](docs/release-rollback.md#bounded-retirement-and-exact-coolify-staging).
+   Until that controller is rehearsed, the existing production Coolify app
+   tracks `main` through its webhook. A published release alone does not
+   change the running source during this transition.
 
-Changelog generation source: `scripts/release/generate-changelog.sh` (consumed by `.github/workflows/release.yml`).
+Treat the API, edge, ingestion and worker processes in the production
+`docker-compose.epoch.yml` as one rollout unit. Coolify currently manages them
+through one application. Keep other repositories and independent resources
+out of that deployment. Before any database or storage change, verify the
+migration rehearsal, operating headroom, compatibility of the previous image
+set and the exact recovery receipts. Preserve existing activation and capacity
+holds.
 
-Manual release workflow runs:
-
-- `workflow_dispatch` is available for rehearsal/evidence collection.
-- Manual runs still build/sign/attest and upload workflow artifacts.
-- Publishing GitHub Release assets and pushing GHCR image tags remains tag-gated (`refs/tags/v*`).
+Run `release.yml` manually for artifact rehearsal. It prepares publishable
+assets only on version tags.
 
 ## Validation expectations before release
 
