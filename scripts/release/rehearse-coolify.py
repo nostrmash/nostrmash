@@ -109,10 +109,12 @@ echo json_encode([
     messages = [str(entry.get("output", "")) for entry in diagnostic.get("logs") or [] if isinstance(entry, dict)]
     for exception in diagnostic.get("exceptions", []):
         messages.append(exception.splitlines()[0])
+    missing_models = sorted(set(re.findall(r"No query results for model \[App\\Models\\([A-Za-z]+)\]", "\n".join(messages))))
     origins = sorted(set(re.findall(r"/app/(Jobs|Models|Actions)/([A-Za-z]+\.php):(\d+)", "\n".join(messages))))
     categories = [sorted(set(re.findall(pattern, message, re.IGNORECASE))) for message in messages]
     print(json.dumps({"fixture_deployment_status": job.get("status"), "stored_messages": len(messages),
-                      "failure_origins": origins, "failure_categories": [category for category in categories if category]}, sort_keys=True))
+                      "failure_origins": origins, "missing_models": missing_models,
+                      "failure_categories": [category for category in categories if category]}, sort_keys=True))
 
 
 def archive_fixture(scripts, root, before, candidate):
