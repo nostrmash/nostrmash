@@ -36,6 +36,7 @@ var (
 	exactEventRelayReuse             *prometheus.CounterVec
 	noteRecovery                     *prometheus.CounterVec
 	noteLookupLocality               *prometheus.CounterVec
+	noteRecoveryCohort               *prometheus.CounterVec
 	recoveredNoteRelayAge            *prometheus.HistogramVec
 	recoveredNoteAge                 *prometheus.HistogramVec
 	lookupFallbackTotal              *prometheus.CounterVec
@@ -215,6 +216,10 @@ func registerCoreMetrics() {
 		Name: "nostrmash_note_lookup_locality_total",
 		Help: "Local outcomes for sampled repeat exact note lookups.",
 	}, []string{"result"})
+	noteRecoveryCohort = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_note_recovery_cohort_total",
+		Help: "Confirmed insertions and observed return outcomes within a bounded note recovery cohort.",
+	}, []string{"result"})
 	recoveredNoteAge = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "nostrmash_recovered_note_age_seconds",
 		Help:    "Age of a verified kind-1 note recovered after a local miss, by admission disposition.",
@@ -358,6 +363,7 @@ func registerCoreMetrics() {
 		exactEventRelayReuse,
 		noteRecovery,
 		noteLookupLocality,
+		noteRecoveryCohort,
 		recoveredNoteAge,
 		recoveredNoteRelayAge,
 		lookupFallbackTotal,
@@ -522,6 +528,11 @@ func IncNoteRecovery(stage, result string) {
 func IncNoteLookupLocality(result string) {
 	ensureRegistered()
 	noteLookupLocality.WithLabelValues(result).Inc()
+}
+
+func IncNoteRecoveryCohort(result string) {
+	ensureRegistered()
+	noteRecoveryCohort.WithLabelValues(result).Inc()
 }
 
 func ObserveSampledRecoveredNoteRelayAge(relay string, age time.Duration) {

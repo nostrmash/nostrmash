@@ -37,6 +37,7 @@ type APIConfig struct {
 	RelayIntel RelayIntelConfig
 	// DeferredNoteRecovery controls background attempts after a failed guarded note write.
 	DeferredNoteRecovery bool
+	NoteRecoveryCohort   bool
 }
 
 type OpenRankingConfig struct {
@@ -389,6 +390,7 @@ func LoadAPI() (APIConfig, error) {
 		Personalized:          personalized,
 		AudienceEnabled:       getEnvBool("API_VERSIONED_AUDIENCE_ENABLED", false),
 		DeferredNoteRecovery:  getEnvBool("NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED", true),
+		NoteRecoveryCohort:    getEnvBool("NOSTRMASH_NOTE_RECOVERY_COHORT_ENABLED", false),
 		AudienceQualified:     getEnvBool("API_VERSIONED_QUALIFIED_AUDIENCE_ENABLED", false),
 		OpenRanking: OpenRankingConfig{
 			Enabled:                getEnvBool("API_OPEN_RANKING_ENABLED", false),

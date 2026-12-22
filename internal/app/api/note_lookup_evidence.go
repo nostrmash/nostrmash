@@ -3,6 +3,7 @@ package appapi
 import (
 	"context"
 	"hash/maphash"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -55,6 +56,7 @@ type noteLookupEvidence struct {
 	samples map[string]sampledNoteLookup
 	reader  guardedNoteReader
 	relays  []string
+	cohort  map[string]noteRecoveryCohortEntry
 }
 
 func newNoteLookupEvidence(relays []string) *noteLookupEvidence {
@@ -70,6 +72,10 @@ func (e *noteLookupEvidence) observe(ctx context.Context, id string, hit bool) {
 	}
 	e.mu.Lock()
 	now := time.Now()
+	cohort, inCohort := e.cohort[id]
+	if inCohort {
+		delete(e.cohort, id)
+	}
 	sample := e.samples[id]
 	tracked := now.Before(sample.until)
 	justAdmitted := tracked && sample.admitted
@@ -100,43 +106,107 @@ func (e *noteLookupEvidence) observe(ctx context.Context, id string, hit bool) {
 		e.samples[id] = sample
 	}
 	e.mu.Unlock()
+	var result string
 	if justAdmitted && sample.note.ID != "" {
-		e.observeEligibleRead(ctx, sample, hit, now)
+		result = e.eligibleRead(ctx, sample, hit, now)
+		if result != "" {
+			metrics.IncNoteLookupLocality("next_" + result)
+		}
+	}
+	if inCohort {
+		if now.Sub(cohort.admitted) < noteRecoveryCohortLifetime {
+			if result == "" {
+				result = e.eligibleRead(ctx, cohort.sample, hit, now)
+			}
+			if result == "" {
+				result = "eligibility_unknown"
+			}
+			metrics.IncNoteRecoveryCohort(result)
+			slog.Info("note_recovery_cohort_return", "event_id", id, "outcome", result)
+		} else {
+			metrics.IncNoteRecoveryCohort("tracking_expired")
+		}
 	}
 }
 
-// Use the original signed expiration and an indexed visibility check for
-// the first observed local read after a confirmed insertion.
-func (e *noteLookupEvidence) observeEligibleRead(ctx context.Context, sample sampledNoteLookup, hit bool, now time.Time) {
+// Use the original signed expiration and an indexed visibility check for the
+// first observed local read after a confirmed insertion.
+func (e *noteLookupEvidence) eligibleRead(ctx context.Context, sample sampledNoteLookup, hit bool, now time.Time) string {
 	if sample.expiration != nil && *sample.expiration <= now.Unix() {
-		metrics.IncNoteLookupLocality("next_expired")
-		return
+		return "expired"
 	}
 	if e.reader == nil {
-		return
+		return ""
 	}
 	bounded, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	visible, err := e.reader.GuardedNoteReadThrough(bounded, []store.GuardedNoteSource{sample.note})
 	switch {
 	case err != nil:
-		metrics.IncNoteLookupLocality("next_eligibility_unknown")
+		return "eligibility_unknown"
 	case !visible[sample.note.ID]:
-		metrics.IncNoteLookupLocality("next_withheld_or_unproven")
+		return "withheld_or_unproven"
 	case hit:
-		metrics.IncNoteLookupLocality("next_eligible_local_hit")
+		return "eligible_local_hit"
 	default:
-		metrics.IncNoteLookupLocality("next_eligible_local_miss")
+		return "eligible_local_miss"
 	}
 }
 
 func (e *noteLookupEvidence) admitted(id string) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if sample := e.samples[id]; time.Now().Before(sample.until) && sample.record(noteCanonicalInserted) {
+	now := time.Now()
+	var tracked bool
+	sample := e.samples[id]
+	if now.Before(sample.until) && sample.record(noteCanonicalInserted) {
 		sample.admitted = true
 		e.samples[id] = sample
+		tracked = e.captureCohortAdmission(sample, now)
 	}
+	e.mu.Unlock()
+	if tracked {
+		metrics.IncNoteRecoveryCohort("confirmed_insert")
+		slog.Info("note_recovery_cohort_insert", "event_id", id, "pubkey", sample.note.Pubkey,
+			"created_at", sample.note.CreatedAt, "expires_at", sample.expiration, "ack_at", now.UTC())
+	}
+}
+
+const (
+	noteRecoveryCohortLifetime = 48 * time.Hour
+	maxNoteRecoveryCohort      = 1024
+)
+
+type noteRecoveryCohortEntry struct {
+	sample   sampledNoteLookup
+	admitted time.Time
+}
+
+// The existing sample selects the admission cohort. Keep confirmed entries
+// independently of the shorter general lookup tracker.
+func (e *noteLookupEvidence) captureCohortAdmission(sample sampledNoteLookup, now time.Time) bool {
+	if e.cohort == nil || sample.note.ID == "" {
+		return false
+	}
+	if _, exists := e.cohort[sample.note.ID]; exists {
+		return false
+	}
+	if len(e.cohort) >= maxNoteRecoveryCohort {
+		var oldestID string
+		var oldest time.Time
+		for id, entry := range e.cohort {
+			if oldest.IsZero() || entry.admitted.Before(oldest) {
+				oldest, oldestID = entry.admitted, id
+			}
+		}
+		delete(e.cohort, oldestID)
+		result := "evicted"
+		if now.Sub(oldest) >= noteRecoveryCohortLifetime {
+			result = "tracking_expired"
+		}
+		metrics.IncNoteRecoveryCohort(result)
+	}
+	e.cohort[sample.note.ID] = noteRecoveryCohortEntry{sample: sample, admitted: now}
+	return true
 }
 
 func (e *noteLookupEvidence) record(id string, disposition noteLookupDisposition) {

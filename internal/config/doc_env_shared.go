@@ -65,6 +65,12 @@ func configEnvDocsShared() []EnvVarDoc {
 			Description:  "Retry transient guarded primary note admission failures in the background. Disabling retries preserves foreground note admission, profile persistence and guarded relay read-through.",
 		},
 		{
+			Name:         "NOSTRMASH_NOTE_RECOVERY_COHORT_ENABLED",
+			Runtimes:     []string{"api"},
+			DefaultValue: "false",
+			Description:  "Enable a bounded 48-hour guarded note recovery cohort and private operational evidence logs.",
+		},
+		{
 			Name:         "NOSTRMASH_THREAD_ADMISSION_ENABLED",
 			Runtimes:     []string{"api"},
 			Required:     false,
