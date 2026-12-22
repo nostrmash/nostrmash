@@ -170,6 +170,56 @@ class RuntimeChangesTest(unittest.TestCase):
                 self.assertEqual(2, called.call_count)
                 self.assertTrue(marker.exists())
 
+    def test_release_finalization_waits_for_confirmed_deploy_and_can_resume(self):
+        old, proposed = "a" * 40, "b" * 40
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            prepare, deploy, finalize = (state / hook for hook in ("prepare", "deploy", "finalize"))
+            for hook in (prepare, deploy, finalize):
+                hook.touch()
+            marker = state / "in-flight.json"
+
+            def dispatch():
+                return classifier.dispatch(state, "fixture", proposed, None, prepare, deploy, finalize)
+
+            with mock.patch.object(classifier, "deployed_source", return_value=old), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy"}), \
+                    mock.patch.object(classifier.subprocess, "run", side_effect=[None, subprocess.TimeoutExpired("deploy", 1)]) as called:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    dispatch()
+                with self.assertRaisesRegex(ValueError, "result is unresolved"):
+                    dispatch()
+                self.assertEqual([prepare, deploy], [call.args[0][0] for call in called.call_args_list])
+            with mock.patch.object(classifier, "deployed_source", return_value=proposed), \
+                    mock.patch.object(classifier.subprocess, "run") as called:
+                with self.assertRaisesRegex(ValueError, "deployment success is unresolved"):
+                    dispatch()
+                self.assertTrue(marker.exists())
+                called.assert_not_called()
+
+            # Use a new isolated release attempt after operator reconciliation.
+            marker.unlink()
+            with mock.patch.object(classifier, "deployed_source", side_effect=[old, old, proposed]), \
+                    mock.patch.object(classifier, "plan", return_value={"action": "deploy"}), \
+                    mock.patch.object(classifier.subprocess, "run", side_effect=[None, None, subprocess.TimeoutExpired("finalize", 1)]) as called:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    dispatch()
+                self.assertTrue(marker.exists())
+                self.assertTrue(json.loads(marker.read_text())["deploy_verified"])
+            with mock.patch.object(classifier, "deployed_source", return_value=proposed), \
+                    mock.patch.object(classifier.subprocess, "run") as called:
+                self.assertEqual("confirmed_after_restart", dispatch()["action"])
+                self.assertFalse(marker.exists())
+                self.assertEqual([finalize, old, proposed, "runtime"], called.call_args.args[0])
+
+            classifier.record_dispatch(marker, {"project": "fixture", "from": proposed, "to": proposed,
+                                                "finalize": "infrastructure", "deploy_verified": True})
+            with mock.patch.object(classifier, "deployed_source", return_value=proposed), \
+                    mock.patch.object(classifier.subprocess, "run") as called:
+                with self.assertRaisesRegex(ValueError, "configuration or migration evidence"):
+                    dispatch()
+                called.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
