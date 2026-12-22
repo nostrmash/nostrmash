@@ -19,6 +19,8 @@ import tempfile
 
 IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
+RELEASE_SET = re.compile(r"[0-9a-f]{40}(?:\.[0-9a-f]{64})?")
+LEGACY_REBUILDS = ".source-rebuilds"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MIGRATION = re.compile(r"migrations/[0-9]{6}_[a-z0-9_]+\.sql")
 APP_ROLES = ("api", "ingestor", "worker", "trust_worker", "migrate")
@@ -266,9 +268,52 @@ def fsync_directory(directory):
         os.close(fd)
 
 
+def release_set_id(source, schema, images, compose_digest):
+    exact = [schema, images["app"], images["edge"], compose_digest]
+    return source + "." + hashlib.sha256(json.dumps(exact, separators=(",", ":")).encode()).hexdigest()
+
+
+def legacy_rebuilds(directory):
+    root = directory / LEGACY_REBUILDS
+    if not os.path.lexists(root):
+        return []
+    private_directory(root)
+    folders = []
+    for group in root.iterdir():
+        private_directory(group)
+        if not re.fullmatch(r"[0-9a-f]{12,64}", group.name):
+            raise ValueError("unrecognized legacy rebuild directory")
+        for archive in group.iterdir():
+            if not COMMIT.fullmatch(archive.name):
+                raise ValueError("unrecognized legacy rebuild archive")
+            private_directory(archive)
+            folders.append(archive)
+            if len(folders) > 16:
+                raise ValueError("legacy rebuild custody requires reconciliation")
+    return folders
+
+
+def import_rebuild(directory, archive):
+    private_directory(directory)
+    with (directory / ".capture.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if (directory / ".retirement.json").exists() or archive not in legacy_rebuilds(directory):
+            raise ValueError("legacy import requires exact archive custody and clean retirement state")
+        manifest, _ = verified(archive, archive.name)
+        identity = release_set_id(manifest["source"], manifest["schema"], manifest["images"],
+                                  manifest["compose_sha256"])
+        target = directory / identity
+        if os.path.lexists(target):
+            raise ValueError("an archive already owns the exact release set")
+        os.rename(archive, target)
+        fsync_directory(archive.parent)
+        fsync_directory(directory)
+        return {"release_set": identity, "source": manifest["source"]}
+
+
 def archive_directories(directory):
     folders = [folder for folder in directory.iterdir()
-               if COMMIT.fullmatch(folder.name) or folder.name.startswith((".capture-", ".stage-"))]
+               if RELEASE_SET.fullmatch(folder.name) or folder.name.startswith((".capture-", ".stage-"))]
     if len(folders) > 32:
         raise ValueError("archive custody requires reconciliation")
     for folder in folders:
@@ -289,7 +334,7 @@ def allocated_artifacts(folder):
 
 
 def archive_stock(directory):
-    return sum(allocated_artifacts(folder) for folder in archive_directories(directory))
+    return sum(allocated_artifacts(folder) for folder in archive_directories(directory) + legacy_rebuilds(directory))
 
 
 def runtime_contract(compose):
@@ -315,7 +360,7 @@ def runtime_contract(compose):
 def inventory(args):
     private_directory(args.directory)
     if (args.deployed == args.previous or not MIGRATION.fullmatch(args.schema)
-            or not all(COMMIT.fullmatch(sha) for sha in [args.deployed, args.previous, *args.protect])
+            or not all(RELEASE_SET.fullmatch(sha) for sha in [args.deployed, args.previous, *args.protect])
             or args.pool_limit < 1 or args.next_archive_limit < 1):
         raise ValueError("inventory requires distinct exact releases, a schema and positive limits")
     with (args.directory / ".capture.lock").open("a") as lock:
@@ -324,39 +369,55 @@ def inventory(args):
 
 
 def inventory_locked(args):
-    entries, staging = [], []
+    entries, staging = [], [
+        {"directory": str(folder.relative_to(args.directory)), "bytes": allocated_artifacts(folder),
+         "disposition": "import-verified-legacy-rebuild"}
+        for folder in legacy_rebuilds(args.directory)
+    ]
     for folder in sorted(archive_directories(args.directory), key=lambda path: (path.stat().st_mtime_ns, path.name)):
         size = allocated_artifacts(folder)
-        if not COMMIT.fullmatch(folder.name):
+        if not RELEASE_SET.fullmatch(folder.name):
             staging.append({"directory": folder.name, "bytes": size, "disposition": "inspect-staging"})
             continue
-        manifest, compose = archive_metadata(folder, folder.name)
-        entries.append({"source": folder.name, "schema": manifest["schema"],
+        source = folder.name.split(".", 1)[0]
+        manifest, compose = archive_metadata(folder, source)
+        if folder.name != source and folder.name != release_set_id(
+            source, manifest["schema"], manifest["images"], manifest["compose_sha256"]
+        ):
+            raise ValueError("archive directory differs from the exact release identity")
+        entries.append({"release_set": folder.name, "source": source, "schema": manifest["schema"],
                         "archive_sha256": manifest["archive_sha256"], "compose_sha256": manifest["compose_sha256"],
                         "images": manifest["images"], "bytes": size, "runtime_contract": runtime_contract(compose),
                         "keep": []})
     required = {args.deployed: "deployed", args.previous: "previous-compatible"}
-    known = {entry["source"] for entry in entries}
+    known = {entry["release_set"] for entry in entries}
     if not set(required).union(args.protect) <= known:
         raise ValueError("a required rollback archive is absent")
     for entry in entries:
-        if entry["source"] in required:
+        if entry["release_set"] in required:
             if entry["schema"] != args.schema:
                 raise ValueError("required rollback archive needs exact schema qualification")
-            entry["keep"].append(required[entry["source"]])
-        if entry["source"] in args.protect:
+            entry["keep"].append(required[entry["release_set"]])
+        if entry["release_set"] in args.protect:
             entry["keep"].append("explicitly-protected")
-    for before, after in zip(entries, entries[1:]):
-        if (before["schema"], before["runtime_contract"]) != (after["schema"], after["runtime_contract"]):
-            for entry in (before, after):
-                if "configuration-or-schema-boundary" not in entry["keep"]:
-                    entry["keep"].append("configuration-or-schema-boundary")
+    if getattr(args, "verified_pair", False):
+        # Older schema sets require explicit review before release. Ordinary
+        # configuration changes are already recoverable in the retained pair.
+        for entry in entries:
+            if entry["schema"] != args.schema:
+                entry["keep"].append("different-schema")
+    else:
+        for before, after in zip(entries, entries[1:]):
+            if (before["schema"], before["runtime_contract"]) != (after["schema"], after["runtime_contract"]):
+                for entry in (before, after):
+                    if "configuration-or-schema-boundary" not in entry["keep"]:
+                        entry["keep"].append("configuration-or-schema-boundary")
     stock = sum(row["bytes"] for row in entries + staging)
     candidates = [row for row in entries if not row["keep"]]
     reservation = args.next_archive_limit + METADATA_RESERVATION
     return {"archive_bytes": stock, "pool_limit": args.pool_limit, "staging": staging,
             "next_capture_reservation": reservation, "remaining_after_reservation": args.pool_limit - stock - reservation,
-            "retirement_candidates": [row["source"] for row in candidates],
+            "retirement_candidates": [row["release_set"] for row in candidates],
             "bytes_eligible_for_operator_review": sum(row["bytes"] for row in candidates), "archives": entries}
 
 
@@ -376,37 +437,59 @@ def retire(args):
     approved = set(args.approved or ())
     if ((args.approved is not None and (not approved or len(approved) != len(args.approved)))
             or len(approved) > 16
-            or not all(COMMIT.fullmatch(sha) for sha in [*approved, args.deployed, args.previous, *args.protect])
+            or not all(RELEASE_SET.fullmatch(sha) for sha in [*approved, args.deployed, args.previous, *args.protect])
             or args.deployed == args.previous or not MIGRATION.fullmatch(args.schema)
             or min(args.reserve, args.pool_limit, args.next_archive_limit) <= 0
             or not args.verify_live.is_absolute() or not args.verify_live.is_file()):
         raise ValueError("retirement requires explicit exact sources, current recovery identities, limits and a live verification hook")
+    bootstrap = getattr(args, "bootstrap_live_source", None)
+    if bootstrap and (not COMMIT.fullmatch(bootstrap) or not approved
+                      or bootstrap in {args.deployed.split(".")[0], args.previous.split(".")[0]}
+                      or not getattr(args, "verified_pair", False)):
+        raise ValueError("unarchived live release requires an explicit retirement batch and two compatible archives")
     with (args.directory / ".capture.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         require_retirement_lease(args)
         return retire_locked(args, approved)
 
 
+def verify_retained(args, retained):
+    for identity in retained:
+        require_retirement_lease(args)
+        verified(args.directory / identity, identity.split(".", 1)[0])
+
+
+def verify_live_pair(args):
+    # The operator's adapter checks runtime roles, previous compatible recovery,
+    # and schema against the locked inventory before any destructive operation.
+    command = [args.verify_live, args.deployed, args.previous, args.schema]
+    if bootstrap := getattr(args, "bootstrap_live_source", None):
+        command.append(bootstrap)
+    subprocess.run(command, check=True, timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def retire_locked(args, approved):
     root = args.directory
     journal = root / ".retirement.json"
     report = inventory_locked(args)
-    live = {entry["source"]: entry for entry in report["archives"]}
+    live = {entry["release_set"]: entry for entry in report["archives"]}
     staging = {row["directory"] for row in report["staging"]}
     receipt = json.loads(read_bounded(journal, 16 * 1024)) if journal.exists() else None
     rolling = args.approved is None
     if rolling:
         if receipt is None:
-            if next(reversed(live)) != args.deployed or staging:
-                raise ValueError("rotation requires the latest archive to be the deployed release and clean staging")
+            if staging:
+                raise ValueError("rotation requires clean archive staging")
             approved = set(report["retirement_candidates"])
             if not approved:
+                verify_retained(args, live)
+                verify_live_pair(args)
                 return {"remaining_bytes": report["archive_bytes"], "retired_bytes": 0}
         else:
             if receipt["context"].get("rolling") is not True:
                 raise ValueError("interrupted retirement needs exact operator reconciliation")
             approved = set(receipt["context"]["approved"])
-        if not 1 <= len(approved) <= 16 or not all(COMMIT.fullmatch(sha) for sha in approved):
+        if not 1 <= len(approved) <= 16 or not all(RELEASE_SET.fullmatch(sha) for sha in approved):
             raise ValueError("rotation exceeds the bounded retirement batch")
     allowed_staging = {".stage-retire-" + sha for sha in approved}
     retained = {sha: [entry["archive_sha256"], entry["compose_sha256"]]
@@ -415,6 +498,12 @@ def retire_locked(args, approved):
                "protect": sorted(args.protect), "approved": sorted(approved), "retained": retained}
     if rolling:
         context["rolling"] = True
+    if getattr(args, "verified_pair", False):
+        context["verified_pair"] = True
+    if bootstrap := getattr(args, "bootstrap_live_source", None):
+        if any(entry["source"] == bootstrap for entry in live.values()):
+            raise ValueError("archive the exact live release or reconcile its existing sets first")
+        context["unarchived_live_source"] = bootstrap
     if receipt is not None:
         if receipt["context"] != context or not staging <= allowed_staging:
             raise ValueError("interrupted retirement needs exact operator reconciliation")
@@ -424,14 +513,8 @@ def retire_locked(args, approved):
         receipt = {"context": context, "bytes": {sha: live[sha]["bytes"] for sha in sorted(approved)}}
     if any(live[sha]["keep"] for sha in approved.intersection(live)):
         raise ValueError("approved retirement overlaps a protected archive")
-    for sha, hashes in retained.items():
-        require_retirement_lease(args)
-        if file_hash(root / sha / ARTIFACTS[0]) != hashes[0]:
-            raise ValueError("retained image archive hash differs")
-    # The operator's adapter checks runtime roles, previous compatible recovery
-    # and schema against the locked inventory before any destructive operation.
-    subprocess.run([args.verify_live, args.deployed, args.previous, args.schema], check=True, timeout=15,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    verify_retained(args, retained)
+    verify_live_pair(args)
     receipt["permitting_lease"] = require_retirement_lease(args)
     if not journal.exists():
         write_private(journal, json.dumps(receipt, sort_keys=True).encode())
@@ -471,6 +554,8 @@ def retire_locked(args, approved):
 def capture_locked(args):
     if (args.directory / ".retirement.json").exists():
         raise ValueError("interrupted archive retirement needs reconciliation")
+    if any(not RELEASE_SET.fullmatch(path.name) for path in archive_directories(args.directory)):
+        raise ValueError("interrupted archive staging needs reconciliation")
     if not COMMIT.fullmatch(args.source) or not MIGRATION.fullmatch(args.schema):
         raise ValueError("expected exact source SHA and migration audit ID")
     images = {"app": args.app, "edge": args.edge}
@@ -488,9 +573,13 @@ def capture_locked(args):
         # The alert receiver has its own recovery ownership.
         config = json.dumps(scoped_config, separators=(",", ":")).encode()
     restore_config(config, images)
-    published = args.directory / args.source
-    if published.exists():
-        raise ValueError("a recovery archive already owns this source commit")
+    compose_digest = hashlib.sha256(config).hexdigest()
+    identity = args.source
+    if getattr(args, "exact_set", False):
+        identity = release_set_id(args.source, args.schema, images, compose_digest)
+    published = args.directory / identity
+    if os.path.lexists(published):
+        raise ValueError("a recovery archive already owns this release identity")
     # Existing verified archives and interrupted captures both occupy space.
     # A full pool stops capture and leaves custody decisions to the operator.
     existing = archive_stock(args.directory)
@@ -504,7 +593,7 @@ def capture_locked(args):
         manifest = {
             "version": 1, "source": args.source, "schema": args.schema, "images": images,
             "archive_bytes": archive.stat().st_size, "archive_sha256": file_hash(archive),
-            "compose_sha256": hashlib.sha256(config).hexdigest(),
+            "compose_sha256": compose_digest,
             "cold_image_logical_bytes": logical, "funded_bytes": args.funding,
             "existing_archive_bytes": existing, "archive_pool_limit_bytes": args.pool_limit,
         }
@@ -516,6 +605,8 @@ def capture_locked(args):
         fsync_directory(staging)
         os.rename(staging, published)
         fsync_directory(args.directory)
+    if getattr(args, "exact_set", False):
+        return {**manifest, "release_set": identity}
     return manifest
 
 
@@ -526,10 +617,14 @@ def main():
     check = commands.add_parser("verify")
     review = commands.add_parser("inventory")
     prune = commands.add_parser("retire")
+    move = commands.add_parser("import-rebuild")
+    move.add_argument("directory", type=Path)
+    move.add_argument("archive", type=Path, help="exact existing legacy rebuild archive path")
     for command in (take, check):
         command.add_argument("directory", type=Path)
         command.add_argument("--source", required=True)
         command.add_argument("--schema", required=True)
+    take.add_argument("--exact-set", action="store_true", help="key custody by source, schema, images and configuration")
     take.add_argument("--compose", type=Path, required=True, help="canonical JSON from docker compose config --format json")
     take.add_argument("--app", required=True)
     take.add_argument("--edge", required=True)
@@ -541,12 +636,15 @@ def main():
         command.add_argument("--deployed", required=True)
         command.add_argument("--previous", required=True)
         command.add_argument("--schema", required=True)
-        command.add_argument("--protect", action="append", default=[])
+        command.add_argument("--protect", action="append", default=[], help="exact exceptional recovery set")
+        command.add_argument("--verified-pair", action="store_true",
+                             help="retain the exact compatible pair, different schemas and designated holds")
         command.add_argument("--pool-limit", type=int, required=True)
         command.add_argument("--next-archive-limit", type=int, required=True)
     retirement = prune.add_mutually_exclusive_group(required=True)
     retirement.add_argument("--approved", action="append", help="exact source approved for retirement")
     retirement.add_argument("--rotate", action="store_true", help="retire archives outside the two-release rotation and recovery holds")
+    prune.add_argument("--bootstrap-live-source", help="explicitly verified running SHA without an archive")
     prune.add_argument("--lease", type=Path, required=True)
     prune.add_argument("--verify-live", type=Path, required=True)
     prune.add_argument("--reserve", type=int, required=True)
@@ -558,6 +656,8 @@ def main():
             result = inventory(args)
         elif args.command == "retire":
             result = retire(args)
+        elif args.command == "import-rebuild":
+            result = import_rebuild(args.directory, args.archive)
         else:
             result, compose = verified(args.directory, args.source, args.schema)
             if args.restore_compose:
