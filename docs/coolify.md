@@ -121,7 +121,7 @@ Coolify has no auto-retry for a failed Compose deploy. Two build flakes have abo
 2. **Alpine CDN blip** during `apk add` (deploy #181: DNS to `dl-cdn.alpinelinux.org`). The build stage retries `apk add git` and fails over to `mirror.alpinelinux.org`. The runtime stage does not call `apk` at all.
 3. **Host bind-mount of `nginx.conf`.** Coolify resolved `./deploy/edge-cache/nginx.conf` against the persistent app directory, which is not the git checkout. Docker created that path as a directory and runc refused to mount it over the image file (deploy #189). The config is now `COPY`ed in `deploy/edge-cache/Dockerfile`.
 
-If a webhook deploy still fails, Redeploy in the Coolify UI (or the same deploy API). The running containers are not replaced until a deploy finishes.
+Production push deployments are disabled. The [published-release dispatcher](release-rollback.md#published-release-input) owns the exact production pin and deployment lock. If a rollout fails, inspect the dispatcher receipt and Coolify deployment before attempting recovery. Use the existing recovery procedure for an unresolved deployment.
 
 ### Why Coolify shows "1x restarts" after a redeploy
 
@@ -251,7 +251,7 @@ The production Compose file enables the public Open Ranking provider. Set
 it on the next deployment. Set `API_OPEN_RANKING_MAX_SCORE_AGE` to match
 the trust worker's publication cadence. It defaults to `3h`.
 
-After the deploy webhook runs, match the commit in `/metrics` and check
+After the published-release deployment completes, match the commit in `/metrics` and check
 `GET /.well-known/open-ranking.json` through the public API origin. The
 [Open Ranking runbook](operations.md#open-ranking-provider) covers score
 checks and rollback.

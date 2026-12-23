@@ -16,11 +16,16 @@ Operational rollout and alert-response references are in [docs/operations.md](do
    The artifact workflow prepares a draft with the release binaries, signed
    security metadata and immutable container digest. Review the draft, then
    publish it explicitly. A versioned release is separate from merging a PR.
-4. Production cutover remains gated by [release rollback and staging
-   requirements](docs/release-rollback.md#bounded-retirement-and-exact-coolify-staging).
-   Until that controller is rehearsed, the existing production Coolify app
-   tracks `main` through its webhook. A published release alone does not
-   change the running source during this transition.
+4. Publishing an eligible immutable release triggers the existing production
+   dispatcher on its next five-minute reconciliation. Coolify push and
+   preview deployments for the production application are disabled. The
+   dispatcher verifies the exact tagged revision, CI, operating lease and
+   recovery sets before pinning and deploying that revision.
+5. Confirm the Coolify deployment finished, all Compose roles report the
+   release SHA, and the dispatcher receipt shows `handled=true`. Verify public
+   `/health` and `/ready`, database schema, ingestion, search and monitoring.
+   If the app is already healthy on the release but recovery capture is held,
+   follow the [published-release recovery procedure](docs/release-rollback.md#published-release-input).
 
 Treat the API, edge, ingestion and worker processes in the production
 `docker-compose.epoch.yml` as one rollout unit. Coolify currently manages them
