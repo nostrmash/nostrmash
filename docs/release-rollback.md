@@ -61,7 +61,7 @@ A lock serializes dispatch through confirmation. The dispatcher records the plan
 
 After both exact `main` CI workflows pass, create a stable `vX.Y.Z` tag or a production-eligible `vX.Y.Z-rc.N` tag at that commit. The tag workflow builds the release archives and image, attaches digests, signed checksums and SBOM with provenance, and creates a draft. Publish the draft after qualification. Main updates, tag pushes and drafts do not authorize a deployment through the dispatcher.
 
-Run the existing dispatcher periodically from its trusted checkout on the Compose owner host. A five-minute system timer can use the same release account, state, hooks and alert destination as the isolated rehearsal. The public GitHub release lookup needs no deployment credential and also sees releases published through `GITHUB_TOKEN`.
+In production, `nostrmash-published-release.timer` runs the existing dispatcher every five minutes from its trusted checkout on the Compose owner host. The public GitHub release lookup needs no deployment credential and also sees releases published through `GITHUB_TOKEN`.
 
 ```sh
 python3 scripts/release/runtime-changes.py --published --compose-project "$COMPOSE_PROJECT_NAME" \
@@ -69,7 +69,7 @@ python3 scripts/release/runtime-changes.py --published --compose-project "$COMPO
   --finalize-hook "$FINALIZE_HOOK" --alert-hook "$ALERT_HOOK"
 ```
 
-The dispatcher selects the highest immutable published release, resolves its exact tag on `main`, and checks the security assets and successful CI and release preparation runs for that SHA. It records the release ID, tag and source under the existing lock. A prior completed release is acknowledged without another deployment and an older version cannot replace an accepted one. The prepare and finalize hooks remain mandatory. Failures before resolving a source use `published-release` in the alert's source field.
+The dispatcher selects the highest immutable published release, resolves its exact tag on `main`, and checks the security assets and successful CI and release preparation runs for that SHA. It records the release ID, tag and source under the existing lock. A prior completed release is acknowledged without another deployment and an older version cannot replace an accepted one. The prepare and finalize hooks remain mandatory. If the deployment is verified but the operating lease holds recovery capture, keep the in-flight receipt. After a fresh permitting lease, the next reconciliation resumes finalization without deploying again. An unresolved deployment result requires operator reconciliation before retry. Failures before resolving a source use `published-release` in the alert's source field.
 
 Use the existing Coolify hook with `--target production` and the matching `NOSTRMASH_COOLIFY_PRODUCTION_*` environment in the operator-owned wrapper. Give it application-only read, write and deploy permissions. Before enabling the timer, verify that the production app has no queued deployment, pin the serving commit without deploying, and disable its push and preview deployments. The hook checks these settings and the exact pin before queuing. Keep the Coolify deployment ID, running role identities and production evidence with the release receipt. The published GHCR image provides a separate release artifact. Coolify still builds the epoch Compose stack from the exact source and its rollback archive records the running image identities.
 
