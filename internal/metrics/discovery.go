@@ -1,6 +1,9 @@
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"time"
+)
 
 // relayWindowSnapshotAgeSeconds mirrors the trust-snapshot staleness gauge
 // (see trustSnapshotActiveAgeSeconds in trust.go) for the homepage's
@@ -11,6 +14,9 @@ import "github.com/prometheus/client_golang/prometheus"
 // stuck or silently-failing refresh loop has no signal beyond an old
 // computed_at value on /api/v1/discovery/home that nobody is watching.
 var relayWindowSnapshotAgeSeconds prometheus.Gauge
+
+var ecosystemDailyDay, ecosystemDailyYesterdayComplete prometheus.Gauge
+var ecosystemDailyAttempts *prometheus.CounterVec
 
 var accountStatsSnapshotTimestamp prometheus.Gauge
 var accountStatsRefreshFailures prometheus.Counter
@@ -36,6 +42,19 @@ func registerDiscoveryMetrics() {
 		Name: "nostrmash_profile_relay_reused_keys_total",
 		Help: "Profile keys that reused a confirmed relay miss or shared a pending lookup.",
 	}, []string{"reason"})
+	ecosystemDailyDay = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "nostrmash_ecosystem_daily_latest_day_timestamp_seconds",
+		Help: "UTC midnight of the latest day with a committed ecosystem daily rollup marker, or zero when absent.",
+	})
+	ecosystemDailyYesterdayComplete = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "nostrmash_ecosystem_daily_yesterday_complete",
+		Help: "Whether the preceding UTC day has a committed ecosystem daily rollup marker.",
+	})
+	ecosystemDailyAttempts = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_ecosystem_daily_attempts_total",
+		Help: "Daily rollup checks and publication attempts by outcome.",
+	}, []string{"result"})
+	registry.MustRegister(ecosystemDailyDay, ecosystemDailyYesterdayComplete, ecosystemDailyAttempts)
 	registry.MustRegister(relayWindowSnapshotAgeSeconds, accountStatsSnapshotTimestamp, accountStatsRefreshFailures, profileRelayReuse)
 }
 
@@ -64,4 +83,23 @@ func ObserveProfileRelayReuse(cached, waiting int) {
 	ensureRegistered()
 	profileRelayReuse.WithLabelValues("confirmed_miss").Add(float64(cached))
 	profileRelayReuse.WithLabelValues("in_flight").Add(float64(waiting))
+}
+
+func SetEcosystemDailyPublication(latest time.Time, complete bool) {
+	ensureRegistered()
+	if latest.IsZero() {
+		ecosystemDailyDay.Set(0)
+	} else {
+		ecosystemDailyDay.Set(float64(latest.Unix()))
+	}
+	if complete {
+		ecosystemDailyYesterdayComplete.Set(1)
+	} else {
+		ecosystemDailyYesterdayComplete.Set(0)
+	}
+}
+
+func ObserveEcosystemDailyAttempt(result string) {
+	ensureRegistered()
+	ecosystemDailyAttempts.WithLabelValues(result).Inc()
 }

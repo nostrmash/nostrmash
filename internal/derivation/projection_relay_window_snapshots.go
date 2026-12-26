@@ -154,11 +154,10 @@ func (h *Handlers) RefreshRelayWindowSnapshots(ctx context.Context) error {
 	// on 24h/7d: a 30d COUNT(DISTINCT pubkey) over event_relays does not
 	// fit the per-statement timeout.
 	window30dErr := h.refreshDiscovery30dSnapshots(ctx)
-	ecosystemErr := h.RefreshEcosystemDailyRollup(ctx)
 	if err := h.advanceHistoricalEffects(ctx); err != nil {
 		slog.Warn("historical_effect_maintenance_deferred", "error", err)
 	}
-	return errors.Join(rollupErr, coreErr, trendingErr, window30dErr, ecosystemErr)
+	return errors.Join(rollupErr, coreErr, trendingErr, window30dErr)
 }
 
 // Relay-activity rollup cadence knobs.
