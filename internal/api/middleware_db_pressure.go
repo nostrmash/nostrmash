@@ -62,7 +62,7 @@ func withDBAcquireBudget(acquirer dbConnAcquirer, timeout time.Duration, next ht
 			if r.Context().Err() != nil {
 				return
 			}
-			recordDirectLookupHTTPRejection(r, "db_acquire")
+			recordDirectLookupHTTPRejection(w, r, "db_acquire")
 			w.Header().Set("Retry-After", "1")
 			writeError(r.Context(), w, http.StatusServiceUnavailable, "overloaded", "database is busy, retry shortly")
 			return

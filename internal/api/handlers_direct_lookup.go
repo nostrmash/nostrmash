@@ -32,20 +32,20 @@ func directLookupCaller(r *http.Request) string {
 	}
 }
 
-// Rejection before dispatch has no matched route pattern yet. Attribute only
+// At ingress no matched route exists yet. Attribute only
 // the four native primary GET route shapes without exposing requested IDs.
-func recordDirectLookupHTTPRejection(r *http.Request, reason string) {
+func directLookupShape(r *http.Request) readmodel.FallbackSurface {
 	if r.Method != http.MethodGet {
-		return
+		return ""
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/")
 	if !ok {
-		return
+		return ""
 	}
 	resource, target, _ := strings.Cut(path, "/")
 	id, suffix, hasSuffix := strings.Cut(target, "/")
 	if id == "" {
-		return
+		return ""
 	}
 	var surface readmodel.FallbackSurface
 	switch {
@@ -58,8 +58,17 @@ func recordDirectLookupHTTPRejection(r *http.Request, reason string) {
 	case resource == "users" && suffix == "summary":
 		surface = readmodel.FallbackProfileSummary
 	default:
+		return ""
+	}
+	return surface
+}
+
+func recordDirectLookupHTTPRejection(w http.ResponseWriter, r *http.Request, reason string) {
+	surface := directLookupShape(r)
+	if surface == "" {
 		return
 	}
+	markDirectOutcome(w, reason)
 	metrics.IncDirectLookupHTTPRejection(string(surface), directLookupCaller(r), reason)
 }
 
@@ -69,8 +78,10 @@ func writeDirectLookupUnavailable(w http.ResponseWriter, r *http.Request, err er
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Query().Get("lookup_status") == "explicit" {
+		markDirectOutcome(w, "explicit_unavailable")
 		writeError(r.Context(), w, http.StatusServiceUnavailable, "lookup_unavailable", "relay lookup temporarily unavailable")
 	} else {
+		markDirectOutcome(w, "compatibility_unavailable")
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", notFoundMessage)
 	}
 	return true
