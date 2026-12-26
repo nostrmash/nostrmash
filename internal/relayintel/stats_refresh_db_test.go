@@ -130,6 +130,27 @@ func TestStatsRefreshMatchesEffectiveMemberships(t *testing.T) {
 	if mismatch != 0 {
 		t.Fatalf("staged rankings differ from relay_effective_memberships in %d rows", mismatch)
 	}
+	if err := pool.QueryRow(ctx, `
+		WITH expected AS (
+			SELECT url_key, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type,
+			       count(DISTINCT pubkey) AS distinct_users,
+			       count(DISTINCT pubkey) FILTER (WHERE role IN ('public_inbox', 'public_outbox')) AS public_distinct_users
+			FROM relay_effective_memberships
+			WHERE public_safe AND endpoint_url <> '' AND role <> 'blocked'
+			  AND pubkey <> $1 AND pubkey NOT IN (SELECT pubkey FROM relay_probe_identities)
+			GROUP BY url_key
+		), published AS (
+			SELECT url_key, endpoint_url, endpoint_type, distinct_users, public_distinct_users
+			FROM relay_endpoint_adoption
+		)
+		SELECT count(*) FROM (
+			(TABLE expected EXCEPT ALL TABLE published)
+			UNION ALL
+			(TABLE published EXCEPT ALL TABLE expected)
+		) diff
+	`, excluded).Scan(&mismatch); err != nil || mismatch != 0 {
+		t.Fatalf("adoption differs from effective memberships in %d rows: %v", mismatch, err)
+	}
 }
 
 func TestStatsRefreshSkipsARecentSharedSnapshot(t *testing.T) {
