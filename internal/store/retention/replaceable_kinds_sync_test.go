@@ -48,3 +48,14 @@ func stripKindSyncComments(sql string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+func TestSupersededKindsOnlyCreditHourlyAuthor(t *testing.T) {
+	// These sources also contribute to other fields or other authors in
+	// computeHourlyActivityDeltas and require full reversal.
+	for _, kind := range supersededReplaceableKinds {
+		switch kind {
+		case 1, 6, 7, 9735:
+			t.Errorf("kind %d cannot use the author-only hourly debit", kind)
+		}
+	}
+}

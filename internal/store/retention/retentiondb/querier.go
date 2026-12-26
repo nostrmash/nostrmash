@@ -91,6 +91,8 @@ type Querier interface {
 	// statement removes both the event and its queue row. gone drops ids whose
 	// event was deleted by something else. A queued id that is the current
 	// replaceable_state winner is removed from the queue and is not deleted.
+	// For these replaceable kinds the hourly delta is one authored event.
+	// Only an existing ledger claim proves that the credit was applied.
 	// Use the rows actually deleted. The next statement sees the retained
 	// sources after the entire batch has been removed.
 	PurgeSupersededReplaceableEvents(ctx context.Context, arg PurgeSupersededReplaceableEventsParams) (PurgeSupersededReplaceableEventsRow, error)

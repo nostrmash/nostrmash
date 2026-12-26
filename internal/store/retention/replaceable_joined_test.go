@@ -23,7 +23,7 @@ func TestSupersededRetainedMinimum(t *testing.T) {
 	s.SetIncrementalStatsReverser(handlers)
 	st := store.NewPostgresStore(pool)
 	seen := time.Now().UTC().Add(-96 * time.Hour)
-	base := seen.Unix()
+	base := seen.Truncate(time.Hour).Unix()
 	for i, kind := range []int{0, 10002} {
 		pub := fmt.Sprintf("%064x", i+11)
 		tags := [][]string{}
@@ -46,6 +46,8 @@ func TestSupersededRetainedMinimum(t *testing.T) {
 	}
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM replaceable_event_purge", 4)
 	assertRetentionScalar(t, ctx, pool, fmt.Sprintf("SELECT count(*) FROM profile_public_stats WHERE time_joined=%d", base), 2)
+	assertRetentionScalar(t, ctx, pool, "SELECT sum(authored_event_count) FROM author_hourly_activity", 6)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='author_hourly_activity'", 6)
 	before := time.Now().UTC().Add(-24 * time.Hour)
 	// An unavailable projection must leave both the victims and the queue
 	// intact. Fail the write itself after the deletes have executed.
@@ -60,7 +62,24 @@ func TestSupersededRetainedMinimum(t *testing.T) {
 	}
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM replaceable_event_purge", 4)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM events", 6)
+	assertRetentionScalar(t, ctx, pool, "SELECT sum(authored_event_count) FROM author_hourly_activity", 6)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='author_hourly_activity'", 6)
 	if _, err := pool.Exec(ctx, "DROP TRIGGER refuse_joined ON profile_public_stats"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION refuse_hourly() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'fixture refused hourly'; END $$;
+    CREATE TRIGGER reject_hourly BEFORE UPDATE OF authored_event_count ON author_hourly_activity
+    FOR EACH ROW EXECUTE FUNCTION refuse_hourly()`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.PurgeSupersededReplaceableEvents(ctx, before, before, 10); err == nil || n != 0 || !strings.Contains(err.Error(), "fixture refused hourly") {
+		t.Fatalf("expected hourly rollback n=%d err=%v", n, err)
+	}
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM events", 6)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='author_hourly_activity'", 6)
+	assertRetentionScalar(t, ctx, pool, fmt.Sprintf("SELECT count(*) FROM profile_public_stats WHERE time_joined=%d", base), 2)
+	if _, err := pool.Exec(ctx, "DROP TRIGGER reject_hourly ON author_hourly_activity"); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.PurgeSupersededReplaceableEvents(ctx, before, before, 10)
@@ -68,6 +87,8 @@ func TestSupersededRetainedMinimum(t *testing.T) {
 		t.Fatalf("purge n=%d err=%v", n, err)
 	}
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM events", 2)
+	assertRetentionScalar(t, ctx, pool, "SELECT sum(authored_event_count) FROM author_hourly_activity", 2)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='author_hourly_activity'", 2)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM replaceable_event_purge", 0)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM profile_public_stats p WHERE p.time_joined=(SELECT min(created_at) FROM events e WHERE e.pubkey=p.pubkey)", 2)
 }
@@ -90,6 +111,13 @@ func TestSupersededRetainedMinimumBatch(t *testing.T) {
    SELECT pubkey,1,min(created_at),count(*) FILTER(WHERE kind=1) FROM events GROUP BY pubkey;
    INSERT INTO replaceable_event_purge(event_id,created_at)
    SELECT id,created_at FROM events WHERE kind=0 AND created_at=100;
+   INSERT INTO author_hourly_activity(pubkey,activity_date,day_of_week,hour_of_day,authored_event_count,engagement_received,derivation_version)
+   SELECT 'pub-'||i,'1970-01-01',4,0,2,7,1 FROM generate_series(1,1999) i;
+   INSERT INTO applied_stat_deltas(event_id,projection)
+   SELECT id,'author_hourly_activity' FROM events WHERE kind=0 AND id<>'old-1';
+   INSERT INTO applied_stat_deltas(event_id,projection)
+   SELECT id,'other_projection' FROM events WHERE kind=0 AND created_at=100;
+   ANALYZE author_hourly_activity; ANALYZE applied_stat_deltas;
    ANALYZE events; ANALYZE profile_public_stats; ANALYZE replaceable_event_purge;
  `); err != nil {
 		t.Fatal(err)
@@ -99,7 +127,15 @@ func TestSupersededRetainedMinimumBatch(t *testing.T) {
 	if err != nil || n != 2000 {
 		t.Fatalf("purge n=%d err=%v", n, err)
 	}
-	t.Logf("2000 distinct authors, 1998 changed minimums in %s", time.Since(start))
+	t.Logf("2000 distinct authors, 1998 changed minimums and 1998 hourly debits in %s", time.Since(start))
+	// No claim, no debit. Missing bucket stays absent, unrelated fields and
+	// other claims stay intact. All retained winners remain claimed.
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM author_hourly_activity WHERE authored_event_count=1 AND engagement_received=7", 1998)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM author_hourly_activity WHERE pubkey='pub-1' AND authored_event_count=2", 1)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM author_hourly_activity WHERE pubkey='pub-2000'", 0)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='author_hourly_activity' AND event_id LIKE 'win-%'", 2000)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='author_hourly_activity' AND event_id LIKE 'old-%'", 0)
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM applied_stat_deltas WHERE projection='other_projection'", 2000)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM replaceable_event_purge", 0)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM events", 2002)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM profile_public_stats WHERE time_joined=200 AND note_count=0", 1998)
