@@ -332,13 +332,29 @@ LEFT JOIN (
 GROUP BY base.url_key, base.role
 `
 
+// Keep endpoint values out of the per-user aggregate. The two endpoint
+// minima are independent and include every nonblocked membership.
 const refreshAdoptionSQL = `
 INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at, public_distinct_users)
-SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now(),
-       count(DISTINCT pubkey) FILTER (WHERE role IN ($2, $3))
-FROM pg_temp.relay_stats_input
-WHERE role <> $1
-GROUP BY url_key
+SELECT users.url_key, endpoints.endpoint_url, endpoints.endpoint_type,
+       users.distinct_users, now(), users.public_distinct_users
+FROM (
+    SELECT url_key, count(*) AS distinct_users,
+           count(*) FILTER (WHERE is_public) AS public_distinct_users
+    FROM (
+        SELECT url_key, pubkey, bool_or(role IN ($2, $3)) AS is_public
+        FROM pg_temp.relay_stats_input
+        WHERE role <> $1
+        GROUP BY url_key, pubkey
+    ) per_user
+    GROUP BY url_key
+) users
+JOIN (
+    SELECT url_key, min(endpoint_url) AS endpoint_url, min(endpoint_type) AS endpoint_type
+    FROM pg_temp.relay_stats_input
+    WHERE role <> $1
+    GROUP BY url_key
+) endpoints USING (url_key)
 `
 
 const refreshDeclarersSQL = `
@@ -374,11 +390,9 @@ func RecordStatsFailure(ctx context.Context, pool *pgxpool.Pool, cause error) er
 		text = text[:500]
 	}
 	_, err := pool.Exec(ctx, `
-		INSERT INTO relay_intel_snapshot (id, computed_at, last_error, last_failure_at)
-		VALUES (true, now(), $1, now())
-		ON CONFLICT (id) DO UPDATE
-		SET last_error = EXCLUDED.last_error,
-		    last_failure_at = EXCLUDED.last_failure_at
+		UPDATE relay_intel_snapshot
+		SET last_error = $1, last_failure_at = now()
+		WHERE id
 	`, text)
 	return wrapDB(err)
 }

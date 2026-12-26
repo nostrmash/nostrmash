@@ -9,6 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/relayintel"
 )
 
 // Config controls the verification loop.
@@ -44,7 +47,7 @@ func RunLoop(ctx context.Context, pool *pgxpool.Pool, cfg Config, log func(strin
 	if log != nil {
 		log("nip05_verification_enabled", "interval", cfg.Interval.String(), "batch", cfg.Batch)
 	}
-	runOnce(ctx, pool, fetcher, cfg)
+	runOnce(ctx, pool, fetcher, cfg, log)
 	ticker := time.NewTicker(cfg.Interval)
 	defer ticker.Stop()
 	for {
@@ -52,7 +55,7 @@ func RunLoop(ctx context.Context, pool *pgxpool.Pool, cfg Config, log func(strin
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			runOnce(ctx, pool, fetcher, cfg)
+			runOnce(ctx, pool, fetcher, cfg, log)
 		}
 	}
 }
@@ -65,9 +68,10 @@ type dueRow struct {
 	ClaimedAt    time.Time
 }
 
-func runOnce(ctx context.Context, pool *pgxpool.Pool, fetcher *Fetcher, cfg Config) {
+func runOnce(ctx context.Context, pool *pgxpool.Pool, fetcher *Fetcher, cfg Config, log func(string, ...any)) {
 	rows, err := claimDue(ctx, pool, cfg.Batch)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
+		reportLoopFailure(ctx, log, "claim_due", err)
 		return
 	}
 	for _, row := range rows {
@@ -78,7 +82,24 @@ func runOnce(ctx context.Context, pool *pgxpool.Pool, fetcher *Fetcher, cfg Conf
 		checkCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 		result := fetcher.Check(checkCtx, local, domain, row.Pubkey)
 		cancel()
-		_ = storeResult(ctx, pool, row, result, cfg.RecheckInterval)
+		if err := storeResult(ctx, pool, row, result, cfg.RecheckInterval); err != nil {
+			reportLoopFailure(ctx, log, "store_result", err)
+		}
+	}
+}
+
+func reportLoopFailure(ctx context.Context, log func(string, ...any), operation string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	metrics.IncWorkerBackgroundLoopError("nip05_verification")
+	if log != nil {
+		var sqlState interface{ SQLState() string }
+		state := ""
+		if errors.As(err, &sqlState) {
+			state = sqlState.SQLState()
+		}
+		log("nip05_verification_failed", "operation", operation, "sqlstate", state)
 	}
 }
 
@@ -113,7 +134,9 @@ func claimDue(ctx context.Context, pool *pgxpool.Pool, batch int) ([]dueRow, err
 	return out, rows.Err()
 }
 
-func storeResult(ctx context.Context, pool *pgxpool.Pool, row dueRow, result Result, recheck time.Duration) error {
+func storeResult(ctx context.Context, pool *pgxpool.Pool, row dueRow, result Result, recheck time.Duration) (err error) {
+	started := time.Now()
+	defer func() { observeSearchWrite(ctx, "nip05_store_result", started, err) }()
 	failures := row.FailureCount
 	status := result.Status
 	next := time.Now().UTC().Add(recheck)
@@ -145,8 +168,13 @@ func storeResult(ctx context.Context, pool *pgxpool.Pool, row dueRow, result Res
 	}
 	// Fence a response against its exact claim. A profile update or a later
 	// worker claim can replace the verification while the fetch is in flight.
+	tx, err := lifecycle.BeginServingTx(ctx, pool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	var previous string
-	err := pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		WITH active AS MATERIALIZED (
 			SELECT pubkey, status FROM nip05_verifications
 			WHERE pubkey=$1 AND nip05=$6 AND updated_at=$7 FOR UPDATE
@@ -167,10 +195,12 @@ func storeResult(ctx context.Context, pool *pgxpool.Pool, row dueRow, result Res
 	if err != nil {
 		return err
 	}
-	if previous == status {
-		return nil
+	if previous != status {
+		if err := markProfileSearchDirty(ctx, tx, row.Pubkey); err != nil {
+			return err
+		}
 	}
-	return markProfileSearchDirty(ctx, pool, row.Pubkey)
+	return tx.Commit(ctx)
 }
 
 func splitNIP05(value string) (local, domain string, ok bool) {
@@ -187,21 +217,37 @@ func SplitIdentifier(value string) (local, domain string, ok bool) {
 	return splitNIP05(value)
 }
 
-// ScheduleSQL is documented so callers know the pending-row contract.
-func SchedulePending(ctx context.Context, pool *pgxpool.Pool, pubkey, identifier string) error {
+// SchedulePending changes an identifier and invalidates search in the same transaction.
+func SchedulePending(ctx context.Context, pool *pgxpool.Pool, pubkey, identifier string) (err error) {
 	if pool == nil {
 		return fmt.Errorf("pool is nil")
 	}
-	local, domain, ok := splitNIP05(identifier)
+	started := time.Now()
+	defer func() { observeSearchWrite(ctx, "nip05_schedule_pending", started, err) }()
+	tx, err := lifecycle.BeginServingTx(ctx, pool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := SchedulePendingTx(ctx, tx, pubkey, identifier, true); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// SchedulePendingTx also invalidates search when the identifier is changed or
+// cleared. The caller must own the profile projection and bind tx to serving
+// authority before changing any rows.
+func SchedulePendingTx(ctx context.Context, tx pgx.Tx, pubkey, identifier string, searchEnabled bool) error {
+	_, domain, ok := splitNIP05(identifier)
 	if !ok {
-		tag, err := pool.Exec(ctx, `DELETE FROM nip05_verifications WHERE pubkey = $1`, pubkey)
-		if err != nil || tag.RowsAffected() == 0 {
+		tag, err := tx.Exec(ctx, `DELETE FROM nip05_verifications WHERE pubkey = $1`, pubkey)
+		if err != nil || !searchEnabled || tag.RowsAffected() == 0 {
 			return err
 		}
-		return markProfileSearchDirty(ctx, pool, pubkey)
+		return markProfileSearchDirty(ctx, tx, pubkey)
 	}
-	_ = local
-	tag, err := pool.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO nip05_verifications (pubkey, nip05, domain, status, next_check_at, failure_count)
 		VALUES ($1, $2, $3, 'pending', now(), 0)
 		ON CONFLICT (pubkey) DO UPDATE
@@ -215,22 +261,45 @@ func SchedulePending(ctx context.Context, pool *pgxpool.Pool, pubkey, identifier
 		    updated_at = GREATEST(clock_timestamp(), nip05_verifications.updated_at + interval '1 microsecond')
 		WHERE nip05_verifications.nip05 IS DISTINCT FROM EXCLUDED.nip05
 	`, pubkey, strings.ToLower(strings.TrimSpace(identifier)), domain)
-	if err != nil || tag.RowsAffected() == 0 {
+	if err != nil || !searchEnabled || tag.RowsAffected() == 0 {
 		return err
 	}
-	return markProfileSearchDirty(ctx, pool, pubkey)
+	return markProfileSearchDirty(ctx, tx, pubkey)
 }
 
-func markProfileSearchDirty(ctx context.Context, pool *pgxpool.Pool, pubkey string) error {
-	_, err := pool.Exec(ctx, `
-		INSERT INTO pending_meilisearch_syncs (event_id, kind)
-		SELECT e.id, e.kind
+func markProfileSearchDirty(ctx context.Context, tx pgx.Tx, pubkey string) (err error) {
+	started := time.Now()
+	defer func() { observeSearchWrite(ctx, "nip05_mark_search_dirty", started, err) }()
+	synthetic, err := relayintel.LookupSynthetic(ctx, tx, pubkey)
+	if err != nil {
+		return fmt.Errorf("check NIP-05 search eligibility: %w", err)
+	}
+	if synthetic {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO pending_meilisearch_syncs (event_id, kind, marked_at)
+		SELECT e.id, e.kind, clock_timestamp()
 		FROM profiles_latest p
 		JOIN events e ON e.id = p.metadata_event_id
 		WHERE p.pubkey = $1
 		  AND e.kind = 0
 		ON CONFLICT (event_id) DO UPDATE
-		SET marked_at = now()
+		SET marked_at = GREATEST(clock_timestamp(), pending_meilisearch_syncs.marked_at)
 	`, pubkey)
-	return err
+	if err != nil {
+		return fmt.Errorf("mark NIP-05 profile search dirty: %w", err)
+	}
+	return nil
+}
+
+func observeSearchWrite(ctx context.Context, operation string, started time.Time, err error) {
+	result := "ok"
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		result = "error"
+	}
+	metrics.ObserveDBOperation(operation, result, time.Since(started))
 }

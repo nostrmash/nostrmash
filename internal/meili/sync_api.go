@@ -110,7 +110,7 @@ func (c *Client) MarkEventPendingSync(ctx context.Context, pool *pgxpool.Pool, e
 	if eventID == "" {
 		return nil
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := lifecycle.ExecServing(ctx, pool, `
 		INSERT INTO pending_meilisearch_syncs (event_id, kind)
 		SELECT id, kind
 		FROM events
