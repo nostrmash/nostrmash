@@ -69,9 +69,9 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 		}
 		if fallbackErr != nil {
 			if errors.Is(fallbackErr, readmodel.ErrEventWithheld) {
+				result = "policy_miss"
 				if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" {
 					lastErr = nil
-					result = "policy_miss"
 				}
 				break
 			}
@@ -136,15 +136,18 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 	if len(missing) == 0 {
 		metrics.ObserveLookupLocal("event_batch", true)
 		observeInitialLocal(ctx, readmodel.FallbackEventBatch, nil)
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "local_hit")
 		return found, nil
 	}
 	metrics.ObserveLookupLocal("event_batch", false)
 	observeInitialLocal(ctx, readmodel.FallbackEventBatch, readmodel.ErrNotFound)
 	if s.fallback == nil {
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "fallback_disabled")
 		return found, nil
 	}
 	allowed, strict := s.policy.eventAdmission(fallbackLookupDirect)
 	if !allowed {
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "policy_miss")
 		return found, nil
 	}
 	maxAttempts, maxTimeBudget := s.policy.executionBounds(strict)
@@ -186,9 +189,11 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultError, time.Since(started))
 		logFallbackBatchInfraFailure(ctx, "event_batch", fallbackEntityEvent, missing, lastErr, true)
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, fallbackFailureResult(lastErr))
 		return found, nil
 	}
 	if len(fallbackFound) == 0 {
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "relay_unconfirmed")
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultMiss, time.Since(started))
 		return found, nil
 	}
@@ -199,10 +204,12 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 		}
 	}
 	if recovered == 0 {
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "relay_unconfirmed")
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultMiss, time.Since(started))
 		return found, nil
 	}
 	observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultHit, time.Since(started))
+	observePrimalLookup(ctx, readmodel.FallbackEventBatch, "relay_hit")
 	for id, raw := range fallbackFound {
 		found[id] = raw
 		s.persistFallbackEvent(ctx, id, raw)

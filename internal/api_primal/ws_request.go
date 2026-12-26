@@ -9,12 +9,15 @@ import (
 	"github.com/nostrmash/nostrmash/internal/traceutil"
 )
 
-func (g WSGateway) observePrimalRequest(requestKind, outcome string, d time.Duration) {
-	dialect := "legacy"
+func (g WSGateway) dialectLabel() string {
 	if g.opts.Dialect == WSDialectPrimalV1 {
-		dialect = "primal_v1"
+		return "primal_v1"
 	}
-	metrics.ObservePrimalWSRequestLabeled(dialect, requestKind, requestKind, outcome, d)
+	return "legacy"
+}
+
+func (g WSGateway) observePrimalRequest(requestKind, outcome string, d time.Duration) {
+	metrics.ObservePrimalWSRequestLabeled(g.dialectLabel(), requestKind, requestKind, outcome, d)
 }
 
 func (g WSGateway) handleRequestFilters(ctx context.Context, subID string, remoteAddr string, filters []any) [][]any {
@@ -27,7 +30,7 @@ func (g WSGateway) handleRequestFilters(ctx context.Context, subID string, remot
 			traceutil.KV("ws.remote_addr", remoteAddr),
 		)
 		if err := ctx.Err(); err != nil {
-			g.observePrimalRequest(requestKind, "timeout", time.Since(start))
+			g.observePrimalRequest(requestKind, primalLookupOutcome(err), time.Since(start))
 			g.log.Warn("compat_ws_request", "sub_id", subID, "request_kind", requestKind, "outcome", "timeout", "duration_ms", time.Since(start).Milliseconds(), "remote_addr", remoteAddr)
 			frames = append(frames, []any{"NOTICE", subID, "request_timeout"})
 			span.End(err)
@@ -42,16 +45,29 @@ func (g WSGateway) handleRequestFilters(ctx context.Context, subID string, remot
 			continue
 		}
 		requestKind = requestKindFromFilter(filter)
+		if _, isCache := filter["cache"]; isCache {
+			if _, known := g.cacheRoutes()[requestKind]; !known {
+				requestKind = "cache"
+			}
+		}
 		eventFrames, err := g.resolveFilter(requestCtx, filter)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-				g.observePrimalRequest(requestKind, "timeout", time.Since(start))
+				g.observePrimalRequest(requestKind, primalLookupOutcome(err), time.Since(start))
 				g.log.Warn("compat_ws_request", "sub_id", subID, "request_kind", requestKind, "outcome", "timeout", "duration_ms", time.Since(start).Milliseconds(), "remote_addr", remoteAddr)
 				frames = append(frames, []any{"NOTICE", subID, "request_timeout"})
 				span.End(err)
 				break
 			}
-			g.observePrimalRequest(requestKind, "error", time.Since(start))
+			outcome := "error"
+			var lookup *primalLookupNotice
+			switch {
+			case errors.As(err, &lookup):
+				outcome = primalLookupOutcome(lookup.cause)
+			case errors.Is(err, errUnknownPrimalAPI), errors.Is(err, errUnsupportedCache):
+				outcome = "unsupported_request"
+			}
+			g.observePrimalRequest(requestKind, outcome, time.Since(start))
 			g.log.Warn("compat_ws_request", "sub_id", subID, "request_kind", requestKind, "outcome", "error", "error", err.Error(), "duration_ms", time.Since(start).Milliseconds(), "remote_addr", remoteAddr)
 			frames = append(frames, []any{"NOTICE", subID, err.Error()})
 			span.End(err)

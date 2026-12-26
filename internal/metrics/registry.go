@@ -26,6 +26,8 @@ var (
 	ingestRelayPriorityDecisions *prometheus.CounterVec
 
 	primalWSConnections     prometheus.Gauge
+	primalWSREQLifecycle    *prometheus.CounterVec
+	primalLookupOutcomes    *prometheus.CounterVec
 	primalWSFramesTotal     *prometheus.CounterVec
 	primalWSRequestsTotal   *prometheus.CounterVec
 	primalWSRequestDuration *prometheus.HistogramVec
@@ -159,6 +161,20 @@ func registerCoreMetrics() {
 			Name: "nostrmash_primal_ws_connections",
 			Help: "Current number of active Primal compatibility websocket connections.",
 		},
+	)
+	primalWSREQLifecycle = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_primal_ws_req_lifecycle_total",
+			Help: "Primal websocket REQ routing and response queue outcomes.",
+		},
+		[]string{"dialect", "stage", "result"},
+	)
+	primalLookupOutcomes = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_primal_lookup_outcomes_total",
+			Help: "Logical lookup outcomes before Primal compatibility translation.",
+		},
+		[]string{"surface", "result"},
 	)
 	primalWSFramesTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -349,6 +365,8 @@ func registerCoreMetrics() {
 		ingestSnapshot,
 		ingestRelayPriorityDecisions,
 		primalWSConnections,
+		primalWSREQLifecycle,
+		primalLookupOutcomes,
 		primalWSFramesTotal,
 		primalWSRequestsTotal,
 		primalWSRequestDuration,
@@ -419,6 +437,16 @@ func IncPrimalWSConnection() {
 func DecPrimalWSConnection() {
 	ensureRegistered()
 	primalWSConnections.Dec()
+}
+
+func IncPrimalWSREQLifecycle(dialect, stage, result string) {
+	ensureRegistered()
+	primalWSREQLifecycle.WithLabelValues(dialect, stage, result).Inc()
+}
+
+func IncPrimalLookupOutcome(surface, result string) {
+	ensureRegistered()
+	primalLookupOutcomes.WithLabelValues(surface, result).Inc()
 }
 
 func IncPrimalWSFrame(frameType string) {

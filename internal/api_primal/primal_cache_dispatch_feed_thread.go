@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func (g WSGateway) cacheDispatchThreadView(ctx context.Context, kwargs map[string]any) ([]any, error) {
@@ -20,7 +21,7 @@ func (g WSGateway) cacheDispatchThreadView(ctx context.Context, kwargs map[strin
 	if err != nil {
 		return nil, errors.New("cursor is malformed")
 	}
-	thread, err := g.query.GetThreadWindow(ctx, query.ThreadWindowRequest{
+	thread, err := g.query.GetThreadWindow(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), query.ThreadWindowRequest{
 		HydrateFirstPage: true,
 		EventID:          eventID,
 		Limit:            limit,
@@ -29,7 +30,7 @@ func (g WSGateway) cacheDispatchThreadView(ctx context.Context, kwargs map[strin
 		Offset:           offset,
 	})
 	if err != nil {
-		return nil, errors.New("thread fetch failed")
+		return nil, &primalLookupNotice{message: "thread fetch failed", cause: err}
 	}
 	nextCursor, err := encodeEventCursor(thread.NextCursor)
 	if err != nil {

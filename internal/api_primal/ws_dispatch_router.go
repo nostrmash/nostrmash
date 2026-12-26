@@ -3,6 +3,7 @@ package api_primal
 import (
 	"context"
 	"errors"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"strings"
 )
 
@@ -97,9 +98,9 @@ func parseCacheCallFilter(cacheRaw any) (string, map[string]any, error) {
 
 func (g WSGateway) resolveIDsFilter(ctx context.Context, idsRaw any) ([]any, error) {
 	ids := toStringSlice(idsRaw)
-	found, err := g.query.GetEventBatch(ctx, ids)
+	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
-		return nil, errors.New("event fetch failed")
+		return nil, &primalLookupNotice{message: "event fetch failed", cause: err}
 	}
 	out := make([]any, 0, len(found))
 	for _, id := range ids {
