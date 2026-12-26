@@ -2,6 +2,10 @@
 # The production observer writes only telemetry to this existing directory.
 services:
   api:
+    # Docker 25+ can report the first successful liveness probe sooner.
+    # After startup the existing 15s cadence applies.
+    healthcheck:
+      start_interval: 1s
     environment:
       NOSTRMASH_PROFILE_ADMISSION_SOCKET: ${NOSTRMASH_PROFILE_ADMISSION_SOCKET:-}
       NOSTRMASH_EVENT_ADMISSION_ENABLED: ${NOSTRMASH_EVENT_ADMISSION_ENABLED:-false}

@@ -285,6 +285,10 @@ jobs:
           profile_source = '/data/nostrmash-cutover-eca49f6/continuous-live/profile-admission'
           for role, service in included['services'].items():
               if role == 'api':
+                  assert service['healthcheck'].pop('start_interval') == '1s'
+                  assert service['healthcheck'] == services[role]['healthcheck']
+                  assert service['healthcheck']['interval'] == '15s'
+                  assert service['healthcheck']['test'][-1] == 'http://127.0.0.1:8080/health'
                   assert service['environment'].pop('NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED') == 'true'
                   assert profile[role]['environment']['NOSTRMASH_DEFERRED_NOTE_RECOVERY_ENABLED'] == 'false'
                   assert service['environment'].pop('NOSTRMASH_THREAD_ADMISSION_ENABLED') == 'false'
