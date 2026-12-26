@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 func (h *Handlers) ProjectReplyCounts(ctx context.Context, eventID string) error {
@@ -165,6 +166,12 @@ func (h *Handlers) projectCounts(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if withEngagementDenorm && len(referencedIDs) > 0 {
+		if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
+			return err
+		}
+	}
+
 	writeVersion, err := resolveDerivationWriteVersion(
 		ctx,
 		tx,
@@ -182,30 +189,20 @@ func (h *Handlers) projectCounts(
 		return err
 	}
 
-	if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE source_event_id = $1`, contributionTable), eventID); err != nil {
-		return fmt.Errorf("delete prior contributions in %s: %w", contributionTable, err)
-	}
+	// Update the same reply edge in place. Its row lock serializes the
+	// old-to-new recipient transition with stats apply and retention.
+	sameReply := withEngagementDenorm && len(referencedIDs) == 1 &&
+		(len(existing) == 0 || len(existing) == 1 && existing[0] == referencedIDs[0])
+	if !sameReply {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE source_event_id = $1`, contributionTable), eventID); err != nil {
+			return fmt.Errorf("delete prior contributions in %s: %w", contributionTable, err)
+		}
 
+	}
 	for _, targetEventID := range referencedIDs {
 		var err error
 		if withEngagementDenorm {
-			// Denormalized engagement columns (migration 000082): the
-			// engager, engagement time, and engaged author, so profile
-			// discovery scoring aggregates replies without events joins.
-			// target_pubkey is NULL when the target event is not stored.
-			_, err = tx.Exec(ctx, fmt.Sprintf(`
-				INSERT INTO %s (
-					source_event_id, target_event_id, derivation_version,
-					source_pubkey, source_created_at, target_pubkey
-				)
-				VALUES ($1, $2, $3, $4, $5, (SELECT pubkey FROM events WHERE id = $2))
-				ON CONFLICT (source_event_id, target_event_id) DO UPDATE
-				SET derivation_version = EXCLUDED.derivation_version,
-				    source_pubkey = EXCLUDED.source_pubkey,
-				    source_created_at = EXCLUDED.source_created_at,
-				    target_pubkey = EXCLUDED.target_pubkey,
-				    projected_at = now()
-			`, contributionTable), eventID, targetEventID, writeVersion, sourcePubkey, sourceCreatedAt)
+			err = h.upsertReplyContribution(ctx, tx, eventID, targetEventID, writeVersion, sourcePubkey, sourceCreatedAt)
 		} else {
 			_, err = tx.Exec(ctx, fmt.Sprintf(`
 				INSERT INTO %s (
