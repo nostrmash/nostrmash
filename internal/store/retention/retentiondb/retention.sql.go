@@ -33,96 +33,120 @@ func (q *Queries) DeleteEventsByID(ctx context.Context, ids []string) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const pruneAuthorRecentEventsByAge = `-- name: PruneAuthorRecentEventsByAge :execrows
-WITH candidates AS (
+const pruneAuthorRecentEventsByAge = `-- name: PruneAuthorRecentEventsByAge :one
+WITH candidates AS MATERIALIZED (
     SELECT author_pubkey, event_id
     FROM author_recent_events
-    WHERE created_at < $1::bigint
-    LIMIT $2
+    WHERE created_at < $2::bigint
+    LIMIT $1::int
+),
+deleted AS (
+    DELETE FROM author_recent_events a
+    USING candidates c
+    WHERE a.author_pubkey = c.author_pubkey
+      AND a.event_id = c.event_id
+    RETURNING 1
 )
-DELETE FROM author_recent_events a
-USING candidates c
-WHERE a.author_pubkey = c.author_pubkey
-  AND a.event_id = c.event_id
+SELECT (SELECT count(*) FROM deleted) AS deleted,
+       ((SELECT count(*) FROM candidates) = $1::int)::boolean AS more
 `
 
 type PruneAuthorRecentEventsByAgeParams struct {
-	CreatedBeforeUnix int64
 	DeleteBatchLimit  int32
+	CreatedBeforeUnix int64
 }
 
-func (q *Queries) PruneAuthorRecentEventsByAge(ctx context.Context, arg PruneAuthorRecentEventsByAgeParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneAuthorRecentEventsByAge, arg.CreatedBeforeUnix, arg.DeleteBatchLimit)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type PruneAuthorRecentEventsByAgeRow struct {
+	Deleted int64
+	More    bool
 }
 
-const pruneAuthorRecentEventsByCap = `-- name: PruneAuthorRecentEventsByCap :execrows
-WITH touched AS (
-    SELECT t.author_pubkey
-    FROM (
-        SELECT DISTINCT ON (a.author_pubkey) a.author_pubkey, a.projected_at
-        FROM author_recent_events a
-        WHERE a.projected_at >= $1
-        ORDER BY a.author_pubkey, a.projected_at DESC
-    ) t
-    ORDER BY t.projected_at DESC
-    LIMIT $2
+func (q *Queries) PruneAuthorRecentEventsByAge(ctx context.Context, arg PruneAuthorRecentEventsByAgeParams) (PruneAuthorRecentEventsByAgeRow, error) {
+	row := q.db.QueryRow(ctx, pruneAuthorRecentEventsByAge, arg.DeleteBatchLimit, arg.CreatedBeforeUnix)
+	var i PruneAuthorRecentEventsByAgeRow
+	err := row.Scan(&i.Deleted, &i.More)
+	return i, err
+}
+
+const pruneAuthorRecentEventsByCap = `-- name: PruneAuthorRecentEventsByCap :one
+WITH touched AS MATERIALIZED (
+    SELECT DISTINCT a.author_pubkey
+    FROM author_recent_events a
+    WHERE a.author_pubkey > $4::text
+      AND a.projected_at >= $5
+    ORDER BY a.author_pubkey
+    LIMIT $3::int
 ),
-offenders AS (
+offenders AS MATERIALIZED (
     SELECT t.author_pubkey
     FROM touched t
-    WHERE (
-        SELECT count(*)::bigint
+    WHERE EXISTS (
+        SELECT 1
         FROM author_recent_events a
         WHERE a.author_pubkey = t.author_pubkey
-    ) > $3::bigint
-    LIMIT $4
+        OFFSET $6::bigint LIMIT 1
+    )
+    ORDER BY t.author_pubkey
+    LIMIT $2::int
 ),
-victims AS (
+victims AS MATERIALIZED (
     SELECT r.author_pubkey, r.event_id
     FROM offenders o
     CROSS JOIN LATERAL (
-        SELECT a.author_pubkey, a.event_id
+        SELECT a.author_pubkey, a.event_id, a.projected_at
         FROM author_recent_events a
         WHERE a.author_pubkey = o.author_pubkey
         ORDER BY a.created_at DESC, a.event_id DESC
-        OFFSET $3::bigint
+        OFFSET $6::bigint
     ) r
-    LIMIT $5
+    -- Delete the cold excess first. If the last touch is itself a victim,
+    -- a partial batch must not lose the author with cold excess still left.
+    ORDER BY r.projected_at, r.author_pubkey, r.event_id
+    LIMIT $1::int
+),
+deleted AS (
+    DELETE FROM author_recent_events a
+    USING victims v
+    WHERE a.author_pubkey = v.author_pubkey
+      AND a.event_id = v.event_id
+    RETURNING 1
 )
-DELETE FROM author_recent_events a
-USING victims v
-WHERE a.author_pubkey = v.author_pubkey
-  AND a.event_id = v.event_id
+SELECT (SELECT count(*) FROM deleted) AS deleted,
+       ((SELECT count(*) FROM victims) = $1::int OR
+        (SELECT count(*) FROM offenders) = $2::int)::boolean AS repeat_page,
+       CASE WHEN (SELECT count(*) FROM touched) = $3::int
+            THEN coalesce((SELECT max(author_pubkey) FROM touched), '') ELSE '' END::text AS next_author
 `
 
 type PruneAuthorRecentEventsByCapParams struct {
-	TouchedSince     pgtype.Timestamptz
-	AuthorScanLimit  int32
-	PerAuthorCap     int64
-	AuthorBatchLimit int32
 	DeleteBatchLimit int32
+	AuthorBatchLimit int32
+	AuthorScanLimit  int32
+	AfterAuthor      string
+	TouchedSince     pgtype.Timestamptz
+	PerAuthorCap     int64
 }
 
-// Only authors touched recently can newly exceed the per-author cap; the age
-// pass already drains cold rows. Bounding the offender scan to projected_at
-// (idx_author_recent_events_projected_at) keeps per-tick cost proportional to
-// recent write volume instead of total table size.
-func (q *Queries) PruneAuthorRecentEventsByCap(ctx context.Context, arg PruneAuthorRecentEventsByCapParams) (int64, error) {
-	result, err := q.db.Exec(ctx, pruneAuthorRecentEventsByCap,
-		arg.TouchedSince,
-		arg.AuthorScanLimit,
-		arg.PerAuthorCap,
-		arg.AuthorBatchLimit,
+type PruneAuthorRecentEventsByCapRow struct {
+	Deleted    int64
+	RepeatPage bool
+	NextAuthor string
+}
+
+// Traverse touched authors in primary-key order. A full victim or offender
+// batch leaves the cursor on this page even if another delete won some rows.
+func (q *Queries) PruneAuthorRecentEventsByCap(ctx context.Context, arg PruneAuthorRecentEventsByCapParams) (PruneAuthorRecentEventsByCapRow, error) {
+	row := q.db.QueryRow(ctx, pruneAuthorRecentEventsByCap,
 		arg.DeleteBatchLimit,
+		arg.AuthorBatchLimit,
+		arg.AuthorScanLimit,
+		arg.AfterAuthor,
+		arg.TouchedSince,
+		arg.PerAuthorCap,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i PruneAuthorRecentEventsByCapRow
+	err := row.Scan(&i.Deleted, &i.RepeatPage, &i.NextAuthor)
+	return i, err
 }
 
 const pruneExpiredFollowerGainEvents = `-- name: PruneExpiredFollowerGainEvents :execrows
