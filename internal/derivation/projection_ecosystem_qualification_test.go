@@ -187,8 +187,16 @@ func TestDailyPropagationUnderTempLimit(t *testing.T) {
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
+				cfg := pool.Config()
+				cfg.ConnConfig.RuntimeParams["work_mem"] = "64MB"
+				cfg.ConnConfig.RuntimeParams["temp_file_limit"] = "64MB"
+				runtimePool, err := pgxpool.NewWithConfig(ctx, cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer runtimePool.Close()
 				started := time.Now()
-				if err := NewHandlers(pool).RefreshEcosystemDailyRollupAt(ctx, time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)); err != nil {
+				if err := NewHandlers(runtimePool).RefreshEcosystemDailyRollupAt(ctx, time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)); err != nil {
 					t.Fatalf("full daily publication: %v", err)
 				}
 				t.Logf("full daily publication committed in %s", time.Since(started))
