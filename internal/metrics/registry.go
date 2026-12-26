@@ -77,6 +77,7 @@ func ensureRegistered() {
 	)
 
 	registerCoreMetrics()
+	registry.MustRegister(durability, durabilityOpen, durabilityBytes)
 	registerQueueMetrics()
 	registerWorkerMetrics()
 	registerWorkerLoopMetrics()

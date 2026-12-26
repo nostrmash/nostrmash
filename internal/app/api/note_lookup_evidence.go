@@ -50,11 +50,13 @@ type sampledNoteLookup struct {
 // Track a stable sample of note IDs inside this process. Only aggregate
 // counters are exported. An admitted sample is checked by the next real read.
 type noteLookupEvidence struct {
-	seed    maphash.Seed
-	mu      sync.Mutex
-	samples map[string]sampledNoteLookup
-	reader  guardedNoteReader
-	relays  []string
+	seed     maphash.Seed
+	mu       sync.Mutex
+	samples  map[string]sampledNoteLookup
+	reader   guardedNoteReader
+	relays   []string
+	returns  *returnCohort
+	frontier func(context.Context) (int64, error)
 }
 
 func newNoteLookupEvidence(relays []string) *noteLookupEvidence {
@@ -65,6 +67,12 @@ func newNoteLookupEvidence(relays []string) *noteLookupEvidence {
 }
 
 func (e *noteLookupEvidence) observe(ctx context.Context, id string, hit bool) {
+	entry, author, ok := e.returns.take(id, readmodel.DirectLookupStarted(ctx))
+	result := ""
+	if ok {
+		result = e.returnResult(ctx, id, entry, author, hit)
+		e.returns.finish(entry, result, e.returns.now())
+	}
 	if maphash.String(e.seed, id)%noteLookupSampleSize != 0 {
 		return
 	}
@@ -101,32 +109,34 @@ func (e *noteLookupEvidence) observe(ctx context.Context, id string, hit bool) {
 	}
 	e.mu.Unlock()
 	if justAdmitted && sample.note.ID != "" {
-		e.observeEligibleRead(ctx, sample, hit, now)
+		if !ok || result == "outside_retention" {
+			result = e.eligibleRead(ctx, sample, hit, now)
+		}
+		metrics.IncNoteLookupLocality("next_" + result)
 	}
 }
 
 // Use the original signed expiration and an indexed visibility check for
 // the first observed local read after a confirmed insertion.
-func (e *noteLookupEvidence) observeEligibleRead(ctx context.Context, sample sampledNoteLookup, hit bool, now time.Time) {
+func (e *noteLookupEvidence) eligibleRead(ctx context.Context, sample sampledNoteLookup, hit bool, now time.Time) string {
 	if sample.expiration != nil && *sample.expiration <= now.Unix() {
-		metrics.IncNoteLookupLocality("next_expired")
-		return
+		return "expired"
 	}
 	if e.reader == nil {
-		return
+		return "eligibility_unknown"
 	}
 	bounded, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
 	visible, err := e.reader.GuardedNoteReadThrough(bounded, []store.GuardedNoteSource{sample.note})
 	switch {
 	case err != nil:
-		metrics.IncNoteLookupLocality("next_eligibility_unknown")
+		return "eligibility_unknown"
 	case !visible[sample.note.ID]:
-		metrics.IncNoteLookupLocality("next_withheld_or_unproven")
+		return "withheld_or_unproven"
 	case hit:
-		metrics.IncNoteLookupLocality("next_eligible_local_hit")
+		return "eligible_local_hit"
 	default:
-		metrics.IncNoteLookupLocality("next_eligible_local_miss")
+		return "eligible_local_miss"
 	}
 }
 
