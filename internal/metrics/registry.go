@@ -133,6 +133,7 @@ func registerCoreMetrics() {
 		},
 		[]string{"operation"},
 	)
+	dbOperationErrorsTotal.WithLabelValues("nip05_mark_search_dirty")
 	ingestEventsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_ingest_events_total",

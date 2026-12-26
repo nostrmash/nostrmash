@@ -1,0 +1,14 @@
+groups:
+  - name: nip05-search-integrity
+    rules:
+      - alert: NostrMashNIP05SearchWriteFailed
+        expr: |
+          sum(increase(nostrmash_db_operation_errors_total{operation="nip05_mark_search_dirty"}[30m])) > 0
+          or sum(increase(nostrmash_worker_background_loop_errors_total{loop="nip05_verification"}[30m])) > 0
+        labels:
+          severity: warning
+          slo: search-freshness
+        annotations:
+          summary: "NIP-05 verification or search invalidation failed"
+          description: "Check verification claim and transaction failures even when the pending search queue is empty. Audit affected documents after the authorized retry path converges."
+          runbook: "docs/runbooks/nip05-search-consistency.md"
