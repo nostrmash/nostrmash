@@ -102,6 +102,11 @@ func (s *Retention) PurgeSupersededReplaceableEvents(
 				return fmt.Errorf("refresh superseded profile minimums: %w", err)
 			}
 		}
+		if len(result.CreditedAuthors) > 0 {
+			if err := retireHourlyCredits(ctx, tx, result.CreditedAuthors, result.CreditedTimestamps); err != nil {
+				return err
+			}
+		}
 		rows = result.DequeuedCount
 		return nil
 	})
@@ -120,4 +125,42 @@ func int32Kinds(kinds []int) []int32 {
 		out[i] = int32(k)
 	}
 	return out
+}
+
+// The superseded kinds have no hourly engagement delta as sources. Undo
+// exactly their claimed author ticks after locking the profile minima.
+// Aggregate shared UTC buckets and lock in primary key order. Pruned
+// buckets must not be recreated, and all other measures stay intact.
+func retireHourlyCredits(ctx context.Context, tx pgx.Tx, authors []string, timestamps []int64) error {
+	if len(authors) != len(timestamps) {
+		return fmt.Errorf("unpaired superseded hourly credits")
+	}
+	_, err := tx.Exec(ctx, `
+        WITH sources AS (
+            SELECT x.pubkey, to_timestamp(x.stamp) AT TIME ZONE 'UTC' AS instant
+            FROM unnest($1::text[], $2::bigint[]) AS x(pubkey,stamp)
+        ), credits AS (
+            SELECT pubkey, instant::date AS activity_date,
+                extract(dow FROM instant)::smallint AS day_of_week,
+                extract(hour FROM instant)::smallint AS hour_of_day, count(*) AS amount
+            FROM sources GROUP BY 1,2,3,4
+        ), locked AS MATERIALIZED (
+            SELECT h.pubkey, h.activity_date, h.day_of_week, h.hour_of_day, c.amount
+            FROM credits c JOIN author_hourly_activity h
+                USING (pubkey,activity_date,day_of_week,hour_of_day)
+            ORDER BY h.pubkey,h.activity_date,h.day_of_week,h.hour_of_day
+            FOR NO KEY UPDATE OF h
+        )
+        UPDATE author_hourly_activity h
+        SET authored_event_count=GREATEST(h.authored_event_count-l.amount,0),
+            updated_at=now()
+        FROM locked l
+        WHERE h.pubkey=l.pubkey AND h.activity_date=l.activity_date
+          AND h.day_of_week=l.day_of_week AND h.hour_of_day=l.hour_of_day
+          AND h.authored_event_count>0
+    `, authors, timestamps)
+	if err != nil {
+		return fmt.Errorf("retire superseded hourly credits: %w", err)
+	}
+	return nil
 }

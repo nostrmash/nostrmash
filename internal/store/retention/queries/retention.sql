@@ -168,7 +168,19 @@ deleted_events AS (
     DELETE FROM events e
     USING candidates c
     WHERE e.id = c.event_id
-    RETURNING e.pubkey, e.created_at
+    RETURNING e.id, e.pubkey, e.created_at
+),
+-- For these replaceable kinds the hourly delta is one authored event.
+-- Only an existing ledger claim proves that the credit was applied.
+retired_claims AS (
+    DELETE FROM applied_stat_deltas AS a
+    USING deleted_events AS d
+    WHERE a.event_id = d.id AND a.projection = 'author_hourly_activity'
+    RETURNING a.event_id
+),
+retired_hourly AS (
+    SELECT r.event_id, d.pubkey, d.created_at
+    FROM retired_claims r JOIN deleted_events d ON d.id = r.event_id
 ),
 dequeued AS (
     DELETE FROM replaceable_event_purge p
@@ -179,6 +191,8 @@ dequeued AS (
 -- Use the rows actually deleted. The next statement sees the retained
 -- sources after the entire batch has been removed.
 SELECT (SELECT count(*) FROM dequeued)::bigint AS dequeued_count,
+       ARRAY(SELECT r.pubkey FROM retired_hourly r ORDER BY r.event_id)::text[] AS credited_authors,
+       ARRAY(SELECT r.created_at FROM retired_hourly r ORDER BY r.event_id)::bigint[] AS credited_timestamps,
        ARRAY(
           SELECT DISTINCT d.pubkey
           FROM deleted_events d

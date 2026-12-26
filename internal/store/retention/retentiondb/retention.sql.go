@@ -660,7 +660,17 @@ deleted_events AS (
     DELETE FROM events e
     USING candidates c
     WHERE e.id = c.event_id
-    RETURNING e.pubkey, e.created_at
+    RETURNING e.id, e.pubkey, e.created_at
+),
+retired_claims AS (
+    DELETE FROM applied_stat_deltas AS a
+    USING deleted_events AS d
+    WHERE a.event_id = d.id AND a.projection = 'author_hourly_activity'
+    RETURNING a.event_id
+),
+retired_hourly AS (
+    SELECT r.event_id, d.pubkey, d.created_at
+    FROM retired_claims r JOIN deleted_events d ON d.id = r.event_id
 ),
 dequeued AS (
     DELETE FROM replaceable_event_purge p
@@ -669,6 +679,8 @@ dequeued AS (
     RETURNING p.event_id
 )
 SELECT (SELECT count(*) FROM dequeued)::bigint AS dequeued_count,
+       ARRAY(SELECT r.pubkey FROM retired_hourly r ORDER BY r.event_id)::text[] AS credited_authors,
+       ARRAY(SELECT r.created_at FROM retired_hourly r ORDER BY r.event_id)::bigint[] AS credited_timestamps,
        ARRAY(
           SELECT DISTINCT d.pubkey
           FROM deleted_events d
@@ -685,8 +697,10 @@ type PurgeSupersededReplaceableEventsParams struct {
 }
 
 type PurgeSupersededReplaceableEventsRow struct {
-	DequeuedCount   int64
-	AffectedAuthors []string
+	DequeuedCount      int64
+	CreditedAuthors    []string
+	CreditedTimestamps []int64
+	AffectedAuthors    []string
 }
 
 // Candidates are stamped into replaceable_event_purge when a newer version
@@ -695,6 +709,8 @@ type PurgeSupersededReplaceableEventsRow struct {
 // statement removes both the event and its queue row. gone drops ids whose
 // event was deleted by something else. A queued id that is the current
 // replaceable_state winner is removed from the queue and is not deleted.
+// For these replaceable kinds the hourly delta is one authored event.
+// Only an existing ledger claim proves that the credit was applied.
 // Use the rows actually deleted. The next statement sees the retained
 // sources after the entire batch has been removed.
 func (q *Queries) PurgeSupersededReplaceableEvents(ctx context.Context, arg PurgeSupersededReplaceableEventsParams) (PurgeSupersededReplaceableEventsRow, error) {
@@ -705,7 +721,12 @@ func (q *Queries) PurgeSupersededReplaceableEvents(ctx context.Context, arg Purg
 		arg.DeadGraceBefore,
 	)
 	var i PurgeSupersededReplaceableEventsRow
-	err := row.Scan(&i.DequeuedCount, &i.AffectedAuthors)
+	err := row.Scan(
+		&i.DequeuedCount,
+		&i.CreditedAuthors,
+		&i.CreditedTimestamps,
+		&i.AffectedAuthors,
+	)
 	return i, err
 }
 
