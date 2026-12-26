@@ -14,7 +14,11 @@ func TestReconciliationTimeJoinedAfterReplaceablePurge(t *testing.T) {
 	ctx := t.Context()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
 	derivationbootstrap.MustMigrate(t, ctx, pool, "test")
-	h := derivation.NewHandlers(pool)
+	// This archived-source case is independent of the current discovery
+	// window. The separate pinned-window fixture covers hourly comparisons.
+	h := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{
+		IncrementalProfileDiscoveryStats: boolPtr(false),
+	})
 	s := store.NewPostgresStore(pool)
 	asOf := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 	key, _ := btcec.PrivKeyFromBytes([]byte("disposable time joined fixture"))
