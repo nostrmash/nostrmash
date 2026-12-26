@@ -302,7 +302,11 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 			return c.fetchSharedExactEvent(ctx, ids[0], relays)
 		}
 	}
-	return c.fetchObservedEvents(ctx, ids, relays, nil)
+	found, err := c.fetchObservedEvents(ctx, ids, relays, nil)
+	if len(ids) == 1 && readmodel.DirectLookupCaller(ctx, "event") != "" {
+		observeWaiter("event", "unshared", len(found) > 0, err, false)
+	}
+	return found, err
 }
 
 func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving []string) (map[string]readmodel.ObservedEvent, error) {
@@ -526,6 +530,7 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 	}
 	surface := readmodel.FallbackSurfaceFrom(ctx)
 	optional := surface.Optional()
+	direct := !optional && readmodel.DirectLookupCaller(ctx, entity) != ""
 	if optional {
 		if len(c.directWaiters) > 0 {
 			metrics.IncLookupFallbackRejection(entity, string(surface))
@@ -545,8 +550,8 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 		err := readmodel.ErrFallbackLookupBusy
 		if optional {
 			<-c.optionalSlots
-		} else if readmodel.DirectLookupCaller(ctx, entity) != "" {
-			err = c.waitForDirectLookupSlot(ctx)
+		} else if direct {
+			err = c.waitForDirectLookupSlot(ctx, entity)
 		}
 		if err != nil {
 			if errors.Is(err, readmodel.ErrFallbackLookupBusy) {
@@ -555,15 +560,34 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 			return nil, err
 		}
 	}
+	heldSince := time.Now()
+	lane := lookupLane(optional, direct)
+	metrics.AddLookupFallbackSlots(lane, 1)
 	return func() {
+		metrics.AddLookupFallbackSlots(lane, -1)
 		<-c.lookupSlots
+		elapsed := time.Since(heldSince)
 		if optional {
 			<-c.optionalSlots
 		}
+		metrics.RecordLookupSlotRelease(entity, lane, elapsed)
 	}, nil
 }
 
-func (c *Client) waitForDirectLookupSlot(ctx context.Context) error {
+func lookupLane(optional, direct bool) string {
+	if optional {
+		return "optional"
+	}
+	if direct {
+		return "direct"
+	}
+	return "other"
+}
+
+func (c *Client) waitForDirectLookupSlot(ctx context.Context, entity string) error {
+	started := time.Now()
+	result := "queue_full"
+	defer func() { metrics.ObserveLookupFallbackSlotWait(entity, result, time.Since(started)) }()
 	select {
 	case c.directWaiters <- struct{}{}:
 		defer func() { <-c.directWaiters }()
@@ -574,10 +598,13 @@ func (c *Client) waitForDirectLookupSlot(ctx context.Context) error {
 	defer timer.Stop()
 	select {
 	case c.lookupSlots <- struct{}{}:
+		result = "admitted"
 		return nil
 	case <-timer.C:
+		result = "wait_expired"
 		return readmodel.ErrFallbackLookupBusy
 	case <-ctx.Done():
+		result = "canceled"
 		return ctx.Err()
 	}
 }

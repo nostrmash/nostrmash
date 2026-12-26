@@ -19,6 +19,17 @@ const (
 // ErrLookupTrustExcluded identifies a verified receipt rejected by current trust policy.
 var ErrLookupTrustExcluded = errors.New("relay receipt excluded by current canonical trust policy")
 
+// LookupWriteError identifies a failure after a usable relay response.
+// Stage and Reason come from the bounded guarded admission classifications.
+type LookupWriteError struct {
+	Err    error
+	Stage  string
+	Reason string
+}
+
+func (e *LookupWriteError) Error() string { return e.Err.Error() }
+func (e *LookupWriteError) Unwrap() error { return e.Err }
+
 type admissionWorkloadKey struct{}
 
 func WithAdmissionWorkload(ctx context.Context, workload AdmissionWorkload) context.Context {

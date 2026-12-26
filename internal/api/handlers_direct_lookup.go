@@ -6,25 +6,70 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func directLookupContext(r *http.Request, surface readmodel.FallbackSurface) context.Context {
+	return readmodel.WithDirectLookup(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginNative), surface, directLookupCaller(r))
+}
+
+func directLookupCaller(r *http.Request) string {
 	// These are client hints for aggregate metrics. They carry no identity or trust.
 	agent := strings.ToLower(strings.TrimSpace(r.UserAgent()))
-	caller := "other"
 	switch {
 	case r.Header.Get("X-NostrMash-Client") == "web":
-		caller = "nostrmash_web"
+		return "nostrmash_web"
 	case strings.HasPrefix(agent, "mozilla/") || r.Header.Get("Sec-Fetch-Mode") != "":
-		caller = "browser"
+		return "browser"
 	case strings.HasPrefix(agent, "curl/"), strings.HasPrefix(agent, "go-http-client/"),
 		strings.HasPrefix(agent, "python-requests/"):
-		caller = "http_client"
+		return "http_client"
 	case agent == "":
-		caller = "unspecified"
+		return "unspecified"
+	default:
+		return "other"
 	}
-	return readmodel.WithDirectLookup(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginNative), surface, caller)
+}
+
+// At ingress no matched route exists yet. Attribute only
+// the four native primary GET route shapes without exposing requested IDs.
+func directLookupShape(r *http.Request) readmodel.FallbackSurface {
+	if r.Method != http.MethodGet {
+		return ""
+	}
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/")
+	if !ok {
+		return ""
+	}
+	resource, target, _ := strings.Cut(path, "/")
+	id, suffix, hasSuffix := strings.Cut(target, "/")
+	if id == "" {
+		return ""
+	}
+	var surface readmodel.FallbackSurface
+	switch {
+	case resource == "events" && !hasSuffix:
+		surface = readmodel.FallbackEventByID
+	case resource == "profiles" && !hasSuffix:
+		surface = readmodel.FallbackProfileByPubkey
+	case resource == "notes" && suffix == "summary":
+		surface = readmodel.FallbackNoteSummary
+	case resource == "users" && suffix == "summary":
+		surface = readmodel.FallbackProfileSummary
+	default:
+		return ""
+	}
+	return surface
+}
+
+func recordDirectLookupHTTPRejection(w http.ResponseWriter, r *http.Request, reason string) {
+	surface := directLookupShape(r)
+	if surface == "" {
+		return
+	}
+	markDirectOutcome(w, reason)
+	metrics.IncDirectLookupHTTPRejection(string(surface), directLookupCaller(r), reason)
 }
 
 func writeDirectLookupUnavailable(w http.ResponseWriter, r *http.Request, err error, notFoundMessage string) bool {
@@ -33,8 +78,10 @@ func writeDirectLookupUnavailable(w http.ResponseWriter, r *http.Request, err er
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Query().Get("lookup_status") == "explicit" {
+		markDirectOutcome(w, "explicit_unavailable")
 		writeError(r.Context(), w, http.StatusServiceUnavailable, "lookup_unavailable", "relay lookup temporarily unavailable")
 	} else {
+		markDirectOutcome(w, "compatibility_unavailable")
 		writeError(r.Context(), w, http.StatusNotFound, "not_found", notFoundMessage)
 	}
 	return true

@@ -26,6 +26,8 @@ var (
 	ingestRelayPriorityDecisions *prometheus.CounterVec
 
 	primalWSConnections     prometheus.Gauge
+	primalWSREQLifecycle    *prometheus.CounterVec
+	primalLookupOutcomes    *prometheus.CounterVec
 	primalWSFramesTotal     *prometheus.CounterVec
 	primalWSRequestsTotal   *prometheus.CounterVec
 	primalWSRequestDuration *prometheus.HistogramVec
@@ -41,8 +43,11 @@ var (
 	lookupFallbackTotal              *prometheus.CounterVec
 	lookupFallbackLatency            *prometheus.HistogramVec
 	lookupFallbackRejections         *prometheus.CounterVec
+	lookupFallbackSlots              *prometheus.GaugeVec
+	lookupFallbackSlotWait           *prometheus.HistogramVec
 	lookupFallbackTimeouts           *prometheus.CounterVec
 	directLookupOutcomes             *prometheus.CounterVec
+	directLookupHTTPRejections       *prometheus.CounterVec
 	noteSummaryAdmission             *prometheus.CounterVec
 	lookupRelayPhaseDuration         *prometheus.HistogramVec
 	lookupFallbackExecutionDuration  *prometheus.HistogramVec
@@ -75,6 +80,8 @@ func ensureRegistered() {
 	)
 
 	registerCoreMetrics()
+	registry.MustRegister(durability, durabilityOpen, durabilityBytes)
+	registry.MustRegister(lookupBatchKeys)
 	registerQueueMetrics()
 	registerWorkerMetrics()
 	registerWorkerLoopMetrics()
@@ -86,6 +93,8 @@ func ensureRegistered() {
 	registerContactListCrawlMetrics()
 	registerIngestorLoopMetrics()
 	registerLookupAdmissionMetrics()
+	registry.MustRegister(lookupSlotSeconds, lookupSlotReleases, profilePreBatchRefusals)
+	registry.MustRegister(relayWaiterResults)
 	registerLifecycleMetrics()
 	registerMeiliMetrics()
 	registerRelayRegistryMetrics()
@@ -93,6 +102,7 @@ func ensureRegistered() {
 	registerAccountMetrics()
 	registerHydrationMetrics()
 	registerAPIMetrics()
+	registerDirectRequests()
 	registerDiscoveryMetrics()
 	registerIncrementalStatsReconciliationMetrics()
 
@@ -134,6 +144,7 @@ func registerCoreMetrics() {
 		},
 		[]string{"operation"},
 	)
+	dbOperationErrorsTotal.WithLabelValues("nip05_mark_search_dirty")
 	ingestEventsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_ingest_events_total",
@@ -160,6 +171,20 @@ func registerCoreMetrics() {
 			Name: "nostrmash_primal_ws_connections",
 			Help: "Current number of active Primal compatibility websocket connections.",
 		},
+	)
+	primalWSREQLifecycle = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_primal_ws_req_lifecycle_total",
+			Help: "Primal websocket REQ routing and response queue outcomes.",
+		},
+		[]string{"dialect", "stage", "result"},
+	)
+	primalLookupOutcomes = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_primal_lookup_outcomes_total",
+			Help: "Logical lookup outcomes before Primal compatibility translation.",
+		},
+		[]string{"surface", "result"},
 	)
 	primalWSFramesTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -252,6 +277,15 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "surface"},
 	)
+	lookupFallbackSlots = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_lookup_fallback_slots_in_use",
+		Help: "In-use bounded relay lookup slots by admission lane.",
+	}, []string{"lane"})
+	lookupFallbackSlotWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_lookup_fallback_direct_slot_wait_seconds",
+		Help:    "Time spent obtaining a bounded wait position and slot after a direct lookup encountered full capacity.",
+		Buckets: []float64{.001, .005, .01, .025, .05, .1, .15, .175, .2, .5},
+	}, []string{"entity", "result"})
 	lookupFallbackTimeouts = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_lookup_fallback_timeouts_total",
@@ -265,6 +299,13 @@ func registerCoreMetrics() {
 			Help: "Primary entity lookup outcomes by native API surface and coarse client type.",
 		},
 		[]string{"surface", "caller", "result"},
+	)
+	directLookupHTTPRejections = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_direct_lookup_http_rejections_total",
+			Help: "Native primary lookup requests refused by HTTP middleware before handler or relay admission.",
+		},
+		[]string{"surface", "caller", "reason"},
 	)
 	noteSummaryAdmission = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -315,7 +356,7 @@ func registerCoreMetrics() {
 			Name: "nostrmash_lookup_relay_coverage_total",
 			Help: "Counts of relay destinations and bounded coverage decisions across fallback executions.",
 		},
-		[]string{"entity", "stage"},
+		[]string{"entity", "surface", "stage"},
 	)
 	lookupRelayEvaluation = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -357,6 +398,8 @@ func registerCoreMetrics() {
 		ingestSnapshot,
 		ingestRelayPriorityDecisions,
 		primalWSConnections,
+		primalWSREQLifecycle,
+		primalLookupOutcomes,
 		primalWSFramesTotal,
 		primalWSRequestsTotal,
 		primalWSRequestDuration,
@@ -371,8 +414,11 @@ func registerCoreMetrics() {
 		lookupFallbackTotal,
 		lookupFallbackLatency,
 		lookupFallbackRejections,
+		lookupFallbackSlots,
+		lookupFallbackSlotWait,
 		lookupFallbackTimeouts,
 		directLookupOutcomes,
+		directLookupHTTPRejections,
 		noteSummaryAdmission,
 		lookupRelayPhaseDuration,
 		lookupFallbackExecutionDuration,
@@ -428,6 +474,16 @@ func IncPrimalWSConnection() {
 func DecPrimalWSConnection() {
 	ensureRegistered()
 	primalWSConnections.Dec()
+}
+
+func IncPrimalWSREQLifecycle(dialect, stage, result string) {
+	ensureRegistered()
+	primalWSREQLifecycle.WithLabelValues(dialect, stage, result).Inc()
+}
+
+func IncPrimalLookupOutcome(surface, result string) {
+	ensureRegistered()
+	primalLookupOutcomes.WithLabelValues(surface, result).Inc()
 }
 
 func IncPrimalWSFrame(frameType string) {
@@ -503,6 +559,16 @@ func IncLookupFallbackRejection(entity, surface string) {
 	lookupFallbackRejections.WithLabelValues(entity, surface).Inc()
 }
 
+func AddLookupFallbackSlots(lane string, change float64) {
+	ensureRegistered()
+	lookupFallbackSlots.WithLabelValues(lane).Add(change)
+}
+
+func ObserveLookupFallbackSlotWait(entity, result string, elapsed time.Duration) {
+	ensureRegistered()
+	lookupFallbackSlotWait.WithLabelValues(entity, result).Observe(elapsed.Seconds())
+}
+
 func IncLookupFallbackTimeout(entity, surface string) {
 	ensureRegistered()
 	lookupFallbackTimeouts.WithLabelValues(entity, surface).Inc()
@@ -511,6 +577,11 @@ func IncLookupFallbackTimeout(entity, surface string) {
 func IncDirectLookupOutcome(surface, caller, result string) {
 	ensureRegistered()
 	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func IncDirectLookupHTTPRejection(surface, caller, reason string) {
+	ensureRegistered()
+	directLookupHTTPRejections.WithLabelValues(surface, caller, reason).Inc()
 }
 
 func IncLookupInitialLocal(surface, origin, result string) {
@@ -573,10 +644,10 @@ func IncProfileRelayHedge(result string) {
 	profileRelayHedge.WithLabelValues(result).Inc()
 }
 
-func AddLookupRelayCoverage(entity, stage string, count int) {
+func AddLookupRelayCoverage(entity, surface, stage string, count int) {
 	if count > 0 {
 		ensureRegistered()
-		lookupRelayCoverage.WithLabelValues(entity, stage).Add(float64(count))
+		lookupRelayCoverage.WithLabelValues(entity, surface, stage).Add(float64(count))
 	}
 }
 

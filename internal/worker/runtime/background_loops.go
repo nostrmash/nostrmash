@@ -101,7 +101,12 @@ func RunRelayWindowSnapshotsLoop(ctx context.Context, log Logger, handlers *deri
 	// this is just keeping them current; we still want the very
 	// first scheduled refresh to happen "soon" rather than 5
 	// minutes from now.
-	refreshRelayWindowSnapshotsOnce(ctx, log, handlers)
+	var daily ecosystemDailySchedule
+	refresh := func() {
+		refreshRelayWindowSnapshotsOnce(ctx, log, handlers)
+		daily.run(ctx, log, handlers, time.Now())
+	}
+	refresh()
 
 	ticker := time.NewTicker(relayWindowSnapshotsRefreshInterval)
 	defer ticker.Stop()
@@ -110,7 +115,7 @@ func RunRelayWindowSnapshotsLoop(ctx context.Context, log Logger, handlers *deri
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			refreshRelayWindowSnapshotsOnce(ctx, log, handlers)
+			refresh()
 		}
 	}
 }

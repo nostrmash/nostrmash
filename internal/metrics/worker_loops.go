@@ -12,6 +12,7 @@ func registerWorkerLoopMetrics() {
 		},
 		[]string{"loop"},
 	)
+	workerBackgroundLoopErrorsTotal.WithLabelValues("nip05_verification")
 	registry.MustRegister(workerBackgroundLoopErrorsTotal)
 }
 

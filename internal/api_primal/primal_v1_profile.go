@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func (g WSGateway) primalV1UserProfile(ctx context.Context, kwargs map[string]any) ([]any, error) {
@@ -15,9 +16,9 @@ func (g WSGateway) primalV1UserProfile(ctx context.Context, kwargs map[string]an
 	if err := validatePubkeyHex(pubkey); err != nil {
 		return nil, errors.New("error")
 	}
-	summary, err := g.query.GetProfilePublicSummary(ctx, pubkey)
+	summary, err := g.query.GetProfilePublicSummary(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), pubkey)
 	if err != nil {
-		return nil, errors.New("error")
+		return nil, &primalLookupNotice{message: "error", cause: err}
 	}
 	out := []any{g.kind0Event(ctx, summary.Profile)}
 	stats := map[string]any{
@@ -59,9 +60,9 @@ func (g WSGateway) primalV1UserInfos(ctx context.Context, kwargs map[string]any)
 	if len(normalized) == 0 {
 		return []any{}, nil
 	}
-	infos, err := g.query.GetUserInfos(ctx, normalized)
+	infos, err := g.query.GetUserInfos(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), normalized)
 	if err != nil {
-		return nil, errors.New("error")
+		return nil, &primalLookupNotice{message: "error", cause: err}
 	}
 	out := make([]any, 0, len(infos.Profiles)+2)
 	present := make([]string, 0, len(infos.Profiles))

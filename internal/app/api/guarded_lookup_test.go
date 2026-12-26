@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -186,5 +190,87 @@ func TestSampledNoteReadOnlyChecksEligibilityAfterConfirmedInsertion(t *testing.
 	evidence.observe(t.Context(), note.ID, true)
 	if checks != 1 {
 		t.Fatalf("confirmed insertion should check one subsequent read, got %d checks", checks)
+	}
+}
+
+func TestExactAdmissionKeepsWritePressureSeparateFromRelayResults(t *testing.T) {
+	raw, err := os.ReadFile("../../nostr/testdata/valid/basic_text_note.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note struct{ ID string }
+	if err := json.Unmarshal(raw, &note); err != nil || note.ID == "" {
+		t.Fatalf("invalid signed fixture: %v", err)
+	}
+	receipt := readmodel.RelayEventObservation{RawJSON: raw, ObservedAt: time.Now(), RelayURL: "wss://source.example"}
+	for _, tc := range []struct {
+		name, reason, stage string
+		status              int
+		confirmed           bool
+	}{
+		{"quota refusal", "rate_limited", "write_admission", http.StatusTooManyRequests, false},
+		{"canonical trust refusal", "trust_excluded", "write_admission", http.StatusServiceUnavailable, false},
+		{"quota after confirmed presence", "rate_limited", "write_follow_up", http.StatusTooManyRequests, true},
+		{"concurrent caller", "caller_busy", "write_admission", http.StatusNoContent, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := os.MkdirTemp("/tmp", "nml-exact-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			path := filepath.Join(dir, "writer.sock")
+			listener, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			started, release := make(chan struct{}), make(chan struct{})
+			hit := 0
+			server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hit++
+				if tc.reason == "caller_busy" {
+					close(started)
+					<-release
+				}
+				if tc.confirmed && hit == 1 {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				if tc.reason == "trust_excluded" {
+					w.Header().Set("X-NostrMash-Admission-Result", tc.reason)
+				}
+				w.WriteHeader(tc.status)
+			})}
+			go func() { _ = server.Serve(listener) }()
+			defer server.Close()
+
+			client, err := hydration.NewProfileAdmissionClient(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			observations := []readmodel.RelayEventObservation{receipt}
+			if tc.confirmed {
+				observations = append(observations, receipt)
+			}
+			if tc.reason == "caller_busy" {
+				inflight := make(chan struct{})
+				go func() {
+					defer close(inflight)
+					_, _ = client.AdmitFallbackNote(t.Context(), note.ID, observations)
+				}()
+				defer func() { close(release); <-inflight }()
+				select {
+				case <-started:
+				case <-time.After(time.Second):
+					t.Fatal("writer call did not start")
+				}
+			}
+			found, err := admitExactNote(t.Context(), client.AdmitFallbackNote, note.ID,
+				readmodel.ObservedEvent{RawJSON: raw, RelayObservations: observations})
+			var write *readmodel.LookupWriteError
+			if len(found) != 0 || !errors.As(err, &write) || write.Stage != tc.stage || write.Reason != tc.reason {
+				t.Fatalf("got body length %d, error %v, want %s/%s", len(found), err, tc.stage, tc.reason)
+			}
+		})
 	}
 }

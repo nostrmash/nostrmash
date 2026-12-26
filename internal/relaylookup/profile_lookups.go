@@ -151,12 +151,32 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	}()
 	metrics.ObserveProfileRelayReuse(len(pubkeys)-len(wait), len(wait)-len(owned))
 
+	// Record a single-key direct wait only. Optional enrichment and mixed
+	// batch returns have a different contract and a different denominator.
+	role := ""
+	if len(pubkeys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
+		switch {
+		case len(wait) == 0:
+			observeWaiter("profile", "negative_cache", false, nil, false)
+		case len(owned) == 1:
+			role = "leader"
+		default:
+			role = "follower"
+		}
+	}
 	var firstErr error
 	for key, active := range wait {
 		select {
 		case <-ctx.Done():
+			if role != "" {
+				observeWaiter("profile", role, false, ctx.Err(), true)
+			}
 			return nil, ctx.Err()
 		case <-active.done:
+			if role != "" {
+				_, hit := active.found[key]
+				observeWaiter("profile", role, hit, active.err, false)
+			}
 			if p, ok := active.found[key]; ok {
 				found[key] = p
 			}
@@ -196,6 +216,7 @@ func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *pr
 		batch.err = readmodel.ErrFallbackLookupBusy
 		close(batch.done)
 		metrics.IncLookupFallbackRejection("profile", string(readmodel.FallbackSurfaceFrom(ctx)))
+		metrics.RecordProfileBatchRefusal(lookupLane(readmodel.FallbackSurfaceFrom(ctx).Optional(), readmodel.DirectLookupCaller(ctx, "profile") != ""))
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)

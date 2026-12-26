@@ -87,6 +87,7 @@ type notifyLiveSubscription struct {
 
 type wsQueuedFrame struct {
 	binary  bool
+	eose    bool
 	payload []byte
 }
 

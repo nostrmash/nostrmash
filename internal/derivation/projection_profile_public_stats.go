@@ -176,6 +176,7 @@ SELECT
 		FROM events e
 		WHERE e.pubkey = $1
 		  AND e.kind = 1
+		  AND NOT e.compact_reply
 		  AND NOT EXISTS (
 		      SELECT 1
 		      FROM thread_edges te
@@ -187,6 +188,7 @@ SELECT
 		FROM events e
 		WHERE e.pubkey = $1
 		  AND e.kind = 1
+		  AND NOT e.compact_reply
 		  AND EXISTS (
 		      SELECT 1
 		      FROM thread_edges te
@@ -195,8 +197,8 @@ SELECT
 	), 0),
 	(
 		SELECT MAX(created_at)
-		FROM events
-		WHERE pubkey = $1
+		FROM events e
+		WHERE e.pubkey = $1 AND NOT e.compact_reply AND e.kind <> 1059
 	),
 	COALESCE((
 		SELECT COUNT(*)
@@ -207,6 +209,7 @@ SELECT
 		SELECT COUNT(*)
 		FROM events e
 		WHERE e.pubkey = $1
+		  AND NOT e.compact_reply
 		  AND (
 		      e.kind IN (20, 21, 22)
 		      OR (
@@ -248,8 +251,8 @@ SELECT
 	), 0),
 	(
 		SELECT MIN(created_at)
-		FROM events
-		WHERE pubkey = $1
+		FROM events e
+		WHERE e.pubkey = $1 AND NOT e.compact_reply AND e.kind <> 1059
 	),
 ` + trustedFollowerCountSQL
 

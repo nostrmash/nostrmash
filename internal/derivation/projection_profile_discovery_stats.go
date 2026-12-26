@@ -362,7 +362,7 @@ func loadProfileRecentActivityAtTx(ctx context.Context, tx pgx.Tx, pubkey string
 		FROM (
 			SELECT e.created_at
 			FROM events e
-			WHERE e.pubkey = $1
+			WHERE e.pubkey = $1 AND NOT e.compact_reply AND e.kind <> 1059
 			UNION ALL
 			SELECT source_event.created_at
 			FROM reply_count_contributions c
@@ -439,10 +439,10 @@ func loadProfileDualWindowMetricsTx(
 			COALESCE(COUNT(*) FILTER (
 				WHERE a.kind = 1 AND a.created_at >= $3 AND a.is_reply
 			), 0),
-			COALESCE(COUNT(DISTINCT to_timestamp(a.created_at)::date) FILTER (
+			COALESCE(COUNT(DISTINCT (to_timestamp(a.created_at) AT TIME ZONE 'UTC')::date) FILTER (
 				WHERE a.created_at >= $2 AND a.created_at <= $4
 			), 0),
-			COALESCE(COUNT(DISTINCT to_timestamp(a.created_at)::date) FILTER (
+			COALESCE(COUNT(DISTINCT (to_timestamp(a.created_at) AT TIME ZONE 'UTC')::date) FILTER (
 				WHERE a.created_at >= $3 AND a.created_at <= $4
 			), 0),
 			COALESCE(COUNT(*) FILTER (
@@ -451,7 +451,7 @@ func loadProfileDualWindowMetricsTx(
 			COALESCE(COUNT(*) FILTER (
 				WHERE a.kind = 1 AND a.created_at >= $5 AND a.is_reply
 			), 0),
-			COALESCE(COUNT(DISTINCT to_timestamp(a.created_at)::date) FILTER (
+			COALESCE(COUNT(DISTINCT (to_timestamp(a.created_at) AT TIME ZONE 'UTC')::date) FILTER (
 				WHERE a.created_at >= $5 AND a.created_at <= $4
 			), 0)
 		FROM (
@@ -466,6 +466,8 @@ func loadProfileDualWindowMetricsTx(
 			FROM events e
 			WHERE e.pubkey = $1
 			  AND e.created_at >= $5
+			  AND NOT e.compact_reply
+			  AND e.kind <> 1059
 		) a
 	`, pubkey, cutoff24h, cutoff7d, maxSaneUnixCreatedAt, cutoff30d).Scan(
 		&out.window24h.postCount,

@@ -3,6 +3,7 @@ package readmodel
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrFallbackLookupBusy reports that lookup capacity was exhausted before relay I/O.
@@ -105,10 +106,21 @@ func LookupOriginFrom(ctx context.Context) LookupOrigin {
 }
 
 type directLookupCallerKey struct{}
+type directRequest struct {
+	caller  string
+	started time.Time
+}
+
+// DirectLookupStarted returns the primary handler boundary, before any local
+// read. Secondary lookups have no separate return demand.
+func DirectLookupStarted(ctx context.Context) time.Time {
+	r, _ := ctx.Value(directLookupCallerKey{}).(directRequest)
+	return r.started
+}
 
 // WithDirectLookup enables detailed outcomes for the primary entity of a native lookup route.
 func WithDirectLookup(ctx context.Context, surface FallbackSurface, caller string) context.Context {
-	return context.WithValue(WithFallbackSurface(ctx, surface), directLookupCallerKey{}, caller)
+	return context.WithValue(WithFallbackSurface(ctx, surface), directLookupCallerKey{}, directRequest{caller, time.Now()})
 }
 
 // WithNoteSummaryEnrichment uses optional capacity for an already resolved note's enrichment.
@@ -129,6 +141,6 @@ func DirectLookupCaller(ctx context.Context, entity string) string {
 	default:
 		return ""
 	}
-	caller, _ := ctx.Value(directLookupCallerKey{}).(string)
-	return caller
+	r, _ := ctx.Value(directLookupCallerKey{}).(directRequest)
+	return r.caller
 }

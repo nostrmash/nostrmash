@@ -386,60 +386,73 @@ WHERE er.event_id = c.event_id
   AND NOT er.is_first_seen
   AND er.seen_at < @seen_before;
 
--- name: PruneAuthorRecentEventsByAge :execrows
-WITH candidates AS (
+-- name: PruneAuthorRecentEventsByAge :one
+WITH candidates AS MATERIALIZED (
     SELECT author_pubkey, event_id
     FROM author_recent_events
     WHERE created_at < @created_before_unix::bigint
-    LIMIT @delete_batch_limit
-)
-DELETE FROM author_recent_events a
-USING candidates c
-WHERE a.author_pubkey = c.author_pubkey
-  AND a.event_id = c.event_id;
-
--- name: PruneAuthorRecentEventsByCap :execrows
--- Only authors touched recently can newly exceed the per-author cap; the age
--- pass already drains cold rows. Bounding the offender scan to projected_at
--- (idx_author_recent_events_projected_at) keeps per-tick cost proportional to
--- recent write volume instead of total table size.
-WITH touched AS (
-    SELECT t.author_pubkey
-    FROM (
-        SELECT DISTINCT ON (a.author_pubkey) a.author_pubkey, a.projected_at
-        FROM author_recent_events a
-        WHERE a.projected_at >= @touched_since
-        ORDER BY a.author_pubkey, a.projected_at DESC
-    ) t
-    ORDER BY t.projected_at DESC
-    LIMIT @author_scan_limit
+    LIMIT @delete_batch_limit::int
 ),
-offenders AS (
+deleted AS (
+    DELETE FROM author_recent_events a
+    USING candidates c
+    WHERE a.author_pubkey = c.author_pubkey
+      AND a.event_id = c.event_id
+    RETURNING 1
+)
+SELECT (SELECT count(*) FROM deleted) AS deleted,
+       ((SELECT count(*) FROM candidates) = @delete_batch_limit::int)::boolean AS more;
+
+-- name: PruneAuthorRecentEventsByCap :one
+-- Traverse touched authors in primary-key order. A full victim or offender
+-- batch leaves the cursor on this page even if another delete won some rows.
+WITH touched AS MATERIALIZED (
+    SELECT DISTINCT a.author_pubkey
+    FROM author_recent_events a
+    WHERE a.author_pubkey > @after_author::text
+      AND a.projected_at >= @touched_since
+    ORDER BY a.author_pubkey
+    LIMIT @author_scan_limit::int
+),
+offenders AS MATERIALIZED (
     SELECT t.author_pubkey
     FROM touched t
-    WHERE (
-        SELECT count(*)::bigint
+    WHERE EXISTS (
+        SELECT 1
         FROM author_recent_events a
         WHERE a.author_pubkey = t.author_pubkey
-    ) > @per_author_cap::bigint
-    LIMIT @author_batch_limit
+        OFFSET @per_author_cap::bigint LIMIT 1
+    )
+    ORDER BY t.author_pubkey
+    LIMIT @author_batch_limit::int
 ),
-victims AS (
+victims AS MATERIALIZED (
     SELECT r.author_pubkey, r.event_id
     FROM offenders o
     CROSS JOIN LATERAL (
-        SELECT a.author_pubkey, a.event_id
+        SELECT a.author_pubkey, a.event_id, a.projected_at
         FROM author_recent_events a
         WHERE a.author_pubkey = o.author_pubkey
         ORDER BY a.created_at DESC, a.event_id DESC
         OFFSET @per_author_cap::bigint
     ) r
-    LIMIT @delete_batch_limit
+    -- Delete the cold excess first. If the last touch is itself a victim,
+    -- a partial batch must not lose the author with cold excess still left.
+    ORDER BY r.projected_at, r.author_pubkey, r.event_id
+    LIMIT @delete_batch_limit::int
+),
+deleted AS (
+    DELETE FROM author_recent_events a
+    USING victims v
+    WHERE a.author_pubkey = v.author_pubkey
+      AND a.event_id = v.event_id
+    RETURNING 1
 )
-DELETE FROM author_recent_events a
-USING victims v
-WHERE a.author_pubkey = v.author_pubkey
-  AND a.event_id = v.event_id;
+SELECT (SELECT count(*) FROM deleted) AS deleted,
+       ((SELECT count(*) FROM victims) = @delete_batch_limit::int OR
+        (SELECT count(*) FROM offenders) = @author_batch_limit::int)::boolean AS repeat_page,
+       CASE WHEN (SELECT count(*) FROM touched) = @author_scan_limit::int
+            THEN coalesce((SELECT max(author_pubkey) FROM touched), '') ELSE '' END::text AS next_author;
 
 -- name: TrimSearchDocumentsPage :one
 -- One keyset page of idx_search_documents_note_trim (migration 000162),
