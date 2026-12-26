@@ -3,6 +3,7 @@ package relayintel_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/dbmigrate"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/relayintel"
 	"github.com/nostrmash/nostrmash/internal/store"
@@ -139,9 +141,7 @@ func TestHistoricalTieRepairProtectsTheLowerID(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	kept, err := store.NewPostgresStore(pool).Retention.PurgeSupersededReplaceableEvents(
-		ctx, time.Now().Add(time.Hour), time.Now().Add(-time.Hour), 20,
-	)
+	kept, err := purgeDuringTieRepair(ctx, pool, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,9 +221,7 @@ func TestHistoricalTieRepairProtectsTheLowerID(t *testing.T) {
 	`, lower); err != nil {
 		t.Fatal(err)
 	}
-	kept, err = store.NewPostgresStore(pool).Retention.PurgeSupersededReplaceableEvents(
-		ctx, time.Now().Add(time.Hour), time.Now().Add(-time.Hour), 20,
-	)
+	kept, err = purgeDuringTieRepair(ctx, pool, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1139,9 +1137,7 @@ func TestDeletedWinnerProjectionReconciliation(t *testing.T) {
 		`, other); err != nil {
 			t.Fatal(err)
 		}
-		deleted, err := store.NewPostgresStore(pool).Retention.PurgeSupersededReplaceableEvents(
-			ctx, time.Now().Add(time.Hour), time.Now().Add(-time.Hour), 50,
-		)
+		deleted, err := purgeDuringTieRepair(ctx, pool, 50)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1470,6 +1466,25 @@ func TestRepairDoesNotLockTheCanonicalRowBeforeTheCoordinate(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Schema-isolated packages still share a database-scoped advisory lock.
+// These tests exercise winner protection, so mirror a worker's bounded
+// deferral only for a try-lock rejected before any row was touched.
+func purgeDuringTieRepair(ctx context.Context, pool *pgxpool.Pool, limit int) (int64, error) {
+	retention := store.NewPostgresStore(pool).Retention
+	now := time.Now()
+	for attempt := 0; ; attempt++ {
+		count, err := retention.PurgeSupersededReplaceableEvents(ctx, now.Add(time.Hour), now.Add(-time.Hour), limit)
+		if !errors.Is(err, lifecycle.ErrRetentionDeleteBusy) || count != 0 || attempt == 20 {
+			return count, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 
