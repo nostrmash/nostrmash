@@ -161,9 +161,6 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				return storedAuthorWriteRelays(ctx, queryStore, author)
 			}, cfg.Relay.Disabled),
 		})
-		if cfg.RelayFallback.AdaptiveRanking {
-			lookupClient.EnableLookupRanking(ctx)
-		}
 		fallbackReader = lookupClient
 		lookupSlots, optionalSlots := lookupClient.LookupCapacity()
 		log.Info(
@@ -176,19 +173,11 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			"optional_lookup_slots", optionalSlots,
 			"use_registry", cfg.RelayFallback.UseRegistry,
 			"profile_hedge", cfg.RelayFallback.ProfileHedge,
-			"adaptive_ranking", cfg.RelayFallback.AdaptiveRanking,
 		)
-		var refresh func(context.Context)
 		if cfg.RelayFallback.UseRegistry {
-			refresh = func(ctx context.Context) {
+			refresh := func(ctx context.Context) {
 				refreshEventFallbackRelays(ctx, log, lookupClient, registry, cfg.RelayFallback.URLs, maxFanout)
 			}
-		} else if cfg.RelayFallback.AdaptiveRanking {
-			refresh = func(ctx context.Context) {
-				refreshConfiguredRankingEligibility(ctx, log, lookupClient, registry)
-			}
-		}
-		if refresh != nil {
 			refresh(ctx)
 			go runFallbackRefreshLoop(ctx, cfg.RelayFallback.RefreshInterval, refresh)
 		}
