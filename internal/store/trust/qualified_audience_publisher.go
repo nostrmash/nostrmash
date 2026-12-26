@@ -167,16 +167,37 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 			return progress, fmt.Errorf("find genuine qualification snapshot: %w", err)
 		}
 		if snapshot != nil && (s.snapshot == nil || snapshot.After(*s.snapshot) || s.moderationChanged) {
-			next, err := p.start(ctx, *snapshot, s.phase == "disabled")
-			if err != nil || next == 0 {
-				return progress, err
+			// A rebuild hides every count until the entire dirty queue drains.
+			// If we cannot finish that queue in one slice, first use the
+			// ordinary repair path on the still valid generation. Readers
+			// continue to withhold each dirty target. Reserve the entire
+			// second half of the existing lifetime for replacement even if
+			// churn never stops. Never defer revalidation or a shadow build.
+			var catchUp bool
+			if p.publicScope != "" && s.phase == "ready" && s.sealed && !s.invalidated && !s.expired && !s.moderationChanged {
+				err := p.conn.QueryRow(ctx, `SELECT EXISTS (
+					SELECT 1 FROM read_qualified_follower_count(NULL::text,true)
+					WHERE status='ready' AND generation=$1
+					  AND expires_at > now() + make_interval(secs => $2)
+				) AND EXISTS (
+					SELECT 1 FROM qualified_audience_dirty_targets LIMIT 1 OFFSET $3
+				)`, s.generation, (qualificationFreshness / 2).Seconds(), qualificationBatchLimit*qualificationBatchSize).Scan(&catchUp)
+				if err != nil {
+					return progress, fmt.Errorf("check qualification refresh headroom: %w", err)
+				}
 			}
-			if !p.shadowDeadline.IsZero() {
-				p.shadowGeneration = next
+			if !catchUp {
+				next, err := p.start(ctx, *snapshot, s.phase == "disabled")
+				if err != nil || next == 0 {
+					return progress, err
+				}
+				if !p.shadowDeadline.IsZero() {
+					p.shadowGeneration = next
+				}
+				progress.Generation = next
+				progress.Phase = "preparing"
+				s = qualifiedAudienceState{generation: next, phase: "preparing", snapshot: snapshot}
 			}
-			progress.Generation = next
-			progress.Phase = "preparing"
-			s = qualifiedAudienceState{generation: next, phase: "preparing", snapshot: snapshot}
 		} else if s.phase == "disabled" || s.expired || s.moderationChanged {
 			return progress, nil
 		}
