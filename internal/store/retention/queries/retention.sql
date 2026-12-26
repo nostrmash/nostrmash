@@ -66,7 +66,7 @@ WHERE e.kind IN (6, 7, 1018, 1059, 1311, 9321, 9735)
 ORDER BY e.created_at ASC, e.id ASC
 LIMIT @row_limit;
 
--- name: PurgeSupersededReplaceableEvents :execrows
+-- name: PurgeSupersededReplaceableEvents :one
 -- Candidates are stamped into replaceable_event_purge when a newer version
 -- displaces the current winner, and when a losing version is derived. Cost follows the queued
 -- backlog, not the size of events. The queue has no foreign key, so this
@@ -168,10 +168,23 @@ deleted_events AS (
     DELETE FROM events e
     USING candidates c
     WHERE e.id = c.event_id
+    RETURNING e.pubkey, e.created_at
+),
+dequeued AS (
+    DELETE FROM replaceable_event_purge p
+    USING candidates c
+    WHERE p.event_id = c.event_id
+    RETURNING p.event_id
 )
-DELETE FROM replaceable_event_purge p
-USING candidates c
-WHERE p.event_id = c.event_id;
+-- Use the rows actually deleted. The next statement sees the retained
+-- sources after the entire batch has been removed.
+SELECT (SELECT count(*) FROM dequeued)::bigint AS dequeued_count,
+       ARRAY(
+          SELECT DISTINCT d.pubkey
+          FROM deleted_events d
+          JOIN profile_public_stats s ON s.pubkey=d.pubkey AND s.time_joined=d.created_at
+          ORDER BY d.pubkey
+       )::text[] AS affected_authors;
 
 -- name: PurgeProcessedDeletionEvents :execrows
 WITH candidates AS (

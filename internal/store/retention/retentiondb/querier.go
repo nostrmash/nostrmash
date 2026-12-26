@@ -91,7 +91,9 @@ type Querier interface {
 	// statement removes both the event and its queue row. gone drops ids whose
 	// event was deleted by something else. A queued id that is the current
 	// replaceable_state winner is removed from the queue and is not deleted.
-	PurgeSupersededReplaceableEvents(ctx context.Context, arg PurgeSupersededReplaceableEventsParams) (int64, error)
+	// Use the rows actually deleted. The next statement sees the retained
+	// sources after the entire batch has been removed.
+	PurgeSupersededReplaceableEvents(ctx context.Context, arg PurgeSupersededReplaceableEventsParams) (PurgeSupersededReplaceableEventsRow, error)
 	PurgeUntrustedAuthorEventHashtags(ctx context.Context, rowLimit int32) (int64, error)
 	PurgeUntrustedAuthorEventURLs(ctx context.Context, rowLimit int32) (int64, error)
 	// Deletes a bounded batch from the candidate index maintained by

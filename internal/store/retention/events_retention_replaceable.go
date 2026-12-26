@@ -41,8 +41,8 @@ var supersededReplaceableKinds = []int{
 // Cascade FKs (event_tags, event_relays, event_references,
 // follower_edges, …) clean the dependent rows. The latest-version projections
 // (contact_lists_latest, relay_lists_latest, profiles_latest, replaceable_state)
-// all reference the winner, so deleting older versions leaves the read models
-// intact.
+// all reference the winner. The public profile join time also depends on
+// older versions. Refresh it when the batch removes the stored minimum.
 //
 // Safety guards:
 //   - supersededBefore filters on events.first_seen_at, so a version that was
@@ -80,15 +80,30 @@ func (s *Retention) PurgeSupersededReplaceableEvents(
 
 	started := time.Now()
 	var rows int64
-	err := s.guardedAuthorRecentDelete(ctx, func(ctx context.Context, _ pgx.Tx, q *retentiondb.Queries) error {
-		var err error
-		rows, err = q.PurgeSupersededReplaceableEvents(ctx, retentiondb.PurgeSupersededReplaceableEventsParams{
+	err := s.guardedAuthorRecentDelete(ctx, func(ctx context.Context, tx pgx.Tx, q *retentiondb.Queries) error {
+		result, err := q.PurgeSupersededReplaceableEvents(ctx, retentiondb.PurgeSupersededReplaceableEventsParams{
 			Kinds:            int32Kinds(supersededReplaceableKinds),
 			SupersededBefore: tsz(supersededBefore.UTC()),
 			DeadGraceBefore:  tsz(deadGraceBefore.UTC()),
 			RowLimit:         int32(limit),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		if len(result.AffectedAuthors) > 0 && s.reverser != nil {
+			// Acquire affected rows in a stable order. Refresh in a separate
+			// statement so a concurrent earlier insert committed while waiting
+			// is included in the retained minimum.
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM profile_public_stats
+				WHERE pubkey = ANY($1::text[]) ORDER BY pubkey FOR NO KEY UPDATE`, result.AffectedAuthors); err != nil {
+				return fmt.Errorf("lock affected profile minimums: %w", err)
+			}
+			if err := s.reverser.RefreshProfileTimeJoinedTx(ctx, tx, result.AffectedAuthors); err != nil {
+				return fmt.Errorf("refresh superseded profile minimums: %w", err)
+			}
+		}
+		rows = result.DequeuedCount
+		return nil
 	})
 	metrics.ObserveDBOperation("purge_superseded_replaceable_events", dbResultFromErr(err), time.Since(started))
 	if err != nil {
