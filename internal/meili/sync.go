@@ -100,8 +100,10 @@ const indexedNotesWhere = `
 // the 1.37M-document profiles index.
 const namedProfileSQL = `(btrim(coalesce(p.name, '')) <> '' OR btrim(coalesce(p.display_name, '')) <> '')`
 
-// nip05VerifiedSQL is 1-row lookup of the verification row. A missing row is unverified.
-const nip05VerifiedSQL = `COALESCE((SELECT v.status = 'verified' FROM nip05_verifications v WHERE v.pubkey = p.pubkey), false)`
+// Verification belongs to the identifier checked, even if a newer metadata
+// winner is already visible and its verification row has not been reset yet.
+const nip05VerifiedSQL = `EXISTS (SELECT 1 FROM nip05_verifications v
+	WHERE v.pubkey = p.pubkey AND v.nip05 = lower(btrim(p.nip05)) AND v.status = 'verified')`
 
 // indexedHashtagSQL drops one-off hashtags. popularity is the event count
 // maintained by refresh_search_document_hashtag.
