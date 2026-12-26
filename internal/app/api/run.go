@@ -504,6 +504,10 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		SuggestRPM:      cfg.HTTP.SuggestRateLimitRPM,
 		PublicStatsRPM:  cfg.HTTP.PublicStatsRateLimitRPM,
 		PersonalizedRPM: cfg.HTTP.PersonalizedRateLimitRPM,
+		CallerShadow: api.NewCallerShadow(
+			os.Getenv("API_CALLER_SHADOW_PROXY_IP"),
+			os.Getenv("API_CALLER_SHADOW_INGRESS_PROOF"),
+		),
 	}, handler)
 	if cfg.OpenRanking.Enabled {
 		handler = api.WithOpenRankingHTTP(handler, extensions)

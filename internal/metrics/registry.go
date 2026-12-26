@@ -19,6 +19,9 @@ var (
 
 	apiRequestsTotal             *prometheus.CounterVec
 	apiRequestDuration           *prometheus.HistogramVec
+	httpCallerBucketCount        *prometheus.HistogramVec
+	httpCallerShadow             *prometheus.CounterVec
+	httpIngressRateLimit         *prometheus.CounterVec
 	dbOperationDuration          *prometheus.HistogramVec
 	dbOperationErrorsTotal       *prometheus.CounterVec
 	ingestEventsTotal            *prometheus.CounterVec
@@ -99,6 +102,28 @@ func ensureRegistered() {
 }
 
 func registerCoreMetrics() {
+	httpCallerBucketCount = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "nostrmash_http_caller_bucket_count",
+			Help:    "Coarse active HTTP bucket cardinality after idle sweeps during shadow measurement.",
+			Buckets: []float64{1, 8, 32, 128, 512, 2048, 4096},
+		},
+		[]string{"cohort"},
+	)
+	httpCallerShadow = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_http_caller_shadow_total",
+			Help: "Comparison of existing HTTP rate-limit decisions and verified candidate decisions.",
+		},
+		[]string{"source", "legacy", "shadow"},
+	)
+	httpIngressRateLimit = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_http_ingress_rate_limit_total",
+			Help: "HTTP requests rejected by the outer API rate limiter.",
+		},
+		[]string{"class"},
+	)
 	apiRequestsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_api_requests_total",
@@ -343,6 +368,9 @@ func registerCoreMetrics() {
 	registry.MustRegister(
 		apiRequestsTotal,
 		apiRequestDuration,
+		httpCallerBucketCount,
+		httpCallerShadow,
+		httpIngressRateLimit,
 		dbOperationDuration,
 		dbOperationErrorsTotal,
 		ingestEventsTotal,
@@ -377,6 +405,21 @@ func registerCoreMetrics() {
 		lookupRelayTrialUsableDuration,
 		publicResponseCacheLookupsTotal,
 	)
+}
+
+func ObserveHTTPCallerBucketCount(cohort string, active int) {
+	ensureRegistered()
+	httpCallerBucketCount.WithLabelValues(cohort).Observe(float64(active))
+}
+
+func IncHTTPCallerShadow(source, legacy, shadow string) {
+	ensureRegistered()
+	httpCallerShadow.WithLabelValues(source, legacy, shadow).Inc()
+}
+
+func IncHTTPIngressRateLimit(class string) {
+	ensureRegistered()
+	httpIngressRateLimit.WithLabelValues(class).Inc()
 }
 
 func ObserveAPI(method, pathTemplate string, statusCode int, d time.Duration) {
