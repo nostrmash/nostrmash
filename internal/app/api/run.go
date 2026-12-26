@@ -312,13 +312,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
 					writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
 				}
-				if err := client.PersistFallbackEventObservations(writeCtx, eventID, observation.RelayObservations); err != nil {
-					if errors.Is(err, readmodel.ErrLookupReadThrough) {
-						return observation.RawJSON, err
-					}
-					return nil, err
-				}
-				return observation.RawJSON, nil
+				return admitExactNote(writeCtx, client.AdmitFallbackNote, eventID, observation)
 			}
 		}
 	} else if !cfg.RelayFallback.ReadOnly {

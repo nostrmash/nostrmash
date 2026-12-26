@@ -75,7 +75,10 @@ func directFallbackFailure(ctx context.Context, surface, entity, key string, err
 		return miss
 	}
 	result := "relay_error"
+	var write *readmodel.LookupWriteError
 	switch {
+	case errors.As(err, &write):
+		result = write.Stage
 	case errors.Is(err, readmodel.ErrFallbackLookupBusy):
 		result = "busy"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -148,7 +151,10 @@ func logFallbackBatchInfraFailure(
 }
 
 func classifyFallbackError(err error) string {
+	var write *readmodel.LookupWriteError
 	switch {
+	case errors.As(err, &write):
+		return write.Stage + "_" + write.Reason
 	case errors.Is(err, readmodel.ErrFallbackLookupBusy):
 		return "capacity_exhausted"
 	case errors.Is(err, context.DeadlineExceeded):
