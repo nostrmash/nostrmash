@@ -235,6 +235,9 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
 			evidence := newNoteLookupEvidence(canonicalPublicHints(lookupClient.EventRelays()))
 			evidence.reader = queryStore
+			if cfg.NoteRecoveryCohort {
+				evidence.cohort = make(map[string]noteRecoveryCohortEntry)
+			}
 			observeNoteLocalLookup = evidence.observe
 			recovery := &noteRecovery{
 				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote,

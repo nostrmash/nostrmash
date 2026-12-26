@@ -144,6 +144,7 @@ Do not hand-edit this file.
 | `NOSTRMASH_EVENT_ADMISSION_ENABLED` | `api, ingestor` | optional | `false` | Enable guarded persistence for direct exact-ID public kind-1 lookups through the existing profile admission socket. |
 | `NOSTRMASH_LIFECYCLE_EXPECTED_DIGEST` | `api, ingestor, trust_worker, worker` | optional | `-` | Optional common SHA-256 pin for a lifecycle preview. A missing or mismatched manifest aborts startup before opening writers. |
 | `NOSTRMASH_LIFECYCLE_POLICY` | `api, ingestor, trust_worker, worker` | optional | `-` | Version 1 lifecycle preview JSON manifest. All roles validate the same operator intent. An unset value preserves the existing policy. A preview never changes acquisition, materialisation, retention or resource guardrails. |
+| `NOSTRMASH_NOTE_RECOVERY_COHORT_ENABLED` | `api` | optional | `false` | Enable a bounded 48-hour guarded note recovery cohort and private operational evidence logs. |
 | `NOSTRMASH_PROFILE_ADMISSION_SOCKET` | `api, ingestor` | optional | `-` | Opt in to guarded signed profile persistence with an absolute Unix socket path shared only by the API and continuous ingestor. Clear the path to disable lookup persistence in the epoch-managed stack. |
 | `NOSTRMASH_THREAD_ADMISSION_ENABLED` | `api` | optional | `false` | Allow one exact-ID focus or ancestor lookup per initial thread request when guarded event admission is enabled. |
 | `PRIMAL_WS_ALLOWED_ORIGINS` | `api` | optional | `-` | CSV allowlist of browser origins for Primal WS. |

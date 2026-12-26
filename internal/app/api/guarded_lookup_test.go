@@ -188,3 +188,36 @@ func TestSampledNoteReadOnlyChecksEligibilityAfterConfirmedInsertion(t *testing.
 		t.Fatalf("confirmed insertion should check one subsequent read, got %d checks", checks)
 	}
 }
+
+func TestRecoveryCohortOutlivesTheShortLookupTracker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		evidence := newNoteLookupEvidence(nil)
+		evidence.cohort = make(map[string]noteRecoveryCohortEntry)
+		note := store.GuardedNoteSource{}
+		for i := 0; ; i++ {
+			note.ID = strconv.Itoa(i)
+			evidence.observe(t.Context(), note.ID, false)
+			if _, ok := evidence.samples[note.ID]; ok {
+				break
+			}
+		}
+		now := time.Now()
+		evidence.recovered(note, nil, []readmodel.RelayEventObservation{{ObservedAt: now}})
+		evidence.record(note.ID, noteAlreadyLocal)
+		if len(evidence.cohort) != 0 {
+			t.Fatal("an existing row was attributed to guarded recovery")
+		}
+		evidence.admitted(note.ID)
+		checks := 0
+		evidence.reader = noteVisibilityCheck(func(context.Context, []store.GuardedNoteSource) (map[string]bool, error) {
+			checks++
+			return map[string]bool{note.ID: true}, nil
+		})
+		time.Sleep(24 * time.Hour)
+		evidence.observe(t.Context(), note.ID, true)
+		evidence.observe(t.Context(), note.ID, true)
+		if checks != 1 || len(evidence.cohort) != 0 {
+			t.Fatalf("expected one observed eligible return, got %d checks and %d pending", checks, len(evidence.cohort))
+		}
+	})
+}
