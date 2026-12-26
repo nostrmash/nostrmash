@@ -3,13 +3,14 @@ package jobs
 import (
 	"context"
 	"errors"
-	"github.com/nostrmash/nostrmash/internal/lifecycle"
-	"github.com/nostrmash/nostrmash/internal/metrics"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 type fakeAuthorRecentPruner struct {

@@ -26,9 +26,9 @@ func authorDeleteTestPool(t *testing.T, ctx context.Context) *pgxpool.Pool {
 }
 
 func TestAuthorRecentDeleteFKCycleAndExclusion(t *testing.T) {
+	pool := authorDeleteTestPool(t, context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	pool := authorDeleteTestPool(t, ctx)
 	now := time.Now().UTC()
 	exec := func(sql string, args ...any) {
 		t.Helper()
