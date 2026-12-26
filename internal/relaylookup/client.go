@@ -302,7 +302,11 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 			return c.fetchSharedExactEvent(ctx, ids[0], relays)
 		}
 	}
-	return c.fetchObservedEvents(ctx, ids, relays, nil)
+	found, err := c.fetchObservedEvents(ctx, ids, relays, nil)
+	if len(ids) == 1 && readmodel.DirectLookupCaller(ctx, "event") != "" {
+		observeWaiter("event", "unshared", len(found) > 0, err, false)
+	}
+	return found, err
 }
 
 func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving []string) (map[string]readmodel.ObservedEvent, error) {

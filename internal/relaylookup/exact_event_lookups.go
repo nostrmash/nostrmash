@@ -58,6 +58,7 @@ func (c *Client) fetchSharedExactEvent(ctx context.Context, id string, relays []
 		if c.now().Before(c.events.misses[key]) {
 			c.events.mu.Unlock()
 			metrics.IncExactEventRelayReuse("cached_miss")
+			observeWaiter("event", "negative_cache", false, nil, false)
 			return nil, nil
 		}
 		active := c.events.pending[key]
@@ -67,12 +68,15 @@ func (c *Client) fetchSharedExactEvent(ctx context.Context, id string, relays []
 			c.events.mu.Unlock()
 			select {
 			case <-ctx.Done():
+				observeWaiter("event", "draining", false, ctx.Err(), true)
 				return nil, ctx.Err()
 			case <-active.done:
 			}
 			continue
 		}
+		role := "leader"
 		if active != nil {
+			role = "follower"
 			metrics.IncExactEventRelayReuse("shared_in_flight")
 		} else if len(c.events.pending) < cap(c.lookupSlots)+cap(c.directWaiters) {
 			work, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)
@@ -82,11 +86,13 @@ func (c *Client) fetchSharedExactEvent(ctx context.Context, id string, relays []
 		}
 		if active == nil {
 			c.events.mu.Unlock()
-			return c.fetchObservedEvents(ctx, []string{id}, relays, serving)
+			found, err := c.fetchObservedEvents(ctx, []string{id}, relays, serving)
+			observeWaiter("event", "unshared", len(found) > 0, err, false)
+			return found, err
 		}
 		active.waiters++
 		c.events.mu.Unlock()
-		return c.waitExactEventLookup(ctx, active)
+		return c.waitExactEventLookup(ctx, active, role)
 	}
 }
 
@@ -109,7 +115,7 @@ func (c *Client) finishExactEventLookup(ctx context.Context, key exactEventKey, 
 	close(active.done)
 }
 
-func (c *Client) waitExactEventLookup(ctx context.Context, active *exactEventLookup) (map[string]readmodel.ObservedEvent, error) {
+func (c *Client) waitExactEventLookup(ctx context.Context, active *exactEventLookup, role string) (map[string]readmodel.ObservedEvent, error) {
 	defer func() {
 		c.events.mu.Lock()
 		defer c.events.mu.Unlock()
@@ -120,8 +126,10 @@ func (c *Client) waitExactEventLookup(ctx context.Context, active *exactEventLoo
 	}()
 	select {
 	case <-ctx.Done():
+		observeWaiter("event", role, false, ctx.Err(), true)
 		return nil, ctx.Err()
 	case <-active.done:
+		observeWaiter("event", role, len(active.found) > 0, active.err, false)
 		return active.found, active.err
 	}
 }

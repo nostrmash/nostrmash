@@ -118,6 +118,16 @@ func TestExactLookupLearnsFromOptionalTrialWithoutExpandingFanout(t *testing.T) 
 	empty := func(conn *websocket.Conn, sub string, _ []string) {
 		_ = conn.WriteJSON([]any{"EOSE", sub})
 	}
+	// A signed winner cancels unfinished sockets. Require both controls to
+	// have received their REQ before letting this fixture deliver the winner.
+	// Separate channels also detect an accidentally repeated destination.
+	controls := [2]chan struct{}{make(chan struct{}, 4), make(chan struct{}, 4)}
+	control := func(index int) string {
+		return profileLookupRelay(t, func(conn *websocket.Conn, sub string, keys []string) {
+			controls[index] <- struct{}{}
+			empty(conn, sub, keys)
+		})
+	}
 	incumbentCalls := make(chan struct{}, 4)
 	incumbent := profileLookupRelay(t, func(conn *websocket.Conn, sub string, keys []string) {
 		incumbentCalls <- struct{}{}
@@ -130,13 +140,21 @@ func TestExactLookupLearnsFromOptionalTrialWithoutExpandingFanout(t *testing.T) 
 	challenger := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
 		challengerRequests <- struct{}{}
 		<-allowReply
+		for _, seen := range controls {
+			select {
+			case <-seen:
+			case <-time.After(time.Second):
+				t.Error("missing control REQ")
+				return
+			}
+		}
 		_ = conn.WriteJSON([]any{"EVENT", sub, note})
 		_ = conn.WriteJSON([]any{"EOSE", sub})
 	})
 
 	client := NewSplitClient(Config{Timeout: time.Second, Bounded: true, LookupSlots: 3, MaxFanout: 3})
 	pool := client.SetRegistryRelays([]string{
-		profileLookupRelay(t, empty), profileLookupRelay(t, empty), incumbent, challenger,
+		control(0), control(1), incumbent, challenger,
 	}, nil, 8)
 	client.EnableLookupRanking(t.Context())
 	ranking := client.ranking
@@ -147,6 +165,12 @@ func TestExactLookupLearnsFromOptionalTrialWithoutExpandingFanout(t *testing.T) 
 		t.Fatalf("expected a complete miss through the probe-ranked pool: %v, %v", before, err)
 	}
 
+	for _, seen := range controls {
+		if len(seen) != 1 {
+			t.Fatal("expected one initial request per control")
+		}
+		<-seen
+	}
 	ranking.nextTrial = time.Time{}
 	anchors, candidates := client.rankingPool(pool, 3)
 	group := ranking.group("event", anchors, candidates)
@@ -206,7 +230,7 @@ func TestExactLookupLearnsFromOptionalTrialWithoutExpandingFanout(t *testing.T) 
 	if err != nil || len(after[id].RelayObservations) != 1 || after[id].RelayObservations[0].RelayURL != challenger {
 		t.Fatalf("learned ranking did not serve the signed note: %v, %v", after, err)
 	}
-	if len(incumbentCalls) != 1 {
+	if len(incumbentCalls) != 1 || len(controls[0]) != 0 || len(controls[1]) != 0 || len(challengerRequests) != 1 {
 		t.Fatal("promoting the challenger expanded the foreground fan-out")
 	}
 }
