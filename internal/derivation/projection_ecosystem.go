@@ -238,7 +238,7 @@ func (h *Handlers) projectProfileFieldsWithVersion(ctx context.Context, eventID 
 	if kind != 0 {
 		return nil
 	}
-	tx, err := h.pool.Begin(ctx)
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
 	if err != nil {
 		return fmt.Errorf("begin profile fields tx: %w", err)
 	}
@@ -289,25 +289,8 @@ func (h *Handlers) projectProfileFieldsWithVersion(ctx context.Context, eventID 
 		fields.HasBanner, fields.HasAbout, fields.IsBot, fields.Completeness, createdAt, writeVersion); err != nil {
 		return fmt.Errorf("upsert profile fields: %w", err)
 	}
-	if fields.NIP05 == "" {
-		if _, err := tx.Exec(ctx, `DELETE FROM nip05_verifications WHERE pubkey = $1`, pubkey); err != nil {
-			return fmt.Errorf("clear nip05 verification: %w", err)
-		}
-	} else if _, err := tx.Exec(ctx, `
-		INSERT INTO nip05_verifications (pubkey, nip05, domain, status, next_check_at, failure_count)
-		VALUES ($1, $2, $3, 'pending', now(), 0)
-		ON CONFLICT (pubkey) DO UPDATE
-		SET nip05 = EXCLUDED.nip05,
-		    domain = EXCLUDED.domain,
-		    status = 'pending',
-		    checked_at = NULL,
-		    next_check_at = now(),
-		    failure_count = 0,
-		    last_error_code = '',
-		    updated_at = GREATEST(clock_timestamp(), nip05_verifications.updated_at + interval '1 microsecond')
-		WHERE nip05_verifications.nip05 IS DISTINCT FROM EXCLUDED.nip05
-	`, pubkey, fields.NIP05, fields.NIP05Domain); err != nil {
-		return fmt.Errorf("schedule nip05 verification: %w", err)
+	if err := nip05.SchedulePendingTx(ctx, tx, pubkey, fields.NIP05, h.meili != nil && h.meili.Enabled()); err != nil {
+		return fmt.Errorf("schedule profile NIP-05 verification: %w", err)
 	}
 	identityTags, err := loadEventTags(ctx, tx, winnerID)
 	if err != nil {

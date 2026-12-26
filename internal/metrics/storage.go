@@ -15,6 +15,7 @@ var (
 	storagePressureRatio         prometheus.Gauge
 	storagePressureLevel         prometheus.Gauge
 	retentionPurgeRunsTotal      *prometheus.CounterVec
+	retentionCyclesTotal         *prometheus.CounterVec
 	retentionInterval            *prometheus.GaugeVec
 	retentionLastSuccess         *prometheus.GaugeVec
 	retentionConsecutiveFailures *prometheus.GaugeVec
@@ -79,10 +80,10 @@ func registerStorageMetrics() {
 		Name: "nostrmash_retention_run_interval_seconds", Help: "Configured interval for each enabled retention loop.",
 	}, []string{"target"})
 	retentionLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "nostrmash_retention_last_success_timestamp_seconds", Help: "Unix time of the last successful batch, including successful empty batches.",
+		Name: "nostrmash_retention_last_success_timestamp_seconds", Help: "Unix time of the last successful retention cycle for cycle-aware targets and the last successful batch for other targets.",
 	}, []string{"target"})
 	retentionConsecutiveFailures = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "nostrmash_retention_consecutive_failures", Help: "Consecutive failed retention batches in this process, reset by a successful batch.",
+		Name: "nostrmash_retention_consecutive_failures", Help: "Consecutive failed cycles for cycle-aware targets and failed batches for other targets, reset by success.",
 	}, []string{"target"})
 	retentionPurgeRunsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -91,6 +92,10 @@ func registerStorageMetrics() {
 		},
 		[]string{"target", "result"},
 	)
+	retentionCyclesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_retention_cycles_total",
+		Help: "Scheduled retention cycles by target and terminal result.",
+	}, []string{"target", "result"})
 	retentionPurgedRowsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_retention_purged_rows_total",
@@ -134,6 +139,7 @@ func registerStorageMetrics() {
 		storagePressureRatio,
 		storagePressureLevel,
 		retentionPurgeRunsTotal,
+		retentionCyclesTotal,
 		retentionInterval, retentionLastSuccess, retentionConsecutiveFailures,
 		retentionPurgedRowsTotal,
 		retentionScanRowsTotal,
@@ -211,6 +217,25 @@ func IncRetentionPurgeRun(target, result string) {
 		retentionLastSuccess.WithLabelValues(target).SetToCurrentTime()
 		retentionConsecutiveFailures.WithLabelValues(target).Set(0)
 	case "error":
+		retentionConsecutiveFailures.WithLabelValues(target).Inc()
+	}
+}
+
+// IncRetentionPurgeBatch records a batch without updating cycle health.
+func IncRetentionPurgeBatch(target, result string) {
+	ensureRegistered()
+	retentionPurgeRunsTotal.WithLabelValues(target, result).Inc()
+}
+
+// ObserveRetentionCycle updates health only at the end of a scheduled drain.
+func ObserveRetentionCycle(target, result string) {
+	ensureRegistered()
+	retentionCyclesTotal.WithLabelValues(target, result).Inc()
+	switch result {
+	case "complete", "empty":
+		retentionLastSuccess.WithLabelValues(target).SetToCurrentTime()
+		retentionConsecutiveFailures.WithLabelValues(target).Set(0)
+	case "error", "deadlock_exhausted", "deferred":
 		retentionConsecutiveFailures.WithLabelValues(target).Inc()
 	}
 }

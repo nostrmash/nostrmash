@@ -3,6 +3,8 @@ package jobs
 import (
 	"context"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 const authorRecentRetentionTarget = "author_recent_events"
@@ -10,7 +12,8 @@ const authorRecentRetentionTarget = "author_recent_events"
 // AuthorRecentRetentionPruner bounds the author_recent_events projection.
 // Satisfied by *store.PostgresStore.
 type AuthorRecentRetentionPruner interface {
-	PruneAuthorRecentEvents(ctx context.Context, olderThan time.Time, perAuthorCap, authorBatchLimit, deleteBatchLimit int) (int64, error)
+	PruneAuthorRecentEventsByAge(ctx context.Context, olderThan time.Time, deleteBatchLimit int) (int64, bool, error)
+	PruneAuthorRecentEventsByCap(ctx context.Context, touchedSince time.Time, afterAuthor string, perAuthorCap, authorBatchLimit, deleteBatchLimit int) (int64, string, bool, error)
 }
 
 // AuthorRecentRetentionConfig is the narrow projection of
@@ -63,13 +66,27 @@ func authorRecentRetentionDrain(log RetentionLogger, pruner AuthorRecentRetentio
 		purgedEvent:  "author_recent_retention_pruned",
 		failedEvent:  "author_recent_retention_prune_failed",
 		catchupEvent: "author_recent_retention_catchup",
-		purge: func(ctx context.Context) (int64, []any, error) {
-			olderThan := time.Now().UTC().Add(-cfg.MaxAge)
-			deleted, err := pruner.PruneAuthorRecentEvents(ctx, olderThan, cfg.PerAuthorCap, cfg.AuthorBatchLimit, cfg.DeleteBatchLimit)
-			if err != nil {
-				return 0, nil, err
+		observeCycle: true,
+		newCycle: func() func(context.Context) (int64, []any, bool, error) {
+			now := time.Now().UTC()
+			olderThan := now.Add(-cfg.MaxAge)
+			touchedSince := now.Add(-lifecycle.AuthorRecentCapTouchWindow)
+			var afterAuthor string
+			var ageDone bool
+			return func(ctx context.Context) (int64, []any, bool, error) {
+				if !ageDone {
+					deleted, more, err := pruner.PruneAuthorRecentEventsByAge(ctx, olderThan, cfg.DeleteBatchLimit)
+					if err == nil {
+						ageDone = !more
+					}
+					return deleted, []any{"phase", "age"}, true, err
+				}
+				deleted, next, more, err := pruner.PruneAuthorRecentEventsByCap(ctx, touchedSince, afterAuthor, cfg.PerAuthorCap, cfg.AuthorBatchLimit, cfg.DeleteBatchLimit)
+				if err == nil {
+					afterAuthor = next
+				}
+				return deleted, []any{"phase", "cap"}, more, err
 			}
-			return deleted, []any{"older_than", olderThan.Format(time.RFC3339)}, nil
 		},
 	}
 }

@@ -60,6 +60,7 @@ func (r *noteRecovery) persist(ctx context.Context, id string, receipts []readmo
 	outcome, err := r.write(ctx, id, receipts)
 	if outcome.Inserted {
 		r.evidence.admitted(id)
+		r.evidence.confirmed(ctx, id, receipts[0].RawJSON)
 	} else if outcome.Present {
 		r.evidence.record(id, noteAlreadyLocal)
 	}

@@ -70,6 +70,7 @@ func replaceableRetentionDrain(log RetentionLogger, purger ReplaceableRetentionP
 		batchLimit:   cfg.DeleteBatchLimit,
 		purgedEvent:  "replaceable_retention_purged",
 		failedEvent:  "replaceable_retention_purge_failed",
+		observeCycle: true,
 		catchupEvent: "replaceable_retention_catchup",
 		purge: func(ctx context.Context) (int64, []any, error) {
 			now := time.Now().UTC()

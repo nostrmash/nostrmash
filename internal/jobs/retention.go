@@ -2,8 +2,11 @@ package jobs
 
 import (
 	"context"
+	"errors"
+	"math/rand/v2"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
@@ -106,6 +109,10 @@ type retentionDrain struct {
 	// purge runs exactly one batch and returns the rows deleted plus structured
 	// fields describing the cutoffs used, included on a non-empty purge line.
 	purge func(ctx context.Context) (deleted int64, purgedFields []any, err error)
+	// newCycle supplies a paged drain whose continuation is independent of
+	// deleted row counts. Its cursor belongs to one scheduled cycle.
+	newCycle     func() func(context.Context) (int64, []any, bool, error)
+	observeCycle bool
 }
 
 // run executes one scheduled retention cycle. It returns when a batch comes
@@ -114,25 +121,65 @@ func (d retentionDrain) run(ctx context.Context) {
 	_ = d.runCycle(ctx)
 }
 
-func (d retentionDrain) runCycle(ctx context.Context) error {
-	consecutiveSaturated := 0
-	for {
-		deleted, purgedFields, err := d.purge(ctx)
+func (d retentionDrain) runCycle(ctx context.Context) (cycleErr error) {
+	purge := func(ctx context.Context) (int64, []any, bool, error) {
+		deleted, fields, err := d.purge(ctx)
+		return deleted, fields, deleted >= int64(d.batchLimit), err
+	}
+	if d.newCycle != nil {
+		purge = d.newCycle()
+	}
+	var committed int64
+	if d.observeCycle {
+		defer func() {
+			result := retentionCycleResult(ctx.Err(), cycleErr, committed)
+			metrics.ObserveRetentionCycle(d.metricTarget, result)
+			if cycleErr != nil && ctx.Err() == nil {
+				d.log.Error(d.failedEvent, d.withStatic("error", cycleErr, "result", result, "committed_rows", committed)...)
+			}
+		}()
+	}
+
+	consecutiveSaturated, deferrals := 0, 0
+	for ctx.Err() == nil {
+		deleted, purgedFields, more, err := purge(ctx)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			metrics.IncRetentionPurgeRun(d.metricTarget, "error")
-			d.log.Error(d.failedEvent, d.withStatic("error", err)...)
+			if d.observeCycle {
+				if errors.Is(err, lifecycle.ErrRetentionDeleteBusy) {
+					metrics.IncRetentionPurgeBatch(d.metricTarget, "deferred")
+					deferrals++
+					if deferrals <= 20 {
+						select {
+						case <-ctx.Done():
+							return ctx.Err()
+						case <-time.After(time.Second + rand.N(2*time.Second)): //nolint:gosec // G404: non-security contention jitter only.
+						}
+						continue
+					}
+				} else {
+					metrics.IncRetentionPurgeBatch(d.metricTarget, "error")
+				}
+			} else {
+				metrics.IncRetentionPurgeRun(d.metricTarget, "error")
+				d.log.Error(d.failedEvent, d.withStatic("error", err)...)
+			}
 			return err
 		}
-		metrics.IncRetentionPurgeRun(d.metricTarget, "ok")
+		if d.observeCycle {
+			metrics.IncRetentionPurgeBatch(d.metricTarget, "ok")
+		} else {
+			metrics.IncRetentionPurgeRun(d.metricTarget, "ok")
+		}
+		committed += deleted
 		metrics.AddRetentionPurgedRows(d.metricTarget, deleted)
 		if deleted > 0 {
 			d.log.Info(d.purgedEvent, d.withStatic(append([]any{"deleted", deleted}, purgedFields...)...)...)
 		}
-		if int(deleted) < d.batchLimit {
-			return nil
+		if !more {
+			return ctx.Err()
 		}
 		consecutiveSaturated++
 		if consecutiveSaturated%retentionCatchupReportEvery == 0 {
@@ -143,6 +190,25 @@ func (d retentionDrain) runCycle(ctx context.Context) error {
 			return ctx.Err()
 		case <-time.After(retentionCatchupPause):
 		}
+	}
+	return ctx.Err()
+}
+
+func retentionCycleResult(parentErr, err error, committed int64) string {
+	switch {
+	// An internal statement or batch deadline is a failure while the worker is live.
+	case parentErr != nil && errors.Is(err, parentErr):
+		return "canceled"
+	case errors.Is(err, lifecycle.ErrRetentionDeleteBusy):
+		return "deferred"
+	case errors.Is(err, lifecycle.ErrRetentionDeadlockRetries):
+		return "deadlock_exhausted"
+	case err != nil:
+		return "error"
+	case committed == 0:
+		return "empty"
+	default:
+		return "complete"
 	}
 }
 

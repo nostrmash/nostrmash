@@ -15,9 +15,8 @@ import (
 func (s eventService) getEventWithFallback(ctx context.Context, eventID string) (json.RawMessage, bool, error) {
 	raw, err := s.reader.GetEventRawByID(ctx, eventID)
 	observeInitialLocal(ctx, readmodel.FallbackEventByID, err)
-	if s.observeNoteLocalLookup != nil && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary &&
-		(err == nil || errors.Is(err, readmodel.ErrNotFound)) {
-		s.observeNoteLocalLookup(ctx, eventID, err == nil)
+	if s.observeNoteLocalLookup != nil && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary {
+		s.observeNoteLocalLookup(ctx, eventID, err)
 	}
 	if err == nil {
 		metrics.ObserveLookupLocal("event_by_id", true)
