@@ -209,7 +209,11 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 		return found, nil
 	}
 	observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultHit, time.Since(started))
-	observePrimalLookup(ctx, readmodel.FallbackEventBatch, "relay_hit")
+	result := "relay_partial"
+	if recovered == len(missing) {
+		result = "relay_hit"
+	}
+	observePrimalLookup(ctx, readmodel.FallbackEventBatch, result)
 	for id, raw := range fallbackFound {
 		found[id] = raw
 		s.persistFallbackEvent(ctx, id, raw)
