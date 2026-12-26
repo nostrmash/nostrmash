@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
@@ -58,8 +59,11 @@ func (s eventService) GetEventBatch(ctx context.Context, ids []string) (map[stri
 	if len(normalized) == 0 {
 		return map[string]json.RawMessage{}, nil
 	}
+	metrics.AddLookupBatchKeys(fallbackEntityEvent, string(readmodel.LookupOriginFrom(ctx)), "started", len(normalized))
 	found, err := s.reader.GetEventRawsByIDs(ctx, normalized)
 	if err != nil {
+		metrics.AddLookupBatchKeys(fallbackEntityEvent, string(readmodel.LookupOriginFrom(ctx)), "local_error", len(normalized))
+		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "local_error")
 		observeInitialLocal(ctx, readmodel.FallbackEventBatch, err)
 		return nil, err
 	}
