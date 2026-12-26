@@ -62,12 +62,21 @@ func (s *wsConnSession) run() {
 			continue
 		}
 		if len(msg) < 2 {
+			if len(msg) == 1 && stringValue(msg[0]) == "REQ" {
+				metrics.IncPrimalWSFrame("req")
+				metrics.IncPrimalWSREQLifecycle(s.gateway.dialectLabel(), "routing", "malformed")
+			}
 			_ = s.sendFrame([]any{"NOTICE", "", "malformed message"})
 			continue
 		}
 		kind, _ := msg[0].(string)
 		subID, _ := msg[1].(string)
-		metrics.IncPrimalWSFrame(strings.ToLower(strings.TrimSpace(kind)))
+		switch kind {
+		case "REQ", "CLOSE", "EVENT", "AUTH":
+			metrics.IncPrimalWSFrame(strings.ToLower(kind))
+		default:
+			metrics.IncPrimalWSFrame("other")
+		}
 		handler, ok := wsFrameHandlers[kind]
 		if !ok {
 			metrics.ObservePrimalWSRequest("request", "unsupported_frame", 0)
@@ -85,7 +94,9 @@ func (s *wsConnSession) sendFrame(frame any) error {
 	if err != nil {
 		return err
 	}
-	return s.enqueue(wsQueuedFrame{payload: raw})
+	values, _ := frame.([]any)
+	eose := len(values) > 0 && stringValue(values[0]) == "EOSE"
+	return s.enqueue(wsQueuedFrame{payload: raw, eose: eose})
 }
 
 func (s *wsConnSession) sendBinary(payload []byte) error {
@@ -134,7 +145,15 @@ func (s *wsConnSession) writePump() {
 			if item.binary {
 				messageType = websocket.BinaryMessage
 			}
-			if err := s.conn.WriteMessage(messageType, item.payload); err != nil {
+			err := s.conn.WriteMessage(messageType, item.payload)
+			if item.eose {
+				result := "written"
+				if err != nil {
+					result = "failed"
+				}
+				metrics.IncPrimalWSREQLifecycle(s.gateway.dialectLabel(), "socket_eose", result)
+			}
+			if err != nil {
 				return
 			}
 		case <-s.done:
@@ -154,20 +173,27 @@ func (s *wsConnSession) teardown() {
 }
 
 func (s *wsConnSession) handleREQFrame(subID string, filters []any) error {
+	dialect := s.gateway.dialectLabel()
+	route := "dispatch"
+	defer func() { metrics.IncPrimalWSREQLifecycle(dialect, "routing", route) }()
 	if len(filters) == 0 {
+		route = "missing_filter"
 		metrics.ObservePrimalWSRequest("request", "invalid_request", 0)
 		_ = s.sendFrame([]any{"NOTICE", subID, "missing filter"})
 		_ = s.sendFrame([]any{"EOSE", subID})
 		return nil
 	}
 	if !s.allowRequest(filters, subID) {
+		route = "rate_limited"
 		return nil
 	}
 	if !s.reserveSubscription(subID) {
+		route = "subscription_limit"
 		return nil
 	}
 
 	if s.gateway.opts.Dialect == WSDialectPrimalV1 && filtersUseKindOrAuthor(filters) {
+		route = "unsupported_filter"
 		_ = s.sendFrame([]any{"NOTICE", subID, "kinds or authors filter is not supported"})
 		s.teardown()
 		return errors.New("kinds or authors filter is not supported")
@@ -175,6 +201,7 @@ func (s *wsConnSession) handleREQFrame(subID string, filters []any) error {
 
 	cacheName, kwargs := cacheCallFromFilters(filters)
 	if s.gateway.opts.Dialect == WSDialectPrimalV1 && cacheName == "set_primal_protocol" {
+		route = "protocol_control"
 		if strings.EqualFold(strings.TrimSpace(stringValue(kwargs["compression"])), "zlib") {
 			s.mu.Lock()
 			s.compression = true
@@ -190,6 +217,7 @@ func (s *wsConnSession) handleREQFrame(subID string, filters []any) error {
 			pubkey = strings.TrimSpace(stringValue(kwargs["user_pubkey"]))
 		}
 		if err := validatePubkeyHex(pubkey); err != nil {
+			route = "invalid_live_subscription"
 			_ = s.sendFrame([]any{"NOTICE", subID, "error"})
 			_ = s.sendFrame([]any{"EOSE", subID})
 			s.dropSubscription(subID)
@@ -199,23 +227,30 @@ func (s *wsConnSession) handleREQFrame(subID string, filters []any) error {
 		if cacheName == "notification_counts_2" {
 			version = 2
 		}
+		route = "live_subscription"
 		s.addNotifySubscription(notifyLiveSubscription{SubID: subID, Pubkey: strings.ToLower(pubkey), Version: version})
 		_ = s.sendFrame([]any{"EOSE", subID})
 		return nil
 	}
 
 	if liveSub, ok := parseDMLiveSubscription(subID, filters); ok && hasOnlyDMLiveFilters(filters) {
+		route = "live_subscription"
 		s.addLiveSubscription(liveSub)
 		_ = s.sendFrame([]any{"EOSE", subID})
 		return nil
 	}
 
 	ctx, cancel := context.WithTimeout(s.requestCtx, s.gateway.opts.RequestTimeout)
+	if ctx.Err() != nil {
+		route = "canceled"
+	}
 	frames := s.gateway.handleRequestFilters(ctx, subID, s.remoteAddr, filters)
 	cancel()
 	if err := s.sendResponseFrames(subID, frames); err != nil {
+		metrics.IncPrimalWSREQLifecycle(dialect, "response_queue", "failed")
 		return err
 	}
+	metrics.IncPrimalWSREQLifecycle(dialect, "response_queue", "queued")
 	if liveSub, ok := parseDMLiveSubscription(subID, filters); ok {
 		s.addLiveSubscription(liveSub)
 		return nil

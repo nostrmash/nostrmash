@@ -6,6 +6,11 @@ import (
 	"strings"
 )
 
+var (
+	errUnknownPrimalAPI = errors.New("unknown api request")
+	errUnsupportedCache = errors.New("unsupported")
+)
+
 type cacheCallHandler func(WSGateway, context.Context, map[string]any) ([]any, error)
 
 type cacheCallHandlerFamily string
@@ -82,9 +87,9 @@ func (g WSGateway) dispatchCacheCall(ctx context.Context, reqName string, kwargs
 	route, ok := g.cacheRoutes()[name]
 	if !ok {
 		if g.opts.Dialect == WSDialectPrimalV1 {
-			return nil, errors.New("unknown api request")
+			return nil, errUnknownPrimalAPI
 		}
-		return nil, errors.New("unsupported")
+		return nil, errUnsupportedCache
 	}
 	out, err := route.handler(g, ctx, kwargs)
 	if err != nil || len(out) == 0 || !route.moderate || g.opts.Dialect != WSDialectPrimalV1 {

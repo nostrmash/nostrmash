@@ -395,7 +395,8 @@ func (h *Handlers) reverseIncrementalProfilePublicStatsTx(
 		if _, err := tx.Exec(ctx, `
 			UPDATE profile_public_stats
 			SET time_joined = (
-				    SELECT MIN(created_at) FROM events WHERE pubkey = $1 AND id <> $2
+				    SELECT MIN(e.created_at) FROM events e
+				    WHERE e.pubkey = $1 AND e.id <> $2 AND NOT e.compact_reply AND e.kind <> 1059
 			    ),
 			    derivation_version = $4,
 			    updated_at = now()
@@ -584,7 +585,7 @@ func reverseAddressableMediaIfCurrentTx(ctx context.Context, tx pgx.Tx, eventID,
 }
 
 // RefreshProfileTimeJoinedTx sets time_joined to the oldest stored event
-// for each pubkey, or NULL when none remain. Retention calls it after the
+// eligible for profile stats per pubkey, or NULL when none remain. Retention calls it after the
 // event delete, because reversing a batch leaves every doomed row visible
 // until that delete.
 func (h *Handlers) RefreshProfileTimeJoinedTx(ctx context.Context, tx pgx.Tx, pubkeys []string) error {
@@ -609,7 +610,8 @@ func (h *Handlers) RefreshProfileTimeJoinedTx(ctx context.Context, tx pgx.Tx, pu
 		    updated_at = now()
 		FROM (
 			SELECT p.pubkey,
-			       (SELECT MIN(e.created_at) FROM events e WHERE e.pubkey = p.pubkey) AS min_created
+			       (SELECT MIN(e.created_at) FROM events e
+				WHERE e.pubkey = p.pubkey AND NOT e.compact_reply AND e.kind <> 1059) AS min_created
 			FROM unnest($1::text[]) AS p(pubkey)
 		) AS m
 		WHERE s.pubkey = m.pubkey

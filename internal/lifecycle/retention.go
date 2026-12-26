@@ -1,9 +1,23 @@
 package lifecycle
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
+
+// AuthorRecentCapTouchWindow limits cap pruning to recently touched authors.
+// The age pass also covers cold authors.
+const AuthorRecentCapTouchWindow = 7 * 24 * time.Hour
+
+// ErrRetentionDeleteBusy reports a conflicting retention transaction. The
+// scheduler may defer its batch without holding a database lock.
+var ErrRetentionDeleteBusy = errors.New("retention delete domain busy")
+
+// ErrRetentionDeadlockRetries reports that the transaction retry budget ended
+// without a successful delete.
+var ErrRetentionDeadlockRetries = errors.New("retention deadlock retry budget exhausted")
 
 func days(n int) Horizon { return Horizon{Mode: Finite, Days: &n} }
 

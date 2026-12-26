@@ -15,12 +15,10 @@ type Querier interface {
 	// exact set deleted (no re-evaluating the candidate predicate a second time
 	// against a possibly-changed table state).
 	DeleteEventsByID(ctx context.Context, ids []string) (int64, error)
-	PruneAuthorRecentEventsByAge(ctx context.Context, arg PruneAuthorRecentEventsByAgeParams) (int64, error)
-	// Only authors touched recently can newly exceed the per-author cap; the age
-	// pass already drains cold rows. Bounding the offender scan to projected_at
-	// (idx_author_recent_events_projected_at) keeps per-tick cost proportional to
-	// recent write volume instead of total table size.
-	PruneAuthorRecentEventsByCap(ctx context.Context, arg PruneAuthorRecentEventsByCapParams) (int64, error)
+	PruneAuthorRecentEventsByAge(ctx context.Context, arg PruneAuthorRecentEventsByAgeParams) (PruneAuthorRecentEventsByAgeRow, error)
+	// Traverse touched authors in primary-key order. A full victim or offender
+	// batch leaves the cursor on this page even if another delete won some rows.
+	PruneAuthorRecentEventsByCap(ctx context.Context, arg PruneAuthorRecentEventsByCapParams) (PruneAuthorRecentEventsByCapRow, error)
 	// Deletes follower_gain_events rows older than the retention horizon.
 	// Nothing reads gains past the widest (30d) discovery window, so any row
 	// whose insert time has aged past that plus a grace buffer is garbage.

@@ -98,11 +98,11 @@ func (c *Client) querySelectedRelayPages(ctx context.Context, entity string, fil
 	defer func() {
 		metrics.ObserveLookupFallbackExecution(entity, surface, reason, time.Since(started))
 	}()
-	metrics.AddLookupRelayCoverage(entity, "required", len(selection.required))
-	metrics.AddLookupRelayCoverage(entity, "selected", len(relays))
-	metrics.AddLookupRelayCoverage(entity, selection.cooldown, 1)
+	metrics.AddLookupRelayCoverage(entity, surface, "required", len(selection.required))
+	metrics.AddLookupRelayCoverage(entity, surface, "selected", len(relays))
+	metrics.AddLookupRelayCoverage(entity, surface, selection.cooldown, 1)
 	if selection.preferred {
-		metrics.AddLookupRelayCoverage(entity, "preferred_substitution", 1)
+		metrics.AddLookupRelayCoverage(entity, surface, "preferred_substitution", 1)
 	}
 	if len(relays) == 0 {
 		return relayPage{}, nil
@@ -112,13 +112,14 @@ func (c *Client) querySelectedRelayPages(ctx context.Context, entity string, fil
 	defer cancelAll()
 	updates := make(chan relayUpdate, len(relays))
 	coverageChanged := !sameRelayCoverage(selection.required, relays)
+	orderChanged := !slices.Equal(selection.required, relays)
 	switch {
 	case coverageChanged:
-		metrics.AddLookupRelayCoverage(entity, "different_membership", 1)
-	case !slices.Equal(selection.required, relays):
-		metrics.AddLookupRelayCoverage(entity, "order_only", 1)
+		metrics.AddLookupRelayCoverage(entity, surface, "different_membership", 1)
+	case orderChanged:
+		metrics.AddLookupRelayCoverage(entity, surface, "order_only", 1)
 	default:
-		metrics.AddLookupRelayCoverage(entity, "same_order", 1)
+		metrics.AddLookupRelayCoverage(entity, surface, "same_order", 1)
 	}
 	out := relayPage{}
 	answered := make([]string, 0, len(relays))
@@ -219,12 +220,15 @@ func (c *Client) querySelectedRelayPages(ctx context.Context, entity string, fil
 			}
 		}
 	}
-	metrics.AddLookupRelayCoverage(entity, "contact_attempted", len(out.relays))
-	metrics.AddLookupRelayCoverage(entity, "req_written", contacted)
-	metrics.AddLookupRelayCoverage(entity, "valid_eose", len(answered))
+	metrics.AddLookupRelayCoverage(entity, surface, "contact_attempted", len(out.relays))
+	metrics.AddLookupRelayCoverage(entity, surface, "req_written", contacted)
+	metrics.AddLookupRelayCoverage(entity, surface, "valid_eose", len(answered))
 	out.complete = ctx.Err() == nil && coversRequiredRelays(selection.required, answered)
 	if out.complete {
-		metrics.AddLookupRelayCoverage(entity, "all_required_answered", 1)
+		metrics.AddLookupRelayCoverage(entity, surface, "all_required_answered", 1)
+		if orderChanged {
+			metrics.AddLookupRelayCoverage(entity, surface, "changed_order_all_required_answered", 1)
+		}
 	}
 	if out.timedOut {
 		metrics.IncLookupFallbackTimeout(entity, surface)

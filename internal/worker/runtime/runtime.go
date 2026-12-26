@@ -64,6 +64,7 @@ type UntrustedRetentionStore interface {
 // Satisfied by *store.PostgresStore.
 type AuthorRecentRetentionStore interface {
 	PruneAuthorRecentEvents(ctx context.Context, olderThan time.Time, perAuthorCap, authorBatchLimit, deleteBatchLimit int) (int64, error)
+	jobs.AuthorRecentRetentionPruner
 }
 
 // SearchDocsRetentionStore grooms the search_documents projection.

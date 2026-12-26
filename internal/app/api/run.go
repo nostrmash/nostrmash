@@ -221,7 +221,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 	var profilePersister query.FallbackProfilePersister
 	var eventPersister query.FallbackEventPersister
 	var guardedEventLookup func(context.Context, string) (json.RawMessage, error)
-	var observeNoteLocalLookup func(context.Context, string, bool)
+	var observeNoteLocalLookup func(context.Context, string, error)
 	if path := cfg.Shared.ProfileAdmissionSocket; path != "" {
 		client, err := hydration.NewProfileAdmissionClient(path)
 		if err != nil {
@@ -229,13 +229,27 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		}
 		profilePersister = client
 		if lookupClient != nil {
-			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, client.PersistProfileRefresh)
+			returns, err := newReturnCohort(16384, 2)
+			if err != nil {
+				return err
+			}
+			returns.versioned = true
+			go returns.sweep(ctx)
+			observer := profilePersistence{client: client, cohort: returns, visible: queryStore.ProfileCohortVisible}
+			profilePersister = observer
+			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, observer.persistRefresh)
 		}
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
 			evidence := newNoteLookupEvidence(canonicalPublicHints(lookupClient.EventRelays()))
 			evidence.reader = queryStore
-			observeNoteLocalLookup = evidence.observe
+			evidence.returns, err = newReturnCohort(16384, 2)
+			if err != nil {
+				return err
+			}
+			evidence.frontier = queryStore.NoteCohortFrontier
+			go evidence.returns.sweep(ctx)
+			observeNoteLocalLookup = evidence.localRead
 			recovery := &noteRecovery{
 				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote,
 				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
@@ -298,13 +312,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
 					writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
 				}
-				if err := client.PersistFallbackEventObservations(writeCtx, eventID, observation.RelayObservations); err != nil {
-					if errors.Is(err, readmodel.ErrLookupReadThrough) {
-						return observation.RawJSON, err
-					}
-					return nil, err
-				}
-				return observation.RawJSON, nil
+				return admitExactNote(writeCtx, client.AdmitFallbackNote, eventID, observation)
 			}
 		}
 	} else if !cfg.RelayFallback.ReadOnly {

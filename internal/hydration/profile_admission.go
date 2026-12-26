@@ -117,10 +117,13 @@ func (c *ProfileAdmissionClient) PersistProfileRefresh(ctx context.Context, prof
 }
 
 func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) error {
-	_, err := c.persistObservations(ctx, "/profile", profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
+	outcome, err := c.persistObservations(ctx, "/profile", profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
 		return ProfileObservation{Pubkey: profile.Pubkey, EventID: profile.MetadataEventID,
 			CreatedAt: profile.MetadataCreatedAt, Receipt: receipt}
 	})
+	if outcome.Inserted {
+		readmodel.ObserveAdmissionInsertion(ctx)
+	}
 	return err
 }
 
@@ -146,6 +149,7 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 	workload := string(admissionWorkload(route, readmodel.AdmissionWorkloadFrom(ctx)))
 	defer func() {
 		metrics.IncLookupAdmission(workload, "client", admissionResult(err))
+		metrics.IncLookupAdmission(workload, "terminal_ack", terminalAcknowledgment(result, err))
 	}()
 	select {
 	case c.slot <- struct{}{}:
@@ -189,7 +193,7 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 		if result.Present {
 			metrics.IncLookupAdmission(workload, "provenance_follow_up", admissionResult(responseErr))
 		}
-		if route == "/event" && responseErr == nil {
+		if responseErr == nil {
 			result.Present = true
 			result.Inserted = result.Inserted || resp.Header.Get(admissionResultHeader) == "inserted"
 		}
@@ -198,6 +202,24 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 		}
 	}
 	return result, nil
+}
+
+// A logical submission can have multiple receipt responses. Preserve a
+// confirmed write across a failed follow-up. Unacknowledged does not assert
+// that the writer rolled back, including after a lost socket response.
+func terminalAcknowledgment(result NoteAdmission, err error) string {
+	switch {
+	case result.Inserted && err != nil:
+		return "inserted_follow_up_failed"
+	case result.Inserted:
+		return "inserted"
+	case result.Present && err != nil:
+		return "accepted_follow_up_failed"
+	case result.Present:
+		return "accepted"
+	default:
+		return "unacknowledged"
+	}
 }
 
 func admissionResponseError(resp *http.Response) error {
@@ -404,9 +426,7 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		request, cancel := context.WithTimeout(readmodel.WithAdmissionWorkload(r.Context(), workload), profileAdmissionTimeout)
 		defer cancel()
 		var inserted bool
-		if r.URL.Path == "/event" {
-			request = readmodel.WithAdmissionInsertionObserver(request, func() { inserted = true })
-		}
+		request = readmodel.WithAdmissionInsertionObserver(request, func() { inserted = true })
 		err := admit(request, observation)
 		observe("writer", admissionResult(err))
 		if err != nil {

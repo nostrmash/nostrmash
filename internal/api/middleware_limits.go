@@ -39,6 +39,7 @@ func WithHTTPRateLimit(opts HTTPRateLimitOptions, next http.Handler) http.Handle
 			clientIP = "unknown"
 		}
 		if !limiter.allow(clientIP+":"+plan.bucket, plan.rpm, plan.burst, time.Now()) {
+			recordDirectLookupHTTPRejection(w, r, "rate_limit")
 			setRateLimitRetryAfter(w, 60/float64(plan.rpm))
 			writeError(r.Context(), w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 			return
