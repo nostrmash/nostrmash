@@ -2,7 +2,6 @@ package api_primal
 
 import (
 	"context"
-	"errors"
 
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
@@ -11,7 +10,7 @@ func (g WSGateway) cacheDispatchEvents(ctx context.Context, kwargs map[string]an
 	ids := toStringSlice(kwargs["event_ids"])
 	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
-		return nil, errors.New("event fetch failed")
+		return nil, &primalLookupNotice{message: "event fetch failed", cause: err}
 	}
 	out := make([]any, 0, len(found))
 	for _, id := range ids {
@@ -26,7 +25,7 @@ func (g WSGateway) cacheDispatchUserProfile(ctx context.Context, kwargs map[stri
 	pubkey, _ := kwargs["pubkey"].(string)
 	profile, err := g.query.GetProfile(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), pubkey)
 	if err != nil {
-		return nil, errors.New("profile fetch failed")
+		return nil, &primalLookupNotice{message: "profile fetch failed", cause: err}
 	}
 	return []any{map[string]any{
 		"pubkey":              profile.Pubkey,
@@ -40,7 +39,7 @@ func (g WSGateway) cacheDispatchUserInfos(ctx context.Context, kwargs map[string
 	pubkeys := toStringSlice(kwargs["pubkeys"])
 	result, err := g.query.GetUserInfos(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), pubkeys)
 	if err != nil {
-		return nil, errors.New("profile batch fetch failed")
+		return nil, &primalLookupNotice{message: "profile batch fetch failed", cause: err}
 	}
 	out := make([]any, 0, len(result.Profiles))
 	for _, profile := range result.Profiles {

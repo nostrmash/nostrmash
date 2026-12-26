@@ -461,6 +461,7 @@ func (h *Handlers) rebuildAuthorActivityDailyTx(
 			FROM events e
 			WHERE e.pubkey = $1
 			  AND e.kind = 1
+			  AND NOT e.compact_reply
 			  AND e.created_at >= $4
 			  AND e.created_at <= $3
 			GROUP BY to_timestamp(e.created_at)::date

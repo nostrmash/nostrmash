@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 )
 
 // ReconciliationMismatch describes one field where the incrementally
@@ -94,6 +95,7 @@ func (h *Handlers) ReconcileIncrementalAuthorStatsSample(ctx context.Context, sa
 	}
 
 	now := time.Now().UTC()
+	cutoff := now.Truncate(time.Hour).Unix()
 	counts, err := h.authoredEventCountsSince(ctx, pubkeys, now.Add(-7*24*time.Hour).Unix())
 	if err != nil {
 		return ReconciliationReport{}, err
@@ -114,7 +116,7 @@ func (h *Handlers) ReconcileIncrementalAuthorStatsSample(ctx context.Context, sa
 		// aborting would silently drop the checks and heals for every
 		// remaining pubkey in the sample. Context cancellation is still
 		// fatal — every remaining check would fail the same way.
-		mismatches, err := h.reconcilePubkey(ctx, pubkey)
+		mismatches, err := h.reconcilePubkey(ctx, pubkey, cutoff)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ReconciliationReport{}, err
@@ -172,23 +174,34 @@ func (h *Handlers) authoredEventCountsSince(ctx context.Context, pubkeys []strin
 }
 
 // reconcilePubkey runs every reconciliation check for one pubkey.
-func (h *Handlers) reconcilePubkey(ctx context.Context, pubkey string) ([]ReconciliationMismatch, error) {
+func (h *Handlers) reconcilePubkey(ctx context.Context, pubkey string, cutoff int64) ([]ReconciliationMismatch, error) {
+	// Compare each author's source and projection from one MVCC snapshot.
+	// Keep transactions per author so a slow sample does not retain a snapshot
+	// across the entire pass.
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin reconciliation snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"); err != nil {
+		return nil, fmt.Errorf("pin reconciliation snapshot: %w", err)
+	}
 	var mismatches []ReconciliationMismatch
 
-	profileMismatches, err := h.reconcileProfilePublicStatsForPubkey(ctx, pubkey)
+	profileMismatches, err := h.reconcileProfilePublicStatsForPubkey(ctx, tx, pubkey)
 	if err != nil {
 		return nil, fmt.Errorf("reconcile profile public stats for %s: %w", pubkey, err)
 	}
 	mismatches = append(mismatches, profileMismatches...)
 
-	activityMismatches, err := h.reconcileAuthorActivityTotalsForPubkey(ctx, pubkey)
+	activityMismatches, err := h.reconcileAuthorActivityTotalsForPubkey(ctx, tx, pubkey)
 	if err != nil {
 		return nil, fmt.Errorf("reconcile author activity totals for %s: %w", pubkey, err)
 	}
 	mismatches = append(mismatches, activityMismatches...)
 
 	if h.incrementalProfileDiscoveryStats {
-		discoveryMismatches, err := h.reconcileProfileDiscoveryStatsForPubkey(ctx, pubkey)
+		discoveryMismatches, err := h.reconcileProfileDiscoveryStatsForPubkey(ctx, tx, pubkey, cutoff)
 		if err != nil {
 			return nil, fmt.Errorf("reconcile profile discovery stats for %s: %w", pubkey, err)
 		}
@@ -202,32 +215,15 @@ func (h *Handlers) reconcilePubkey(ctx context.Context, pubkey string) ([]Reconc
 // semantics. new_followers is intentionally excluded: both loaders now read
 // the same follower_gain_events rows (true kind=3 edge-diff gains), so
 // comparing them would be a vacuous same-table check, not a drift signal.
-func (h *Handlers) reconcileProfileDiscoveryStatsForPubkey(ctx context.Context, pubkey string) ([]ReconciliationMismatch, error) {
-	tx, err := h.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("begin discovery reconciliation tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+func (h *Handlers) reconcileProfileDiscoveryStatsForPubkey(ctx context.Context, tx pgx.Tx, pubkey string, cutoff int64) ([]ReconciliationMismatch, error) {
+	// The hourly boundary makes both loaders select the same authored
+	// seconds at the lower end of each rolling window.
 
-	nowUnix := 0
-	// Use a stable "now" from the DB so both loaders see the same cutoffs.
-	if err := tx.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM now())::bigint`).Scan(&nowUnix); err != nil {
-		return nil, fmt.Errorf("load reconciliation now: %w", err)
-	}
-	// Hour-align the comparison instant. The incremental loader rolls hourly
-	// buckets (a bucket is in-window when its hour start is >= the cutoff)
-	// while the legacy loader filters exact created_at, so with a mid-hour
-	// cutoff the two can never agree on the boundary hour and every
-	// comparison carried a built-in ±(partial hour) false-mismatch band.
-	// With cutoffs on an hour boundary the two window definitions select
-	// exactly the same events, so any difference is real drift.
-	nowUnix -= nowUnix % 3600
-
-	incremental, err := loadProfileDualWindowMetricsIncrementalTx(ctx, tx, pubkey, int64(nowUnix))
+	incremental, err := loadProfileDualWindowMetricsIncrementalTx(ctx, tx, pubkey, cutoff)
 	if err != nil {
 		return nil, err
 	}
-	full, err := loadProfileDualWindowMetricsTx(ctx, tx, pubkey, int64(nowUnix))
+	full, err := loadProfileDualWindowMetricsTx(ctx, tx, pubkey, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -296,8 +292,7 @@ const maxReconciliationHealsPerRun = 8
 // ReconciliationHealResult reports one attempted self-heal rebuild.
 type ReconciliationHealResult struct {
 	Pubkey string
-	// Action identifies which rebuild ran: "profile_public_stats",
-	// "author_analytics", or "discovery_recent_activity".
+	// Action identifies the repair that ran.
 	Action string
 	Err    error
 }
@@ -311,7 +306,8 @@ type ReconciliationHealResult struct {
 // noise that buried real regressions.
 //
 // Heal routing:
-//   - profile_public_stats fields (and the discovery follower_count, which
+//   - an isolated time_joined mismatch → current oldest source for that pubkey;
+//   - other profile_public_stats fields (and discovery follower_count, which
 //     reads from that table) → full profile_public_stats rebuild;
 //   - author_activity_daily totals → full author-analytics rebuild
 //     (recomputes daily rows plus every windowed author projection);
@@ -342,10 +338,21 @@ func (h *Handlers) HealReconciliationMismatches(ctx context.Context, mismatches 
 		seen[key] = struct{}{}
 		jobs = append(jobs, job)
 	}
+	fullProfileHeals := make(map[string]bool)
+	for _, m := range mismatches {
+		if (m.Projection == "profile_public_stats" && m.Field != "time_joined") ||
+			(m.Projection == "profile_discovery_stats" && m.Field == "follower_count") {
+			fullProfileHeals[m.Pubkey] = true
+		}
+	}
 	for _, m := range mismatches {
 		switch m.Projection {
 		case "profile_public_stats":
-			add(healJob{pubkey: m.Pubkey, action: "profile_public_stats"})
+			action := "profile_public_stats"
+			if !fullProfileHeals[m.Pubkey] {
+				action = "profile_time_joined"
+			}
+			add(healJob{pubkey: m.Pubkey, action: action})
 		case "author_activity_daily":
 			add(healJob{pubkey: m.Pubkey, action: "author_analytics"})
 		case "profile_discovery_stats":
@@ -367,6 +374,8 @@ func (h *Handlers) HealReconciliationMismatches(ctx context.Context, mismatches 
 		switch job.action {
 		case "profile_public_stats":
 			err = h.rebuildProfilePublicStatsForPubkey(ctx, job.pubkey)
+		case "profile_time_joined":
+			err = h.healProfileTimeJoined(ctx, job.pubkey)
 		case "author_analytics":
 			err = h.projectAuthorAnalyticsForPubkey(ctx, job.pubkey, nil)
 		case "discovery_recent_activity":
@@ -384,6 +393,23 @@ func (h *Handlers) HealReconciliationMismatches(ctx context.Context, mismatches 
 		results = append(results, ReconciliationHealResult{Pubkey: job.pubkey, Action: job.action, Err: err})
 	}
 	return results
+}
+
+func (h *Handlers) healProfileTimeJoined(ctx context.Context, pubkey string) error {
+	tx, err := lifecycle.BeginServingTx(ctx, h.pool)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Re-read the current oldest event after taking the projection row lock.
+	// An incremental writer may have applied a new minimum since the sample.
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM profile_public_stats WHERE pubkey=$1 FOR NO KEY UPDATE", pubkey); err != nil {
+		return err
+	}
+	if err := h.RefreshProfileTimeJoinedTx(ctx, tx, []string{pubkey}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // rebuildProfilePublicStatsForPubkey runs the projection's own full rebuild
@@ -457,10 +483,10 @@ type profilePublicStatsSnapshot = profilePublicStatsCounts
 // projectProfilePublicStatsForPubkeysTx would use to rebuild it, so any
 // divergence reflects a real gap in the incremental write path, not a
 // difference in how "correct" is defined.
-func (h *Handlers) reconcileProfilePublicStatsForPubkey(ctx context.Context, pubkey string) ([]ReconciliationMismatch, error) {
+func (h *Handlers) reconcileProfilePublicStatsForPubkey(ctx context.Context, tx pgx.Tx, pubkey string) ([]ReconciliationMismatch, error) {
 	var incremental profilePublicStatsSnapshot
 	found := true
-	if err := h.pool.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT follower_count, following_count, note_count, reply_count, recent_activity_at,
 		       long_form_note_count, media_count, zap_received_count, sats_zapped,
 		       content_zap_count, time_joined, trusted_follower_count
@@ -487,7 +513,7 @@ func (h *Handlers) reconcileProfilePublicStatsForPubkey(ctx context.Context, pub
 		}
 	}
 
-	recomputed, err := h.computeTrueProfilePublicStats(ctx, pubkey)
+	recomputed, err := h.computeTrueProfilePublicStats(ctx, tx, pubkey)
 	if err != nil {
 		return nil, err
 	}
@@ -553,9 +579,9 @@ func (h *Handlers) reconcileProfilePublicStatsForPubkey(ctx context.Context, pub
 // projectProfilePublicStatsForPubkeysTx uses to rebuild a row, without
 // writing anything. Kept in exact sync with that function intentionally —
 // any change there should be mirrored here.
-func (h *Handlers) computeTrueProfilePublicStats(ctx context.Context, pubkey string) (profilePublicStatsSnapshot, error) {
+func (h *Handlers) computeTrueProfilePublicStats(ctx context.Context, tx pgx.Tx, pubkey string) (profilePublicStatsSnapshot, error) {
 	weighting := h.engagementWeighting.normalized()
-	out, err := scanProfilePublicStats(h.pool.QueryRow(ctx, profilePublicStatsComputeSQL, pubkey, weighting.MaxHops, weighting.UntrustedWeight))
+	out, err := scanProfilePublicStats(tx.QueryRow(ctx, profilePublicStatsComputeSQL, pubkey, weighting.MaxHops, weighting.UntrustedWeight))
 	if err != nil {
 		return profilePublicStatsSnapshot{}, fmt.Errorf("compute true profile public stats for %s: %w", pubkey, err)
 	}
@@ -577,9 +603,9 @@ type authorActivityTotalsSnapshot struct {
 // day bucket), but it directly catches the failure mode that matters most
 // for an O(1) delta system: a fan-out path silently failing to apply (or
 // double-applying) a delta.
-func (h *Handlers) reconcileAuthorActivityTotalsForPubkey(ctx context.Context, pubkey string) ([]ReconciliationMismatch, error) {
+func (h *Handlers) reconcileAuthorActivityTotalsForPubkey(ctx context.Context, tx pgx.Tx, pubkey string) ([]ReconciliationMismatch, error) {
 	var incremental authorActivityTotalsSnapshot
-	if err := h.pool.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT
 			COALESCE(SUM(post_count), 0),
 			COALESCE(SUM(engagement_received), 0),
@@ -594,7 +620,7 @@ func (h *Handlers) reconcileAuthorActivityTotalsForPubkey(ctx context.Context, p
 		return nil, fmt.Errorf("load current author activity totals for %s: %w", pubkey, err)
 	}
 
-	recomputed, err := h.computeTrueAuthorActivityTotals(ctx, pubkey)
+	recomputed, err := h.computeTrueAuthorActivityTotals(ctx, tx, pubkey)
 	if err != nil {
 		return nil, err
 	}
@@ -628,15 +654,16 @@ func (h *Handlers) reconcileAuthorActivityTotalsForPubkey(ctx context.Context, p
 // the projection knew at write time — exactly the information the
 // incremental deltas were computed from — so comparing against them is the
 // more faithful reconciliation baseline.
-func (h *Handlers) computeTrueAuthorActivityTotals(ctx context.Context, pubkey string) (authorActivityTotalsSnapshot, error) {
+func (h *Handlers) computeTrueAuthorActivityTotals(ctx context.Context, tx pgx.Tx, pubkey string) (authorActivityTotalsSnapshot, error) {
 	var out authorActivityTotalsSnapshot
-	if err := h.pool.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		SELECT
 			COALESCE((
 				SELECT COUNT(*)
 				FROM events e
 				WHERE e.pubkey = $1
 				  AND e.kind = 1
+				  AND NOT e.compact_reply
 			), 0) AS post_count,
 			COALESCE((
 				SELECT COUNT(*)

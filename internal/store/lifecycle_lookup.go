@@ -131,3 +131,18 @@ func (s *PostgresStore) NoteCohortFrontier(ctx context.Context) (int64, error) {
 	err := s.pool.QueryRow(ctx, "SELECT canonical_closed_before FROM lifecycle_policy_state WHERE singleton AND active_generation=$1 AND active_digest=$2", bound.Generation, bound.Digest).Scan(&closed)
 	return closed, err
 }
+
+// ProfileCohortVisible checks the enrolled version against the bound generation
+// and the profile admission exclusions. It grants no serving or writing rights.
+func (s *PostgresStore) ProfileCohortVisible(ctx context.Context, key, id string, created int64) (bool, error) {
+	bound, ok := lifecycle.ServingFromContext(ctx)
+	if !ok || bound.Generation == 0 {
+		return false, ErrLifecycleGeneration
+	}
+	var visible bool
+	err := s.pool.QueryRow(ctx, `SELECT NOT relay_intel_deleted($1,0,'',$2,$3)
+ AND NOT EXISTS(SELECT FROM account_states WHERE pubkey=$1 AND state='blocked')
+ FROM lifecycle_policy_state WHERE singleton AND active_generation=$4 AND active_digest=$5`,
+		key, id, created, bound.Generation, bound.Digest).Scan(&visible)
+	return visible, err
+}

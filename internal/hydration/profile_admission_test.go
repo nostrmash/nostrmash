@@ -114,11 +114,12 @@ func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 	requests := make(chan ProfileObservation, 3)
 	done := make(chan error, 1)
 	go func() {
-		done <- ServeProfileAdmission(ctx, listener, time.Second, func(_ context.Context, obs ProfileObservation) error {
+		done <- ServeProfileAdmission(ctx, listener, time.Second, func(receiptCtx context.Context, obs ProfileObservation) error {
 			requests <- obs
 			if obs.Pubkey == "resource-hold" {
 				return errors.New("intake held")
 			}
+			readmodel.ObserveAdmissionInsertion(receiptCtx)
 			return nil
 		})
 	}()
@@ -133,7 +134,9 @@ func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 			{RawJSON: raw, RelayURL: "wss://later.example", ObservedAt: now},
 			{RawJSON: raw, RelayURL: "wss://earlier.example", ObservedAt: now.Add(-time.Hour)},
 		}}
-	if err := client.PersistFallbackProfile(ctx, profile); err != nil {
+	confirmed := 0
+	observed := readmodel.WithAdmissionInsertionObserver(ctx, func() { confirmed++ })
+	if err := client.PersistFallbackProfile(observed, profile); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []readmodel.RelayEventObservation{profile.RelayObservations[1], profile.RelayObservations[0]} {
@@ -149,8 +152,11 @@ func TestProfileAdmissionPreservesOrderedReceipts(t *testing.T) {
 		}
 	}
 	profile.Pubkey = "resource-hold"
-	if err := client.PersistFallbackProfile(ctx, profile); err == nil {
+	if err := client.PersistFallbackProfile(observed, profile); err == nil {
 		t.Fatal("resource hold reported successful hydration")
+	}
+	if confirmed != 1 {
+		t.Fatalf("expected one confirmation across two receipts and one hold, got %d", confirmed)
 	}
 	cancel()
 	select {

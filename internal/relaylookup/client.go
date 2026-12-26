@@ -559,20 +559,28 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 			return nil, err
 		}
 	}
-	lane := "other"
-	if optional {
-		lane = "optional"
-	} else if direct {
-		lane = "direct"
-	}
+	heldSince := time.Now()
+	lane := lookupLane(optional, direct)
 	metrics.AddLookupFallbackSlots(lane, 1)
 	return func() {
 		metrics.AddLookupFallbackSlots(lane, -1)
 		<-c.lookupSlots
+		elapsed := time.Since(heldSince)
 		if optional {
 			<-c.optionalSlots
 		}
+		metrics.RecordLookupSlotRelease(entity, lane, elapsed)
 	}, nil
+}
+
+func lookupLane(optional, direct bool) string {
+	if optional {
+		return "optional"
+	}
+	if direct {
+		return "direct"
+	}
+	return "other"
 }
 
 func (c *Client) waitForDirectLookupSlot(ctx context.Context, entity string) error {

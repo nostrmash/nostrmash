@@ -141,6 +141,7 @@ func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *pr
 		batch.err = readmodel.ErrFallbackLookupBusy
 		close(batch.done)
 		metrics.IncLookupFallbackRejection("profile", string(readmodel.FallbackSurfaceFrom(ctx)))
+		metrics.RecordProfileBatchRefusal(lookupLane(readmodel.FallbackSurfaceFrom(ctx).Optional(), readmodel.DirectLookupCaller(ctx, "profile") != ""))
 		return
 	}
 	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.timeout)

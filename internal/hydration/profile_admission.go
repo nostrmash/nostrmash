@@ -117,10 +117,13 @@ func (c *ProfileAdmissionClient) PersistProfileRefresh(ctx context.Context, prof
 }
 
 func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, profile readmodel.ObservedProfile) error {
-	_, err := c.persistObservations(ctx, "/profile", profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
+	outcome, err := c.persistObservations(ctx, "/profile", profile.RelayObservations, func(receipt readmodel.RelayEventObservation) any {
 		return ProfileObservation{Pubkey: profile.Pubkey, EventID: profile.MetadataEventID,
 			CreatedAt: profile.MetadataCreatedAt, Receipt: receipt}
 	})
+	if outcome.Inserted {
+		readmodel.ObserveAdmissionInsertion(ctx)
+	}
 	return err
 }
 
@@ -189,7 +192,7 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 		if result.Present {
 			metrics.IncLookupAdmission(workload, "provenance_follow_up", admissionResult(responseErr))
 		}
-		if route == "/event" && responseErr == nil {
+		if responseErr == nil {
 			result.Present = true
 			result.Inserted = result.Inserted || resp.Header.Get(admissionResultHeader) == "inserted"
 		}
@@ -404,9 +407,7 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		request, cancel := context.WithTimeout(readmodel.WithAdmissionWorkload(r.Context(), workload), profileAdmissionTimeout)
 		defer cancel()
 		var inserted bool
-		if r.URL.Path == "/event" {
-			request = readmodel.WithAdmissionInsertionObserver(request, func() { inserted = true })
-		}
+		request = readmodel.WithAdmissionInsertionObserver(request, func() { inserted = true })
 		err := admit(request, observation)
 		observe("writer", admissionResult(err))
 		if err != nil {

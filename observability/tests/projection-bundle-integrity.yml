@@ -1,0 +1,21 @@
+rule_files:
+  - ../alerts/projection_bundle_integrity.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'nostrmash_worker_jobs_total{job_type="derive_event_bundle",outcome="dead"}'
+        values: '0 1 1'
+      - series: 'nostrmash_worker_jobs_total{job_type="derive_event_bundle",outcome="succeeded"}'
+        values: '0 1000 2000'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NostrMashDeriveEventBundleDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              slo: worker-throughput
+            exp_annotations:
+              summary: "An event derivation reached its terminal failure state"
+              description: "Inspect the durable dead job and its failure reason. One failed bundle can leave incomplete projections despite a low queue age and a healthy aggregate success rate."
+              runbook: "docs/runbooks/notification-recipient-replay.md"

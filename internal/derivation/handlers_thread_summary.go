@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,7 +102,10 @@ func (h *Handlers) refreshThreadSummariesTx(
 	roots map[string]struct{},
 	writeVersion int,
 ) error {
-	for rootID := range roots {
+	// Upserts and deletes hold summary row locks until commit. A reply
+	// can refresh multiple shared roots, so all writers visit them in the
+	// same order, independent of how the roots were discovered.
+	for _, rootID := range slices.Sorted(maps.Keys(roots)) {
 		rootID = strings.TrimSpace(rootID)
 		if rootID == "" {
 			continue
