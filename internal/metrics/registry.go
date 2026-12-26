@@ -21,7 +21,7 @@ var (
 	apiRequestDuration           *prometheus.HistogramVec
 	httpCallerBucketCount        *prometheus.HistogramVec
 	httpCallerShadow             *prometheus.CounterVec
-	httpIngressRateLimit         *prometheus.CounterVec
+	httpRateLimitRejected        *prometheus.CounterVec
 	dbOperationDuration          *prometheus.HistogramVec
 	dbOperationErrorsTotal       *prometheus.CounterVec
 	ingestEventsTotal            *prometheus.CounterVec
@@ -117,12 +117,12 @@ func registerCoreMetrics() {
 		},
 		[]string{"source", "legacy", "shadow"},
 	)
-	httpIngressRateLimit = prometheus.NewCounterVec(
+	httpRateLimitRejected = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "nostrmash_http_ingress_rate_limit_total",
-			Help: "HTTP requests rejected by the outer API rate limiter.",
+			Name: "nostrmash_http_rate_limit_rejections_total",
+			Help: "HTTP requests rejected by an API rate limiter, with stage and request class.",
 		},
-		[]string{"class"},
+		[]string{"stage", "class"},
 	)
 	apiRequestsTotal = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -370,7 +370,7 @@ func registerCoreMetrics() {
 		apiRequestDuration,
 		httpCallerBucketCount,
 		httpCallerShadow,
-		httpIngressRateLimit,
+		httpRateLimitRejected,
 		dbOperationDuration,
 		dbOperationErrorsTotal,
 		ingestEventsTotal,
@@ -417,9 +417,9 @@ func IncHTTPCallerShadow(source, legacy, shadow string) {
 	httpCallerShadow.WithLabelValues(source, legacy, shadow).Inc()
 }
 
-func IncHTTPIngressRateLimit(class string) {
+func IncHTTPRateLimitRejection(stage, class string) {
 	ensureRegistered()
-	httpIngressRateLimit.WithLabelValues(class).Inc()
+	httpRateLimitRejected.WithLabelValues(stage, class).Inc()
 }
 
 func ObserveAPI(method, pathTemplate string, statusCode int, d time.Duration) {

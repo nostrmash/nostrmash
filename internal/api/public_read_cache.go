@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -101,6 +102,7 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 			return
 		}
 		if !c.allow(clientAddress(r), time.Now()) {
+			metrics.IncHTTPRateLimitRejection("public_read_cache", string(classifyPublicRequest(r)))
 			w.Header().Set("Content-Type", "application/json")
 			setRateLimitRetryAfter(w, 1/c.rate)
 			w.WriteHeader(http.StatusTooManyRequests)

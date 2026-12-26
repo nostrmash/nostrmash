@@ -50,7 +50,7 @@ func WithHTTPRateLimit(opts HTTPRateLimitOptions, next http.Handler) http.Handle
 			opts.CallerShadow.observe(r, plan, now, allowed)
 		}
 		if !allowed {
-			metrics.IncHTTPIngressRateLimit(plan.bucket)
+			metrics.IncHTTPRateLimitRejection("ingress", plan.bucket)
 			setRateLimitRetryAfter(w, 60/float64(plan.rpm))
 			writeError(r.Context(), w, http.StatusTooManyRequests, "rate_limited", "too many requests")
 			return
