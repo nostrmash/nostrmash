@@ -38,6 +38,7 @@ func WithRequestID(next http.Handler) http.Handler {
 
 // LogRequests emits one structured log line per request.
 func LogRequests(log *slog.Logger, next http.Handler) http.Handler {
+	direct := metrics.NativeRequests()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := traceutil.ExtractHTTPContext(r.Context(), r.Header)
 		spanCtx, span := traceutil.StartSpan(ctx, "http.request",
@@ -49,9 +50,17 @@ func LogRequests(log *slog.Logger, next http.Handler) http.Handler {
 		}
 
 		sw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		series := direct[string(directLookupShape(r))]
+		if series != nil {
+			series.Begin()
+		}
 		start := time.Now()
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			recovered := recover()
+			if series != nil {
+				series.End(sw.directResult(r, recovered != nil))
+			}
+			if recovered != nil {
 				span.End(failure.FromPanic(recovered))
 				panic(recovered)
 			}
@@ -77,10 +86,18 @@ func LogRequests(log *slog.Logger, next http.Handler) http.Handler {
 
 type statusWriter struct {
 	http.ResponseWriter
-	code int
+	code        int
+	reason      string
+	directCode  int
+	committed   bool
+	writeFailed bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
+	if !w.committed && (code >= 200 || code == http.StatusSwitchingProtocols) {
+		w.directCode = code
+		w.committed = true
+	}
 	w.code = code
 	w.ResponseWriter.WriteHeader(code)
 }
@@ -225,4 +242,16 @@ func parseClientIP(value string) string {
 		return ""
 	}
 	return value
+}
+
+func (w *statusWriter) Write(p []byte) (int, error) {
+	if !w.committed {
+		w.directCode = http.StatusOK
+	}
+	w.committed = true
+	n, err := w.ResponseWriter.Write(p)
+	if err != nil || n != len(p) {
+		w.writeFailed = true
+	}
+	return n, err
 }

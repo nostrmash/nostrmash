@@ -101,6 +101,7 @@ func ensureRegistered() {
 	registerAccountMetrics()
 	registerHydrationMetrics()
 	registerAPIMetrics()
+	registerDirectRequests()
 	registerDiscoveryMetrics()
 	registerIncrementalStatsReconciliationMetrics()
 
