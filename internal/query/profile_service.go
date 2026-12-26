@@ -82,6 +82,12 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		observeFallbackAttemptByEntity(fallbackEntityProfile)
 		foundByPubkey, fallbackErr := s.fallback.FetchProfilesByPubkeys(budgetCtx, allowedPubkeys)
+		if errors.Is(fallbackErr, readmodel.ErrProfileLookupCompletedMiss) && readmodel.WantsProfileMissEvidence(ctx) {
+			fallbackSpan.End(nil)
+			observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultMiss, time.Since(started))
+			observeDirectLookup(ctx, fallbackEntityProfile, "relay_miss")
+			return Profile{}, errors.Join(miss, readmodel.ErrProfileLookupCompletedMiss)
+		}
 		if fallbackErr != nil {
 			lastErr = fallbackErr
 			if budgetCtx.Err() != nil {

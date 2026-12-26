@@ -99,3 +99,59 @@ func TestDirectLookupDistinguishesUnavailableFromMiss(t *testing.T) {
 		})
 	}
 }
+
+func TestProfileSummaryEvidencePreservesTheWireContract(t *testing.T) {
+	const key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tc := range []struct {
+		name         string
+		explicit     bool
+		fetchErr     error
+		statsMiss    bool
+		wantStatus   int
+		wantEvidence string
+	}{
+		{"completed explicit", true, readmodel.ErrProfileLookupCompletedMiss, false, 404, "completed-profile"},
+		{"legacy", false, nil, false, 404, ""},
+		{"incomplete", true, readmodel.ErrFallbackLookupIncomplete, false, 503, ""},
+		{"summary projection only", true, nil, true, 404, ""},
+		{"unconfirmed absence", true, nil, false, 404, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := fakeEventReader{
+				getProfileByPubkey: func(context.Context, string) (store.ProfileProjection, error) {
+					if tc.statsMiss {
+						return store.ProfileProjection{Pubkey: key, ProfileJSON: json.RawMessage(`{"name":"visible"}`)}, nil
+					}
+					return store.ProfileProjection{}, store.ErrNotFound
+				},
+				getProfilePublicStatsByPubkey: func(context.Context, string) (store.ProfilePublicStatsProjection, error) {
+					return store.ProfilePublicStatsProjection{}, store.ErrNotFound
+				},
+			}
+			h := mustNewHandlersWithOptions(t, reader, HandlersOptions{QueryOptions: query.ServiceOptions{
+				FallbackReader: query.AdaptFallbackReader(apiFakeFallbackReader{
+					fetchProfilesByPubkeysFn: func(ctx context.Context, _ []string) (map[string]readmodel.ObservedProfile, error) {
+						if readmodel.WantsProfileMissEvidence(ctx) != tc.explicit {
+							t.Fatal("summary evidence was requested for the wrong caller")
+						}
+						return nil, tc.fetchErr
+					},
+				}),
+			}})
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/users/"+key+"/summary", nil)
+			req.SetPathValue("pubkey", key)
+			if tc.explicit {
+				req.URL.RawQuery = "lookup_status=explicit"
+			}
+			rec := httptest.NewRecorder()
+			h.GetProfilePublicSummary(rec, req)
+			if rec.Code != tc.wantStatus || rec.Header().Get("X-NostrMash-Lookup-Evidence") != tc.wantEvidence {
+				t.Fatalf("got %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+			}
+			if tc.wantEvidence != "" && (rec.Header().Get("Cache-Control") != "no-store" ||
+				!strings.Contains(rec.Body.String(), `"code":"not_found"`)) {
+				t.Fatalf("changed summary 404 contract: %v %s", rec.Header(), rec.Body.String())
+			}
+		})
+	}
+}

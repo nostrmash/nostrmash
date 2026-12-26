@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -286,12 +287,21 @@ func (h Handlers) GetProfilePublicSummary(w http.ResponseWriter, r *http.Request
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	summary, err := h.service.GetProfilePublicSummary(directLookupContext(r, readmodel.FallbackProfileSummary), pubkey)
+	ctx := directLookupContext(r, readmodel.FallbackProfileSummary)
+	explicit := r.URL.Query().Get("lookup_status") == "explicit"
+	if explicit {
+		ctx = readmodel.WithProfileMissEvidence(ctx)
+	}
+	summary, err := h.service.GetProfilePublicSummary(ctx, pubkey)
 	if err != nil {
 		if writeDirectLookupUnavailable(w, r, err, "profile not found") {
 			return
 		}
 		if query.IsNotFound(err) {
+			if explicit && errors.Is(err, readmodel.ErrProfileLookupCompletedMiss) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-NostrMash-Lookup-Evidence", "completed-profile")
+			}
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "profile not found")
 			return
 		}

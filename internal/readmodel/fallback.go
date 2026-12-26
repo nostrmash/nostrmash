@@ -14,6 +14,21 @@ var ErrFallbackLookupIncomplete = errors.New("relay fallback lookup incomplete")
 // ErrDirectLookupUnavailable reports that a direct lookup could not establish whether the entity exists.
 var ErrDirectLookupUnavailable = errors.New("direct lookup temporarily unavailable")
 
+// ErrProfileLookupCompletedMiss means the public profile reader completed
+// its effective relay scope. This is separate from projection or policy misses.
+var ErrProfileLookupCompletedMiss = errors.New("profile lookup completed without metadata")
+
+type profileMissEvidenceKey struct{}
+
+func WithProfileMissEvidence(ctx context.Context) context.Context {
+	return context.WithValue(ctx, profileMissEvidenceKey{}, true)
+}
+
+func WantsProfileMissEvidence(ctx context.Context) bool {
+	want, _ := ctx.Value(profileMissEvidenceKey{}).(bool)
+	return want && FallbackSurfaceFrom(ctx) == FallbackProfileSummary && DirectLookupCaller(ctx, "profile") != ""
+}
+
 // FallbackSurface identifies a bounded set of lookup callers for admission and metrics.
 type FallbackSurface string
 
