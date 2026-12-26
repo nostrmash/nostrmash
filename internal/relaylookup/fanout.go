@@ -283,13 +283,16 @@ func (c *Client) readSelectedRelay(ctx context.Context, entity, url string, filt
 	}
 	page, err := queryRelay(callCtx, entity, url, filter, opts.maxEvents, c.pageBytes, accept, c.publicOnly || (opts.preferred != "" && url == opts.preferred))
 	var dialErr *relayDialError
+	marked := false
 	switch {
 	case errors.As(err, &dialErr) && ctx.Err() == nil:
 		c.markDialFailure(url)
+		marked = true
 	case err == nil:
 		c.markDialSuccess(url)
 	}
 	result = relayResult{url: url, page: page, err: err, timedOut: page.timedOut || (err != nil && relayTimedOut(callCtx, err))}
+	metrics.IncLookupRelayAttempt(entity, c.startupPosition(entity, url), attemptDisposition(dialErr, marked, result))
 }
 
 func relayPrefix(relays []string, fanout int) []string {

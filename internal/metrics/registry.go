@@ -54,6 +54,7 @@ var (
 	lookupRelayReadIssues            *prometheus.CounterVec
 	profileRelayRefresh              *prometheus.CounterVec
 	profileRelayHedge                *prometheus.CounterVec
+	lookupRelayAttempts              *prometheus.CounterVec
 	lookupRelayCoverage              *prometheus.CounterVec
 	lookupRelayEvaluation            *prometheus.CounterVec
 	lookupRelayRankingCandidates     *prometheus.GaugeVec
@@ -351,6 +352,13 @@ func registerCoreMetrics() {
 		},
 		[]string{"result"},
 	)
+	lookupRelayAttempts = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_relay_attempts_total",
+			Help: "Selected relay attempts by entity, fixed startup pool position and dial or response outcome. Only cooldown outcomes mark a dial failure.",
+		},
+		[]string{"entity", "position", "result"},
+	)
 	lookupRelayCoverage = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_lookup_relay_coverage_total",
@@ -425,6 +433,7 @@ func registerCoreMetrics() {
 		lookupRelayReadIssues,
 		profileRelayRefresh,
 		profileRelayHedge,
+		lookupRelayAttempts,
 		lookupRelayCoverage,
 		lookupRelayEvaluation,
 		lookupRelayRankingCandidates,
@@ -680,4 +689,10 @@ func ObservePublicResponseCacheLookup(family, endpoint string, hit bool) {
 		result = "hit"
 	}
 	publicResponseCacheLookupsTotal.WithLabelValues(family, endpoint, result).Inc()
+}
+
+// IncLookupRelayAttempt takes fixed position and disposition labels only.
+func IncLookupRelayAttempt(entity, position, result string) {
+	ensureRegistered()
+	lookupRelayAttempts.WithLabelValues(entity, position, result).Inc()
 }

@@ -23,6 +23,8 @@ import (
 )
 
 type Client struct {
+	startupEvents       [6]string
+	startupProfiles     [3]string
 	mu                  sync.RWMutex
 	eventRelays         []string
 	registryRelays      []string
@@ -124,6 +126,8 @@ func NewSplitClient(cfg Config) *Client {
 		dialCooldownUntil: make(map[string]time.Time),
 		now:               time.Now,
 	}
+	copy(client.startupEvents[:], eventRelays)
+	copy(client.startupProfiles[:], profileRelays)
 	if cfg.Bounded {
 		client.lookupSlots = make(chan struct{}, min(max(cfg.LookupSlots, boundedLookupSlots), maxBoundedLookupSlots))
 		client.optionalSlots = make(chan struct{}, optionalLookupSlots)
@@ -618,6 +622,7 @@ func relayTimedOut(ctx context.Context, err error) bool {
 // (DNS, TCP, TLS, or upgrade), as opposed to protocol errors on an
 // established connection. Dial failures feed the per-relay cooldown.
 type relayDialError struct {
+	status   int
 	relayURL string
 	err      error
 }
@@ -652,7 +657,11 @@ func queryRelay(
 		_ = resp.Body.Close()
 	}
 	if err != nil {
-		return relayPage{}, &relayDialError{relayURL: relayURL, err: err}
+		failure := &relayDialError{relayURL: relayURL, err: err}
+		if resp != nil {
+			failure.status = resp.StatusCode
+		}
+		return relayPage{}, failure
 	}
 	defer conn.Close()
 	if maxBytes > 0 {
