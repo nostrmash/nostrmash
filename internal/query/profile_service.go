@@ -42,6 +42,13 @@ func (s profileService) GetProfile(ctx context.Context, pubkey string) (Profile,
 		return Profile{}, fmt.Errorf("pubkey is required")
 	}
 	row, err := s.lookupLocalProfile(ctx, normalized)
+	if readmodel.DirectLookupCaller(ctx, fallbackEntityProfile) != "" {
+		if observer, ok := s.persister.(interface {
+			ObserveLocalProfile(context.Context, string, readmodel.Profile, error)
+		}); ok {
+			observer.ObserveLocalProfile(ctx, normalized, row, err)
+		}
+	}
 	if errors.Is(err, readmodel.ErrNotFound) {
 		return s.fetchMissingProfile(ctx, normalized, err)
 	}
