@@ -226,7 +226,7 @@ func TestExactAdmissionKeepsWritePressureSeparateFromRelayResults(t *testing.T) 
 			}
 			started, release := make(chan struct{}), make(chan struct{})
 			hit := 0
-			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				hit++
 				if tc.reason == "caller_busy" {
 					close(started)
