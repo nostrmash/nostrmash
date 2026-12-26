@@ -8,9 +8,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -111,6 +113,43 @@ func (s *Retention) guardedWithTx(ctx context.Context, fn func(tx pgx.Tx, q *ret
 		return fmt.Errorf("commit retention tx: %w", err)
 	}
 	return nil
+}
+
+const authorRecentDeleteLockSQL = `SELECT pg_try_advisory_xact_lock(hashtext('nostrmash-author-recent-delete'))`
+
+// guardedAuthorRecentDelete takes the lifecycle fence first, then tries the
+// delete lock before touching any victim. Both direct child deletes and the
+// superseded parent delete (whose FK cascades into those children) use this
+// order. Failed try-locks roll back without waiting under the lifecycle fence.
+func (s *Retention) guardedAuthorRecentDelete(ctx context.Context, fn func(pgx.Tx, *retentiondb.Queries) error) error {
+	// Bound the retry envelope by the existing per-batch statement budget
+	// and by any earlier caller deadline.
+	ctx, cancel := context.WithTimeout(ctx, retentionStatementTimeout)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		err := s.guardedWithTx(ctx, func(tx pgx.Tx, q *retentiondb.Queries) error {
+			var locked bool
+			if err := tx.QueryRow(ctx, authorRecentDeleteLockSQL).Scan(&locked); err != nil {
+				return err
+			}
+			if !locked {
+				return lifecycle.ErrRetentionDeleteBusy
+			}
+			return fn(tx, q)
+		})
+		var dbErr *pgconn.PgError
+		if !errors.As(err, &dbErr) || dbErr.Code != "40P01" {
+			return err
+		}
+		if attempt == 2 {
+			return errors.Join(lifecycle.ErrRetentionDeadlockRetries, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(25*time.Millisecond + rand.N(75*time.Millisecond)):
+		}
+	}
 }
 
 // reverseAndDeleteTx reverses incremental author-stat deltas for each

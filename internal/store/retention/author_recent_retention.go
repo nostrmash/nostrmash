@@ -5,76 +5,80 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
 
-// authorRecentCapTouchWindow bounds the cap-pass offender scan to authors
-// whose projection was written recently. Authors who stop posting are drained
-// by the age pass; only recently-touched authors can newly exceed the cap.
-const authorRecentCapTouchWindow = 7 * 24 * time.Hour
-
-// authorRecentCapAuthorScanLimit caps how many distinct recently-touched
-// authors are inspected per cap pass before the perAuthorCap count filter.
-// Sized well above authorBatchLimit so a hot tick still finds offenders.
 const authorRecentCapAuthorScanLimit = 5000
 
-// PruneAuthorRecentEvents bounds the author_recent_events projection with two
-// passes executed in one call:
-//
-//  1. Age pass: rows whose event created_at is older than olderThan are
-//     deleted (bounded by deleteBatchLimit, served by
-//     idx_author_recent_events_created_at from migration 000054).
-//  2. Cap pass: among authors touched recently (projected_at within
-//     authorRecentCapTouchWindow), for up to authorBatchLimit authors holding
-//     more than perAuthorCap rows, everything beyond the newest perAuthorCap
-//     rows is deleted (bounded by deleteBatchLimit; offender discovery uses
-//     idx_author_recent_events_projected_at, victim deletion uses
-//     idx_author_recent_events_order).
-//
-// The projection is rebuildable from canonical events; recent-events reads
-// serve at most 100 rows per request, so any cap >= 100 keeps unfiltered
-// reads exact. Kind-filtered reads over a capped author may return fewer rows
-// than an uncapped table would — an accepted trade-off documented in
-// docs/design/storage-discipline.md.
+// PruneAuthorRecentEvents runs one age batch and one cap page for the storage
+// governor. Scheduled retention traverses cap pages until the drain completes.
 func (s *Retention) PruneAuthorRecentEvents(
 	ctx context.Context,
 	olderThan time.Time,
-	perAuthorCap int,
-	authorBatchLimit int,
-	deleteBatchLimit int,
+	perAuthorCap, authorBatchLimit, deleteBatchLimit int,
 ) (int64, error) {
-	if s == nil || s.pool == nil {
-		return 0, fmt.Errorf("store is not initialized")
+	if perAuthorCap <= 0 || authorBatchLimit <= 0 {
+		return 0, fmt.Errorf("perAuthorCap and authorBatchLimit must be > 0")
 	}
-	if olderThan.IsZero() {
-		return 0, fmt.Errorf("olderThan is required")
+	ageDeleted, _, err := s.PruneAuthorRecentEventsByAge(ctx, olderThan, deleteBatchLimit)
+	if err != nil {
+		return 0, err
 	}
-	if perAuthorCap <= 0 || authorBatchLimit <= 0 || deleteBatchLimit <= 0 {
-		return 0, fmt.Errorf("perAuthorCap, authorBatchLimit and deleteBatchLimit must be > 0")
-	}
+	touchedSince := time.Now().UTC().Add(-lifecycle.AuthorRecentCapTouchWindow)
+	capDeleted, _, _, err := s.PruneAuthorRecentEventsByCap(ctx, touchedSince, "", perAuthorCap, authorBatchLimit, deleteBatchLimit)
+	return ageDeleted + capDeleted, err
+}
 
-	ageStarted := time.Now()
-	var ageDeleted int64
-	err := s.guarded(ctx, func(q *retentiondb.Queries) error {
+func (s *Retention) PruneAuthorRecentEventsByAge(ctx context.Context, olderThan time.Time, deleteBatchLimit int) (int64, bool, error) {
+	if s == nil || s.pool == nil {
+		return 0, false, fmt.Errorf("store is not initialized")
+	}
+	if olderThan.IsZero() || deleteBatchLimit <= 0 {
+		return 0, false, fmt.Errorf("olderThan and a positive deleteBatchLimit are required")
+	}
+	started := time.Now()
+	var batch retentiondb.PruneAuthorRecentEventsByAgeRow
+	err := s.guardedAuthorRecentDelete(ctx, func(_ pgx.Tx, q *retentiondb.Queries) error {
 		var err error
-		ageDeleted, err = q.PruneAuthorRecentEventsByAge(ctx, retentiondb.PruneAuthorRecentEventsByAgeParams{
+		batch, err = q.PruneAuthorRecentEventsByAge(ctx, retentiondb.PruneAuthorRecentEventsByAgeParams{
 			CreatedBeforeUnix: olderThan.UTC().Unix(),
 			DeleteBatchLimit:  int32(deleteBatchLimit),
 		})
 		return err
 	})
-	metrics.ObserveDBOperation("prune_author_recent_events_age", dbResultFromErr(err), time.Since(ageStarted))
+	metrics.ObserveDBOperation("prune_author_recent_events_age", dbResultFromErr(err), time.Since(started))
 	if err != nil {
-		return 0, fmt.Errorf("prune author recent events by age: %w", err)
+		return 0, false, fmt.Errorf("prune author recent events by age: %w", err)
+	}
+	return batch.Deleted, batch.More, nil
+}
+
+// PruneAuthorRecentEventsByCap scans one page and returns the next cursor and
+// whether there is more work. Keep touchedSince fixed during a drain. A retry or
+// restart can safely repeat committed pages because the cap is idempotent.
+func (s *Retention) PruneAuthorRecentEventsByCap(
+	ctx context.Context,
+	touchedSince time.Time,
+	afterAuthor string,
+	perAuthorCap, authorBatchLimit, deleteBatchLimit int,
+) (deleted int64, nextAuthor string, more bool, err error) {
+	if s == nil || s.pool == nil {
+		return 0, "", false, fmt.Errorf("store is not initialized")
+	}
+	if touchedSince.IsZero() || perAuthorCap <= 0 || authorBatchLimit <= 0 || deleteBatchLimit <= 0 {
+		return 0, "", false, fmt.Errorf("touchedSince and positive cap and batch limits are required")
 	}
 
-	capStarted := time.Now()
-	var capDeleted int64
-	touchedSince := time.Now().UTC().Add(-authorRecentCapTouchWindow)
-	err = s.guarded(ctx, func(q *retentiondb.Queries) error {
+	started := time.Now()
+	var page retentiondb.PruneAuthorRecentEventsByCapRow
+	err = s.guardedAuthorRecentDelete(ctx, func(_ pgx.Tx, q *retentiondb.Queries) error {
 		var err error
-		capDeleted, err = q.PruneAuthorRecentEventsByCap(ctx, retentiondb.PruneAuthorRecentEventsByCapParams{
+		page, err = q.PruneAuthorRecentEventsByCap(ctx, retentiondb.PruneAuthorRecentEventsByCapParams{
+			AfterAuthor:      afterAuthor,
 			TouchedSince:     tsz(touchedSince),
 			AuthorScanLimit:  int32(authorRecentCapAuthorScanLimit),
 			PerAuthorCap:     int64(perAuthorCap),
@@ -83,9 +87,12 @@ func (s *Retention) PruneAuthorRecentEvents(
 		})
 		return err
 	})
-	metrics.ObserveDBOperation("prune_author_recent_events_cap", dbResultFromErr(err), time.Since(capStarted))
+	metrics.ObserveDBOperation("prune_author_recent_events_cap", dbResultFromErr(err), time.Since(started))
 	if err != nil {
-		return ageDeleted, fmt.Errorf("prune author recent events by cap: %w", err)
+		return 0, "", false, fmt.Errorf("prune author recent events by cap: %w", err)
 	}
-	return ageDeleted + capDeleted, nil
+	if page.RepeatPage {
+		return page.Deleted, afterAuthor, true, nil
+	}
+	return page.Deleted, page.NextAuthor, page.NextAuthor != "", nil
 }

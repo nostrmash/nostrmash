@@ -3,6 +3,10 @@ package jobs
 import (
 	"context"
 	"errors"
+	"github.com/nostrmash/nostrmash/internal/lifecycle"
+	"github.com/nostrmash/nostrmash/internal/metrics"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,25 +21,34 @@ type fakeAuthorRecentPruner struct {
 	lastPerAuthorCap int
 	lastAuthorBatch  int
 	lastDeleteLimit  int
+	ageDeleted       int64
+	capErr           error
 }
 
-func (f *fakeAuthorRecentPruner) PruneAuthorRecentEvents(_ context.Context, olderThan time.Time, perAuthorCap, authorBatchLimit, deleteBatchLimit int) (int64, error) {
+func (f *fakeAuthorRecentPruner) PruneAuthorRecentEventsByAge(_ context.Context, olderThan time.Time, _ int) (int64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.lastOlderThan = olderThan
+	return f.ageDeleted, false, f.err
+}
+
+func (f *fakeAuthorRecentPruner) PruneAuthorRecentEventsByCap(_ context.Context, _ time.Time, _ string, perAuthorCap, authorBatchLimit, deleteBatchLimit int) (int64, string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
 	f.lastPerAuthorCap = perAuthorCap
 	f.lastAuthorBatch = authorBatchLimit
 	f.lastDeleteLimit = deleteBatchLimit
-	if f.err != nil {
-		return 0, f.err
+	if f.capErr != nil {
+		return 0, "", false, f.capErr
 	}
 	if len(f.results) == 0 {
-		return 0, nil
+		return 0, "", false, nil
 	}
 	n := f.results[0]
 	f.results = f.results[1:]
-	return n, nil
+	return n, "", len(f.results) > 0, nil
 }
 
 func (f *fakeAuthorRecentPruner) callCount() int {
@@ -97,8 +110,8 @@ func TestRunAuthorRecentRetentionDrain_ArgumentsAndPacing(t *testing.T) {
 	runAuthorRecentRetentionDrain(context.Background(), log, pruner, cfg)
 	after := time.Now().UTC()
 
-	if pruner.callCount() != 3 {
-		t.Fatalf("expected 3 prune calls (2 saturated + 1 below limit), got %d", pruner.callCount())
+	if pruner.callCount() != 4 {
+		t.Fatalf("expected 4 prune calls (age + 3 cap), got %d", pruner.callCount())
 	}
 	if pruner.lastPerAuthorCap != cfg.PerAuthorCap || pruner.lastAuthorBatch != cfg.AuthorBatchLimit || pruner.lastDeleteLimit != cfg.DeleteBatchLimit {
 		t.Fatalf("unexpected limits: cap=%d authorBatch=%d deleteLimit=%d", pruner.lastPerAuthorCap, pruner.lastAuthorBatch, pruner.lastDeleteLimit)
@@ -120,5 +133,41 @@ func TestRunAuthorRecentRetentionDrain_StopsOnError(t *testing.T) {
 	}
 	if log.countInfo("author_recent_retention_pruned") != 0 {
 		t.Fatal("must not log a prune on error")
+	}
+}
+
+func TestAuthorRecentCyclePartialAgeThenDeadlock(t *testing.T) {
+	withShortCatchupPause(t, time.Millisecond)
+	pruner := &fakeAuthorRecentPruner{ageDeleted: 17, capErr: lifecycle.ErrRetentionDeadlockRetries}
+	drain := authorRecentRetentionDrain(&recorderLogger{}, pruner, authorRecentCfg())
+	drain.metricTarget = "test_author_recent_partial"
+	if err := drain.runCycle(context.Background()); !errors.Is(err, lifecycle.ErrRetentionDeadlockRetries) {
+		t.Fatalf("cycle error = %v", err)
+	}
+	scrape := func() string {
+		rec := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		return rec.Body.String()
+	}
+	first := scrape()
+	if strings.Contains(first, `nostrmash_retention_last_success_timestamp_seconds{target="test_author_recent_partial"}`) {
+		t.Fatal("age batch advanced the completion heartbeat")
+	}
+	for _, want := range []string{
+		`nostrmash_retention_cycles_total{result="deadlock_exhausted",target="test_author_recent_partial"} 1`,
+		`nostrmash_retention_purged_rows_total{target="test_author_recent_partial"} 17`,
+	} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("missing metric %s", want)
+		}
+	}
+	pruner.ageDeleted, pruner.capErr = 0, nil
+	if err := drain.runCycle(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	second := scrape()
+	if !strings.Contains(second, `nostrmash_retention_last_success_timestamp_seconds{target="test_author_recent_partial"}`) ||
+		!strings.Contains(second, `nostrmash_retention_cycles_total{result="empty",target="test_author_recent_partial"} 1`) {
+		t.Fatal("empty recovery did not complete")
 	}
 }

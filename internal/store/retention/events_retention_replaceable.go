@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/store/retention/retentiondb"
 )
@@ -78,7 +80,7 @@ func (s *Retention) PurgeSupersededReplaceableEvents(
 
 	started := time.Now()
 	var rows int64
-	err := s.guarded(ctx, func(q *retentiondb.Queries) error {
+	err := s.guardedAuthorRecentDelete(ctx, func(_ pgx.Tx, q *retentiondb.Queries) error {
 		var err error
 		rows, err = q.PurgeSupersededReplaceableEvents(ctx, retentiondb.PurgeSupersededReplaceableEventsParams{
 			Kinds:            int32Kinds(supersededReplaceableKinds),
