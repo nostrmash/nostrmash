@@ -15,7 +15,7 @@ type eventService struct {
 	persister              FallbackEventPersister
 	guardedLookup          func(context.Context, string) (json.RawMessage, error)
 	policy                 fallbackPolicyRuntime
-	observeNoteLocalLookup func(context.Context, string, bool)
+	observeNoteLocalLookup func(context.Context, string, error)
 }
 
 // NewEventService constructs an event-only orchestration service from a narrow dependency.
