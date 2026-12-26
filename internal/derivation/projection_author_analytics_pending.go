@@ -10,6 +10,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const markAuthorAnalyticsSQL = `
+		INSERT INTO pending_author_analytics_recomputes (pubkey)
+		SELECT unnest($1::text[])
+		ON CONFLICT (pubkey) DO UPDATE
+		SET marked_at = GREATEST(clock_timestamp(), pending_author_analytics_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_author_analytics_recomputes.claim_token IS NOT NULL
+	`
+
 // MarkAuthorAnalyticsDirty replaces the in-bundle ProjectAuthorAnalytics
 // call with a cheap upsert into pending_author_analytics_recomputes for
 // every pubkey whose author-analytics rows are affected by this event.
@@ -77,13 +85,7 @@ func (h *Handlers) MarkAuthorAnalyticsDirty(ctx context.Context, eventID string)
 		return nil
 	}
 
-	if _, err := h.pool.Exec(ctx, `
-		INSERT INTO pending_author_analytics_recomputes (pubkey)
-		SELECT unnest($1::text[])
-		ON CONFLICT (pubkey) DO UPDATE
-		SET marked_at = GREATEST(clock_timestamp(), pending_author_analytics_recomputes.marked_at + interval '1 microsecond')
-		WHERE pending_author_analytics_recomputes.claim_token IS NOT NULL
-	`, pubkeys); err != nil {
+	if _, err := h.pool.Exec(ctx, markAuthorAnalyticsSQL, pubkeys); err != nil {
 		return fmt.Errorf("mark author analytics dirty: %w", err)
 	}
 	return nil

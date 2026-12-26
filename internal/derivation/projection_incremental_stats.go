@@ -87,13 +87,22 @@ func (h *Handlers) ApplyIncrementalAuthorStats(ctx context.Context, eventID stri
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	var replyRecipient string
+	if kind == 1 && isReply && h.incrementalAuthorActivityDaily {
+		var lookupErr error
+		replyRecipient, lookupErr = lockedReplyRecipient(ctx, tx, eventID, replyTargetEventID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+	}
+
 	if h.incrementalProfilePublicStats {
 		if err := h.applyIncrementalProfilePublicStatsTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply); err != nil {
 			return err
 		}
 	}
 	if h.incrementalAuthorActivityDaily {
-		if err := h.applyIncrementalAuthorActivityDailyTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyTargetEventID, tags); err != nil {
+		if err := h.applyIncrementalAuthorActivityDailyTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyRecipient, tags); err != nil {
 			return err
 		}
 		if err := h.applyIncrementalAuthorHashtagDailyTx(ctx, tx, eventID, pubkey, kind, createdAt); err != nil {
@@ -102,7 +111,7 @@ func (h *Handlers) ApplyIncrementalAuthorStats(ctx context.Context, eventID stri
 		if err := h.applyIncrementalAuthorMediaDailyTx(ctx, tx, eventID, pubkey, kind, createdAt); err != nil {
 			return err
 		}
-		if err := h.applyIncrementalAuthorHourlyActivityTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyTargetEventID, tags); err != nil {
+		if err := h.applyIncrementalAuthorHourlyActivityTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyRecipient, tags); err != nil {
 			return err
 		}
 	}
@@ -172,10 +181,19 @@ func (h *Handlers) ReverseIncrementalAuthorStatsTx(ctx context.Context, tx pgx.T
 	}
 	isReply, replyTargetEventID := replyTargetFromTags(eventID, tags)
 
+	var replyRecipient string
+	if kind == 1 && isReply {
+		var lookupErr error
+		replyRecipient, lookupErr = lockedReplyRecipient(ctx, tx, eventID, replyTargetEventID)
+		if lookupErr != nil {
+			return lookupErr
+		}
+	}
+
 	if err := h.reverseIncrementalProfilePublicStatsTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply); err != nil {
 		return err
 	}
-	if err := h.reverseIncrementalAuthorActivityDailyTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyTargetEventID, tags); err != nil {
+	if err := h.reverseIncrementalAuthorActivityDailyTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyRecipient, tags); err != nil {
 		return err
 	}
 	if err := h.reverseIncrementalAuthorHashtagDailyTx(ctx, tx, eventID, pubkey, kind, createdAt); err != nil {
@@ -184,7 +202,7 @@ func (h *Handlers) ReverseIncrementalAuthorStatsTx(ctx context.Context, tx pgx.T
 	if err := h.reverseIncrementalAuthorMediaDailyTx(ctx, tx, eventID, pubkey, kind, createdAt); err != nil {
 		return err
 	}
-	return h.reverseIncrementalAuthorHourlyActivityTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyTargetEventID, tags)
+	return h.reverseIncrementalAuthorHourlyActivityTx(ctx, tx, eventID, pubkey, kind, createdAt, isReply, replyRecipient, tags)
 }
 
 // replyTargetFromTags derives whether an event is a reply and, if so, the
@@ -790,7 +808,7 @@ func computeActivityDailyDeltas(
 	kind int,
 	createdAt int64,
 	isReply bool,
-	replyTargetEventID string,
+	replyRecipient string,
 	tags [][]string,
 ) ([]activityDailyDelta, error) {
 	activityDate := time.Unix(createdAt, 0).UTC().Truncate(24 * time.Hour)
@@ -809,26 +827,13 @@ func computeActivityDailyDeltas(
 			d.noteCount = 1
 		}
 		deltas = append(deltas, d)
-		if isReply && replyTargetEventID != "" {
-			targetPubkey, ok, err := lookupEventPubkeyTx(ctx, tx, replyTargetEventID)
-			if err != nil {
-				return nil, err
-			}
-			// engagement_given only counts when the reply target resolves to
-			// a known, different author — the same rule kinds 6/7 apply and
-			// the same projection-time semantics the full recompute reads
-			// via reply_count_contributions.target_pubkey. Counting replies
-			// to unknown targets inflated mass-repliers (one bot accrued
-			// 35k phantom engagement_given vs 6.6k real) and made every
-			// reconciliation heal drift right back.
-			if ok && targetPubkey != "" && targetPubkey != pubkey {
-				deltas[0].engagementGiven = 1
-				deltas = append(deltas, activityDailyDelta{
-					pubkey:             targetPubkey,
-					activityDate:       activityDate,
-					engagementReceived: 1,
-				})
-			}
+		if isReply && replyRecipient != "" && replyRecipient != pubkey {
+			deltas[0].engagementGiven = 1
+			deltas = append(deltas, activityDailyDelta{
+				pubkey:             replyRecipient,
+				activityDate:       activityDate,
+				engagementReceived: 1,
+			})
 		}
 	case 6, 7:
 		targetEventID := firstReferencedEventID(tags)
@@ -885,10 +890,10 @@ func (h *Handlers) applyIncrementalAuthorActivityDailyTx(
 	kind int,
 	createdAt int64,
 	isReply bool,
-	replyTargetEventID string,
+	replyRecipient string,
 	tags [][]string,
 ) error {
-	deltas, err := computeActivityDailyDeltas(ctx, tx, pubkey, kind, createdAt, isReply, replyTargetEventID, tags)
+	deltas, err := computeActivityDailyDeltas(ctx, tx, pubkey, kind, createdAt, isReply, replyRecipient, tags)
 	if err != nil {
 		return err
 	}
@@ -930,14 +935,14 @@ func (h *Handlers) reverseIncrementalAuthorActivityDailyTx(
 	kind int,
 	createdAt int64,
 	isReply bool,
-	replyTargetEventID string,
+	replyRecipient string,
 	tags [][]string,
 ) error {
 	unclaimed, err := unclaimStatDeltaTx(ctx, tx, eventID, statDeltaAuthorActivityDaily)
 	if err != nil || !unclaimed {
 		return err
 	}
-	deltas, err := computeActivityDailyDeltas(ctx, tx, pubkey, kind, createdAt, isReply, replyTargetEventID, tags)
+	deltas, err := computeActivityDailyDeltas(ctx, tx, pubkey, kind, createdAt, isReply, replyRecipient, tags)
 	if err != nil {
 		return err
 	}
@@ -1258,7 +1263,7 @@ func computeHourlyActivityDeltas(
 	pubkey string,
 	kind int,
 	isReply bool,
-	replyTargetEventID string,
+	replyRecipient string,
 	tags [][]string,
 ) ([]hourlyActivityDelta, error) {
 	deltas := make([]hourlyActivityDelta, 0, 2)
@@ -1273,18 +1278,12 @@ func computeHourlyActivityDeltas(
 			authorTick.noteCount = 1
 		}
 		deltas = append(deltas, authorTick)
-		if isReply && replyTargetEventID != "" {
-			targetPubkey, ok, err := lookupEventPubkeyTx(ctx, tx, replyTargetEventID)
-			if err != nil {
-				return nil, err
-			}
-			if ok && targetPubkey != "" && targetPubkey != pubkey {
-				deltas = append(deltas, hourlyActivityDelta{
-					pubkey:             targetPubkey,
-					engagementReceived: 1,
-					replyReceived:      1,
-				})
-			}
+		if isReply && replyRecipient != "" && replyRecipient != pubkey {
+			deltas = append(deltas, hourlyActivityDelta{
+				pubkey:             replyRecipient,
+				engagementReceived: 1,
+				replyReceived:      1,
+			})
 		}
 	case 6, 7:
 		deltas = append(deltas, authorTick)
@@ -1346,10 +1345,10 @@ func (h *Handlers) applyIncrementalAuthorHourlyActivityTx(
 	kind int,
 	createdAt int64,
 	isReply bool,
-	replyTargetEventID string,
+	replyRecipient string,
 	tags [][]string,
 ) error {
-	deltas, err := computeHourlyActivityDeltas(ctx, tx, pubkey, kind, isReply, replyTargetEventID, tags)
+	deltas, err := computeHourlyActivityDeltas(ctx, tx, pubkey, kind, isReply, replyRecipient, tags)
 	if err != nil {
 		return err
 	}
@@ -1382,14 +1381,14 @@ func (h *Handlers) reverseIncrementalAuthorHourlyActivityTx(
 	kind int,
 	createdAt int64,
 	isReply bool,
-	replyTargetEventID string,
+	replyRecipient string,
 	tags [][]string,
 ) error {
 	unclaimed, err := unclaimStatDeltaTx(ctx, tx, eventID, statDeltaAuthorHourlyActivity)
 	if err != nil || !unclaimed {
 		return err
 	}
-	deltas, err := computeHourlyActivityDeltas(ctx, tx, pubkey, kind, isReply, replyTargetEventID, tags)
+	deltas, err := computeHourlyActivityDeltas(ctx, tx, pubkey, kind, isReply, replyRecipient, tags)
 	if err != nil {
 		return err
 	}
