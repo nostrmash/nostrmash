@@ -54,6 +54,7 @@ var (
 	lookupRelayReadIssues            *prometheus.CounterVec
 	profileRelayRefresh              *prometheus.CounterVec
 	profileRelayHedge                *prometheus.CounterVec
+	lookupRelayCoverage              *prometheus.CounterVec
 	lookupRelayEvaluation            *prometheus.CounterVec
 	lookupRelayRankingCandidates     *prometheus.GaugeVec
 	lookupRelayRankingEvidence       *prometheus.GaugeVec
@@ -350,6 +351,13 @@ func registerCoreMetrics() {
 		},
 		[]string{"result"},
 	)
+	lookupRelayCoverage = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_lookup_relay_coverage_total",
+			Help: "Counts of relay destinations and bounded coverage decisions across fallback executions.",
+		},
+		[]string{"entity", "surface", "stage"},
+	)
 	lookupRelayEvaluation = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_lookup_relay_evaluation_total",
@@ -417,6 +425,7 @@ func registerCoreMetrics() {
 		lookupRelayReadIssues,
 		profileRelayRefresh,
 		profileRelayHedge,
+		lookupRelayCoverage,
 		lookupRelayEvaluation,
 		lookupRelayRankingCandidates,
 		lookupRelayRankingEvidence,
@@ -633,6 +642,13 @@ func IncProfileRelayRefresh(result string) {
 func IncProfileRelayHedge(result string) {
 	ensureRegistered()
 	profileRelayHedge.WithLabelValues(result).Inc()
+}
+
+func AddLookupRelayCoverage(entity, surface, stage string, count int) {
+	if count > 0 {
+		ensureRegistered()
+		lookupRelayCoverage.WithLabelValues(entity, surface, stage).Add(float64(count))
+	}
 }
 
 func IncLookupRelayEvaluation(entity, result string) {

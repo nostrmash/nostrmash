@@ -484,10 +484,11 @@ func (c *Client) collectFromRelaysFanout(ctx context.Context, relays []string, f
 // complete records a matching end-of-stored-events response from every selected
 // relay. Other readers can still use partial event data after a timeout.
 type relayPage struct {
-	events   []readmodel.RelayEventObservation
-	complete bool
-	timedOut bool
-	relays   []string
+	events    []readmodel.RelayEventObservation
+	complete  bool
+	contacted bool // The subscription REQ was successfully written.
+	timedOut  bool
+	relays    []string
 }
 
 func (p relayPage) rawEvents() []json.RawMessage {
@@ -687,7 +688,7 @@ func queryRelay(
 		return relayPage{}, fmt.Errorf("write fallback REQ: %w", err)
 	}
 
-	out := relayPage{}
+	out := relayPage{contacted: true}
 	responseResult := "read_error"
 	readBytes := 0
 	firstValid := false
