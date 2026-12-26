@@ -20,6 +20,7 @@ const returnWindow = 48 * time.Hour
 // a false return. No keys, identifiers, event contents or join tokens leave
 // the process. This state never participates in admission or serving.
 type returnCohort struct {
+	versioned   bool
 	mu          sync.Mutex
 	seed        maphash.Seed
 	seal        cipher.AEAD
@@ -68,8 +69,10 @@ func (c *returnCohort) enroll(id, lane, proof string, created, expiry int64, siz
 	c.expire(now)
 	if old := c.entries[k]; old != nil {
 		prev := old.Value.(returnEntry)
-		if _, err := c.seal.Open(nil, nil, prev.proof, []byte(id)); err != nil {
+		if prior, err := c.seal.Open(nil, nil, prev.proof, []byte(id)); err != nil {
 			c.remove(old, "collision", now)
+		} else if c.versioned && profileAhead(created, proof, prev.created, string(prior)) {
+			c.remove(old, "superseded", now)
 		} else {
 			// Duplicate acknowledgements cannot renew or reset a sample.
 			return

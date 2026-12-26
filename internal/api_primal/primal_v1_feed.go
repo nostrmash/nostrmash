@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func (g WSGateway) primalV1MegaFeed(ctx context.Context, kwargs map[string]any) ([]any, error) {
@@ -153,7 +154,7 @@ func (g WSGateway) primalV1Thread(ctx context.Context, kwargs map[string]any) ([
 	}
 	limit := toBoundedPositiveInt(kwargs["limit"], 20, 100)
 	offset := toBoundedNonNegativeInt(kwargs["offset"], 0, 10000)
-	view, err := g.query.GetThreadWindow(ctx, query.ThreadWindowRequest{
+	view, err := g.query.GetThreadWindow(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), query.ThreadWindowRequest{
 		HydrateFirstPage: true,
 		EventID:          eventID,
 		Limit:            limit,
@@ -161,7 +162,7 @@ func (g WSGateway) primalV1Thread(ctx context.Context, kwargs map[string]any) ([
 		MaxDepth:         1,
 	})
 	if err != nil {
-		return nil, errors.New("error")
+		return nil, &primalLookupNotice{message: "error", cause: err}
 	}
 	viewer := g.feedViewer(kwargs, kwargs)
 	kinds := toIntSlice(kwargs["kinds"])
@@ -184,9 +185,9 @@ func (g WSGateway) primalV1Events(ctx context.Context, kwargs map[string]any) ([
 	if len(ids) == 0 {
 		ids = toStringSlice(kwargs["events"])
 	}
-	found, err := g.query.GetEventBatch(ctx, ids)
+	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
-		return nil, errors.New("error")
+		return nil, &primalLookupNotice{message: "error", cause: err}
 	}
 	raws := make([]json.RawMessage, 0, len(ids))
 	for _, id := range ids {
@@ -335,7 +336,7 @@ func (g WSGateway) scoredFeedPage(ctx context.Context, viewer string, id string,
 	for _, note := range notes {
 		ids = append(ids, note.EventID)
 	}
-	found, err := g.query.GetEventBatch(ctx, ids)
+	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
 		return nil, errors.New("error")
 	}
@@ -400,7 +401,7 @@ func (g WSGateway) readsPage(ctx context.Context, viewer string, spec map[string
 	for _, note := range notes {
 		ids = append(ids, note.EventID)
 	}
-	found, err := g.query.GetEventBatch(ctx, ids)
+	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
 		return nil, errors.New("error")
 	}
@@ -431,7 +432,7 @@ func (g WSGateway) bookmarkNotesPage(ctx context.Context, viewer string, pubkey 
 	if len(ids) == 0 {
 		return g.enrichFeedEvents(ctx, viewer, lists, "created_at", nil, nil), nil
 	}
-	found, err := g.query.GetEventBatch(ctx, ids)
+	found, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), ids)
 	if err != nil {
 		return nil, errors.New("error")
 	}
@@ -567,7 +568,7 @@ func (g WSGateway) repairReposts(ctx context.Context, rows []json.RawMessage) []
 	}
 	found := map[string]json.RawMessage{}
 	if len(targets) > 0 {
-		if loaded, err := g.query.GetEventBatch(ctx, targets); err == nil {
+		if loaded, err := g.query.GetEventBatch(readmodel.WithLookupOrigin(ctx, readmodel.LookupOriginPrimal), targets); err == nil {
 			found = loaded
 		}
 	}

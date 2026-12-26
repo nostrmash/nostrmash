@@ -1,0 +1,8 @@
+groups:
+  - name: author-projection-integrity
+    rules:
+      - record: nostrmash:worker:author_projection_mismatches:increase2h
+        expr: |
+          sum by (projection, field) (
+            increase(nostrmash_worker_incremental_stats_reconciliation_mismatches_total[2h])
+          )

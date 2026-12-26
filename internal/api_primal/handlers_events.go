@@ -109,7 +109,7 @@ func (h Handlers) GetThreadView(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_cursor", "cursor is malformed")
 		return
 	}
-	thread, err := h.service.GetThread(r.Context(), query.ThreadRequest{
+	thread, err := h.service.GetThread(readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginPrimal), query.ThreadRequest{
 		HydrateFirstPage: true,
 		EventID:          eventID,
 		Limit:            limit,

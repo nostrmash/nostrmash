@@ -29,6 +29,8 @@ func registerWorkerMetrics() {
 		},
 		[]string{"job_type", "outcome"},
 	)
+	// Expose the critical projection outcome before its first terminal job.
+	workerJobsTotal.WithLabelValues("derive_event_bundle", "dead")
 	rebuildActiveAgeSeconds = prometheus.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "nostrmash_rebuild_active_oldest_age_seconds",

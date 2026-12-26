@@ -229,7 +229,15 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		}
 		profilePersister = client
 		if lookupClient != nil {
-			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, client.PersistProfileRefresh)
+			returns, err := newReturnCohort(16384, 2)
+			if err != nil {
+				return err
+			}
+			returns.versioned = true
+			go returns.sweep(ctx)
+			observer := profilePersistence{client: client, cohort: returns, visible: queryStore.ProfileCohortVisible}
+			profilePersister = observer
+			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, observer.persistRefresh)
 		}
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
 			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
@@ -304,13 +312,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
 					writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
 				}
-				if err := client.PersistFallbackEventObservations(writeCtx, eventID, observation.RelayObservations); err != nil {
-					if errors.Is(err, readmodel.ErrLookupReadThrough) {
-						return observation.RawJSON, err
-					}
-					return nil, err
-				}
-				return observation.RawJSON, nil
+				return admitExactNote(writeCtx, client.AdmitFallbackNote, eventID, observation)
 			}
 		}
 	} else if !cfg.RelayFallback.ReadOnly {
