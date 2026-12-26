@@ -286,18 +286,27 @@ func measureStatsRefreshBenchmark(t *testing.T, ctx context.Context, pool *pgxpo
 		if _, err := tx.Exec(ctx, "DELETE FROM relay_endpoint_adoption"); err != nil {
 			t.Fatal(err)
 		}
-		var size int64
-		if err := tx.QueryRow(ctx, "SELECT pg_relation_size('pg_temp.relay_stats_input')").Scan(&size); err != nil {
+		var size, heads, modern int64
+		if err := tx.QueryRow(ctx, `
+			SELECT pg_total_relation_size('pg_temp.relay_stats_input'),
+			       pg_total_relation_size('pg_temp.relay_stats_live_heads'),
+			       pg_total_relation_size('pg_temp.relay_stats_modern_pubkeys')
+		`).Scan(&size, &heads, &modern); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("membership staging size %d bytes", size)
+		t.Logf("explicit staging bytes: membership %d, live heads %d, modern pubkeys %d", size, heads, modern)
 	} else {
 		const source = "FROM pg_temp.relay_stats_input"
 		const direct = "FROM relay_effective_memberships"
 		rankings = strings.Replace(rankings, source, direct+"\nWHERE "+refreshMembershipFilter, 1)
-		adoption = strings.Replace(adoption, source+"\nWHERE role <> $1",
-			direct+"\nWHERE role <> $2 AND "+refreshMembershipFilter, 1)
-		adoption = strings.Replace(adoption, "IN ($2, $3)", "IN ($3, $4)", 1)
+		adoption = `
+			INSERT INTO relay_endpoint_adoption (url_key, endpoint_url, endpoint_type, distinct_users, computed_at, public_distinct_users)
+			SELECT url_key, min(endpoint_url), min(endpoint_type), count(DISTINCT pubkey), now(),
+			       count(DISTINCT pubkey) FILTER (WHERE role IN ($3, $4))
+			FROM relay_effective_memberships
+			WHERE role <> $2 AND ` + refreshMembershipFilter + `
+			GROUP BY url_key
+		`
 		declarers = strings.Replace(declarers, source, direct+"\nWHERE "+refreshMembershipFilter, 1)
 		rankingArgs = []any{statsBenchmarkExcluded}
 		adoptionArgs = []any{statsBenchmarkExcluded, RoleBlocked, RolePublicInbox, RolePublicOutbox}
