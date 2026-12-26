@@ -44,8 +44,11 @@ var (
 	lookupFallbackTotal              *prometheus.CounterVec
 	lookupFallbackLatency            *prometheus.HistogramVec
 	lookupFallbackRejections         *prometheus.CounterVec
+	lookupFallbackSlots              *prometheus.GaugeVec
+	lookupFallbackSlotWait           *prometheus.HistogramVec
 	lookupFallbackTimeouts           *prometheus.CounterVec
 	directLookupOutcomes             *prometheus.CounterVec
+	directLookupHTTPRejections       *prometheus.CounterVec
 	noteSummaryAdmission             *prometheus.CounterVec
 	lookupRelayPhaseDuration         *prometheus.HistogramVec
 	lookupFallbackExecutionDuration  *prometheus.HistogramVec
@@ -276,6 +279,15 @@ func registerCoreMetrics() {
 		},
 		[]string{"entity", "surface"},
 	)
+	lookupFallbackSlots = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "nostrmash_lookup_fallback_slots_in_use",
+		Help: "In-use bounded relay lookup slots by admission lane.",
+	}, []string{"lane"})
+	lookupFallbackSlotWait = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "nostrmash_lookup_fallback_direct_slot_wait_seconds",
+		Help:    "Time spent obtaining a bounded wait position and slot after a direct lookup encountered full capacity.",
+		Buckets: []float64{.001, .005, .01, .025, .05, .1, .15, .175, .2, .5},
+	}, []string{"entity", "result"})
 	lookupFallbackTimeouts = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "nostrmash_lookup_fallback_timeouts_total",
@@ -289,6 +301,13 @@ func registerCoreMetrics() {
 			Help: "Primary entity lookup outcomes by native API surface and coarse client type.",
 		},
 		[]string{"surface", "caller", "result"},
+	)
+	directLookupHTTPRejections = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nostrmash_direct_lookup_http_rejections_total",
+			Help: "Native primary lookup requests refused by HTTP middleware before handler or relay admission.",
+		},
+		[]string{"surface", "caller", "reason"},
 	)
 	noteSummaryAdmission = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -391,8 +410,11 @@ func registerCoreMetrics() {
 		lookupFallbackTotal,
 		lookupFallbackLatency,
 		lookupFallbackRejections,
+		lookupFallbackSlots,
+		lookupFallbackSlotWait,
 		lookupFallbackTimeouts,
 		directLookupOutcomes,
+		directLookupHTTPRejections,
 		noteSummaryAdmission,
 		lookupRelayPhaseDuration,
 		lookupFallbackExecutionDuration,
@@ -537,6 +559,16 @@ func IncLookupFallbackRejection(entity, surface string) {
 	lookupFallbackRejections.WithLabelValues(entity, surface).Inc()
 }
 
+func AddLookupFallbackSlots(lane string, change float64) {
+	ensureRegistered()
+	lookupFallbackSlots.WithLabelValues(lane).Add(change)
+}
+
+func ObserveLookupFallbackSlotWait(entity, result string, elapsed time.Duration) {
+	ensureRegistered()
+	lookupFallbackSlotWait.WithLabelValues(entity, result).Observe(elapsed.Seconds())
+}
+
 func IncLookupFallbackTimeout(entity, surface string) {
 	ensureRegistered()
 	lookupFallbackTimeouts.WithLabelValues(entity, surface).Inc()
@@ -545,6 +577,11 @@ func IncLookupFallbackTimeout(entity, surface string) {
 func IncDirectLookupOutcome(surface, caller, result string) {
 	ensureRegistered()
 	directLookupOutcomes.WithLabelValues(surface, caller, result).Inc()
+}
+
+func IncDirectLookupHTTPRejection(surface, caller, reason string) {
+	ensureRegistered()
+	directLookupHTTPRejections.WithLabelValues(surface, caller, reason).Inc()
 }
 
 func IncLookupInitialLocal(surface, origin, result string) {
