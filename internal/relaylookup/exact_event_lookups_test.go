@@ -15,6 +15,7 @@ import (
 )
 
 func TestExactEventLookupSharesWorkAndCachesCompletedMiss(t *testing.T) {
+	before := waiterValues(t, "event")
 	var calls atomic.Int32
 	started := make(chan struct{})
 	unblock := make(chan struct{})
@@ -74,6 +75,7 @@ func TestExactEventLookupSharesWorkAndCachesCompletedMiss(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("repeated misses made %d relay calls", calls.Load())
 	}
+	assertWaiterDelta(t, "event", before, map[string]float64{"leader/waiter_deadline": 1, "follower/miss": 1, "negative_cache/miss": 2})
 }
 
 func TestExactEventLookupDoesNotCacheIncompleteReads(t *testing.T) {

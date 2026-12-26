@@ -89,6 +89,7 @@ func ensureRegistered() {
 	registerContactListCrawlMetrics()
 	registerIngestorLoopMetrics()
 	registerLookupAdmissionMetrics()
+	registry.MustRegister(relayWaiterResults)
 	registerLifecycleMetrics()
 	registerMeiliMetrics()
 	registerRelayRegistryMetrics()
