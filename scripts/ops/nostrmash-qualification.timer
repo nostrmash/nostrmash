@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconcile the scoped local audience while serving and admission are healthy
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=8s
+AccuracySec=1s
+Unit=nostrmash-qualification.service
+
+[Install]
+WantedBy=timers.target
