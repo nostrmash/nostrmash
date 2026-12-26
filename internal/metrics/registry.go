@@ -315,7 +315,7 @@ func registerCoreMetrics() {
 			Name: "nostrmash_lookup_relay_coverage_total",
 			Help: "Counts of relay destinations and bounded coverage decisions across fallback executions.",
 		},
-		[]string{"entity", "stage"},
+		[]string{"entity", "surface", "stage"},
 	)
 	lookupRelayEvaluation = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
@@ -573,10 +573,10 @@ func IncProfileRelayHedge(result string) {
 	profileRelayHedge.WithLabelValues(result).Inc()
 }
 
-func AddLookupRelayCoverage(entity, stage string, count int) {
+func AddLookupRelayCoverage(entity, surface, stage string, count int) {
 	if count > 0 {
 		ensureRegistered()
-		lookupRelayCoverage.WithLabelValues(entity, stage).Add(float64(count))
+		lookupRelayCoverage.WithLabelValues(entity, surface, stage).Add(float64(count))
 	}
 }
 
