@@ -383,3 +383,30 @@ func TestProfileFilterLimitCannotProveAnotherAuthorMissing(t *testing.T) {
 		t.Fatal("filter-limit completion was reused for an unobserved author")
 	}
 }
+
+func TestProfileSummaryEvidenceRequiresTheCurrentCompletedScope(t *testing.T) {
+	var aCalls atomic.Int32
+	a := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+		aCalls.Add(1)
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+	})
+	b := profileLookupRelay(t, func(conn *websocket.Conn, _ string, _ []string) {
+		_ = conn.WriteJSON([]any{"EOSE", "different-subscription"})
+	})
+	client := NewSplitClient(Config{EventURLs: []string{a, b}, Timeout: time.Second, MaxFanout: 1})
+	ctx := readmodel.WithProfileMissEvidence(
+		readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileSummary, "nostrmash_web"))
+	pubkeys := []string{strings.Repeat("a", 64)}
+	for range 2 {
+		if _, err := client.FetchProfilesByPubkeys(ctx, pubkeys); !errors.Is(err, readmodel.ErrProfileLookupCompletedMiss) {
+			t.Fatalf("completed scope evidence: %v", err)
+		}
+	}
+	if aCalls.Load() != 1 {
+		t.Fatalf("expected one actual relay read, got %d", aCalls.Load())
+	}
+	client.SetRegistryRelays([]string{b}, nil, 1)
+	if _, err := client.FetchProfilesByPubkeys(ctx, pubkeys); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		t.Fatalf("different scope should be incomplete, got %v", err)
+	}
+}

@@ -193,6 +193,17 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	if len(found) > 0 {
 		return found, nil
 	}
+	if firstErr == nil && single && isLookupKey(pubkeys[0]) && readmodel.WantsProfileMissEvidence(ctx) {
+		// Expose this provenance only if the scope remains equivalent.
+		c.profiles.mu.Lock()
+		current := c.profileSelection(ctx, c.profileLookupRelays(), true)
+		miss := c.profiles.misses[pubkeys[0]]
+		proven := scope == c.profileScope(current) && scope == miss.scope && c.now().Before(miss.until)
+		c.profiles.mu.Unlock()
+		if proven {
+			return found, readmodel.ErrProfileLookupCompletedMiss
+		}
+	}
 	return found, firstErr
 }
 
