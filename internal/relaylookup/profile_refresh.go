@@ -93,7 +93,7 @@ func (c *Client) refreshProfile(ctx context.Context, key, relay string, current 
 		refresh.mu.Unlock()
 	}()
 
-	found, _, err := c.queryProfiles(ctx, []string{key}, []string{relay}, 1)
+	found, _, err := c.queryProfiles(ctx, []string{key}, c.selectRelayCoverage([]string{relay}, 1, ""))
 	release()
 	next, ok := found[key]
 	switch {
@@ -112,7 +112,7 @@ func (c *Client) refreshProfile(ctx context.Context, key, relay string, current 
 		switch err := refresh.persist(writeCtx, next); {
 		case err == nil:
 			c.profiles.mu.Lock()
-			delete(c.profiles.misses, key)
+			c.invalidateProfileNegatives(key)
 			c.profiles.mu.Unlock()
 			if current.MetadataEventID == "" {
 				metrics.IncProfileRelayRefresh("recovered")

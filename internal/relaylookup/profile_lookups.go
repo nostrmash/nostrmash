@@ -3,6 +3,8 @@ package relaylookup
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,25 +19,79 @@ const (
 )
 
 type profileBatch struct {
-	done    chan struct{}
-	found   map[string]readmodel.ObservedProfile
-	err     error
-	cancel  context.CancelFunc
-	waiters int
-	drained bool
+	done        chan struct{}
+	found       map[string]readmodel.ObservedProfile
+	err         error
+	cancel      context.CancelFunc
+	waiters     int
+	drained     bool
+	invalidated map[string]struct{}
+}
+
+type profileScope struct {
+	required   string
+	selected   string
+	hedgeSpare string
+}
+
+type profileFlightKey struct {
+	pubkey string
+	scope  profileScope
+}
+
+type profileNegative struct {
+	scope profileScope
+	until time.Time
 }
 
 type profileLookups struct {
 	mu      sync.Mutex
-	pending map[string]*profileBatch
-	misses  map[string]time.Time
+	pending map[profileFlightKey]*profileBatch
+	misses  map[string]profileNegative
 	batches int
 }
 
 func newProfileLookups() profileLookups {
 	return profileLookups{
-		pending: make(map[string]*profileBatch),
-		misses:  make(map[string]time.Time),
+		pending: make(map[profileFlightKey]*profileBatch),
+		misses:  make(map[string]profileNegative),
+	}
+}
+
+func (c *Client) profileSelection(ctx context.Context, relays []string, single bool) relaySelection {
+	if single && c.ranking != nil && !c.profileHedge && readmodel.DirectLookupCaller(ctx, "profile") != "" {
+		relays = c.rankLookupRelays("profile", relays, c.maxFanout)
+	}
+	return c.selectRelayCoverage(relays, c.maxFanout, "")
+}
+
+func (c *Client) profileScope(selection relaySelection) profileScope {
+	orderedKey := func(relays []string) string {
+		sorted := slices.Clone(relays)
+		slices.Sort(sorted)
+		return strings.Join(sorted, "\x00")
+	}
+	scope := profileScope{
+		required: orderedKey(selection.required),
+		selected: orderedKey(selection.selected),
+	}
+	if c.profileHedge && len(selection.selected) == 3 {
+		scope.hedgeSpare = selection.selected[2]
+	}
+	return scope
+}
+
+// invalidateProfileNegatives is called with profiles.mu held. A refresh or
+// another scope can find newer metadata while an older miss is still in flight.
+func (c *Client) invalidateProfileNegatives(pubkey string) {
+	delete(c.profiles.misses, pubkey)
+	for key, batch := range c.profiles.pending {
+		if key.pubkey == pubkey {
+			if batch.invalidated == nil {
+				batch.invalidated = make(map[string]struct{})
+			}
+			batch.invalidated[pubkey] = struct{}{}
+		}
 	}
 }
 
@@ -58,12 +114,16 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 	wait := make(map[string]*profileBatch, len(pubkeys))
 	joined := make(map[*profileBatch]struct{})
 	c.profiles.mu.Lock()
+	relays := c.profileLookupRelays()
+	single := len(pubkeys) == 1
+	selection := c.profileSelection(ctx, relays, single)
+	scope := c.profileScope(selection)
 	now := c.now()
 	for _, key := range pubkeys {
-		if now.Before(c.profiles.misses[key]) {
+		if miss := c.profiles.misses[key]; miss.scope == scope && now.Before(miss.until) {
 			continue
 		}
-		active := c.profiles.pending[key]
+		active := c.profiles.pending[profileFlightKey{pubkey: key, scope: scope}]
 		if active == nil || active.drained {
 			active = batch
 			owned = append(owned, key)
@@ -75,7 +135,7 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 		active.waiters++
 	}
 	if len(owned) > 0 {
-		c.startProfileBatch(ctx, owned, batch)
+		c.startProfileBatch(ctx, owned, batch, relays, selection, scope, single)
 	}
 	c.profiles.mu.Unlock()
 	defer func() {
@@ -126,6 +186,9 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Partial success is usable by the profile service.
 	if len(found) > 0 {
 		return found, nil
@@ -136,7 +199,8 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 // A batch uses the configured relay budget while at least one request
 // remains interested. Direct batches can wait for admission within the same
 // bounded slot and waiter limits, independent of the first caller.
-func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *profileBatch) {
+func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *profileBatch,
+	relays []string, selection relaySelection, scope profileScope, single bool) {
 	if c.lookupSlots != nil && c.profiles.batches >= cap(c.lookupSlots)+cap(c.directWaiters) {
 		batch.err = readmodel.ErrFallbackLookupBusy
 		close(batch.done)
@@ -159,7 +223,7 @@ func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *pr
 		}
 	}
 	for _, key := range keys {
-		c.profiles.pending[key] = batch
+		c.profiles.pending[profileFlightKey{pubkey: key, scope: scope}] = batch
 	}
 	c.profiles.batches++
 	go func() {
@@ -168,62 +232,75 @@ func (c *Client) startProfileBatch(ctx context.Context, keys []string, batch *pr
 			var err error
 			release, err = c.reserveLookup(work, "profile")
 			if err != nil {
-				c.completeProfileBatch(work, keys, batch, nil, err)
+				c.completeProfileBatch(work, keys, batch, scope, single, nil, err)
 				return
 			}
 		}
-		c.finishProfileBatch(work, keys, batch, release)
+		c.finishProfileBatch(work, keys, batch, release, relays, selection, scope, single)
 	}()
 }
 
-func (c *Client) queryProfiles(ctx context.Context, pubkeys, relays []string, fanout int) (map[string]readmodel.ObservedProfile, relayPage, error) {
+func (c *Client) queryProfiles(ctx context.Context, pubkeys []string, selection relaySelection) (map[string]readmodel.ObservedProfile, relayPage, error) {
 	targets := newLookupTargets(pubkeys, true)
 	targets.freshSince = c.now().Add(-profileRefreshMetadataAge).Unix()
-	page, err := c.queryRelayPages(ctx, "profile", relays, map[string]any{
+	page, err := c.querySelectedRelayPages(ctx, "profile", map[string]any{
 		"kinds":   []int{0},
 		"authors": pubkeys,
 		"limit":   len(pubkeys) * 2,
-	}, relayQueryOptions{targets: targets, fanout: fanout, freshness: profileFreshnessWindow, hedge: c.profileHedge})
+	}, relayQueryOptions{targets: targets, freshness: profileFreshnessWindow, hedge: c.profileHedge}, selection)
 	if err != nil {
 		return nil, page, err
 	}
 	return targets.observedProfiles(), page, page.incompleteError()
 }
 
-func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch, release func()) {
-	relays := c.profileLookupRelays()
+func (c *Client) finishProfileBatch(ctx context.Context, keys []string, batch *profileBatch, release func(),
+	relays []string, selection relaySelection, scope profileScope, single bool) {
 	budget := lookupEvaluationBudget(ctx, c.timeout)
-	found, page, err := c.queryProfiles(ctx, keys, relays, c.maxFanout)
+	if !slices.Equal(relayPrefix(relays, c.maxFanout), selection.required) {
+		metrics.IncLookupRelayEvaluation("profile", "selected")
+	}
+	found, page, err := c.queryProfiles(ctx, keys, selection)
 	release()
 	if ctx.Err() == nil && len(keys) == 1 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
 		c.maybeRefreshProfile(keys[0], found[keys[0]], page.relays)
 		c.maybeEvaluateLookup(ctx, "profile", keys[0], relays, budget, false)
 	}
-	c.completeProfileBatch(ctx, keys, batch, found, err)
+	c.completeProfileBatch(ctx, keys, batch, scope, single, found, err)
 }
 
 func (c *Client) completeProfileBatch(ctx context.Context, keys []string, batch *profileBatch,
-	found map[string]readmodel.ObservedProfile, err error) {
+	scope profileScope, single bool, found map[string]readmodel.ObservedProfile, err error) {
 	c.profiles.mu.Lock()
 	defer c.profiles.mu.Unlock()
 	batch.found, batch.err = found, err
 	c.profiles.batches--
-	expires := c.now().Add(time.Minute)
+	cacheable := err == nil && ctx.Err() == nil && batch.waiters > 0
+	if cacheable {
+		current := c.profileSelection(ctx, c.profileLookupRelays(), single)
+		cacheable = scope == c.profileScope(current)
+	}
 	for _, key := range keys {
-		if c.profiles.pending[key] == batch {
-			delete(c.profiles.pending, key)
+		flight := profileFlightKey{pubkey: key, scope: scope}
+		owned := c.profiles.pending[flight] == batch
+		if owned {
+			delete(c.profiles.pending, flight)
 		}
-		_, hit := found[key]
-		if hit || err != nil || ctx.Err() != nil || batch.waiters == 0 || len(key) != 64 {
+		if _, hit := found[key]; hit {
+			c.invalidateProfileNegatives(key)
 			continue
 		}
-		if len(c.profiles.misses) >= maxProfileMisses {
+		_, invalidated := batch.invalidated[key]
+		if !cacheable || !owned || invalidated || !isLookupKey(key) {
+			continue
+		}
+		if _, exists := c.profiles.misses[key]; !exists && len(c.profiles.misses) >= maxProfileMisses {
 			for victim := range c.profiles.misses {
 				delete(c.profiles.misses, victim)
 				break
 			}
 		}
-		c.profiles.misses[key] = expires
+		c.profiles.misses[key] = profileNegative{scope: scope, until: c.now().Add(time.Minute)}
 	}
 	close(batch.done)
 }
