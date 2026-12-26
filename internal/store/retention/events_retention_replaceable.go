@@ -80,7 +80,7 @@ func (s *Retention) PurgeSupersededReplaceableEvents(
 
 	started := time.Now()
 	var rows int64
-	err := s.guardedAuthorRecentDelete(ctx, func(_ pgx.Tx, q *retentiondb.Queries) error {
+	err := s.guardedAuthorRecentDelete(ctx, func(ctx context.Context, _ pgx.Tx, q *retentiondb.Queries) error {
 		var err error
 		rows, err = q.PurgeSupersededReplaceableEvents(ctx, retentiondb.PurgeSupersededReplaceableEventsParams{
 			Kinds:            int32Kinds(supersededReplaceableKinds),

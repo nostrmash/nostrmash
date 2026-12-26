@@ -172,3 +172,20 @@ func TestAuthorRecentCyclePartialAgeThenDeadlock(t *testing.T) {
 		t.Fatal("empty recovery did not complete")
 	}
 }
+
+func TestRetentionCycleDeadlineRequiresParentCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		worker, batch error
+		want          string
+	}{
+		{nil, context.DeadlineExceeded, "error"},
+		{nil, context.Canceled, "error"},
+		{context.Canceled, context.Canceled, "canceled"},
+		{context.DeadlineExceeded, context.DeadlineExceeded, "canceled"},
+		{context.Canceled, context.DeadlineExceeded, "error"},
+	} {
+		if got := retentionCycleResult(tc.worker, tc.batch, 5); got != tc.want {
+			t.Fatalf("worker=%v batch=%v result=%s, want %s", tc.worker, tc.batch, got, tc.want)
+		}
+	}
+}

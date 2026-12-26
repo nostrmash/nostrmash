@@ -121,7 +121,7 @@ const authorRecentDeleteLockSQL = `SELECT pg_try_advisory_xact_lock(hashtext('no
 // delete lock before touching any victim. Both direct child deletes and the
 // superseded parent delete (whose FK cascades into those children) use this
 // order. Failed try-locks roll back without waiting under the lifecycle fence.
-func (s *Retention) guardedAuthorRecentDelete(ctx context.Context, fn func(pgx.Tx, *retentiondb.Queries) error) error {
+func (s *Retention) guardedAuthorRecentDelete(ctx context.Context, fn func(context.Context, pgx.Tx, *retentiondb.Queries) error) error {
 	// Bound the retry envelope by the existing per-batch statement budget
 	// and by any earlier caller deadline.
 	ctx, cancel := context.WithTimeout(ctx, retentionStatementTimeout)
@@ -135,7 +135,7 @@ func (s *Retention) guardedAuthorRecentDelete(ctx context.Context, fn func(pgx.T
 			if !locked {
 				return lifecycle.ErrRetentionDeleteBusy
 			}
-			return fn(tx, q)
+			return fn(ctx, tx, q)
 		})
 		var dbErr *pgconn.PgError
 		if !errors.As(err, &dbErr) || dbErr.Code != "40P01" {
@@ -147,7 +147,7 @@ func (s *Retention) guardedAuthorRecentDelete(ctx context.Context, fn func(pgx.T
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(25*time.Millisecond + rand.N(75*time.Millisecond)):
+		case <-time.After(25*time.Millisecond + rand.N(75*time.Millisecond)): //nolint:gosec // G404: non-security deadlock jitter only.
 		}
 	}
 }

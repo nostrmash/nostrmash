@@ -275,7 +275,10 @@ func TestAuthorRecentDeleteRetryBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			txnIDs := map[string]bool{}
-			err = s.guardedAuthorRecentDelete(ctx, func(tx pgx.Tx, _ *retentiondb.Queries) error {
+			err = s.guardedAuthorRecentDelete(ctx, func(ctx context.Context, tx pgx.Tx, _ *retentiondb.Queries) error {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > retentionStatementTimeout {
+					t.Fatal("missing whole-batch retry budget")
+				}
 				var id string
 				if err := tx.QueryRow(ctx, "SELECT pg_current_xact_id()::text").Scan(&id); err != nil {
 					return err

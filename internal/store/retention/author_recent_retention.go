@@ -42,7 +42,7 @@ func (s *Retention) PruneAuthorRecentEventsByAge(ctx context.Context, olderThan 
 	}
 	started := time.Now()
 	var batch retentiondb.PruneAuthorRecentEventsByAgeRow
-	err := s.guardedAuthorRecentDelete(ctx, func(_ pgx.Tx, q *retentiondb.Queries) error {
+	err := s.guardedAuthorRecentDelete(ctx, func(ctx context.Context, _ pgx.Tx, q *retentiondb.Queries) error {
 		var err error
 		batch, err = q.PruneAuthorRecentEventsByAge(ctx, retentiondb.PruneAuthorRecentEventsByAgeParams{
 			CreatedBeforeUnix: olderThan.UTC().Unix(),
@@ -75,7 +75,7 @@ func (s *Retention) PruneAuthorRecentEventsByCap(
 
 	started := time.Now()
 	var page retentiondb.PruneAuthorRecentEventsByCapRow
-	err = s.guardedAuthorRecentDelete(ctx, func(_ pgx.Tx, q *retentiondb.Queries) error {
+	err = s.guardedAuthorRecentDelete(ctx, func(ctx context.Context, _ pgx.Tx, q *retentiondb.Queries) error {
 		var err error
 		page, err = q.PruneAuthorRecentEventsByCap(ctx, retentiondb.PruneAuthorRecentEventsByCapParams{
 			AfterAuthor:      afterAuthor,

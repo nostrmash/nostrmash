@@ -132,7 +132,7 @@ func (d retentionDrain) runCycle(ctx context.Context) (cycleErr error) {
 	var committed int64
 	if d.observeCycle {
 		defer func() {
-			result := retentionCycleResult(cycleErr, committed)
+			result := retentionCycleResult(ctx.Err(), cycleErr, committed)
 			metrics.ObserveRetentionCycle(d.metricTarget, result)
 			if cycleErr != nil && ctx.Err() == nil {
 				d.log.Error(d.failedEvent, d.withStatic("error", cycleErr, "result", result, "committed_rows", committed)...)
@@ -155,7 +155,7 @@ func (d retentionDrain) runCycle(ctx context.Context) (cycleErr error) {
 						select {
 						case <-ctx.Done():
 							return ctx.Err()
-						case <-time.After(time.Second + rand.N(2*time.Second)):
+						case <-time.After(time.Second + rand.N(2*time.Second)): //nolint:gosec // G404: non-security contention jitter only.
 						}
 						continue
 					}
@@ -194,9 +194,10 @@ func (d retentionDrain) runCycle(ctx context.Context) (cycleErr error) {
 	return ctx.Err()
 }
 
-func retentionCycleResult(err error, committed int64) string {
+func retentionCycleResult(parentErr, err error, committed int64) string {
 	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	// An internal statement or batch deadline is a failure while the worker is live.
+	case parentErr != nil && errors.Is(err, parentErr):
 		return "canceled"
 	case errors.Is(err, lifecycle.ErrRetentionDeleteBusy):
 		return "deferred"
