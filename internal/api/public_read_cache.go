@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"golang.org/x/sync/singleflight"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 const (
@@ -52,6 +55,7 @@ type publicReadItem struct {
 }
 
 type publicReadEntry struct {
+	reason       string
 	cacheControl string
 	status       int
 	contentType  string
@@ -101,6 +105,7 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 			return
 		}
 		if !c.allow(clientAddress(r), time.Now()) {
+			recordDirectLookupHTTPRejection(w, r, "public_read_rate_limit")
 			w.Header().Set("Content-Type", "application/json")
 			setRateLimitRetryAfter(w, 1/c.rate)
 			w.WriteHeader(http.StatusTooManyRequests)
@@ -109,17 +114,24 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 		}
 		key := r.URL.RequestURI()
 		if entry, ok := c.get(key, time.Now()); ok {
+			observeNoteReuse(r, false)
 			writePublicReadEntry(w, entry, c.ttl)
 			return
 		}
+		// Do reports shared=true for the leader too. Only callers whose
+		// closure did not run received another caller's result.
+		leader := false
 		shared, _, _ := c.flight.Do(key, func() (any, error) {
+			leader = true
 			if entry, ok := c.get(key, time.Now()); ok {
+				observeNoteReuse(r, false)
 				return entry, nil
 			}
 			captured := &publicReadCapture{header: make(http.Header)}
 			next.ServeHTTP(captured, r)
 			entry := publicReadEntry{
 				status:       captured.statusCode(),
+				reason:       captured.reason,
 				contentType:  captured.header.Get("Content-Type"),
 				body:         captured.body,
 				cacheControl: strings.Join(captured.header.Values("Cache-Control"), ", "),
@@ -130,6 +142,9 @@ func (c *PublicReadCache) Handler(next http.Handler) http.Handler {
 			}
 			return entry, nil
 		})
+		if !leader {
+			observeNoteReuse(r, true)
+		}
 		writePublicReadEntry(w, shared.(publicReadEntry), c.ttl)
 	})
 }
@@ -190,7 +205,16 @@ func (c *PublicReadCache) allow(addr string, now time.Time) bool {
 	return true
 }
 
+func observeNoteReuse(r *http.Request, joined bool) {
+	if directLookupShape(r) == readmodel.FallbackNoteSummary {
+		metrics.ObserveNoteSummaryReuse(joined)
+	}
+}
+
 func writePublicReadEntry(w http.ResponseWriter, entry publicReadEntry, ttl time.Duration) {
+	if entry.reason != "" {
+		markDirectOutcome(w, entry.reason)
+	}
 	if entry.contentType != "" {
 		w.Header().Set("Content-Type", entry.contentType)
 	}
@@ -243,6 +267,7 @@ func itoa(n int) string {
 }
 
 type publicReadCapture struct {
+	reason string
 	header http.Header
 	status int
 	body   []byte

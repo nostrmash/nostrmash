@@ -6,11 +6,16 @@ import (
 	"net/http"
 )
 
-// The two native writers are synchronous. Follow only the local compression
-// wrapper. No request-scoped writer reference escapes into detached work.
+// A public read can render into a private capture before it fans out to
+// one or more request writers. Only a fixed reason travels with that value.
+// No writer or request escapes into the shared entry.
 func markDirectOutcome(w http.ResponseWriter, result string) {
 	if gz, ok := w.(*gzipResponseWriter); ok {
 		w = gz.ResponseWriter
+	}
+	if capture, ok := w.(*publicReadCapture); ok && capture.status == 0 {
+		capture.reason = result
+		return
 	}
 	if sw, ok := w.(*statusWriter); ok && !sw.committed {
 		sw.reason = result

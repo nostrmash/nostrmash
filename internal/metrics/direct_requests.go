@@ -3,6 +3,9 @@ package metrics
 import "github.com/prometheus/client_golang/prometheus"
 
 var (
+	directReuse = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_direct_http_reuse_total", Help: "Primary note GET responses reused without executing the handler for this caller.",
+	}, []string{"surface", "source"})
 	directReceived = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nostrmash_direct_http_started_total", Help: "Native primary GET shapes entering request logging before admission.",
 	}, []string{"surface"})
@@ -14,7 +17,9 @@ var (
 	}, []string{"surface", "result"})
 )
 
-func registerDirectRequests() { registry.MustRegister(directReceived, directInFlight, directFinished) }
+func registerDirectRequests() {
+	registry.MustRegister(directReceived, directInFlight, directFinished, directReuse)
+}
 
 // DirectRequests caches the finite label set once at API startup. Other
 // binaries should not expose zero-valued series for an absent handler.
@@ -26,6 +31,8 @@ type DirectRequests struct {
 
 func NativeRequests() map[string]*DirectRequests {
 	ensureRegistered()
+	directReuse.WithLabelValues("note_summary", "cache")
+	directReuse.WithLabelValues("note_summary", "flight")
 	result := map[string]*DirectRequests{}
 	for _, surface := range []string{"event_by_id", "profile_by_pubkey", "note_summary", "profile_summary"} {
 		series := &DirectRequests{
@@ -53,4 +60,15 @@ func (d *DirectRequests) End(result string) {
 	}
 	c.Inc()
 	d.active.Dec()
+}
+
+// ObserveNoteSummaryReuse counts the source of a reused response separately
+// from the request terminal result, including shared non-cacheable failures.
+func ObserveNoteSummaryReuse(joined bool) {
+	ensureRegistered()
+	source := "cache"
+	if joined {
+		source = "flight"
+	}
+	directReuse.WithLabelValues("note_summary", source).Inc()
 }

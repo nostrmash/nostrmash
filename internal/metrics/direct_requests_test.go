@@ -24,6 +24,7 @@ func TestNativeRequestSeriesStartAtRoleActivation(t *testing.T) {
 	}
 	// Clear this test's labels between runs in the same process.
 	t.Cleanup(directReceived.Reset)
+	t.Cleanup(directReuse.Reset)
 	t.Cleanup(directInFlight.Reset)
 	t.Cleanup(directFinished.Reset)
 	count(0)
@@ -32,6 +33,6 @@ func TestNativeRequestSeriesStartAtRoleActivation(t *testing.T) {
 		if len(s) != 4 {
 			t.Fatal(len(s))
 		}
-		count(4 * (2 + 15))
+		count(4*(2+15) + 2)
 	}
 }
