@@ -55,6 +55,7 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 		observed, observationErr := s.hydrate(readmodel.WithFallbackSurface(ctx, readmodel.FallbackThreadFocus), id)
 		raw, err = s.reader.GetEventRawByID(ctx, id)
 		if errors.Is(err, readmodel.ErrNotFound) && threadReadThrough(id, observed, observationErr) {
+			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "read_through")
 			view.Event = observed
 			view.ReadThroughEventIDs = []string{id}
 			if _, parent := threadEventReference(observed); parent != "" && parent != id {
@@ -62,6 +63,24 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 			}
 			return view, nil
 		}
+		switch {
+		case err == nil:
+			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "recovered_local")
+		case !errors.Is(err, readmodel.ErrNotFound):
+			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "local_error")
+		case errors.Is(observationErr, readmodel.ErrEventWithheld):
+			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "policy_miss")
+		case observationErr != nil:
+			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, fallbackFailureResult(observationErr))
+		default:
+			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "relay_unconfirmed")
+		}
+	} else if err == nil {
+		observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "local_hit")
+	} else if focusMiss {
+		observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "local_miss")
+	} else {
+		observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "local_error")
 	}
 	if err != nil {
 		return view, err

@@ -38,6 +38,22 @@ func observeDirectLookup(ctx context.Context, entity, result string) {
 	if caller := readmodel.DirectLookupCaller(ctx, entity); caller != "" {
 		metrics.IncDirectLookupOutcome(string(readmodel.FallbackSurfaceFrom(ctx)), caller, result)
 	}
+	if readmodel.LookupOriginFrom(ctx) == readmodel.LookupOriginPrimal {
+		surface := readmodel.FallbackProfileByPubkey
+		if entity == fallbackEntityEvent {
+			surface = readmodel.FallbackEventByID
+		}
+		if result == "relay_miss" {
+			result = "relay_unconfirmed"
+		}
+		observePrimalLookup(ctx, surface, result)
+	}
+}
+
+func observePrimalLookup(ctx context.Context, surface readmodel.FallbackSurface, result string) {
+	if readmodel.LookupOriginFrom(ctx) == readmodel.LookupOriginPrimal {
+		metrics.IncPrimalLookupOutcome(string(surface), result)
+	}
 }
 
 func observeInitialLocal(ctx context.Context, lookup readmodel.FallbackSurface, err error) {
@@ -71,9 +87,19 @@ func observeInitialLocal(ctx context.Context, lookup readmodel.FallbackSurface, 
 
 func directFallbackFailure(ctx context.Context, surface, entity, key string, err, miss error) error {
 	if readmodel.DirectLookupCaller(ctx, entity) == "" {
+		observeDirectLookup(ctx, entity, fallbackFailureResult(err))
 		logFallbackInfraFailure(ctx, surface, entity, key, err, true)
 		return miss
 	}
+	result := fallbackFailureResult(err)
+	observeDirectLookup(ctx, entity, result)
+	if !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		logFallbackInfraFailure(ctx, surface, entity, key, err, false)
+	}
+	return fmt.Errorf("%w: %w", readmodel.ErrDirectLookupUnavailable, err)
+}
+
+func fallbackFailureResult(err error) string {
 	result := "relay_error"
 	var write *readmodel.LookupWriteError
 	switch {
@@ -88,11 +114,7 @@ func directFallbackFailure(ctx context.Context, surface, entity, key string, err
 	case errors.Is(err, readmodel.ErrFallbackLookupIncomplete):
 		result = "incomplete"
 	}
-	observeDirectLookup(ctx, entity, result)
-	if !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
-		logFallbackInfraFailure(ctx, surface, entity, key, err, false)
-	}
-	return fmt.Errorf("%w: %w", readmodel.ErrDirectLookupUnavailable, err)
+	return result
 }
 
 func logFallbackInfraFailure(
