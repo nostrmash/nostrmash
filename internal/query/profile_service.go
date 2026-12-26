@@ -82,11 +82,16 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		observeFallbackAttemptByEntity(fallbackEntityProfile)
 		foundByPubkey, fallbackErr := s.fallback.FetchProfilesByPubkeys(budgetCtx, allowedPubkeys)
-		if errors.Is(fallbackErr, readmodel.ErrProfileLookupCompletedMiss) && readmodel.WantsProfileMissEvidence(ctx) {
-			fallbackSpan.End(nil)
-			observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultMiss, time.Since(started))
-			observeDirectLookup(ctx, fallbackEntityProfile, "relay_miss")
-			return Profile{}, errors.Join(miss, readmodel.ErrProfileLookupCompletedMiss)
+		if errors.Is(fallbackErr, readmodel.ErrProfileLookupCompletedMiss) {
+			if s.policy.mode == trustModeOpen && readmodel.WantsProfileMissEvidence(ctx) {
+				fallbackSpan.End(nil)
+				observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultMiss, time.Since(started))
+				observeDirectLookup(ctx, fallbackEntityProfile, "relay_miss")
+				return Profile{}, errors.Join(miss, readmodel.ErrProfileLookupCompletedMiss)
+			}
+			// A policy-filtered reader keeps the legacy miss even when the
+			// allowed relay attempt completed. Do not expose policy eligibility.
+			fallbackErr = nil
 		}
 		if fallbackErr != nil {
 			lastErr = fallbackErr

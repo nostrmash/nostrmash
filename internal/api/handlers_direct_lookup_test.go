@@ -104,17 +104,19 @@ func TestProfileSummaryEvidencePreservesTheWireContract(t *testing.T) {
 	const key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name         string
+		mode         string
 		explicit     bool
 		fetchErr     error
 		statsMiss    bool
 		wantStatus   int
 		wantEvidence string
 	}{
-		{"completed explicit", true, readmodel.ErrProfileLookupCompletedMiss, false, 404, "completed-profile"},
-		{"legacy", false, nil, false, 404, ""},
-		{"incomplete", true, readmodel.ErrFallbackLookupIncomplete, false, 503, ""},
-		{"summary projection only", true, nil, true, 404, ""},
-		{"unconfirmed absence", true, nil, false, 404, ""},
+		{"completed explicit", "open", true, readmodel.ErrProfileLookupCompletedMiss, false, 404, "completed-profile"},
+		{"legacy", "open", false, nil, false, 404, ""},
+		{"incomplete", "open", true, readmodel.ErrFallbackLookupIncomplete, false, 503, ""},
+		{"summary projection only", "open", true, nil, true, 404, ""},
+		{"unconfirmed absence", "open", true, nil, false, 404, ""},
+		{"policy-filtered completed lookup", "prefer_trusted", true, readmodel.ErrProfileLookupCompletedMiss, false, 404, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := fakeEventReader{
@@ -129,6 +131,7 @@ func TestProfileSummaryEvidencePreservesTheWireContract(t *testing.T) {
 				},
 			}
 			h := mustNewHandlersWithOptions(t, reader, HandlersOptions{QueryOptions: query.ServiceOptions{
+				FallbackFetchTrustMode: tc.mode,
 				FallbackReader: query.AdaptFallbackReader(apiFakeFallbackReader{
 					fetchProfilesByPubkeysFn: func(ctx context.Context, _ []string) (map[string]readmodel.ObservedProfile, error) {
 						if readmodel.WantsProfileMissEvidence(ctx) != tc.explicit {
