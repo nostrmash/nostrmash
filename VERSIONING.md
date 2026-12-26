@@ -25,11 +25,11 @@ Release execution flow lives in `RELEASE.md`.
 
 ## Release tag contract
 
-- Release automation is tag-driven.
-- Tags matching `v*` trigger `.github/workflows/release.yml`.
+- A version tag prepares release artifacts and a draft. Publishing the draft is a separate action.
+- `.github/workflows/release.yml` accepts stable versions and numbered release candidates.
 - Preferred stable tag format is `vMAJOR.MINOR.PATCH` (for example `v1.4.0`).
 - Pre-release tags (for example `v1.5.0-rc.1`) are allowed when needed; treat them as non-stable signals in release communication.
-- Pre-release tags still trigger tag-driven release automation; they should be clearly marked as pre-release in release notes and downstream operator communication.
+- Mark release candidates as prereleases in GitHub and in downstream operator communication.
 
 If a change is not ready for an externally visible release, do not create a `v*` tag.
 

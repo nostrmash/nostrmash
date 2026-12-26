@@ -151,7 +151,7 @@ Current DB operations instrumented:
 Fallback lookup metrics:
 
 - `nostrmash_lookup_local_total{surface,result}` where `result` is `hit` or `miss`
-- `nostrmash_lookup_initial_local_total{surface,origin,result}` measures the initial local read before fallback. Native exact events, note summaries, exact profiles, profile summaries, batches and note enrichment have separate surfaces. The `primal` origin identifies compatible `events`, `user_profile` and `user_infos` calls. A batch hit means every requested entity was local. Local errors have their own result. Follow-up reads after guarded admission are excluded. The legacy local counter stays wired to its existing surfaces for current alerting.
+- `nostrmash_lookup_initial_local_total{surface,origin,result}` measures the initial local read before fallback. Native exact events, note summaries, exact profiles, profile summaries, batches and note enrichment have separate surfaces. The `primal` origin identifies compatible `events`, `user_profile` and `user_infos` calls over WebSocket and their exact and batch HTTP counterparts. A batch hit means every requested entity was local. Local errors have their own result. Follow-up reads after guarded admission are excluded. The legacy local counter stays wired to its existing surfaces for current alerting.
 - `nostrmash_lookup_fallback_total{entity,result}` where `entity` is one of `event`, `profile` and `result` is one of `attempt`, `hit`, `miss`, `error`
 - `nostrmash_lookup_fallback_latency_seconds{entity}`
 - `nostrmash_lookup_fallback_rejections_total{entity,surface}` counts lookups rejected before relay I/O by the bounded concurrency limit.
