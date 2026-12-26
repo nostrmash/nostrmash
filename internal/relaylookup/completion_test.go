@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -235,6 +236,55 @@ func TestBackgroundProfileRefreshUsesSecondaryAndGuardedWriter(t *testing.T) {
 			case keys := <-secondaryStarted:
 				t.Fatalf("duplicate refresh request: %v", keys)
 			default:
+			}
+		})
+	}
+}
+
+func TestRelayCoverageRequiresEOSEFromRequiredDestinations(t *testing.T) {
+	empty := func(conn *websocket.Conn, sub string, _ []string) {
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+	}
+	a, b, c := profileLookupRelay(t, empty), profileLookupRelay(t, empty), profileLookupRelay(t, empty)
+	client := NewClient([]string{a, b, c}, time.Second, 2)
+	for _, test := range []struct {
+		name     string
+		selected []string
+		complete bool
+	}{
+		{"same order", []string{a, b}, true},
+		{"same membership reordered", []string{b, a}, true},
+		{"required relay replaced", []string{a, c}, false},
+		{"required relay omitted", []string{a}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			page, err := client.querySelectedRelayPages(t.Context(), "event",
+				map[string]any{"ids": []string{strings.Repeat("a", 64)}}, relayQueryOptions{},
+				relaySelection{required: []string{a, b}, selected: test.selected, cooldown: "unchanged"})
+			if err != nil || page.complete != test.complete {
+				t.Fatalf("complete=%v err=%v, want complete=%v", page.complete, err, test.complete)
+			}
+		})
+	}
+	for _, test := range []struct {
+		name      string
+		cooldown  bool
+		preferred string
+	}{
+		{"cooled destination replaced", true, ""},
+		{"preferred destination substituted", false, c},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.cooldown {
+				client.markDialFailure(b)
+				t.Cleanup(func() { client.markDialSuccess(b) })
+			}
+			targets := newLookupTargets([]string{strings.Repeat("a", 64)}, false)
+			page, err := client.queryRelayPages(t.Context(), "event", []string{a, b, c},
+				map[string]any{"ids": []string{strings.Repeat("a", 64)}},
+				relayQueryOptions{targets: targets, fanout: 2, preferred: test.preferred})
+			if err != nil || page.complete || !slices.Equal(page.relays, []string{a, c}) {
+				t.Fatalf("complete=%v relays=%v err=%v", page.complete, page.relays, err)
 			}
 		})
 	}

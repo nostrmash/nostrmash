@@ -21,7 +21,15 @@ type relayQueryOptions struct {
 	ranked    bool
 }
 
+type relaySelection struct {
+	required  []string
+	selected  []string
+	cooldown  string
+	preferred bool
+}
+
 type relayResult struct {
+	url      string
 	page     relayPage
 	err      error
 	timedOut bool
@@ -46,15 +54,56 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 		}
 		relays = ranked
 	}
-	configured := relayPrefix(relays, fanout)
-	healthy := c.withoutCooledDownRelays(relays)
-	relays = selectLookupRelays(healthy, fanout, opts.preferred)
+	selection := c.selectRelayCoverage(relays, fanout, opts.preferred)
+	return c.querySelectedRelayPages(ctx, entity, filter, opts, selection)
+}
+
+func (c *Client) selectRelayCoverage(relays []string, fanout int, preferred string) relaySelection {
+	required := relayPrefix(relays, fanout)
+	healthy := c.readyRelays(relays)
+	cooldown := "unchanged"
+	if len(healthy) == 0 && len(relays) != 0 {
+		healthy = relays
+		cooldown = "all_cooling"
+	} else if !slices.Equal(required, relayPrefix(healthy, fanout)) {
+		cooldown = "skipped_required"
+	}
+	selected := selectLookupRelays(healthy, fanout, preferred)
+	return relaySelection{
+		required:  required,
+		selected:  selected,
+		cooldown:  cooldown,
+		preferred: !slices.Equal(selected, relayPrefix(healthy, fanout)),
+	}
+}
+
+func sameRelayCoverage(required, covered []string) bool {
+	return len(required) == len(covered) && coversRequiredRelays(required, covered)
+}
+
+func coversRequiredRelays(required, covered []string) bool {
+	for _, relay := range required {
+		if !slices.Contains(covered, relay) {
+			return false
+		}
+	}
+	return len(required) != 0
+}
+
+func (c *Client) querySelectedRelayPages(ctx context.Context, entity string, filter map[string]any, opts relayQueryOptions, selection relaySelection) (relayPage, error) {
+	relays := selection.selected
 	surface := string(readmodel.FallbackSurfaceFrom(ctx))
 	started := time.Now()
 	reason := "no_relays"
 	defer func() {
 		metrics.ObserveLookupFallbackExecution(entity, surface, reason, time.Since(started))
 	}()
+	metrics.AddLookupRelayCoverage(entity, "required", len(selection.required))
+	metrics.AddLookupRelayCoverage(entity, "selected", len(relays))
+	metrics.AddLookupRelayCoverage(entity, selection.cooldown, 1)
+	if selection.preferred {
+		metrics.AddLookupRelayCoverage(entity, "preferred_substitution", 1)
+	}
 	if len(relays) == 0 {
 		return relayPage{}, nil
 	}
@@ -62,8 +111,17 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 	relayCtx, cancelAll := context.WithCancel(ctx)
 	defer cancelAll()
 	updates := make(chan relayUpdate, len(relays))
-	coverageChanged := !slices.Equal(configured, relays)
-	out := relayPage{complete: !coverageChanged}
+	coverageChanged := !sameRelayCoverage(selection.required, relays)
+	switch {
+	case coverageChanged:
+		metrics.AddLookupRelayCoverage(entity, "different_membership", 1)
+	case !slices.Equal(selection.required, relays):
+		metrics.AddLookupRelayCoverage(entity, "order_only", 1)
+	default:
+		metrics.AddLookupRelayCoverage(entity, "same_order", 1)
+	}
+	out := relayPage{}
+	answered := make([]string, 0, len(relays))
 
 	lead := relays
 	var spare string
@@ -94,7 +152,6 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 			metrics.IncProfileRelayHedge("started")
 			startRelay(spare)
 		} else {
-			out.complete = false
 			out.timedOut = out.timedOut || errors.Is(relayCtx.Err(), context.DeadlineExceeded)
 		}
 		spare = ""
@@ -108,6 +165,7 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 	}()
 	stop := ""
 	successes := 0
+	contacted := 0
 	for pending > 0 || spare != "" {
 		if pending == 0 {
 			decideHedge()
@@ -144,18 +202,29 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 			result := update.result
 			out.timedOut = out.timedOut || result.timedOut
 			if result.err != nil {
-				out.complete = false
 				c.log.Debug("fallback_relay_query_failed", "error", result.err)
 				continue
 			}
 			successes++
-			out.complete = out.complete && result.page.complete
+			if result.page.contacted {
+				contacted++
+			}
+			if result.page.complete {
+				answered = append(answered, result.url)
+			}
 			out.events = append(out.events, result.page.events...)
 			if opts.maxEvents > 0 && len(out.events) >= opts.maxEvents {
 				stop = "event_limit"
 				cancelAll()
 			}
 		}
+	}
+	metrics.AddLookupRelayCoverage(entity, "contact_attempted", len(out.relays))
+	metrics.AddLookupRelayCoverage(entity, "req_written", contacted)
+	metrics.AddLookupRelayCoverage(entity, "valid_eose", len(answered))
+	out.complete = ctx.Err() == nil && coversRequiredRelays(selection.required, answered)
+	if out.complete {
+		metrics.AddLookupRelayCoverage(entity, "all_required_answered", 1)
 	}
 	if out.timedOut {
 		metrics.IncLookupFallbackTimeout(entity, surface)
@@ -186,7 +255,7 @@ func (c *Client) queryRelayPages(ctx context.Context, entity string, relays []st
 }
 
 func (c *Client) readSelectedRelay(ctx context.Context, entity, url string, filter map[string]any, opts relayQueryOptions, updates chan<- relayUpdate) {
-	var result relayResult
+	result := relayResult{url: url}
 	defer func() {
 		if r := recover(); r != nil {
 			result.err = fmt.Errorf("relay query panicked (%s): %v", url, r)
@@ -216,7 +285,7 @@ func (c *Client) readSelectedRelay(ctx context.Context, entity, url string, filt
 	case err == nil:
 		c.markDialSuccess(url)
 	}
-	result = relayResult{page: page, err: err, timedOut: page.timedOut || (err != nil && relayTimedOut(callCtx, err))}
+	result = relayResult{url: url, page: page, err: err, timedOut: page.timedOut || (err != nil && relayTimedOut(callCtx, err))}
 }
 
 func relayPrefix(relays []string, fanout int) []string {
