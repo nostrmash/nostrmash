@@ -2,7 +2,9 @@ package relaylookup
 
 import (
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,5 +251,31 @@ func TestRankingEvidenceCountsDistinctRecentCohorts(t *testing.T) {
 	count, distinct := countRankingEvidence(samples, now.Add(-rankingSampleLifetime))
 	if count != 3 || distinct != 2 {
 		t.Fatalf("ranking evidence count=%d, distinct=%d", count, distinct)
+	}
+}
+
+func TestFixedReferenceKeepsThreeSlotsAndDoesNotTrialSpareRelays(t *testing.T) {
+	var requested atomic.Int32
+	var spareRequested atomic.Int32
+	makeRelay := func(count *atomic.Int32) string {
+		return profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+			count.Add(1)
+			_ = conn.WriteJSON([]any{"EOSE", sub})
+		})
+	}
+	relays := []string{makeRelay(&requested), makeRelay(&requested), makeRelay(&requested), makeRelay(&spareRequested)}
+	client := NewSplitClient(Config{EventURLs: relays, Bounded: true, Timeout: time.Second, LookupSlots: 3, MaxFanout: 3})
+	if slots, optional := client.LookupCapacity(); slots != 3 || optional != 1 {
+		t.Fatalf("fixed lookup capacity = %d/%d", slots, optional)
+	}
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackEventByID, "http_client")
+	for _, id := range []string{strings.Repeat("a", 64), strings.Repeat("b", 64)} {
+		found, err := client.FetchObservedEventsByIDs(ctx, []string{id})
+		if len(found) != 0 || err != nil {
+			t.Fatalf("expected completed fixed-prefix miss: %v, %v", found, err)
+		}
+	}
+	if requested.Load() != 6 || spareRequested.Load() != 0 {
+		t.Fatalf("fixed arm contacts = %d prefix / %d spare", requested.Load(), spareRequested.Load())
 	}
 }

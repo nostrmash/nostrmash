@@ -52,16 +52,3 @@ func refreshEventFallbackRelays(
 	merged := client.SetRegistryRelays(ranked, staticURLs, max(fanout, 8))
 	log.Info("relay_fallback_event_relays", "relays", merged, "ranked_count", len(ranked))
 }
-
-func refreshConfiguredRankingEligibility(ctx context.Context, log *slog.Logger, client *relaylookup.Client, registry lookupRelayHealth) {
-	refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	configured := canonicalPublicHints(append(client.EventRelays(), client.ProfileRelays()...))
-	healthy, err := registry.FreshLookupRelaySet(refreshCtx, configured, time.Now().Add(-30*time.Minute))
-	if err != nil {
-		log.Warn("relay_fallback_ranking_health_refresh_failed", "error", err)
-		return
-	}
-	client.SetConfiguredRankingEligibility(healthy)
-	log.Info("relay_fallback_ranking_eligibility", "configured_count", len(configured), "healthy_count", len(healthy))
-}
