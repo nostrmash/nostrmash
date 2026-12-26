@@ -72,10 +72,17 @@ func (h *Handlers) projectPrimalNotification(ctx context.Context, eventID string
 			// fallback so a row is not dropped before the recipient is known.
 			mentioned := notificationMentionedEventID(draft.Args)
 			var mentionedAuthor string
-			if err := tx.QueryRow(ctx, `SELECT pubkey FROM events WHERE id = $1`, mentioned).Scan(&mentionedAuthor); err != nil || mentionedAuthor == "" || mentionedAuthor == author {
+			err := tx.QueryRow(ctx, `SELECT pubkey FROM events WHERE id = $1`, mentioned).Scan(&mentionedAuthor)
+			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
-			draft.Recipient = mentionedAuthor
+			if err != nil {
+				return fmt.Errorf("load quoted event notification recipient: %w", err)
+			}
+			draft.Recipient = notificationRecipient(mentionedAuthor)
+			if draft.Recipient == "" || draft.Recipient == author {
+				continue
+			}
 			draft.Args["mentioned_by"] = eventID
 		}
 		args, err := json.Marshal(draft.Args)
@@ -130,6 +137,7 @@ func primalNotificationDrafts(kind int, author string, eventID string, content s
 	out := make([]primalNotice, 0)
 	switch kind {
 	case 1:
+		parentAuthor = notificationRecipient(parentAuthor)
 		if parentAuthor != "" && parentAuthor != author {
 			typ := 6
 			if parentIsReply {
@@ -141,10 +149,16 @@ func primalNotificationDrafts(kind int, author string, eventID string, content s
 				"who_replied_to_it": author,
 			}})
 		}
-		for _, pubkey := range tagValueList(tags, "p") {
-			if pubkey == author || pubkey == parentAuthor {
+		seen := make(map[string]struct{})
+		for _, tag := range tags {
+			pubkey := notificationTagRecipient(tag)
+			if pubkey == "" || pubkey == author || pubkey == parentAuthor {
 				continue
 			}
+			if _, duplicate := seen[pubkey]; duplicate {
+				continue
+			}
+			seen[pubkey] = struct{}{}
 			out = append(out, primalNotice{Recipient: pubkey, Type: 7, Args: map[string]any{
 				"you_were_mentioned_in": eventID,
 			}})
@@ -156,11 +170,11 @@ func primalNotificationDrafts(kind int, author string, eventID string, content s
 			}})
 		}
 	case 6, 16:
-		target := firstTag(tags, "e")
+		target := firstTagValue(tags, "e")
 		if target == "" {
-			target = firstTag(tags, "a")
+			target = firstTagValue(tags, "a")
 		}
-		recipient := firstTag(tags, "p")
+		recipient := firstNotificationRecipient(tags)
 		if recipient != "" && recipient != author {
 			out = append(out, primalNotice{Recipient: recipient, Type: 5, Args: map[string]any{
 				"your_post":       target,
@@ -168,8 +182,8 @@ func primalNotificationDrafts(kind int, author string, eventID string, content s
 			}})
 		}
 	case 7:
-		target := firstTag(tags, "e")
-		recipient := firstTag(tags, "p")
+		target := firstTagValue(tags, "e")
+		recipient := firstNotificationRecipient(tags)
 		if recipient != "" && recipient != author {
 			out = append(out, primalNotice{Recipient: recipient, Type: 4, Args: map[string]any{
 				"your_post":    target,
@@ -178,11 +192,11 @@ func primalNotificationDrafts(kind int, author string, eventID string, content s
 			}})
 		}
 	case 9321:
-		recipient := firstTag(tags, "p")
+		recipient := firstNotificationRecipient(tags)
 		if recipient != "" && recipient != author {
 			sats, _, _ := nutzapAmount(tags)
 			out = append(out, primalNotice{Recipient: recipient, Type: 3, Args: map[string]any{
-				"your_post":     firstTag(tags, "e"),
+				"your_post":     firstTagValue(tags, "e"),
 				"who_zapped_it": author,
 				"satszapped":    sats,
 				"nutzap":        true,
@@ -190,48 +204,43 @@ func primalNotificationDrafts(kind int, author string, eventID string, content s
 		}
 	case 9735:
 		sender := zapReceiptSender(author, tags)
-		recipient := firstTag(tags, "p")
-		if recipient != "" && recipient != sender {
+		recipient := firstNotificationRecipient(tags)
+		if recipient != "" && recipient != author && recipient != sender {
 			sats := zapReceiptAmountSats(tags)
 			out = append(out, primalNotice{Recipient: recipient, Type: 3, Args: map[string]any{
-				"your_post":     firstTag(tags, "e"),
+				"your_post":     firstTagValue(tags, "e"),
 				"who_zapped_it": sender,
 				"satszapped":    sats,
 			}})
 		}
 	}
-	filtered := out[:0]
-	for _, draft := range out {
-		if draft.Type == 8 {
-			filtered = append(filtered, draft)
-			continue
-		}
-		if strings.TrimSpace(draft.Recipient) == "" || draft.Recipient == author {
-			continue
-		}
-		filtered = append(filtered, draft)
-	}
-	return filtered
+	return out
 }
 
-func tagValueList(tags [][]string, name string) []string {
-	out := make([]string, 0)
-	seen := map[string]struct{}{}
-	for _, tag := range tags {
-		if len(tag) < 2 || tag[0] != name {
-			continue
-		}
-		value := strings.TrimSpace(tag[1])
-		if value == "" {
-			continue
-		}
-		if _, ok := seen[value]; ok {
-			continue
-		}
-		seen[value] = struct{}{}
-		out = append(out, value)
+// A recipient key is derived only from a complete 32-byte hexadecimal
+// identifier. Case normalization lets compatible tags dedupe with canonical
+// event authors. The signed tag value itself is never changed.
+func notificationRecipient(value string) string {
+	if !isHex64(value) {
+		return ""
 	}
-	return out
+	return strings.ToLower(value)
+}
+
+func notificationTagRecipient(tag []string) string {
+	if len(tag) < 2 || tag[0] != "p" {
+		return ""
+	}
+	return notificationRecipient(tag[1])
+}
+
+func firstNotificationRecipient(tags [][]string) string {
+	for _, tag := range tags {
+		if recipient := notificationTagRecipient(tag); recipient != "" {
+			return recipient
+		}
+	}
+	return ""
 }
 
 func notificationMentionedEventID(args map[string]any) string {
@@ -257,14 +266,6 @@ func mentionEventIDs(tags [][]string) []string {
 	return out
 }
 
-func firstTag(tags [][]string, name string) string {
-	values := tagValueList(tags, name)
-	if len(values) == 0 {
-		return ""
-	}
-	return values[0]
-}
-
 func isUndefinedTable(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "42P01"
@@ -280,24 +281,24 @@ func (h *Handlers) RebuildPrimalNotifications(ctx context.Context, limit int) er
 	}
 	statements := []string{
 		`INSERT INTO primal_notifications (dedupe_key, pubkey, type, created_at, args)
-		 SELECT '4:' || target_pubkey || ':' || event_id, target_pubkey, 4, created_at,
+		 SELECT '4:' || lower(target_pubkey) || ':' || event_id, lower(target_pubkey), 4, created_at,
 		        jsonb_build_object('your_post', target_event_id, 'who_liked_it', reactor_pubkey, 'reaction', content)
 		 FROM reaction_events
-		 WHERE target_pubkey IS NOT NULL AND target_pubkey <> reactor_pubkey
+		 WHERE target_pubkey COLLATE "C" ~ '^[0-9A-Fa-f]{64}$' AND lower(target_pubkey) <> reactor_pubkey
 		 ORDER BY created_at DESC LIMIT $1
 		 ON CONFLICT (dedupe_key) DO NOTHING`,
 		`INSERT INTO primal_notifications (dedupe_key, pubkey, type, created_at, args)
-		 SELECT '5:' || target_pubkey || ':' || event_id, target_pubkey, 5, created_at,
+		 SELECT '5:' || lower(target_pubkey) || ':' || event_id, lower(target_pubkey), 5, created_at,
 		        jsonb_build_object('your_post', target_event_id, 'who_reposted_it', reposter_pubkey)
 		 FROM repost_events
-		 WHERE target_pubkey IS NOT NULL AND target_pubkey <> reposter_pubkey
+		 WHERE target_pubkey COLLATE "C" ~ '^[0-9A-Fa-f]{64}$' AND lower(target_pubkey) <> reposter_pubkey
 		 ORDER BY created_at DESC LIMIT $1
 		 ON CONFLICT (dedupe_key) DO NOTHING`,
 		`INSERT INTO primal_notifications (dedupe_key, pubkey, type, created_at, args)
-		 SELECT '3:' || receiver_pubkey || ':' || zap_receipt_id, receiver_pubkey, 3, created_at,
+		 SELECT '3:' || lower(receiver_pubkey) || ':' || zap_receipt_id, lower(receiver_pubkey), 3, created_at,
 		        jsonb_build_object('your_post', event_id, 'who_zapped_it', sender_pubkey, 'satszapped', amount_sats)
 		 FROM zap_receipts
-		 WHERE receiver_pubkey IS NOT NULL AND receiver_pubkey <> sender_pubkey
+		 WHERE receiver_pubkey COLLATE "C" ~ '^[0-9A-Fa-f]{64}$' AND lower(receiver_pubkey) <> sender_pubkey
 		 ORDER BY created_at DESC LIMIT $1
 		 ON CONFLICT (dedupe_key) DO NOTHING`,
 	}
