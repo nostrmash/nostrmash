@@ -3,8 +3,9 @@ package api_primal
 import (
 	"context"
 	"errors"
-	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"strings"
+
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 type wsFilterHandler func(context.Context, WSGateway, map[string]any, any) ([]any, error)
