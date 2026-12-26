@@ -161,3 +161,26 @@ func checkPrimaryNoteReadThrough(ctx context.Context, reader guardedNoteReader, 
 	}
 	return nil
 }
+
+// The exact route requires a writer disposition for an attributable note.
+// A busy writer cannot confirm whether that receipt passes canonical trust.
+func admitExactNote(
+	ctx context.Context,
+	persist func(context.Context, string, []readmodel.RelayEventObservation) (hydration.NoteAdmission, error),
+	id string,
+	observation readmodel.ObservedEvent,
+) (json.RawMessage, error) {
+	outcome, err := persist(ctx, id, observation.RelayObservations)
+	if err == nil || errors.Is(err, readmodel.ErrLookupReadThrough) {
+		return observation.RawJSON, err
+	}
+	if errors.Is(err, readmodel.ErrEventWithheld) {
+		return nil, err
+	}
+	reason, _ := hydration.LookupAdmissionFailure(err)
+	stage := "write_admission"
+	if outcome.Present {
+		stage = "write_follow_up"
+	}
+	return nil, &readmodel.LookupWriteError{Err: err, Stage: stage, Reason: reason}
+}
