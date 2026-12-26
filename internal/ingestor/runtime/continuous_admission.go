@@ -44,6 +44,7 @@ type continuousAdmission struct {
 	// relay connections. Waiting holds the connection's current message in place.
 	attempts <-chan time.Time
 	slot     chan struct{}
+	dispatch *continuousDispatch
 }
 
 func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, func(), error) {
@@ -77,6 +78,9 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 	guard := &continuousAdmission{
 		config: p, available: mount.available, baseline: slices.Clone(cfg.Relay.URLs),
 		attempts: ticker.C, slot: make(chan struct{}, p.ContinuousWrites),
+	}
+	if p.ContinuousDispatch {
+		guard.dispatch = newContinuousDispatch(guard)
 	}
 	return guard, ticker.Stop, nil
 }
@@ -171,26 +175,35 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 				return err
 			}
 			started = time.Now()
-			select {
-			case <-ctx.Done():
+			if g.dispatch != nil {
+				err = g.dispatch.acquire(ctx, dispatchClassFor(readmodel.AdmissionWorkload(workload)))
+				observe("dispatch_wait", started)
+				if err != nil {
+					interrupted("dispatch_wait")
+					return err
+				}
+			} else {
+				select {
+				case <-ctx.Done():
+					observe("slot_wait", started)
+					interrupted("slot_wait")
+					return ctx.Err()
+				case g.slot <- struct{}{}:
+				}
 				observe("slot_wait", started)
-				interrupted("slot_wait")
-				return ctx.Err()
-			case g.slot <- struct{}{}:
-			}
-			observe("slot_wait", started)
-			started = time.Now()
-			select {
-			case <-ctx.Done():
-				<-g.slot
+				started = time.Now()
+				select {
+				case <-ctx.Done():
+					g.releaseSlot()
+					observe("rate_wait", started)
+					interrupted("rate_wait")
+					return ctx.Err()
+				case <-g.attempts:
+				}
 				observe("rate_wait", started)
-				interrupted("rate_wait")
-				return ctx.Err()
-			case <-g.attempts:
 			}
-			observe("rate_wait", started)
 			if ctx.Err() != nil || g.check(time.Now()) != nil {
-				<-g.slot
+				g.releaseSlot()
 				interrupted("lease_recheck")
 				continue
 			}
@@ -211,8 +224,15 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 	}
 }
 
+func (g *continuousAdmission) releaseSlot() {
+	<-g.slot
+	if g.dispatch != nil {
+		g.dispatch.signal()
+	}
+}
+
 func (g *continuousAdmission) write(ctx context.Context, handler relay.MessageHandler, url string, payload []byte) error {
-	defer func() { <-g.slot }()
+	defer g.releaseSlot()
 	write, cancel := context.WithTimeout(ctx, continuousWriteTimeout)
 	defer cancel()
 	if err := handler(write, url, payload); err != nil {

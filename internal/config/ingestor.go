@@ -16,6 +16,7 @@ type IngestorRuntimeConfig struct {
 	ContinuousAdmission string
 	ContinuousRate      int
 	ContinuousWrites    int
+	ContinuousDispatch  bool
 	DynamicRelaySlots   int
 	DatasetEpoch        string
 	AdmissionMount      string
@@ -171,6 +172,7 @@ func LoadIngestor() (IngestorConfig, error) {
 			ContinuousAdmission: getEnv("INGESTOR_CONTINUOUS_ADMISSION", ""),
 			ContinuousRate:      continuousRate,
 			ContinuousWrites:    continuousWrites,
+			ContinuousDispatch:  getEnvBool("INGESTOR_CONTINUOUS_FAIR_DISPATCH", false),
 			DynamicRelaySlots:   dynamicSlots,
 			DatasetEpoch:        getEnv("NOSTRMASH_DATASET_EPOCH", ""),
 			AdmissionMount:      getEnv("INGESTOR_ADMISSION_MOUNT", ""),
