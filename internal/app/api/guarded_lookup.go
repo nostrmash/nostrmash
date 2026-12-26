@@ -132,7 +132,7 @@ func (r *noteRecovery) admitPrimary(
 			r.evidence.record(note.ID, noteTrustExcluded)
 		} else if !outcome.Present {
 			if transient {
-				r.enqueue(note, observation.RelayObservations)
+				r.enqueue(note, observation.RelayObservations, pressureRefusal(reason))
 			} else {
 				r.evidence.record(note.ID, noteAdmissionUnsuccessful)
 			}

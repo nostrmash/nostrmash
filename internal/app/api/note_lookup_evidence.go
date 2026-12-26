@@ -56,6 +56,7 @@ type noteLookupEvidence struct {
 	reader   guardedNoteReader
 	relays   []string
 	returns  *returnCohort
+	pressure *returnCohort
 	frontier func(context.Context) (int64, error)
 }
 

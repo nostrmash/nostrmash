@@ -58,6 +58,9 @@ func (e *noteLookupEvidence) returnResult(ctx context.Context, id string, entry 
 
 // A failing first read must not leave the entry open to count a later success.
 func (e *noteLookupEvidence) localRead(ctx context.Context, id string, err error) {
+	if e.pressure != nil {
+		e.pressure.observeReturn(id, readmodel.DirectLookupStarted(ctx), err)
+	}
 	if err == nil || errors.Is(err, readmodel.ErrNotFound) {
 		e.observe(ctx, id, err == nil)
 		return

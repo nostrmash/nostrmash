@@ -20,16 +20,17 @@ const returnWindow = 48 * time.Hour
 // a false return. No keys, identifiers, event contents or join tokens leave
 // the process. This state never participates in admission or serving.
 type returnCohort struct {
-	versioned   bool
-	mu          sync.Mutex
-	seed        maphash.Seed
-	seal        cipher.AEAD
-	limit       int
-	sampleEvery uint64
-	entries     map[uint64]*list.Element
-	order       list.List
-	record      func(string, string, string, int)
-	now         func() time.Time
+	versioned    bool
+	mu           sync.Mutex
+	seed         maphash.Seed
+	seal         cipher.AEAD
+	limit        int
+	sampleEvery  uint64
+	sampleOffset uint64
+	entries      map[uint64]*list.Element
+	order        list.List
+	record       func(string, string, string, int)
+	now          func() time.Time
 }
 
 type returnEntry struct {
@@ -60,7 +61,7 @@ func newReturnCohort(limit int, every uint64) (*returnCohort, error) {
 
 func (c *returnCohort) enroll(id, lane, proof string, created, expiry int64, size int) {
 	k := maphash.String(c.seed, id)
-	if k%c.sampleEvery != 0 || len(proof) != 64 {
+	if k%c.sampleEvery != c.sampleOffset || len(proof) != 64 {
 		return
 	}
 	c.mu.Lock()
@@ -94,7 +95,7 @@ func (c *returnCohort) take(id string, started time.Time) (returnEntry, string, 
 		return returnEntry{}, "", false
 	}
 	k := maphash.String(c.seed, id)
-	if k%c.sampleEvery != 0 {
+	if k%c.sampleEvery != c.sampleOffset {
 		return returnEntry{}, "", false
 	}
 	c.mu.Lock()

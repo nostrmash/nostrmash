@@ -247,6 +247,11 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			if err != nil {
 				return err
 			}
+			evidence.pressure, err = newPressureCohort(evidence.returns)
+			if err != nil {
+				return err
+			}
+			go evidence.pressure.sweep(ctx)
 			evidence.frontier = queryStore.NoteCohortFrontier
 			go evidence.returns.sweep(ctx)
 			observeNoteLocalLookup = evidence.localRead
