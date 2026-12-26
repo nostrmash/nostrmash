@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
@@ -157,7 +158,57 @@ func TestProfileLookupDoesNotCacheIncompleteReads(t *testing.T) {
 	}
 }
 
+func TestProfileMissDoesNotHideMetadataAfterRelayScopeChanges(t *testing.T) {
+	for _, change := range []string{"pool", "cooldown"} {
+		t.Run(change, func(t *testing.T) {
+			key, err := btcec.NewPrivateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer := buildSignedKind0Event(t, key, time.Now().Unix(), `{"name":"new profile"}`)
+			pubkey := newer["pubkey"].(string)
+			var misses atomic.Int32
+			missing := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+				misses.Add(1)
+				if err := conn.WriteJSON([]any{"EOSE", sub}); err != nil {
+					t.Error(err)
+				}
+			})
+			covered := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+				if err := conn.WriteJSON([]any{"EVENT", sub, newer}); err != nil {
+					t.Error(err)
+				}
+			})
+			client := NewSplitClient(Config{EventURLs: []string{missing, covered}, Timeout: time.Second, MaxFanout: 1})
+			ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
+			for range 2 {
+				if found, err := client.FetchProfilesByPubkeys(ctx, []string{pubkey}); err != nil || len(found) != 0 {
+					t.Fatalf("initial completed miss: %v, %v", found, err)
+				}
+			}
+			if misses.Load() != 1 {
+				t.Fatalf("unchanged scope did not reuse a completed miss: %d relay lookups", misses.Load())
+			}
+			if change == "pool" {
+				client.SetRegistryRelays([]string{covered}, nil, 1)
+			} else {
+				client.markDialFailure(missing)
+			}
+			found, err := client.FetchProfilesByPubkeys(ctx, []string{pubkey})
+			if err != nil || found[pubkey].MetadataEventID != newer["id"] {
+				t.Fatalf("changed scope lost signed metadata: %v, %v", found, err)
+			}
+		})
+	}
+}
+
 func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
+	t.Run("direct_owner", func(t *testing.T) { testProfileBatchOwnerDeadline(t, false) })
+	t.Run("optional_owner", func(t *testing.T) { testProfileBatchOwnerDeadline(t, true) })
+}
+
+func testProfileBatchOwnerDeadline(t *testing.T, optionalOwner bool) {
+	t.Helper()
 	ready, release := make(chan struct{}), make(chan struct{})
 	relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
 		close(ready)
@@ -170,7 +221,11 @@ func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
 	client := NewSplitClient(Config{ProfileURLs: []string{relay}, Bounded: true, Timeout: 2 * time.Second})
 	key := strings.Repeat("a", 64)
 	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
-	owner, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	ownerParent := ctx
+	if optionalOwner {
+		ownerParent = readmodel.WithFallbackSurface(t.Context(), readmodel.FallbackNoteEnrichment)
+	}
+	owner, cancel := context.WithTimeout(ownerParent, 500*time.Millisecond)
 	defer cancel()
 	first, follower := make(chan error, 1), make(chan error, 1)
 	go func() { _, err := client.FetchProfilesByPubkeys(owner, []string{key}); first <- err }()
@@ -183,7 +238,8 @@ func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
 	waitLookupTestCondition(t, func() bool {
 		client.profiles.mu.Lock()
 		defer client.profiles.mu.Unlock()
-		batch := client.profiles.pending[key]
+		selection := client.profileSelection(ctx, client.profileLookupRelays(), true)
+		batch := client.profiles.pending[profileFlightKey{pubkey: key, scope: client.profileScope(selection)}]
 		return batch != nil && batch.waiters == 2
 	})
 	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
@@ -192,5 +248,138 @@ func TestProfileBatchSurvivesItsFirstCallersDeadline(t *testing.T) {
 	close(release)
 	if err := <-follower; err != nil {
 		t.Fatalf("follower failed after independent owner canceled: %v", err)
+	}
+}
+
+func TestProfileCacheScopeReorderAndABATransition(t *testing.T) {
+	var aCalls, bCalls, cCalls atomic.Int32
+	empty := func(counter *atomic.Int32) string {
+		return profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+			counter.Add(1)
+			_ = conn.WriteJSON([]any{"EOSE", sub})
+		})
+	}
+	a, b, c := empty(&aCalls), empty(&bCalls), empty(&cCalls)
+	client := NewSplitClient(Config{EventURLs: []string{a, b, c}, Timeout: time.Second, MaxFanout: 2})
+	key := strings.Repeat("a", 64)
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileSummary, "http_client")
+	lookup := func(pool ...string) {
+		t.Helper()
+		client.SetRegistryRelays(pool, nil, len(pool))
+		found, err := client.FetchProfilesByPubkeys(ctx, []string{key})
+		if len(found) != 0 || err != nil {
+			t.Fatalf("complete scoped miss: %v, %v", found, err)
+		}
+	}
+	lookup(a, b, c)
+	lookup(b, a, c)
+	if aCalls.Load() != 1 || bCalls.Load() != 1 || cCalls.Load() != 0 {
+		t.Fatal("reordering covered relays caused cache churn")
+	}
+	// The unrelated destination at the end is caller-invisible at this fanout.
+	lookup(a, b)
+	if aCalls.Load() != 1 || bCalls.Load() != 1 {
+		t.Fatal("removing an unselected destination caused cache churn")
+	}
+	lookup(a, c, b)
+	lookup(a, b, c)
+	if aCalls.Load() != 3 || bCalls.Load() != 2 || cCalls.Load() != 1 {
+		t.Fatalf("network calls after A→B→A = %d/%d/%d", aCalls.Load(), bCalls.Load(), cCalls.Load())
+	}
+}
+
+func TestProfileCacheRejectsSupersededAndInvalidatedPublication(t *testing.T) {
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileByPubkey, "http_client")
+	a, b := "wss://a.example", "wss://b.example"
+	key := strings.Repeat("a", 64)
+	client := NewSplitClient(Config{EventURLs: []string{a}, Timeout: time.Second, MaxFanout: 1})
+	scopeA := client.profileScope(client.profileSelection(ctx, []string{a}, true))
+	flightA := profileFlightKey{pubkey: key, scope: scopeA}
+	publish := func(batch *profileBatch) {
+		t.Helper()
+		client.completeProfileBatch(ctx, []string{key}, batch, scopeA, true, nil, nil)
+		if _, cached := client.profiles.misses[key]; cached {
+			t.Fatal("published a stale profile negative")
+		}
+	}
+	batch := &profileBatch{done: make(chan struct{}), waiters: 1}
+	client.profiles.pending[flightA] = batch
+	client.profiles.batches++
+	client.SetRegistryRelays([]string{b}, nil, 1)
+	publish(batch)
+
+	// A completes after A→B→A and a successful refresh for this key.
+	client.SetRegistryRelays([]string{a}, nil, 1)
+	batch = &profileBatch{done: make(chan struct{}), waiters: 1}
+	client.profiles.pending[flightA] = batch
+	client.profiles.batches++
+	client.invalidateProfileNegatives(key)
+	publish(batch)
+
+	// A new owner of the same flight key must not be deleted or overwritten.
+	batch = &profileBatch{done: make(chan struct{}), waiters: 1}
+	replacement := &profileBatch{done: make(chan struct{}), waiters: 1}
+	client.profiles.pending[flightA] = replacement
+	client.profiles.batches += 2
+	publish(batch)
+	if client.profiles.pending[flightA] != replacement {
+		t.Fatal("stale completion removed the replacement flight")
+	}
+}
+
+func TestProfileLookupReprobesAllCoolingRelays(t *testing.T) {
+	var contacts atomic.Int32
+	empty := func(conn *websocket.Conn, sub string, _ []string) {
+		contacts.Add(1)
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+	}
+	a, b := profileLookupRelay(t, empty), profileLookupRelay(t, empty)
+	client := NewClient([]string{a, b}, time.Second, 2)
+	client.markDialFailure(a)
+	client.markDialFailure(b)
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileSummary, "http_client")
+	for range 2 {
+		if _, err := client.FetchProfilesByPubkeys(ctx, []string{strings.Repeat("a", 64)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if contacts.Load() != 2 {
+		t.Fatalf("shared completed reprobe should contact each relay once, got %d", contacts.Load())
+	}
+}
+
+func TestProfileFilterLimitCannotProveAnotherAuthorMissing(t *testing.T) {
+	key, err := btcec.NewPrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	var events []map[string]any
+	for age := range 4 {
+		events = append(events, buildSignedKind0Event(t, key, now-int64(age), "{}"))
+	}
+	pubkey := events[0]["pubkey"].(string)
+	absent := strings.Repeat("a", 64)
+	var contacts atomic.Int32
+	relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, authors []string) {
+		contacts.Add(1)
+		if len(authors) == 2 {
+			for _, event := range events {
+				_ = conn.WriteJSON([]any{"EVENT", sub, event})
+			}
+		}
+		_ = conn.WriteJSON([]any{"EOSE", sub})
+	})
+	ctx := readmodel.WithDirectLookup(t.Context(), readmodel.FallbackProfileSummary, "http_client")
+	client := NewClient([]string{relay}, time.Second, 1)
+	found, err := client.FetchProfilesByPubkeys(ctx, []string{pubkey, absent})
+	if len(found) != 1 || err != nil {
+		t.Fatalf("partial success should still be returned: %v, %v", found, err)
+	}
+	if _, err := client.FetchProfilesByPubkeys(ctx, []string{absent}); err != nil {
+		t.Fatal(err)
+	}
+	if contacts.Load() != 2 {
+		t.Fatal("filter-limit completion was reused for an unobserved author")
 	}
 }

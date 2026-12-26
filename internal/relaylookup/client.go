@@ -666,6 +666,8 @@ func queryRelay(
 	readBytes := 0
 	firstValid := false
 	badEvent := false
+	filterLimit, _ := filter["limit"].(int)
+	matchingEvents := 0
 	issues := make(map[string]struct{})
 	recordIssue := func(issue string) {
 		if _, seen := issues[issue]; !seen {
@@ -713,6 +715,9 @@ func queryRelay(
 				responseResult = "relay_closed"
 			} else if badEvent {
 				responseResult = "eose_invalid"
+			} else if accept != nil && filterLimit > 0 && matchingEvents >= filterLimit {
+				// An EOSE at the filter limit can hide another requested author.
+				responseResult = "eose_at_filter_limit"
 			} else {
 				out.complete = true
 				responseResult = "eose"
@@ -728,6 +733,7 @@ func queryRelay(
 			}
 			obs := readmodel.RelayEventObservation{RawJSON: bytes.TrimSpace(envelope[2])}
 			if matches {
+				matchingEvents++
 				obs.RelayURL, obs.ObservedAt = relayURL, received
 			} else {
 				recordIssue("wrong_subscription")
