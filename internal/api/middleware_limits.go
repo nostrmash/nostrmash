@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
 // HTTPRateLimitOptions controls API-side per-client request limiting.
@@ -19,11 +21,15 @@ type HTTPRateLimitOptions struct {
 	SuggestRPM      int
 	PublicStatsRPM  int
 	PersonalizedRPM int
+	CallerShadow    *CallerShadow
 }
 
 // WithHTTPRateLimit applies per-IP token-bucket limits for public HTTP APIs.
 func WithHTTPRateLimit(opts HTTPRateLimitOptions, next http.Handler) http.Handler {
 	limiter := newRateLimiter(opts)
+	if opts.CallerShadow != nil {
+		limiter.shadowCohort = "legacy"
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isRateLimitExemptPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
@@ -38,7 +44,13 @@ func WithHTTPRateLimit(opts HTTPRateLimitOptions, next http.Handler) http.Handle
 		if clientIP == "" {
 			clientIP = "unknown"
 		}
-		if !limiter.allow(clientIP+":"+plan.bucket, plan.rpm, plan.burst, time.Now()) {
+		now := time.Now()
+		allowed := limiter.allow(clientIP+":"+plan.bucket, plan.rpm, plan.burst, now)
+		if opts.CallerShadow != nil {
+			opts.CallerShadow.observe(r, plan, now, allowed)
+		}
+		if !allowed {
+			metrics.IncHTTPRateLimitRejection("ingress", plan.bucket)
 			recordDirectLookupHTTPRejection(r, "rate_limit")
 			setRateLimitRetryAfter(w, 60/float64(plan.rpm))
 			writeError(r.Context(), w, http.StatusTooManyRequests, "rate_limited", "too many requests")
@@ -75,10 +87,12 @@ type rateLimitPlan struct {
 }
 
 type rateLimiter struct {
-	mu        sync.Mutex
-	buckets   map[string]rateBucket
-	opts      HTTPRateLimitOptions
-	lastSweep time.Time
+	mu           sync.Mutex
+	buckets      map[string]rateBucket
+	opts         HTTPRateLimitOptions
+	lastSweep    time.Time
+	maxKeys      int
+	shadowCohort string
 }
 
 // Bucket eviction bounds are chosen so eviction is semantically lossless: any
@@ -104,9 +118,9 @@ func newRateLimiter(opts HTTPRateLimitOptions) *rateLimiter {
 // sweepLocked drops buckets idle long enough to be fully refilled. Callers
 // must hold l.mu. Runs at most once per bucketSweepInterval so the map scan
 // cost is amortized across requests instead of needing a janitor goroutine.
-func (l *rateLimiter) sweepLocked(now time.Time) {
+func (l *rateLimiter) sweepLocked(now time.Time) bool {
 	if now.Sub(l.lastSweep) < bucketSweepInterval {
-		return
+		return false
 	}
 	l.lastSweep = now
 	for key, b := range l.buckets {
@@ -114,6 +128,7 @@ func (l *rateLimiter) sweepLocked(now time.Time) {
 			delete(l.buckets, key)
 		}
 	}
+	return true
 }
 
 func (l *rateLimiter) planForRequest(r *http.Request) rateLimitPlan {
@@ -168,17 +183,28 @@ func (l *rateLimiter) planForRequest(r *http.Request) rateLimitPlan {
 }
 
 func (l *rateLimiter) allow(key string, rpm int, burst int, now time.Time) bool {
+	allowed, _ := l.check(key, rpm, burst, now)
+	return allowed
+}
+
+func (l *rateLimiter) check(key string, rpm int, burst int, now time.Time) (allowed, tracked bool) {
 	if rpm <= 0 {
-		return true
+		return true, true
 	}
 	if burst <= 0 {
 		burst = 1
 	}
 	refillPerSecond := float64(rpm) / 60.0
 	l.mu.Lock()
+	if swept := l.sweepLocked(now); swept && l.shadowCohort != "" {
+		active := len(l.buckets)
+		defer metrics.ObserveHTTPCallerBucketCount(l.shadowCohort, active)
+	}
 	defer l.mu.Unlock()
-	l.sweepLocked(now)
-	b := l.buckets[key]
+	b, exists := l.buckets[key]
+	if !exists && l.maxKeys > 0 && len(l.buckets) >= l.maxKeys {
+		return true, false
+	}
 	if b.last.IsZero() {
 		b.last = now
 		b.tokens = float64(burst)
@@ -193,11 +219,11 @@ func (l *rateLimiter) allow(key string, rpm int, burst int, now time.Time) bool 
 	b.last = now
 	if b.tokens < 1.0 {
 		l.buckets[key] = b
-		return false
+		return false, true
 	}
 	b.tokens -= 1.0
 	l.buckets[key] = b
-	return true
+	return true, true
 }
 
 type publicEndpointClass string

@@ -128,9 +128,8 @@ func requestPathTemplate(r *http.Request) string {
 var cloudflareWorkersSubrequestIP = net.ParseIP("2a06:98c0:3600::103")
 
 // websiteVisitorIPHeader carries the page visitor when the connecting address
-// is the shared Worker address above. A normal client cannot set
-// CF-Connecting-IP, and Cloudflare sets CF-Worker to the zone that owns the
-// Worker, so the pair is not spoofable from the public edge.
+// is the shared Worker address above. This is a legacy rate-limit heuristic.
+// The headers alone do not authenticate the Worker or the origin hop.
 const websiteVisitorIPHeader = "X-NostrMash-Visitor-IP"
 
 // requestClientIP returns the best-effort originating client address.
@@ -148,11 +147,11 @@ const websiteVisitorIPHeader = "X-NostrMash-Visitor-IP"
 //  4. left-most X-Forwarded-For hop (original client)
 //  5. RemoteAddr host
 //
-// Only syntactically valid IPs are accepted from headers so a garbage or
-// spoofed value cannot create unbounded limiter keys.
+// Headers supply legacy bucket hints. Verified attribution is independent
+// and requires an authenticated assertion from the immediate proxy.
 func requestClientIP(r *http.Request) string {
 	cfIP := parseClientIP(r.Header.Get("CF-Connecting-IP"))
-	if isCloudflareWorkersSubrequest(cfIP) && isTrustedWebsiteWorker(r.Header.Get("CF-Worker")) {
+	if isCloudflareWorkersSubrequest(cfIP) && isWebsiteWorkerHint(r.Header.Get("CF-Worker")) {
 		if ip := workerForwardedVisitor(r); ip != "" {
 			return ip
 		}
@@ -174,7 +173,7 @@ func isCloudflareWorkersSubrequest(ip string) bool {
 	return parsed != nil && cloudflareWorkersSubrequestIP != nil && parsed.Equal(cloudflareWorkersSubrequestIP)
 }
 
-func isTrustedWebsiteWorker(zone string) bool {
+func isWebsiteWorkerHint(zone string) bool {
 	switch strings.ToLower(strings.TrimSpace(zone)) {
 	case "nostrmash.com":
 		return true
