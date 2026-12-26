@@ -22,8 +22,9 @@ const (
 )
 
 type noteRecoveryTask struct {
-	note     store.GuardedNoteSource
-	receipts []readmodel.RelayEventObservation
+	pressureOnly bool
+	note         store.GuardedNoteSource
+	receipts     []readmodel.RelayEventObservation
 }
 
 type noteRecoveryReader interface {
@@ -67,7 +68,7 @@ func (r *noteRecovery) persist(ctx context.Context, id string, receipts []readmo
 	return outcome, err
 }
 
-func (r *noteRecovery) enqueue(note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation) {
+func (r *noteRecovery) enqueue(note store.GuardedNoteSource, receipts []readmodel.RelayEventObservation, pressureOnly bool) {
 	if r.tasks == nil {
 		metrics.IncNoteRecovery("queue", "disabled")
 		return
@@ -84,7 +85,7 @@ func (r *noteRecovery) enqueue(note store.GuardedNoteSource, receipts []readmode
 	}
 	r.pending[note.ID] = struct{}{}
 	r.evidence.record(note.ID, noteDeferred)
-	r.tasks <- noteRecoveryTask{note: note, receipts: slices.Clone(r.approvedReceipts(receipts))}
+	r.tasks <- noteRecoveryTask{pressureOnly: pressureOnly, note: note, receipts: slices.Clone(r.approvedReceipts(receipts))}
 	metrics.IncNoteRecovery("queue", "queued")
 }
 
@@ -171,11 +172,15 @@ func (r *noteRecovery) retry(task noteRecoveryTask) {
 			if outcome.Present {
 				return
 			}
+			task.pressureOnly = task.pressureOnly && pressureRefusal(reason) && !outcome.Inserted
 			if !transient {
 				r.evidence.record(task.note.ID, noteAdmissionUnsuccessful)
 				return
 			}
 		}
+	}
+	if task.pressureOnly && r.evidence.pressure != nil {
+		r.evidence.pressure.observePressure(task)
 	}
 	metrics.IncNoteRecovery("retry", "exhausted")
 	r.evidence.record(task.note.ID, noteAdmissionUnsuccessful)

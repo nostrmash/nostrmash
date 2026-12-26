@@ -137,8 +137,8 @@ func TestNoteRecoveryRetriesOnlyFreshApprovedVisibleReceipts(t *testing.T) {
 		unknown.RelayURL = "wss://unapproved.example"
 		stale := receipt
 		stale.ObservedAt = stale.ObservedAt.Add(-10 * time.Second)
-		r.enqueue(note, []readmodel.RelayEventObservation{unknown, stale, receipt})
-		r.enqueue(note, []readmodel.RelayEventObservation{receipt})
+		r.enqueue(note, []readmodel.RelayEventObservation{unknown, stale, receipt}, false)
+		r.enqueue(note, []readmodel.RelayEventObservation{receipt}, false)
 		if len(r.tasks) != 1 {
 			t.Fatalf("duplicate queued writes: %d", len(r.tasks))
 		}
