@@ -136,8 +136,11 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 	if len(normalized) == 0 {
 		return UserInfosResult{}, fmt.Errorf("pubkeys must include at least one non-empty value")
 	}
+	origin := string(readmodel.LookupOriginFrom(ctx))
+	metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "started", len(normalized))
 	profilesByPubkey, err := s.reader.GetProfilesByPubkeys(ctx, normalized)
 	if err != nil {
+		metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "local_error", len(normalized))
 		observeInitialLocal(ctx, readmodel.FallbackProfileBatch, err)
 		observePrimalLookup(ctx, readmodel.FallbackProfileBatch, "local_error")
 		return UserInfosResult{}, err
@@ -149,6 +152,7 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 		}
 		missing = append(missing, pubkey)
 	}
+	metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "local_hit", len(normalized)-len(missing))
 	if len(missing) == 0 {
 		metrics.ObserveLookupLocal("profile_batch", true)
 		observeInitialLocal(ctx, readmodel.FallbackProfileBatch, nil)
@@ -157,11 +161,13 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 		metrics.ObserveLookupLocal("profile_batch", false)
 		observeInitialLocal(ctx, readmodel.FallbackProfileBatch, readmodel.ErrNotFound)
 		if s.fallback == nil {
+			metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "fallback_disabled", len(missing))
 			observePrimalLookup(ctx, readmodel.FallbackProfileBatch, "fallback_disabled")
 		}
 	}
 	if len(missing) > 0 && s.fallback != nil {
 		allowedPubkeys, allTrusted := s.policy.admitProfiles(ctx, missing, fallbackLookupDirect)
+		metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "policy_miss", len(missing)-len(allowedPubkeys))
 		if len(allowedPubkeys) == 0 {
 			observePrimalLookup(ctx, readmodel.FallbackProfileBatch, "policy_miss")
 			goto buildResult
@@ -201,8 +207,13 @@ func (s profileService) GetProfiles(ctx context.Context, pubkeys []string) (User
 			}
 		}
 
+		if lastErr == nil {
+			metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "relay_hit", len(fallbackProfiles))
+			metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, "relay_unconfirmed", len(allowedPubkeys)-len(fallbackProfiles))
+		}
 		fallbackSpan.End(lastErr)
 		if lastErr != nil {
+			metrics.AddLookupBatchKeys(fallbackEntityProfile, origin, fallbackFailureResult(lastErr), len(allowedPubkeys))
 			observePrimalLookup(ctx, readmodel.FallbackProfileBatch, fallbackFailureResult(lastErr))
 			observeFallbackResultByEntity(fallbackEntityProfile, fallbackResultError, time.Since(started))
 			logFallbackBatchInfraFailure(ctx, "profile_batch", fallbackEntityProfile, missing, lastErr, true)

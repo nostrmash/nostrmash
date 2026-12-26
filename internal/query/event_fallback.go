@@ -132,6 +132,8 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 		}
 		missing = append(missing, id)
 	}
+	origin := string(readmodel.LookupOriginFrom(ctx))
+	metrics.AddLookupBatchKeys(fallbackEntityEvent, origin, "local_hit", len(normalizedIDs)-len(missing))
 	if len(missing) == 0 {
 		metrics.ObserveLookupLocal("event_batch", true)
 		observeInitialLocal(ctx, readmodel.FallbackEventBatch, nil)
@@ -141,11 +143,13 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 	metrics.ObserveLookupLocal("event_batch", false)
 	observeInitialLocal(ctx, readmodel.FallbackEventBatch, readmodel.ErrNotFound)
 	if s.fallback == nil {
+		metrics.AddLookupBatchKeys(fallbackEntityEvent, origin, "fallback_disabled", len(missing))
 		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "fallback_disabled")
 		return found, nil
 	}
 	allowed, strict := s.policy.eventAdmission(fallbackLookupDirect)
 	if !allowed {
+		metrics.AddLookupBatchKeys(fallbackEntityEvent, origin, "policy_miss", len(missing))
 		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "policy_miss")
 		return found, nil
 	}
@@ -188,9 +192,14 @@ func (s eventService) mergeEventsWithFallback(ctx context.Context, normalizedIDs
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultError, time.Since(started))
 		logFallbackBatchInfraFailure(ctx, "event_batch", fallbackEntityEvent, missing, lastErr, true)
+		metrics.AddLookupBatchKeys(fallbackEntityEvent, origin, fallbackFailureResult(lastErr), len(missing))
 		observePrimalLookup(ctx, readmodel.FallbackEventBatch, fallbackFailureResult(lastErr))
 		return found, nil
 	}
+	// Only keys in remaining can enter fallbackFound. A previous attempt
+	// error discards accumulated results on the existing return path above.
+	metrics.AddLookupBatchKeys(fallbackEntityEvent, origin, "relay_hit", len(fallbackFound))
+	metrics.AddLookupBatchKeys(fallbackEntityEvent, origin, "relay_unconfirmed", len(missing)-len(fallbackFound))
 	if len(fallbackFound) == 0 {
 		observePrimalLookup(ctx, readmodel.FallbackEventBatch, "relay_unconfirmed")
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultMiss, time.Since(started))
