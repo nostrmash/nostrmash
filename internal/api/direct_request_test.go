@@ -139,7 +139,8 @@ func TestNativeShapesAndTerminalWrites(t *testing.T) {
 	h.ServeHTTP(shortDirectWrite{httptest.NewRecorder()}, httptest.NewRequest("GET", "/api/v1/notes/x/summary", nil))
 	vals := directMetrics(t)
 	key := "nostrmash_direct_http_finished_total{result=\"write_failure\",surface=\"note_summary\"}"
-	if len(vals) != 17 || vals[key]-before[key] != 1 {
+	// 15 terminal reasons, starts, in-flight and the two anonymous reuse counters.
+	if len(vals) != 19 || vals[key]-before[key] != 1 {
 		t.Errorf("series=%d write failures=%d", len(vals), vals[key]-before[key])
 	}
 }

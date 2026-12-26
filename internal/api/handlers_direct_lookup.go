@@ -68,7 +68,11 @@ func recordDirectLookupHTTPRejection(w http.ResponseWriter, r *http.Request, rea
 	if surface == "" {
 		return
 	}
-	markDirectOutcome(w, reason)
+	terminal := reason
+	if reason == "public_read_rate_limit" {
+		terminal = "rate_limit"
+	}
+	markDirectOutcome(w, terminal)
 	metrics.IncDirectLookupHTTPRejection(string(surface), directLookupCaller(r), reason)
 }
 
