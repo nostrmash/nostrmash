@@ -564,7 +564,7 @@ func (q *Queries) PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Contex
 	return i, err
 }
 
-const purgeSupersededReplaceableEvents = `-- name: PurgeSupersededReplaceableEvents :execrows
+const purgeSupersededReplaceableEvents = `-- name: PurgeSupersededReplaceableEvents :one
 WITH unqueue_winners AS (
     DELETE FROM replaceable_event_purge p
     WHERE EXISTS (
@@ -660,10 +660,21 @@ deleted_events AS (
     DELETE FROM events e
     USING candidates c
     WHERE e.id = c.event_id
+    RETURNING e.pubkey, e.created_at
+),
+dequeued AS (
+    DELETE FROM replaceable_event_purge p
+    USING candidates c
+    WHERE p.event_id = c.event_id
+    RETURNING p.event_id
 )
-DELETE FROM replaceable_event_purge p
-USING candidates c
-WHERE p.event_id = c.event_id
+SELECT (SELECT count(*) FROM dequeued)::bigint AS dequeued_count,
+       ARRAY(
+          SELECT DISTINCT d.pubkey
+          FROM deleted_events d
+          JOIN profile_public_stats s ON s.pubkey=d.pubkey AND s.time_joined=d.created_at
+          ORDER BY d.pubkey
+       )::text[] AS affected_authors
 `
 
 type PurgeSupersededReplaceableEventsParams struct {
@@ -673,23 +684,29 @@ type PurgeSupersededReplaceableEventsParams struct {
 	DeadGraceBefore  pgtype.Timestamptz
 }
 
+type PurgeSupersededReplaceableEventsRow struct {
+	DequeuedCount   int64
+	AffectedAuthors []string
+}
+
 // Candidates are stamped into replaceable_event_purge when a newer version
 // displaces the current winner, and when a losing version is derived. Cost follows the queued
 // backlog, not the size of events. The queue has no foreign key, so this
 // statement removes both the event and its queue row. gone drops ids whose
 // event was deleted by something else. A queued id that is the current
 // replaceable_state winner is removed from the queue and is not deleted.
-func (q *Queries) PurgeSupersededReplaceableEvents(ctx context.Context, arg PurgeSupersededReplaceableEventsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, purgeSupersededReplaceableEvents,
+// Use the rows actually deleted. The next statement sees the retained
+// sources after the entire batch has been removed.
+func (q *Queries) PurgeSupersededReplaceableEvents(ctx context.Context, arg PurgeSupersededReplaceableEventsParams) (PurgeSupersededReplaceableEventsRow, error) {
+	row := q.db.QueryRow(ctx, purgeSupersededReplaceableEvents,
 		arg.RowLimit,
 		arg.Kinds,
 		arg.SupersededBefore,
 		arg.DeadGraceBefore,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+	var i PurgeSupersededReplaceableEventsRow
+	err := row.Scan(&i.DequeuedCount, &i.AffectedAuthors)
+	return i, err
 }
 
 const purgeUntrustedAuthorEventHashtags = `-- name: PurgeUntrustedAuthorEventHashtags :execrows
