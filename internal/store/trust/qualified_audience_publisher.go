@@ -415,11 +415,18 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 		if _, err := tx.Exec(ctx, `DELETE FROM qualified_audience_counts; DELETE FROM qualified_audience_count_seal`); err != nil {
 			return err
 		}
+		// Keep the migration 173 predicate before grouping and LIMIT. Each
+		// LIKE underscore matches one character. Reject non-lowercase-hex
+		// separately to avoid a 64-fold regex repetition on every edge.
+		// Both predicates can use the column statistics. A length function
+		// here can underestimate the input and cause a spilling sort.
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO qualified_audience_counts(pubkey,follower_count)
 			SELECT e.followed_pubkey,count(*)
 			FROM follower_edges e JOIN qualified_audience_voters v ON v.pubkey=e.follower_pubkey
-			WHERE e.followed_pubkey <> e.follower_pubkey AND e.followed_pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
+			WHERE e.followed_pubkey <> e.follower_pubkey
+			  AND e.followed_pubkey COLLATE "C" LIKE repeat('_',64)
+			  AND e.followed_pubkey COLLATE "C" !~ '[^0-9a-f]'
 			GROUP BY e.followed_pubkey
 			LIMIT $1
 		`, qualificationTargetLimit+1)
