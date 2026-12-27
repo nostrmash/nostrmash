@@ -8,6 +8,27 @@ import (
 
 var apiPartialResponsesTotal *prometheus.CounterVec
 
+var audienceResults = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "nostrmash_api_audience_results_total",
+	Help: "Audience payloads prepared before encoding, by observed and qualified status. Does not measure delivery.",
+}, []string{"observed", "qualified"})
+
+func audienceStatus(s string) string {
+	switch s {
+	case "ready", "pending", "stale", "unknown", "unavailable":
+		return s
+	default:
+		return "other"
+	}
+}
+
+// RecordAudienceResult counts one final pair even when a failed qualification
+// read needed a second, observed-only query. Never use keys or reasons as labels.
+func RecordAudienceResult(observed, qualified string) {
+	ensureRegistered()
+	audienceResults.WithLabelValues(audienceStatus(observed), audienceStatus(qualified)).Inc()
+}
+
 var profileSearchPhase = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Name:    "nostrmash_profile_search_phase_seconds",
 	Help:    "Time spent in each phase of the profile-search endpoint, by page type.",
@@ -27,7 +48,7 @@ func registerAPIMetrics() {
 		},
 		[]string{"surface", "component"},
 	)
-	registry.MustRegister(apiPartialResponsesTotal, profileSearchPhase)
+	registry.MustRegister(apiPartialResponsesTotal, profileSearchPhase, audienceResults)
 }
 
 // IncAPIPartialResponse records that a response surface returned partial data
