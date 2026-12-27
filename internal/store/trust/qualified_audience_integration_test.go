@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
@@ -230,24 +229,21 @@ func TestQualifiedAudienceDirtyRevisionPreventsStaleRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(ctx) }()
-	var writerPID int
-	if err := writer.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&writerPID); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := writer.Exec(ctx, `DELETE FROM follower_edges WHERE followed_pubkey=$1`, target); err != nil {
 		t.Fatal(err)
 	}
 
-	result := make(chan error, 1)
-	go func() {
-		_, err := s.AdvanceQualifiedAudience(ctx)
-		result <- err
-	}()
-	waitUntilQualificationRepairIsBlocked(t, ctx, pool, writerPID, result)
-	if err := writer.Commit(ctx); err != nil {
-		t.Fatal(err)
+	// The conflicting edge transaction is still open. Clearing must
+	// return without consuming the dirty revision or exposing a count.
+	skipped, err := s.AdvanceQualifiedAudience(ctx)
+	if err != nil || skipped.Reconciled != 0 {
+		t.Fatalf("repair under writer lock = %#v/%v", skipped, err)
 	}
-	if err := <-result; err != nil {
+	var pending bool
+	if err := pool.QueryRow(ctx, "SELECT status='pending' AND follower_count IS NULL FROM read_qualified_follower_count($1,true)", target).Scan(&pending); err != nil || !pending {
+		t.Fatalf("dirty target exposed during concurrent write: pending=%v, err=%v", pending, err)
+	}
+	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var status string
@@ -262,31 +258,6 @@ func TestQualifiedAudienceDirtyRevisionPreventsStaleRepair(t *testing.T) {
 	var count int64
 	if err := pool.QueryRow(ctx, `SELECT follower_count FROM read_qualified_follower_count($1,true)`, target).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("published count = %d/%v", count, err)
-	}
-}
-
-func waitUntilQualificationRepairIsBlocked(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pid int, result <-chan error) {
-	t.Helper()
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case err := <-result:
-			t.Fatalf("repair returned before waiting for the writer: %v", err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-ticker.C:
-		}
-		var blocked bool
-		if err := pool.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-				WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))
-		`, pid).Scan(&blocked); err != nil {
-			t.Fatal(err)
-		}
-		if blocked {
-			return
-		}
 	}
 }
 
