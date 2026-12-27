@@ -445,6 +445,9 @@ func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
 		// The claimed revisions and edge counts use the same statement
 		// snapshot. Clearing by revision makes committed concurrent mutations
 		// remain pending, including an update waiting on a dirty row lock.
+		// Edge writers can already hold a different target in this batch.
+		// Lock only at clear time, after the bounded selection. A skipped
+		// target keeps its marker and its count stays hidden until repaired.
 		return tx.QueryRow(ctx, `
 			WITH claimed AS MATERIALIZED (
 				SELECT pubkey, revision FROM qualified_audience_dirty_targets
@@ -463,8 +466,14 @@ func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
 			), zero AS (
 				DELETE FROM qualified_audience_counts c USING counts a
 				WHERE c.pubkey=a.pubkey AND a.follower_count=0
+			), clearable AS MATERIALIZED (
+				SELECT a.pubkey,a.revision
+				FROM counts a
+				JOIN qualified_audience_dirty_targets d
+				  ON d.pubkey=a.pubkey AND d.revision=a.revision
+				FOR UPDATE OF d SKIP LOCKED
 			), cleared AS (
-				DELETE FROM qualified_audience_dirty_targets d USING counts a
+				DELETE FROM qualified_audience_dirty_targets d USING clearable a
 				WHERE d.pubkey=a.pubkey AND d.revision=a.revision
 				RETURNING d.pubkey
 			)
