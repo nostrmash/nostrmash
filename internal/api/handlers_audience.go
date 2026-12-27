@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/nostrmash/nostrmash/internal/metrics"
+)
 
 func (h Handlers) GetAudience(w http.ResponseWriter, r *http.Request) {
 	if !h.audienceEnabled {
@@ -13,5 +17,7 @@ func (h Handlers) GetAudience(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, h.service.GetAudience(r.Context(), key, h.audienceQualified))
+	result := h.service.GetAudience(r.Context(), key, h.audienceQualified)
+	metrics.RecordAudienceResult(string(result.Observed.Status), string(result.Qualified.Status))
+	writeJSON(w, http.StatusOK, result)
 }
