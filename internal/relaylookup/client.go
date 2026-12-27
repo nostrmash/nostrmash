@@ -643,11 +643,25 @@ func queryRelay(
 ) (relayPage, error) {
 	group := relayMetricsGroup(relayURL)
 	connectStarted := time.Now()
-	dialer := websocket.Dialer{}
+	dial := (&net.Dialer{}).DialContext
 	if publicOnly {
-		dialer.NetDialContext = relayurl.DialPublic
+		dial = relayurl.DialPublic
 	}
+	// The websocket dialer sets the deadline but a canceled context
+	// cannot interrupt its HTTP upgrade read. A sibling may already
+	// have satisfied the lookup, which waits for every relay to exit.
+	var stopUpgradeClose func() bool
+	dialer := websocket.Dialer{NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		raw, err := dial(ctx, network, addr)
+		if err == nil {
+			stopUpgradeClose = context.AfterFunc(ctx, func() { _ = raw.Close() })
+		}
+		return raw, err
+	}}
 	conn, resp, err := dialer.DialContext(ctx, relayURL, nil)
+	if stopUpgradeClose != nil {
+		stopUpgradeClose()
+	}
 	connectResult := "connected"
 	if err != nil {
 		connectResult = relayPhaseError(ctx, err)
