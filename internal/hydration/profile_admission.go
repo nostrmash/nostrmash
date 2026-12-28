@@ -74,8 +74,10 @@ func LookupAdmissionFailure(err error) (reason string, retryable bool) {
 }
 
 type ProfileAdmissionClient struct {
-	client *http.Client
-	slot   chan struct{}
+	client   *http.Client
+	slot     chan struct{}
+	bridge   *http.Client
+	checking chan struct{}
 }
 
 func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
@@ -88,7 +90,12 @@ func NewProfileAdmissionClient(path string) (*ProfileAdmissionClient, error) {
 		},
 		MaxConnsPerHost: 1,
 	}
+	policy := transport.Clone()
+	policy.DisableKeepAlives = true
+	policy.MaxResponseHeaderBytes = 4096
 	return &ProfileAdmissionClient{
+		bridge:   &http.Client{Transport: policy, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		checking: make(chan struct{}, 1),
 		client: &http.Client{Transport: transport, Timeout: profileAdmissionTimeout,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		slot: make(chan struct{}, 1),
@@ -357,12 +364,12 @@ func (w *receiptWindow) allow(now time.Time) bool {
 
 // ServeProfileAdmission serves guarded profile lookups on a private socket.
 func ServeProfileAdmission(ctx context.Context, listener net.Listener, receiptInterval time.Duration, admit func(context.Context, ProfileObservation) error) error {
-	return ServeLookupAdmission(ctx, listener, receiptInterval, admit, nil)
+	return ServeLookupAdmission(ctx, listener, receiptInterval, admit, nil, false)
 }
 
 // ServeLookupAdmission shares a single request slot and receipt window across both lookup routes.
 func ServeLookupAdmission(ctx context.Context, listener net.Listener, receiptInterval time.Duration,
-	admitProfile func(context.Context, ProfileObservation) error, admitEvent func(context.Context, EventObservation) error) error {
+	admitProfile func(context.Context, ProfileObservation) error, admitEvent func(context.Context, EventObservation) error, dropBridged bool) error {
 	slot := make(chan struct{}, 1)
 	window := receiptWindow{interval: receiptInterval}
 	mux := http.NewServeMux()
@@ -370,6 +377,7 @@ func ServeLookupAdmission(ctx context.Context, listener net.Listener, receiptInt
 		return len(observation.Receipt.RawJSON)
 	}))
 	if admitEvent != nil {
+		serveBridgePolicy(mux, dropBridged)
 		mux.HandleFunc("POST /event", lookupAdmissionHandler(slot, &window, admitEvent, func(observation EventObservation) int {
 			return len(observation.Receipt.RawJSON)
 		}))

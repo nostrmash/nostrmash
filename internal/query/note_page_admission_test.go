@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -62,5 +63,31 @@ func TestNotePageAdmitsPrimaryOnceAndReadsReferenceWithoutAdmission(t *testing.T
 	}
 	if !slices.Equal(guardedReads, []string{"primary"}) || !slices.Equal(readThroughIDs, []string{"reference", "reference"}) {
 		t.Fatalf("guarded calls %v, read-through calls %v", guardedReads, readThroughIDs)
+	}
+}
+
+func TestBridgePolicyFailureStopsDirectRetries(t *testing.T) {
+	for _, surface := range []readmodel.FallbackSurface{readmodel.FallbackNoteSummary, readmodel.FallbackEventByID} {
+		calls := 0
+		svc := mustNewServiceWithOptions(t, fakeReader{getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) { return nil, store.ErrNotFound }}, ServiceOptions{
+			FallbackFetchMaxAttempts: 3, FallbackReader: fakeFallbackReader{},
+			GuardedEventLookup: func(ctx context.Context, _ string) (json.RawMessage, error) {
+				calls++
+				if surface != readmodel.FallbackSurfaceFrom(ctx) {
+					t.Fatal("surface changed")
+				}
+				return nil, &readmodel.LookupWriteError{Err: readmodel.ErrBridgePolicyUnavailable, Stage: "write_admission", Reason: "policy_unavailable"}
+			},
+		})
+		ctx := readmodel.WithDirectLookup(t.Context(), surface, "unspecified")
+		var err error
+		if surface == readmodel.FallbackNoteSummary {
+			_, err = svc.GetNotePageSummary(ctx, "one", false)
+		} else {
+			_, err = svc.GetDirectEventByID(ctx, "one")
+		}
+		if !errors.Is(err, readmodel.ErrDirectLookupUnavailable) || !errors.Is(err, readmodel.ErrBridgePolicyUnavailable) || calls != 1 {
+			t.Fatalf("calls %d, err %v", calls, err)
+		}
 	}
 }

@@ -76,7 +76,17 @@ func (r *noteRecovery) admitPrimary(
 	observation readmodel.ObservedEvent,
 ) (json.RawMessage, error) {
 	r.evidence.recovered(note, tags, observation.RelayObservations)
-	if nostr.ParseEventAttributes(note.ID, tags).Expired(time.Now().Unix()) {
+	attrs := nostr.ParseEventAttributes(note.ID, tags)
+	if attrs.Bridged() {
+		if err := r.bridgeDecision(ctx, "summary_bridge"); err != nil {
+			if errors.Is(err, readmodel.ErrEventWithheld) {
+				r.evidence.record(note.ID, noteWithheld)
+				metrics.IncNoteSummaryAdmission("withheld")
+			}
+			return nil, err
+		}
+	}
+	if attrs.Expired(time.Now().Unix()) {
 		r.evidence.record(note.ID, noteWithheld)
 		metrics.IncNoteSummaryAdmission("withheld")
 		return nil, readmodel.ErrEventWithheld
@@ -183,4 +193,67 @@ func admitExactNote(
 		stage = "write_follow_up"
 	}
 	return nil, &readmodel.LookupWriteError{Err: err, Stage: stage, Reason: reason}
+}
+
+// bridgeDecision can only withhold a verified note or require the ordinary
+// checks to continue. Never turn a missing or ambiguous policy into a miss.
+func (r *noteRecovery) bridgeDecision(ctx context.Context, stage string) error {
+	err := readmodel.ErrBridgePolicyUnavailable
+	if r.checkBridge != nil {
+		err = r.checkBridge(ctx)
+	}
+	switch {
+	case err == nil:
+		metrics.IncLookupAdmission(string(readmodel.AdmissionPrimaryNote), stage, "continue")
+		return nil
+	case errors.Is(err, readmodel.ErrEventWithheld):
+		metrics.IncLookupAdmission(string(readmodel.AdmissionPrimaryNote), stage, "withheld")
+		return readmodel.ErrEventWithheld
+	default:
+		metrics.IncLookupAdmission(string(readmodel.AdmissionPrimaryNote), stage, "unavailable")
+		return &readmodel.LookupWriteError{Err: readmodel.ErrBridgePolicyUnavailable, Stage: "write_admission", Reason: "policy_unavailable"}
+	}
+}
+
+type guardedEventReader interface {
+	guardedNoteReader
+	GuardedNoteVisible(context.Context, string, string, int64) (bool, error)
+}
+
+func (r *noteRecovery) admitGuardedEvent(ctx context.Context, reader guardedEventReader, note store.GuardedNoteSource, tags [][]string, observation readmodel.ObservedEvent) (json.RawMessage, error) {
+	attrs := nostr.ParseEventAttributes(note.ID, tags)
+	if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID && attrs.Bridged() {
+		if err := r.bridgeDecision(ctx, "exact_bridge"); err != nil {
+			return nil, err
+		}
+	}
+	visible, err := reader.GuardedNoteVisible(ctx, note.ID, note.Pubkey, note.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if !visible || attrs.Expired(time.Now().Unix()) {
+		return nil, readmodel.ErrEventWithheld
+	}
+	if slices.ContainsFunc(tags, func(tag []string) bool {
+		return len(tag) != 0 && tag[0] == "-"
+	}) {
+		allowed, err := reader.GuardedNoteReadThrough(ctx, []store.GuardedNoteSource{{
+			ID: note.ID, Pubkey: note.Pubkey, CreatedAt: note.CreatedAt,
+		}})
+		if err != nil {
+			return nil, err
+		}
+		if !allowed[note.ID] {
+			return nil, readmodel.ErrEventWithheld
+		}
+		return observation.RawJSON, nil
+	}
+	if len(observation.RelayObservations) == 0 {
+		return nil, readmodel.ErrEventWithheld
+	}
+	writeCtx := ctx
+	if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
+		writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
+	}
+	return admitExactNote(writeCtx, r.write, note.ID, observation)
 }

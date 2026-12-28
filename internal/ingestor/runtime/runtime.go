@@ -356,7 +356,7 @@ func runLifecycle(
 			if cfg.Shared.EventAdmissionEnabled {
 				admitEvent = runner.admitEventObservation
 			}
-			err := hydration.ServeLookupAdmission(c, listener, receiptInterval, runner.admitProfileObservation, admitEvent)
+			err := hydration.ServeLookupAdmission(c, listener, receiptInterval, runner.admitProfileObservation, admitEvent, cfg.Runtime.DropBridged)
 			if err != nil && c.Err() == nil {
 				log.Error("profile_lookup_admission_failed", "error", err)
 			}

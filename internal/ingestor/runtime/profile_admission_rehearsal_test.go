@@ -83,7 +83,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 		return err
 	}
 	go func() {
-		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, admitEvent)
+		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, admitEvent, false)
 	}()
 	client, err := hydration.NewProfileAdmissionClient(path)
 	if err != nil {
@@ -390,7 +390,7 @@ func TestLifecycleProfileLookupUsesGuardedSocketAndCurrentProof(t *testing.T) {
 		}
 	}()
 	go func() {
-		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, r.admitEventObservation)
+		stopped <- hydration.ServeLookupAdmission(ctx, listener, 0, r.admitProfileObservation, r.admitEventObservation, false)
 	}()
 	client, err := hydration.NewProfileAdmissionClient(path)
 	if err != nil {
