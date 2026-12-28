@@ -43,6 +43,9 @@ type Profile struct {
 // ObservedProfile carries signed provenance for a profile fetched from a relay.
 type ObservedProfile struct {
 	Profile
+	// Bridged describes the signed winner for aggregate accounting only.
+	// The guarded writer independently validates the original receipt.
+	Bridged           bool                    `json:"-"`
 	RelayObservations []RelayEventObservation `json:"-"`
 }
 

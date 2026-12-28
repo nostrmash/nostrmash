@@ -110,6 +110,8 @@ func (t *lookupTargets) observedProfiles() map[string]readmodel.ObservedProfile 
 				Pubkey: key, MetadataEventID: match.event.ID,
 				MetadataCreatedAt: match.event.CreatedAt, ProfileJSON: profileJSON,
 			},
+			// Only the winning signed tags matter here. Omit the ID to avoid decoding proof of work.
+			Bridged:           len(match.receipts) > 0 && len(match.event.Tags) > 0 && nostr.ParseEventAttributes("", match.event.Tags).Bridged(),
 			RelayObservations: match.receipts,
 		}
 	}

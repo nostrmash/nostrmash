@@ -124,6 +124,12 @@ func (c *ProfileAdmissionClient) PersistFallbackProfile(ctx context.Context, pro
 	if outcome.Inserted {
 		readmodel.ObserveAdmissionInsertion(ctx)
 	}
+	// A subset of client outcomes, including calls denied before the writer
+	// sees the proof. Once per submission, outside the shared caller slot.
+	if profile.Bridged {
+		workload := admissionWorkload("/profile", readmodel.AdmissionWorkloadFrom(ctx))
+		metrics.IncLookupAdmission(string(workload), "client_bridged", admissionResult(err))
+	}
 	return err
 }
 
