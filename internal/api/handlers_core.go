@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
@@ -199,12 +201,38 @@ func writeInternalError(ctx context.Context, w http.ResponseWriter, cause error)
 	writeError(ctx, w, http.StatusInternalServerError, "internal_error", "internal server error")
 }
 
+// Record the request state and returned error separately. An interrupted read
+// can race an unrelated failure. Neither is grounds for changing the HTTP result.
+func writeConversationError(ctx context.Context, w http.ResponseWriter, stage string, cause error) {
+	log := conversationErrorLog(ctx, apiErrLog, stage, cause)
+	writeErrorWithLogger(ctx, w, http.StatusInternalServerError, "internal_error", "internal server error", log)
+}
+
+func conversationErrorLog(ctx context.Context, log *slog.Logger, stage string, cause error) *slog.Logger {
+	state := "active"
+	switch ctx.Err() {
+	case context.Canceled:
+		state = "canceled"
+	case context.DeadlineExceeded:
+		state = "deadline"
+	}
+	var pgErr *pgconn.PgError
+	return log.With("read_stage", stage, "request_state", state,
+		"error_canceled", errors.Is(cause, context.Canceled),
+		"error_deadline", errors.Is(cause, context.DeadlineExceeded),
+		"error_postgres", errors.As(cause, &pgErr))
+}
+
 func writeError(ctx context.Context, w http.ResponseWriter, status int, code, message string) {
+	writeErrorWithLogger(ctx, w, status, code, message, apiErrLog)
+}
+
+func writeErrorWithLogger(ctx context.Context, w http.ResponseWriter, status int, code, message string, log *slog.Logger) {
 	if isOpenRankingRequest(ctx) {
 		w.Header().Set("X-Reason", message)
 	}
 	class := failure.ClassifyHTTP(status, code)
-	logging.WithRequestID(ctx, apiErrLog).Info("api_error_response",
+	logging.WithRequestID(ctx, log).Info("api_error_response",
 		"failure_class", class.Class,
 		"failure_reason", class.Reason,
 		"status", status,

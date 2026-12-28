@@ -183,12 +183,12 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "event not found")
 			return
 		}
-		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
+		writeConversationError(r.Context(), w, "thread_read", err)
 		return
 	}
 	nextCursor, err := encodeEventCursor(thread.NextCursor)
 	if err != nil {
-		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
+		writeConversationError(r.Context(), w, "thread_cursor", err)
 		return
 	}
 	response := map[string]any{
