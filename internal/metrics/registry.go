@@ -94,7 +94,7 @@ func ensureRegistered() {
 	registerContactListCrawlMetrics()
 	registerIngestorLoopMetrics()
 	registerLookupAdmissionMetrics()
-	registry.MustRegister(lookupSlotSeconds, lookupSlotReleases, profilePreBatchRefusals)
+	registry.MustRegister(lookupSlotSeconds, lookupSlotReleases, profilePreBatchRefusals, lookupSlotWaitOverlap)
 	registry.MustRegister(relayWaiterResults)
 	registerLifecycleMetrics()
 	registerMeiliMetrics()
@@ -573,9 +573,10 @@ func AddLookupFallbackSlots(lane string, change float64) {
 	lookupFallbackSlots.WithLabelValues(lane).Add(change)
 }
 
-func ObserveLookupFallbackSlotWait(entity, result string, elapsed time.Duration) {
+func ObserveLookupFallbackSlotWait(entity, result string, elapsed time.Duration, overlap string) {
 	ensureRegistered()
 	lookupFallbackSlotWait.WithLabelValues(entity, result).Observe(elapsed.Seconds())
+	lookupSlotWaitOverlap.WithLabelValues(entity, result, overlap).Inc()
 }
 
 func IncLookupFallbackTimeout(entity, surface string) {
