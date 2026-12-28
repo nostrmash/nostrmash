@@ -43,7 +43,7 @@ func TestLookupRoutesShareReceiptQuota(t *testing.T) {
 					readmodel.ObserveAdmissionInsertion(ctx)
 				}
 				return nil
-			})
+			}, false)
 	}()
 	defer func() {
 		cancel()

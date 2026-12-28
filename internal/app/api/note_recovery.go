@@ -33,14 +33,15 @@ type noteRecoveryReader interface {
 }
 
 type noteRecovery struct {
-	ctx      context.Context
-	reader   noteRecoveryReader
-	write    func(context.Context, string, []readmodel.RelayEventObservation) (hydration.NoteAdmission, error)
-	evidence *noteLookupEvidence
-	tasks    chan noteRecoveryTask
-	mu       sync.Mutex
-	pending  map[string]struct{}
-	approved []string
+	checkBridge func(context.Context) error
+	ctx         context.Context
+	reader      noteRecoveryReader
+	write       func(context.Context, string, []readmodel.RelayEventObservation) (hydration.NoteAdmission, error)
+	evidence    *noteLookupEvidence
+	tasks       chan noteRecoveryTask
+	mu          sync.Mutex
+	pending     map[string]struct{}
+	approved    []string
 }
 
 func (r *noteRecovery) approvedReceipts(receipts []readmodel.RelayEventObservation) []readmodel.RelayEventObservation {

@@ -75,7 +75,7 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 				break
 			}
 			lastErr = fallbackErr
-			if budgetCtx.Err() != nil {
+			if budgetCtx.Err() != nil || errors.Is(fallbackErr, readmodel.ErrBridgePolicyUnavailable) {
 				break
 			}
 			continue

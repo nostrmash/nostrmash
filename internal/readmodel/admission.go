@@ -16,6 +16,10 @@ const (
 	AdmissionOtherNote      AdmissionWorkload = "other_note"
 )
 
+// ErrBridgePolicyUnavailable means the active writer did not confirm how to
+// handle a proxied note. Never treat this as a completed negative.
+var ErrBridgePolicyUnavailable = errors.New("note bridge policy unavailable")
+
 // ErrLookupTrustExcluded identifies a verified receipt rejected by current trust policy.
 var ErrLookupTrustExcluded = errors.New("relay receipt excluded by current canonical trust policy")
 

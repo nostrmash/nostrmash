@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/nostrmash/nostrmash/internal/meili"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
-	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/query"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/relaylookup"
@@ -256,7 +254,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			go evidence.returns.sweep(ctx)
 			observeNoteLocalLookup = evidence.localRead
 			recovery := &noteRecovery{
-				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote,
+				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote, checkBridge: client.CheckNoteBridge,
 				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
 			}
 			if cfg.DeferredNoteRecovery {
@@ -285,39 +283,11 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				if event.Kind != 1 {
 					return observation.RawJSON, nil
 				}
+				note := store.GuardedNoteSource{ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt}
 				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary {
-					note := store.GuardedNoteSource{ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt}
 					return recovery.admitPrimary(ctx, note, event.Tags, observation)
 				}
-				visible, err := queryStore.GuardedNoteVisible(ctx, eventID, event.Pubkey, event.CreatedAt)
-				if err != nil {
-					return nil, err
-				}
-				if !visible || nostr.ParseEventAttributes(eventID, event.Tags).Expired(time.Now().Unix()) {
-					return nil, readmodel.ErrEventWithheld
-				}
-				if slices.ContainsFunc(event.Tags, func(tag []string) bool {
-					return len(tag) != 0 && tag[0] == "-"
-				}) {
-					allowed, err := queryStore.GuardedNoteReadThrough(ctx, []store.GuardedNoteSource{{
-						ID: eventID, Pubkey: event.Pubkey, CreatedAt: event.CreatedAt,
-					}})
-					if err != nil {
-						return nil, err
-					}
-					if !allowed[eventID] {
-						return nil, readmodel.ErrEventWithheld
-					}
-					return observation.RawJSON, nil
-				}
-				if len(observation.RelayObservations) == 0 {
-					return nil, readmodel.ErrEventWithheld
-				}
-				writeCtx := ctx
-				if readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackEventByID {
-					writeCtx = readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionPrimaryNote)
-				}
-				return admitExactNote(writeCtx, client.AdmitFallbackNote, eventID, observation)
+				return recovery.admitGuardedEvent(ctx, queryStore, note, event.Tags, observation)
 			}
 		}
 	} else if !cfg.RelayFallback.ReadOnly {
