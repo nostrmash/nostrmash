@@ -446,7 +446,7 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 				w.WriteHeader(http.StatusGatewayTimeout)
 			case errors.Is(err, readmodel.ErrLookupReadThrough):
 				w.WriteHeader(http.StatusAccepted)
-			case r.URL.Path == "/event" && errors.Is(err, readmodel.ErrEventWithheld):
+			case errors.Is(err, readmodel.ErrEventWithheld):
 				w.WriteHeader(http.StatusForbidden)
 			default:
 				w.WriteHeader(http.StatusServiceUnavailable)

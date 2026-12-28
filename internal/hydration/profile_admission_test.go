@@ -181,3 +181,61 @@ func TestProfileAdmissionReceiptWindow(t *testing.T) {
 		t.Fatal("receipt window did not bound repeated lookup work")
 	}
 }
+
+func TestProfileAdmissionWithheldIsNotWriterOutage(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "nmp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "profile.sock")
+	listener, release, err := ListenForProfileAdmission(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- ServeProfileAdmission(ctx, listener, time.Hour, func(_ context.Context, obs ProfileObservation) error {
+			switch obs.Pubkey {
+			case "excluded":
+				return errors.Join(errors.New("policy"), readmodel.ErrEventWithheld)
+			case "untrusted":
+				return readmodel.ErrLookupTrustExcluded
+			default:
+				return errors.New("intake held")
+			}
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	client, err := NewProfileAdmissionClient(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := readmodel.WithAdmissionInsertionObserver(ctx, func() { t.Error("rejected profile counted as inserted") })
+	for _, tc := range []struct {
+		key, reason string
+		retry       bool
+	}{
+		{"excluded", "withheld", false},
+		{"untrusted", "trust_excluded", false},
+		{"unavailable", "writer_unavailable", true},
+		{"excluded", "rate_limited", true}, // All three rejections still consume receipt quota.
+	} {
+		profile := readmodel.ObservedProfile{
+			Profile:           readmodel.Profile{Pubkey: tc.key},
+			RelayObservations: []readmodel.RelayEventObservation{{RawJSON: []byte(`{}`), ObservedAt: time.Now()}},
+		}
+		err := client.PersistFallbackProfile(observed, profile)
+		_, retry := LookupAdmissionFailure(err)
+		if got := admissionResult(err); got != tc.reason || retry != tc.retry {
+			t.Errorf("%s: got %s retry=%t, want %s retry=%t", tc.key, got, retry, tc.reason, tc.retry)
+		}
+	}
+}
