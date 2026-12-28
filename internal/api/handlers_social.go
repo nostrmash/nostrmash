@@ -421,7 +421,7 @@ func (h Handlers) GetEventComments(w http.ResponseWriter, r *http.Request) {
 			writeError(r.Context(), w, http.StatusNotImplemented, "feature_unavailable", "comments are not available on this deployment")
 			return
 		}
-		writeError(r.Context(), w, http.StatusInternalServerError, "internal_error", "internal server error")
+		writeConversationError(r.Context(), w, "comments_read", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
