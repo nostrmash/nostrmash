@@ -429,8 +429,12 @@ func buildSignedKind0Event(t *testing.T, priv *btcec.PrivateKey, createdAt int64
 
 func buildSignedEvent(t *testing.T, priv *btcec.PrivateKey, createdAt int64, kind int, content string) map[string]any {
 	t.Helper()
+	return buildSignedEventWithTags(t, priv, createdAt, kind, content, [][]string{})
+}
+
+func buildSignedEventWithTags(t *testing.T, priv *btcec.PrivateKey, createdAt int64, kind int, content string, tags [][]string) map[string]any {
+	t.Helper()
 	pubkey := hex.EncodeToString(schnorr.SerializePubKey(priv.PubKey()))
-	tags := [][]string{}
 	canonical, err := json.Marshal([]any{0, pubkey, createdAt, kind, tags, content})
 	if err != nil {
 		t.Fatalf("marshal canonical event: %v", err)
@@ -515,4 +519,55 @@ func TestWithoutCooledDownRelays_SkipsAndRecovers(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected relay re-admitted after successful dial, got %v", got)
 	}
+}
+
+func TestObservedProfileBridgeClassificationFollowsSignedWinner(t *testing.T) {
+	priv, _ := btcec.PrivKeyFromBytes([]byte{1})
+	key := hex.EncodeToString(schnorr.SerializePubKey(priv.PubKey()))
+	keys := newLookupTargets([]string{key}, true)
+	add := func(created int64, tags [][]string, tamper bool, origin string) {
+		t.Helper()
+		ev := buildSignedEventWithTags(t, priv, created, 0, "{}", tags)
+		if tamper {
+			ev["tags"] = [][]string{{"proxy", "forged"}}
+		}
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, reason := keys.match(readmodel.RelayEventObservation{RelayURL: origin, RawJSON: raw})
+		if tamper {
+			if reason != "invalid_event" {
+				t.Fatalf("unverified candidate: %q", reason)
+			}
+			return
+		}
+		if reason != "" {
+			t.Fatal(reason)
+		}
+		keys.add(m)
+	}
+	check := func(want bool, n int) {
+		t.Helper()
+		p := keys.observedProfiles()[key]
+		if p.Bridged != want || len(p.RelayObservations) != n {
+			t.Fatalf("bridged=%t proofs=%d", p.Bridged, len(p.RelayObservations))
+		}
+		raw, err := json.Marshal(p)
+		if err != nil || strings.Contains(string(raw), "Bridged") || strings.Contains(string(raw), "example.test") {
+			t.Fatal("internal evidence in public data")
+		}
+	}
+	proxy := [][]string{{"proxy", "https://example.test/1", "activitypub"}}
+	add(1, proxy, false, "wss://one.example")
+	add(1, proxy, false, "wss://two.example")
+	check(true, 2)
+	add(2, [][]string{}, false, "wss://one.example")
+	add(1, proxy, false, "wss://one.example")
+	add(3, [][]string{}, true, "wss://one.example")
+	check(false, 1)
+	add(4, [][]string{{"proxy", "without-protocol"}}, false, "wss://one.example")
+	check(true, 1)
+	add(5, [][]string{{"proxy"}}, false, "wss://one.example")
+	check(false, 1)
 }
