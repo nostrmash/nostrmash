@@ -1,0 +1,17 @@
+[Unit]
+Description=Publish one supervised slice of the local qualified audience
+After=docker.service nostrmash-crawl.service
+ConditionPathExists=/etc/nostrmash-qualification.release
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/nostrmash-qualification.release
+ExecStart=/usr/bin/python3 -B /opt/nostrmash-qualification/sgi-qualification-host.py ${REVISION} publish
+TimeoutStartSec=205
+TimeoutStopSec=15
+UMask=0077
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
