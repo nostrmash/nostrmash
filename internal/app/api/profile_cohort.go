@@ -16,8 +16,9 @@ type profilePersistence struct {
 	client interface {
 		PersistFallbackProfile(context.Context, readmodel.ObservedProfile) error
 	}
-	cohort  *returnCohort
-	visible func(context.Context, string, string, int64) (bool, error)
+	cohort   *returnCohort
+	pressure *returnCohort
+	visible  func(context.Context, string, string, int64) (bool, error)
 }
 
 func (p profilePersistence) persistRefresh(ctx context.Context, profile readmodel.ObservedProfile) error {
@@ -29,7 +30,7 @@ func (p profilePersistence) PersistFallbackProfile(ctx context.Context, profile 
 	if readmodel.AdmissionWorkloadFrom(ctx) == readmodel.AdmissionProfileRefresh {
 		lane = readmodel.AdmissionProfileRefresh
 	}
-	return p.client.PersistFallbackProfile(readmodel.WithAdmissionInsertionObserver(ctx, func() {
+	err := p.client.PersistFallbackProfile(readmodel.WithAdmissionInsertionObserver(ctx, func() {
 		// The writer verified the signed identity. Copy only its version and expiry.
 		for _, receipt := range profile.RelayObservations {
 			var raw struct {
@@ -50,6 +51,10 @@ func (p profilePersistence) PersistFallbackProfile(ctx context.Context, profile 
 			return
 		}
 	}), profile)
+	if err != nil && lane == readmodel.AdmissionPrimaryProfile {
+		p.observeCallerPressure(profile, err)
+	}
+	return err
 }
 
 // Same tie order as latestMetadataIsNewer and the canonical reader.
@@ -58,7 +63,13 @@ func profileAhead(created int64, id string, otherCreated int64, otherID string) 
 }
 
 func (p profilePersistence) ObserveLocalProfile(ctx context.Context, key string, profile readmodel.Profile, err error) {
-	entry, id, ok := p.cohort.take(key, readmodel.DirectLookupStarted(ctx))
+	started := readmodel.DirectLookupStarted(ctx)
+	if entry, id, ok := p.pressure.take(key, started); ok {
+		result := observedProfileVersion(key, profile, err, entry, id)
+		p.pressure.finish(entry, result, p.pressure.now())
+		return
+	}
+	entry, id, ok := p.cohort.take(key, started)
 	if !ok {
 		return
 	}

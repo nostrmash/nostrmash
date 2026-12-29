@@ -232,8 +232,13 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				return err
 			}
 			returns.versioned = true
+			pressure, err := newPressureCohort(returns)
+			if err != nil {
+				return err
+			}
+			go pressure.sweep(ctx)
 			go returns.sweep(ctx)
-			observer := profilePersistence{client: client, cohort: returns, visible: queryStore.ProfileCohortVisible}
+			observer := profilePersistence{client: client, cohort: returns, pressure: pressure, visible: queryStore.ProfileCohortVisible}
 			profilePersister = observer
 			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, observer.persistRefresh)
 		}
