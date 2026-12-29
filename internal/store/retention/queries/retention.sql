@@ -196,7 +196,19 @@ SELECT (SELECT count(*) FROM dequeued)::bigint AS dequeued_count,
        ARRAY(
           SELECT DISTINCT d.pubkey
           FROM deleted_events d
-          JOIN profile_public_stats s ON s.pubkey=d.pubkey AND s.time_joined=d.created_at
+          JOIN profile_public_stats s ON s.pubkey=d.pubkey
+          -- A concurrent repair can set time_joined to the current source
+          -- minimum after this statement takes its snapshot. Include that
+          -- victim as well, even when the visible projection is stale.
+          -- This subquery sees the pre-delete rows. The caller locks the
+          -- selected profiles and reads the new minimum in a later statement.
+          WHERE s.time_joined = d.created_at OR d.created_at = (
+              SELECT src.created_at
+              FROM events src
+              WHERE src.pubkey = d.pubkey AND NOT src.compact_reply AND src.kind <> 1059
+              ORDER BY src.created_at
+              LIMIT 1
+          )
           ORDER BY d.pubkey
        )::text[] AS affected_authors;
 

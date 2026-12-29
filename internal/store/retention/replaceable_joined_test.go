@@ -141,3 +141,94 @@ func TestSupersededRetainedMinimumBatch(t *testing.T) {
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM profile_public_stats WHERE time_joined=200 AND note_count=0", 1998)
 	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM profile_public_stats WHERE time_joined IN (90,100) AND note_count=1", 2)
 }
+
+// A repair may have read the oldest retained event and written its timestamp
+// without committing it yet. The purge sees the previous, stale projection.
+func TestSupersededRetainedMinimumDuringRepair(t *testing.T) {
+	ctx, pool, s := setupRetention(t)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	handlers := derivation.NewHandlersWithOptions(pool, derivation.HandlersOptions{IncrementalProfilePublicStats: boolPtr(true)})
+	s.SetIncrementalStatsReverser(handlers)
+	if _, err := pool.Exec(ctx, `
+        INSERT INTO events (id,pubkey,created_at,kind,sig,content,raw_json,first_seen_at)
+        VALUES ('old','pub',100,0,'sig','','{}'::jsonb,now()-interval '4 days'),
+               ('win','pub',200,0,'sig','','{}'::jsonb,now()),
+               ('wrap','pub',80,1059,'sig','','{}'::jsonb,now()),
+               ('kept','other',90,1,'sig','','{}'::jsonb,now()),
+               ('old2','other',100,0,'sig','','{}'::jsonb,now()-interval '4 days'),
+               ('win2','other',200,0,'sig','','{}'::jsonb,now());
+        INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+        VALUES ('pub',0,'','win',200,1),('other',0,'','win2',200,1);
+        INSERT INTO profile_public_stats(pubkey,derivation_version,time_joined) VALUES ('pub',1,50),('other',1,50);
+        INSERT INTO replaceable_event_purge(event_id,created_at) VALUES ('old',100),('old2',100);
+    `); err != nil {
+		t.Fatal(err)
+	}
+	repair, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = repair.Rollback(context.Background()) }()
+	if _, err = repair.Exec(ctx, "SELECT 1 FROM profile_public_stats WHERE pubkey='pub' FOR NO KEY UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = handlers.RefreshProfileTimeJoinedTx(ctx, repair, []string{"pub"}); err != nil {
+		t.Fatal(err)
+	}
+	var stamp int64
+	if err = repair.QueryRow(ctx, "SELECT time_joined FROM profile_public_stats WHERE pubkey='pub'").Scan(&stamp); err != nil || stamp != 100 {
+		t.Fatalf("repair stamp=%d err=%v", stamp, err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		at := time.Now()
+		n, purgeErr := s.PurgeSupersededReplaceableEvents(ctx, at, at, 2)
+		if purgeErr == nil && n != 2 {
+			purgeErr = fmt.Errorf("purged %d, want two", n)
+		}
+		done <- purgeErr
+	}()
+	// Release on the actual lock wait. A purge that misses the author can
+	// finish before that happens, in which case check its committed result too.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	finished := false
+wait:
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case err = <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			finished = true
+			break wait
+		case <-ticker.C:
+			var blocked bool
+			if err = repair.QueryRow(ctx, `SELECT EXISTS(
+                SELECT FROM pg_locks WHERE NOT granted AND locktype='transactionid'
+                  AND transactionid=pg_current_xact_id()::xid
+            )`).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			if blocked {
+				break wait
+			}
+		}
+	}
+	if err = repair.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !finished {
+		if err = <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertRetentionScalar(t, ctx, pool, "SELECT count(*) FROM events WHERE id IN ('old','old2')", 0)
+	assertRetentionScalar(t, ctx, pool, "SELECT time_joined FROM profile_public_stats WHERE pubkey='pub'", 200)
+	// The second victim was never the minimum. Its unrelated historical
+	// discrepancy stays out of this forward repair.
+	assertRetentionScalar(t, ctx, pool, "SELECT time_joined FROM profile_public_stats WHERE pubkey='other'", 50)
+}
