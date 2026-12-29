@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -17,12 +18,13 @@ import (
 
 // Read is the read-context data-access surface backed by a shared pool.
 type Read struct {
-	pool *pgxpool.Pool
+	pool      *pgxpool.Pool
+	rankFloor int64
 }
 
 // New builds a read Store over the shared connection pool.
 func New(pool *pgxpool.Pool) *Read {
-	return &Read{pool: pool}
+	return &Read{pool: pool, rankFloor: parseRankFloor(os.Getenv("NOSTRMASH_DISCOVERY_RANK_FLOOR_UTC"))}
 }
 
 // ErrNotFound mirrors the store sentinel so read queries can return it directly.

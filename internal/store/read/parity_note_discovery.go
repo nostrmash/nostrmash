@@ -125,6 +125,7 @@ func (s *Read) getTrendingNotesForKinds(ctx context.Context, kinds []int, window
 			FROM note_discovery_stats s
 			JOIN events e ON e.id = s.event_id
 			WHERE s.created_at >= $1
+			  %s
 			  AND s.author_pubkey NOT IN (SELECT pubkey FROM spam_accounts)
 			  AND e.kind = ANY($4::int[])
 			  AND NOT EXISTS (
@@ -148,7 +149,7 @@ func (s *Read) getTrendingNotesForKinds(ctx context.Context, kinds []int, window
 			  %s
 			ORDER BY score DESC, s.created_at DESC, s.event_id ASC
 			LIMIT $2 OFFSET $3
-		`, scoreColumn, noteLanguageClause("s", "$5::text", lang))
+		`, scoreColumn, s.rankFloorClause(minCreatedAt), rankedNoteLanguageClause(lang))
 		args := []any{minCreatedAt, limit, offset, kinds}
 		if lang != "" {
 			args = append(args, lang)
@@ -192,6 +193,20 @@ func noteLanguageClause(alias, placeholder, lang string) string {
 		return ""
 	}
 	return "AND " + languagelabel.FilterSQL(alias, placeholder)
+}
+
+// Plain language values have a strict equality predicate. Mentioning its
+// non-null implication lets generic plans use the language rank generation.
+func rankedNoteLanguageClause(lang string) string {
+	switch lang {
+	case "", languagelabel.Und, languagelabel.Uncertain:
+		return noteLanguageClause("s", "$5::text", lang)
+	default:
+		if strings.TrimSpace(lang) == "" {
+			return ""
+		}
+		return "AND s.primary_language IS NOT NULL AND s.primary_language = $5::text"
+	}
 }
 
 func kindOneOnly(kinds []int) bool {
