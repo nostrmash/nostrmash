@@ -238,7 +238,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			lookupClient.EnableProfileRefresh(ctx, cfg.RelayFallback.ProfileRefreshURLs, observer.persistRefresh)
 		}
 		if cfg.Shared.EventAdmissionEnabled && lookupClient != nil {
-			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore}
+			fallbackReader = guardedFallbackReader{Client: lookupClient, store: queryStore, checkBridge: client.CheckNoteBridge}
 			evidence := newNoteLookupEvidence(canonicalPublicHints(lookupClient.EventRelays()))
 			evidence.reader = queryStore
 			evidence.returns, err = newReturnCohort(16384, 2)

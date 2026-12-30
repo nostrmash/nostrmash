@@ -16,6 +16,10 @@ const (
 	AdmissionOtherNote      AdmissionWorkload = "other_note"
 )
 
+// ErrAuthorVisibilityUnavailable means optional relay additions could not
+// be verified. Preserve the local page without another relay attempt.
+var ErrAuthorVisibilityUnavailable = errors.New("author note visibility unavailable")
+
 // ErrBridgePolicyUnavailable means the active writer did not confirm how to
 // handle a proxied note. Never treat this as a completed negative.
 var ErrBridgePolicyUnavailable = errors.New("note bridge policy unavailable")
