@@ -44,6 +44,73 @@ class RuntimeChangesTest(unittest.TestCase):
                                    return_value={"id": 1, "tag_name": "v1.0.0-rc.1"}):
                 self.assertEqual("stale_release", poll()["action"])
 
+    def test_publication_lock_retry_observes_completed_handoff(self):
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            hook = state / "hook"
+            hook.touch()
+            ticket = {"id": 8, "tag": "v1.0.0-rc.8", "handled": True, "source": "a" * 40}
+            candidate = {"id": ticket["id"], "tag_name": ticket["tag"]}
+            with (state / ".deployment.lock").open("a") as owner:
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+                def release(_):
+                    listing.assert_not_called()
+                    (state / "published-release.json").write_text(json.dumps(ticket))
+                    fcntl.flock(owner, fcntl.LOCK_UN)
+
+                def latest():
+                    # Another descriptor must be excluded before even listing releases.
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return candidate
+
+                with mock.patch.object(classifier.published_release, "latest_release", side_effect=latest) as listing, \
+                        mock.patch("time.sleep", side_effect=release) as pause, \
+                        mock.patch.object(classifier.published_release, "qualify") as qualify, \
+                        mock.patch.object(classifier.subprocess, "run") as hooks:
+                    result = classifier.dispatch(state, "fixture", None, None, hook, hook, publication=True)
+                    self.assertEqual("already_handled", result["action"])
+                    pause.assert_called_once_with(3)
+                    listing.assert_called_once_with()
+                    qualify.assert_not_called()
+                    hooks.assert_not_called()
+                    self.assertFalse((state / "in-flight.json").exists())
+
+    def test_publication_lock_timeout_still_fails_without_reading_or_writing(self):
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            hook = state / "hook"
+            hook.touch()
+            marker = state / "in-flight.json"
+            marker.write_text("unchanged")
+            with (state / ".deployment.lock").open("a") as owner, \
+                    mock.patch("time.sleep") as pause, \
+                    mock.patch.object(classifier.published_release, "latest_release") as listing, \
+                    mock.patch.object(classifier.subprocess, "run") as hooks:
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    classifier.dispatch(state, "fixture", "a" * 40, None, hook, hook)
+                pause.assert_not_called()
+                with self.assertRaises(BlockingIOError):
+                    classifier.dispatch(state, "fixture", None, None, hook, hook, publication=True)
+                pause.assert_called_once_with(3)
+                listing.assert_not_called()
+                hooks.assert_not_called()
+                self.assertEqual("unchanged", marker.read_text())
+
+    def test_publication_does_not_retry_after_acquiring_the_lock(self):
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work)
+            hook = state / "hook"
+            hook.touch()
+            with mock.patch("time.sleep") as pause, \
+                    mock.patch.object(classifier.published_release, "latest_release", side_effect=BlockingIOError) as listing:
+                with self.assertRaises(BlockingIOError):
+                    classifier.dispatch(state, "fixture", None, None, hook, hook, publication=True)
+                listing.assert_called_once_with()
+                pause.assert_not_called()
+
     def test_exempts_only_reviewed_query_tests(self):
         self.assertEqual([], classifier.runtime_paths([
             "internal/query/search_quality_heldout_test.go", "docs/testing.md"

@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import re
 import subprocess
+import time
 
 import published_release
 
@@ -124,7 +125,15 @@ def dispatch(directory, project, proposed, forced_reason, prepare_hook, deploy_h
         raise ValueError("operator release hooks must be absolute files")
     marker = directory / "in-flight.json"
     with (directory / ".deployment.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if not publication:
+                raise
+            # The publisher can briefly own this lock during its readback.
+            # Retry acquisition once, before reading any state or running hooks.
+            time.sleep(3)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         release_state = directory / "published-release.json"
         ticket = None
         if publication:
