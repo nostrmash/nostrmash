@@ -156,6 +156,13 @@ func (r *noteRecovery) admitPrimary(
 			}
 			return nil, err
 		}
+		// A lease refusal can leave time to serve an independently visible
+		// note. Do not serve it if it expired while we waited.
+		if attrs.Expired(time.Now().Unix()) {
+			r.evidence.record(note.ID, noteWithheld)
+			metrics.IncNoteSummaryAdmission("withheld")
+			return nil, readmodel.ErrEventWithheld
+		}
 		metrics.IncNoteSummaryAdmission("write_failed")
 	}
 	return observation.RawJSON, nil
