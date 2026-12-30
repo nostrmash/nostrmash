@@ -296,7 +296,7 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 		return out, nil
 	}
 	if len(relays) == 0 {
-		if (c.publicOnly || c.Enabled()) && (readmodel.DirectLookupCaller(ctx, "event") != "" || readmodel.WantsExactSearchStatus(ctx)) {
+		if (c.publicOnly || c.Enabled()) && wantsEventCompletion(ctx) {
 			return out, readmodel.ErrFallbackLookupIncomplete
 		}
 		return out, nil
@@ -311,6 +311,10 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 		observeWaiter("event", "unshared", len(found) > 0, err, false)
 	}
 	return found, err
+}
+
+func wantsEventCompletion(ctx context.Context) bool {
+	return readmodel.DirectLookupCaller(ctx, "event") != "" || readmodel.WantsExactSearchStatus(ctx) || readmodel.NativeThreadFocus(ctx)
 }
 
 func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving []string) (map[string]readmodel.ObservedEvent, error) {
@@ -349,7 +353,7 @@ func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving [
 	for id, match := range targets.winners {
 		out[id] = readmodel.ObservedEvent{RawJSON: match.raw, RelayObservations: match.receipts}
 	}
-	if len(out) == 0 && (readmodel.DirectLookupCaller(ctx, "event") != "" || readmodel.WantsExactSearchStatus(ctx)) {
+	if len(out) == 0 && wantsEventCompletion(ctx) {
 		return out, page.incompleteError()
 	}
 	return out, nil

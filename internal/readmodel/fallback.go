@@ -118,6 +118,12 @@ func LookupOriginFrom(ctx context.Context) LookupOrigin {
 	}
 }
 
+// NativeThreadFocus asks for a conclusive miss on the native thread head.
+// It does not grant direct admission or apply to a missing ancestor.
+func NativeThreadFocus(ctx context.Context) bool {
+	return FallbackSurfaceFrom(ctx) == FallbackThreadFocus && LookupOriginFrom(ctx) == LookupOriginNative
+}
+
 type directLookupCallerKey struct{}
 type directRequest struct {
 	caller  string

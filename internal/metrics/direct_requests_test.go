@@ -30,9 +30,9 @@ func TestNativeRequestSeriesStartAtRoleActivation(t *testing.T) {
 	count(0)
 	for range 2 {
 		s := NativeRequests()
-		if len(s) != 4 {
+		if len(s) != 5 {
 			t.Fatal(len(s))
 		}
-		count(4*(2+15) + 2)
+		count(5*(2+15) + 2)
 	}
 }

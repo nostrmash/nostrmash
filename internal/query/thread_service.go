@@ -52,7 +52,8 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 	raw, err := s.reader.GetEventRawByID(ctx, id)
 	focusMiss := errors.Is(err, readmodel.ErrNotFound)
 	if focusMiss && s.hydrate != nil {
-		observed, observationErr := s.hydrate(readmodel.WithFallbackSurface(ctx, readmodel.FallbackThreadFocus), id)
+		focusCtx := readmodel.WithFallbackSurface(ctx, readmodel.FallbackThreadFocus)
+		observed, observationErr := s.hydrate(focusCtx, id)
 		raw, err = s.reader.GetEventRawByID(ctx, id)
 		if errors.Is(err, readmodel.ErrNotFound) && threadReadThrough(id, observed, observationErr) {
 			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "read_through")
@@ -71,6 +72,14 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 		case errors.Is(observationErr, readmodel.ErrEventWithheld):
 			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "policy_miss")
 		case observationErr != nil:
+			// A concurrent local insert wins above. Only an unresolved infrastructure
+			// failure may change the native status. Never expose a policy refusal.
+			if readmodel.NativeThreadFocus(focusCtx) &&
+				!errors.Is(observationErr, readmodel.ErrLookupReadThrough) &&
+				!errors.Is(observationErr, readmodel.ErrLookupTrustExcluded) &&
+				!errors.Is(observationErr, readmodel.ErrLookupOutsideRetention) {
+				return view, readmodel.ErrDirectLookupUnavailable
+			}
 			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, fallbackFailureResult(observationErr))
 		default:
 			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, "relay_unconfirmed")

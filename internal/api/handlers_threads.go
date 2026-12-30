@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // GetEventCounts returns eventually-consistent interaction counters from Layer 3 projections.
@@ -171,7 +172,8 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 		writeError(r.Context(), w, http.StatusBadRequest, "invalid_cursor", "cursor is malformed")
 		return
 	}
-	thread, err := h.service.GetThread(r.Context(), query.ThreadRequest{
+	ctx := readmodel.WithLookupOrigin(r.Context(), readmodel.LookupOriginNative)
+	thread, err := h.service.GetThread(ctx, query.ThreadRequest{
 		HydrateFirstPage: true,
 		EventID:          eventID,
 		Limit:            limit,
@@ -179,6 +181,9 @@ func (h Handlers) GetThread(w http.ResponseWriter, r *http.Request) {
 		Cursor:           cursor,
 	})
 	if err != nil {
+		if writeDirectLookupUnavailable(w, r, err, "event not found") {
+			return
+		}
 		if errors.Is(err, query.ErrThreadEventNotFound) {
 			writeError(r.Context(), w, http.StatusNotFound, "not_found", "event not found")
 			return

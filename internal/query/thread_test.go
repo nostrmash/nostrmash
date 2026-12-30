@@ -69,6 +69,42 @@ func TestGetThreadReturnsThreadEventNotFoundForMissingRoot(t *testing.T) {
 	}
 }
 
+func TestThreadStatusKeepsSecondReadAndPrimalSemantics(t *testing.T) {
+	raw := json.RawMessage(`{"id":"focus","kind":1}`)
+	dbErr := errors.New("read error")
+	for _, tc := range []struct {
+		name   string
+		origin readmodel.LookupOrigin
+		second error
+		want   error
+	}{
+		{"local wins", readmodel.LookupOriginNative, nil, nil},
+		{"database error wins", readmodel.LookupOriginNative, dbErr, dbErr},
+		{"primal", readmodel.LookupOriginPrimal, store.ErrNotFound, ErrThreadEventNotFound},
+		{"internal", "", store.ErrNotFound, ErrThreadEventNotFound},
+		{"native", readmodel.LookupOriginNative, store.ErrNotFound, readmodel.ErrDirectLookupUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			svc := threadService{reader: fakeThreadReader{getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+				reads++
+				if reads == 1 {
+					return nil, store.ErrNotFound
+				}
+				if tc.second != nil {
+					return nil, tc.second
+				}
+				return raw, nil
+			}}, hydrate: func(context.Context, string) (json.RawMessage, error) { return nil, readmodel.ErrFallbackLookupBusy }}
+			ctx := readmodel.WithLookupOrigin(t.Context(), tc.origin)
+			view, err := svc.GetThread(ctx, ThreadRequest{EventID: "focus", Limit: 1})
+			if reads != 2 || !errors.Is(err, tc.want) || tc.want == nil && string(view.Event) != string(raw) {
+				t.Fatalf("reads=%d event=%s err=%v", reads, view.Event, err)
+			}
+		})
+	}
+}
+
 func TestThreadHydrationOnlyResolvesOneLocalHeadGap(t *testing.T) {
 	raw := json.RawMessage(`{"id":"focus","kind":1,"tags":[["e","parent","","reply"]]}`)
 	present := false
