@@ -149,19 +149,26 @@ func (r *noteRecovery) admitPrimary(
 		}
 		// Pressure can leave the note readable under the existing policy.
 		// Recheck for a deletion before returning it to the caller.
-		if err := checkPrimaryNoteReadThrough(ctx, r.reader, note); err != nil {
-			if errors.Is(err, readmodel.ErrEventWithheld) {
+		verifyErr := checkPrimaryNoteReadThrough(ctx, r.reader, note)
+		if verifyErr == nil && attrs.Expired(time.Now().Unix()) {
+			verifyErr = readmodel.ErrEventWithheld
+		}
+		if errors.Is(err, hydration.ErrSummaryLeaseHeld) {
+			// Report the visibility decision separately from the refused write.
+			result := "visible"
+			if errors.Is(verifyErr, readmodel.ErrEventWithheld) {
+				result = "withheld"
+			} else if verifyErr != nil {
+				result = "unavailable"
+			}
+			metrics.IncLookupAdmission(string(readmodel.AdmissionPrimaryNote), "summary_lease_recheck", result)
+		}
+		if verifyErr != nil {
+			if errors.Is(verifyErr, readmodel.ErrEventWithheld) {
 				r.evidence.record(note.ID, noteWithheld)
 				metrics.IncNoteSummaryAdmission("withheld")
 			}
-			return nil, err
-		}
-		// A lease refusal can leave time to serve an independently visible
-		// note. Do not serve it if it expired while we waited.
-		if attrs.Expired(time.Now().Unix()) {
-			r.evidence.record(note.ID, noteWithheld)
-			metrics.IncNoteSummaryAdmission("withheld")
-			return nil, readmodel.ErrEventWithheld
+			return nil, verifyErr
 		}
 		metrics.IncNoteSummaryAdmission("write_failed")
 	}

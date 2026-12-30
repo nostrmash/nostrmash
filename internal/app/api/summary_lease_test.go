@@ -4,17 +4,47 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/hydration"
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
 )
 
+func summaryLeaseCounts(t *testing.T) map[string]float64 {
+	t.Helper()
+	w := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+	all, err := parser.TextToMetricFamilies(w.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := map[string]float64{}
+	for _, m := range all["nostrmash_lookup_admission_outcomes_total"].GetMetric() {
+		labels := map[string]string{}
+		for _, kv := range m.GetLabel() {
+			labels[kv.GetName()] = kv.GetValue()
+		}
+		if labels["stage"] == "summary_lease_recheck" {
+			if labels["workload"] != "primary_note" {
+				t.Fatal("unexpected workload")
+			}
+			result[labels["result"]] += m.GetCounter().GetValue()
+		}
+	}
+	return result
+}
+
 func TestSummaryHeldLeaseRechecksAuthority(t *testing.T) {
+	before := summaryLeaseCounts(t)
 	for _, tc := range []struct {
 		name            string
 		err             error
@@ -73,5 +103,12 @@ func TestSummaryHeldLeaseRechecksAuthority(t *testing.T) {
 				}
 			})
 		})
+	}
+
+	after := summaryLeaseCounts(t)
+	for k, n := range map[string]float64{"visible": 1, "withheld": 2, "unavailable": 2} {
+		if after[k]-before[k] != n || len(after) != 3 {
+			t.Fatalf("before %v after %v", before, after)
+		}
 	}
 }
