@@ -410,3 +410,46 @@ func TestProfileSummaryEvidenceRequiresTheCurrentCompletedScope(t *testing.T) {
 		t.Fatalf("different scope should be incomplete, got %v", err)
 	}
 }
+
+func TestExactSearchStatusKeepsOptionalAdmission(t *testing.T) {
+	for _, entity := range []string{"event", "profile"} {
+		t.Run(entity, func(t *testing.T) {
+			var calls atomic.Int32
+			relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
+				if calls.Add(1) >= 3 {
+					_ = conn.WriteJSON([]any{"EOSE", sub})
+				}
+			})
+			client := NewSplitClient(Config{EventURLs: []string{relay}, ProfileURLs: []string{relay}, Bounded: true, Timeout: time.Second})
+			keys := []string{strings.Repeat("a", 64)}
+			fetch := func(ctx context.Context) error {
+				if entity == "event" {
+					_, err := client.FetchEventsByIDs(ctx, keys)
+					return err
+				}
+				_, err := client.FetchProfilesByPubkeys(ctx, keys)
+				return err
+			}
+			legacy := readmodel.WithFallbackSurface(t.Context(), readmodel.FallbackSearch)
+			exact := readmodel.WithExactSearchStatus(legacy)
+			release, err := client.reserveLookup(legacy, entity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = fetch(exact)
+			release()
+			if !errors.Is(err, readmodel.ErrFallbackLookupBusy) || calls.Load() != 0 {
+				t.Fatalf("bypassed optional cap, err=%v calls=%d", err, calls.Load())
+			}
+			if err := fetch(legacy); err != nil {
+				t.Fatalf("legacy result changed: %v", err)
+			}
+			if err := fetch(exact); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+				t.Fatalf("incomplete search: %v", err)
+			}
+			if err := fetch(exact); err != nil || calls.Load() != 3 {
+				t.Fatalf("complete search: %v after %d calls", err, calls.Load())
+			}
+		})
+	}
+}

@@ -69,7 +69,7 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 		if fallbackErr != nil {
 			if errors.Is(fallbackErr, readmodel.ErrEventWithheld) {
 				result = "policy_miss"
-				if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" {
+				if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" || readmodel.WantsExactSearchStatus(ctx) {
 					lastErr = nil
 				}
 				break
@@ -89,7 +89,7 @@ func (s eventService) fetchMissingEvent(ctx context.Context, eventID string, mis
 			observeDirectLookup(ctx, fallbackEntityEvent, "relay_hit")
 			return raw, nil
 		}
-		if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" {
+		if readmodel.DirectLookupCaller(ctx, fallbackEntityEvent) != "" || readmodel.WantsExactSearchStatus(ctx) {
 			lastErr = nil
 		}
 		if budgetCtx.Err() != nil {

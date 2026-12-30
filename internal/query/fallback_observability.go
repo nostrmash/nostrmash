@@ -85,9 +85,22 @@ func observeInitialLocal(ctx context.Context, lookup readmodel.FallbackSurface, 
 	metrics.IncLookupInitialLocal(string(surface), string(readmodel.LookupOriginFrom(ctx)), result)
 }
 
+var errSearchLookupUnavailable = errors.New("lookup_unavailable")
+
 func directFallbackFailure(ctx context.Context, surface, entity, key string, err, miss error) error {
 	if readmodel.DirectLookupCaller(ctx, entity) == "" {
 		observeDirectLookup(ctx, entity, fallbackFailureResult(err))
+		if readmodel.WantsExactSearchStatus(ctx) {
+			section := "notes"
+			if entity == fallbackEntityProfile {
+				section = "profiles"
+			}
+			// Only a fixed code goes to the public search response.
+			readmodel.SearchDiagnosticsFrom(ctx).SetSectionError(section, errSearchLookupUnavailable)
+			if errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+				return miss
+			}
+		}
 		logFallbackInfraFailure(ctx, surface, entity, key, err, true)
 		return miss
 	}

@@ -72,22 +72,35 @@ func (s Service) searchByHexIdentifier(ctx context.Context, key string, includeS
 	profile, profileErr := (profileService{reader: s.reader}).lookupLocalProfile(ctx, key)
 	diag.AddDuration("profiles", time.Since(started))
 
-	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil && ctx.Err() == nil {
+	if s.fallback != nil && IsNotFound(eventErr) && profileErr != nil {
 		// Give the event lookup first use of the shared search budget so
 		// its profile suggestion does not compete for optional capacity.
 		policy := s.fallbackPolicy()
 		_, budget := policy.executionBounds(false)
 		relayCtx, cancel := withFallbackTimeBudget(ctx, budget)
+		// Do not distinguish trust-filtered requests from misses.
+		if policy.mode == trustModeOpen {
+			relayCtx = readmodel.WithExactSearchStatus(relayCtx)
+		}
 		defer cancel()
-		start := time.Now()
-		events := eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: policy}
-		event, eventErr = events.fetchMissingEvent(relayCtx, key, eventErr)
-		diag.AddDuration("notes", time.Since(start))
+		if relayCtx.Err() != nil {
+			if readmodel.WantsExactSearchStatus(relayCtx) {
+				diag.SetSectionError("notes", errSearchLookupUnavailable)
+			}
+		} else {
+			start := time.Now()
+			events := eventService{reader: s.reader, fallback: s.fallback, persister: s.fallbackEventPersister, policy: policy}
+			event, eventErr = events.fetchMissingEvent(relayCtx, key, eventErr)
+			diag.AddDuration("notes", time.Since(start))
+		}
 		if includeSuggestions && IsNotFound(profileErr) && relayCtx.Err() == nil {
 			start := time.Now()
 			profiles := profileService{reader: s.reader, fallback: s.fallback, persister: s.fallbackPersister, policy: policy}
 			profile, profileErr = profiles.fetchMissingProfile(relayCtx, key, profileErr)
 			diag.AddDuration("profiles", time.Since(start))
+		} else if includeSuggestions && IsNotFound(profileErr) && readmodel.WantsExactSearchStatus(relayCtx) {
+			// The first lookup exhausted the shared deadline.
+			diag.SetSectionError("profiles", errSearchLookupUnavailable)
 		}
 	}
 
