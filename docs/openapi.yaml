@@ -579,7 +579,9 @@ paths:
     get:
       tags: [public]
       summary: Get thread slice for one event
+      description: On the first page, explicit lookup status applies only to fallback for a missing focus when thread hydration is enabled. A successful local recheck takes precedence.
       parameters:
+        - $ref: '#/components/parameters/LookupStatus'
         - in: path
           name: eventId
           required: true
@@ -596,6 +598,10 @@ paths:
       responses:
         '200':
           description: Thread view
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/LookupUnavailable'
   /api/v1/threads/{root_event_id}/summary:
     get:
       tags: [public]

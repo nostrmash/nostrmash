@@ -34,7 +34,7 @@ func NativeRequests() map[string]*DirectRequests {
 	directReuse.WithLabelValues("note_summary", "cache")
 	directReuse.WithLabelValues("note_summary", "flight")
 	result := map[string]*DirectRequests{}
-	for _, surface := range []string{"event_by_id", "profile_by_pubkey", "note_summary", "profile_summary"} {
+	for _, surface := range []string{"event_by_id", "profile_by_pubkey", "note_summary", "profile_summary", "thread_focus"} {
 		series := &DirectRequests{
 			started:  directReceived.WithLabelValues(surface),
 			active:   directInFlight.WithLabelValues(surface),

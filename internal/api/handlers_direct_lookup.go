@@ -33,7 +33,7 @@ func directLookupCaller(r *http.Request) string {
 }
 
 // At ingress no matched route exists yet. Attribute only
-// the four native primary GET route shapes without exposing requested IDs.
+// the native primary GET route shapes without exposing requested IDs.
 func directLookupShape(r *http.Request) readmodel.FallbackSurface {
 	if r.Method != http.MethodGet {
 		return ""
@@ -49,6 +49,8 @@ func directLookupShape(r *http.Request) readmodel.FallbackSurface {
 	}
 	var surface readmodel.FallbackSurface
 	switch {
+	case resource == "threads" && !hasSuffix:
+		surface = readmodel.FallbackThreadFocus
 	case resource == "events" && !hasSuffix:
 		surface = readmodel.FallbackEventByID
 	case resource == "profiles" && !hasSuffix:

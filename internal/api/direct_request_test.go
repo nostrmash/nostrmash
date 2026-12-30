@@ -17,11 +17,16 @@ import (
 
 func directMetrics(t *testing.T) map[string]int {
 	t.Helper()
+	return surfaceMetrics(t, "note_summary")
+}
+
+func surfaceMetrics(t *testing.T, surface string) map[string]int {
+	t.Helper()
 	r := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(r, httptest.NewRequest("GET", "/metrics", nil))
 	result := map[string]int{}
 	for _, line := range strings.Split(r.Body.String(), "\n") {
-		if !strings.HasPrefix(line, "nostrmash_direct_http_") || !strings.Contains(line, "surface=\"note_summary\"") {
+		if !strings.HasPrefix(line, "nostrmash_direct_http_") || !strings.Contains(line, "surface=\""+surface+"\"") {
 			continue
 		}
 		f := strings.Fields(line)
@@ -117,6 +122,9 @@ func TestNativeShapesAndTerminalWrites(t *testing.T) {
 		{"GET", "profiles/123", "profile_by_pubkey"},
 		{"GET", "notes/123/summary", "note_summary"},
 		{"GET", "users/123/summary", "profile_summary"},
+		{"GET", "threads/123?lookup_status=explicit", "thread_focus"},
+		{"GET", "threads/123/activity", ""},
+		{"GET", "threads/123/summary", ""},
 		{"HEAD", "notes/123/summary", ""},
 		{"POST", "profiles/batch", ""},
 		{"POST", "events/batch", ""},

@@ -65,6 +65,35 @@ func TestDirectEventLookupRequiresCompleteRelayMiss(t *testing.T) {
 	}
 }
 
+func TestThreadCompletionIsLimitedToNativeFocus(t *testing.T) {
+	ids := []string{strings.Repeat("b", 64)}
+	native := readmodel.WithLookupOrigin(t.Context(), readmodel.LookupOriginNative)
+	focus := readmodel.WithFallbackSurface(native, readmodel.FallbackThreadFocus)
+	primal := readmodel.WithFallbackSurface(readmodel.WithLookupOrigin(t.Context(), readmodel.LookupOriginPrimal), readmodel.FallbackThreadFocus)
+	ancestor := readmodel.WithFallbackSurface(native, readmodel.FallbackThreadAncestors)
+	for _, ctx := range []context.Context{primal, ancestor, t.Context()} {
+		if wantsEventCompletion(ctx) {
+			t.Fatal("unrelated caller now requires native focus evidence")
+		}
+	}
+	noRelays := &Client{publicOnly: true}
+	if _, err := noRelays.FetchObservedEventsByIDs(focus, ids); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		t.Fatalf("no relays: %v", err)
+	}
+	complete := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) { _ = conn.WriteJSON([]any{"EOSE", sub}) })
+	stalled := profileLookupRelay(t, func(conn *websocket.Conn, _ string, _ []string) { _, _, _ = conn.ReadMessage() })
+	for _, tc := range []struct {
+		relays     []string
+		incomplete bool
+	}{{[]string{complete}, false}, {[]string{complete, stalled}, true}} {
+		client := NewClient(tc.relays, 250*time.Millisecond, len(tc.relays))
+		found, err := client.FetchObservedEventsByIDs(focus, ids)
+		if len(found) > 0 || (tc.incomplete && !errors.Is(err, readmodel.ErrFallbackLookupIncomplete)) || (!tc.incomplete && err != nil) {
+			t.Fatalf("peers=%d events=%d err=%v", len(tc.relays), len(found), err)
+		}
+	}
+}
+
 func TestSelectLookupRelaysPromotesOneRelayWithinExistingFanout(t *testing.T) {
 	pool := []string{"a", "b", "c", "d", "e"}
 	for _, test := range []struct {
