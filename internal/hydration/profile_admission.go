@@ -23,6 +23,7 @@ const (
 	profileAdmissionTimeout   = 3 * time.Second
 	maxProfileObservationSize = 256 << 10
 	maxProfileObservations    = 8
+	summaryBudgetHeader       = "X-Nostrmash-Summary-Budget"
 	admissionWorkloadHeader   = "X-Nostrmash-Admission-Workload"
 	admissionResultHeader     = "X-Nostrmash-Admission-Result"
 )
@@ -42,6 +43,10 @@ type EventObservation struct {
 	Receipt readmodel.RelayEventObservation
 }
 
+// ErrSummaryLeaseHeld means a summary write was refused before acquiring
+// a permit. It never proves visibility, absence or successful persistence.
+var ErrSummaryLeaseHeld = errors.New("note summary lease still held")
+
 type lookupAdmissionError struct {
 	reason string
 	err    error
@@ -60,6 +65,8 @@ func LookupAdmissionFailure(err error) (reason string, retryable bool) {
 		return "timeout", true
 	case errors.Is(err, context.Canceled):
 		return "canceled", true
+	case errors.Is(err, ErrSummaryLeaseHeld):
+		return "lease_held", true
 	case errors.Is(err, readmodel.ErrLookupReceiptExpired):
 		return "expired_receipt", false
 	case errors.Is(err, readmodel.ErrLookupTrustExcluded):
@@ -193,6 +200,13 @@ func (c *ProfileAdmissionClient) persistObservations(ctx context.Context, route 
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(admissionWorkloadHeader, workload)
+		// Opt in only for a bounded summary. This is a refusal hint, never a
+		// deadline extension. Older writers ignore it and use the normal wait.
+		if workload == string(readmodel.AdmissionPrimaryNote) && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 2*time.Second {
+				req.Header.Set(summaryBudgetHeader, "at-most-2s")
+			}
+		}
 		started := time.Now()
 		resp, err := c.client.Do(req)
 		metrics.ObserveLookupAdmission(workload, "round_trip", time.Since(started))
@@ -255,6 +269,9 @@ func admissionResponseError(resp *http.Response) error {
 	case http.StatusGatewayTimeout:
 		return lookupAdmissionError{"timeout", statusError}
 	case http.StatusServiceUnavailable:
+		if resp.Header.Get(admissionResultHeader) == "lease_held" {
+			return ErrSummaryLeaseHeld
+		}
 		if resp.Header.Get(admissionResultHeader) == "trust_excluded" {
 			return readmodel.ErrLookupTrustExcluded
 		}
@@ -439,6 +456,9 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 		}
 		request, cancel := context.WithTimeout(readmodel.WithAdmissionWorkload(r.Context(), workload), profileAdmissionTimeout)
 		defer cancel()
+		if hint := r.Header.Values(summaryBudgetHeader); workload == readmodel.AdmissionPrimaryNote && len(hint) == 1 && hint[0] == "at-most-2s" {
+			request = readmodel.WithFallbackSurface(request, readmodel.FallbackNoteSummary)
+		}
 		var inserted bool
 		request = readmodel.WithAdmissionInsertionObserver(request, func() { inserted = true })
 		err := admit(request, observation)
@@ -448,6 +468,9 @@ func lookupAdmissionHandler[T any](slot chan struct{}, window *receiptWindow, ad
 			case errors.Is(err, readmodel.ErrLookupOutsideRetention):
 				w.Header().Set(admissionResultHeader, "outside_retention")
 				w.WriteHeader(http.StatusAccepted)
+			case errors.Is(err, ErrSummaryLeaseHeld):
+				w.Header().Set(admissionResultHeader, "lease_held")
+				w.WriteHeader(http.StatusServiceUnavailable)
 			case errors.Is(err, readmodel.ErrLookupTrustExcluded):
 				w.Header().Set(admissionResultHeader, "trust_excluded")
 				w.WriteHeader(http.StatusServiceUnavailable)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/hydration"
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
 	"github.com/nostrmash/nostrmash/internal/ingestor/relay"
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -129,8 +130,14 @@ func (g *continuousAdmission) await(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if g.check(time.Now()) == nil {
+			if g.check(time.Now()) == nil || ctx.Err() != nil {
 				return ctx.Err()
+			}
+			// The first poll at one second still found a hold. The next
+			// would be at least two seconds after the caller sent the receipt.
+			// Leave time for the summary's independent visibility recheck.
+			if readmodel.AdmissionWorkloadFrom(ctx) == readmodel.AdmissionPrimaryNote && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackNoteSummary {
+				return hydration.ErrSummaryLeaseHeld
 			}
 		}
 	}
