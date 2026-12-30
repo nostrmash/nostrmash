@@ -19,6 +19,19 @@ var ErrDirectLookupUnavailable = errors.New("direct lookup temporarily unavailab
 // its effective relay scope. This is separate from projection or policy misses.
 var ErrProfileLookupCompletedMiss = errors.New("profile lookup completed without metadata")
 
+type exactSearchStatusKey struct{}
+
+// WithExactSearchStatus requests completion evidence for a combined hex search.
+// It does not grant primary admission, ranking, refresh or persistence.
+func WithExactSearchStatus(ctx context.Context) context.Context {
+	return context.WithValue(ctx, exactSearchStatusKey{}, true)
+}
+
+func WantsExactSearchStatus(ctx context.Context) bool {
+	want, _ := ctx.Value(exactSearchStatusKey{}).(bool)
+	return want && FallbackSurfaceFrom(ctx) == FallbackSearch
+}
+
 type profileMissEvidenceKey struct{}
 
 func WithProfileMissEvidence(ctx context.Context) context.Context {

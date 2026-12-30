@@ -115,7 +115,7 @@ func (s profileService) fetchMissingProfile(ctx context.Context, normalized stri
 			observeDirectLookup(ctx, fallbackEntityProfile, "relay_hit")
 			return profile.Profile, nil
 		}
-		if readmodel.DirectLookupCaller(ctx, fallbackEntityProfile) != "" {
+		if readmodel.DirectLookupCaller(ctx, fallbackEntityProfile) != "" || readmodel.WantsExactSearchStatus(ctx) {
 			lastErr = nil
 		}
 		if budgetCtx.Err() != nil {

@@ -2333,7 +2333,11 @@ paths:
             correction. `surface_cursors.notes` and `surface_cursors.profiles`
             are opaque cursors for the notes and profiles routes.
             `surface_errors` is present when a section was dropped instead of
-            failing the request. Profile rows include `name`, `follower_count`,
+            failing the request. For exact hexadecimal searches, a temporarily
+            unavailable public lookup is marked with `lookup_unavailable` under
+            `notes` or `profiles`. Keep any returned matches. Do not cache
+            a degraded exact response or treat it as proof of absence.
+            Profile rows include `name`, `follower_count`,
             `recent_post_count`, `recent_activity_at`, `nip05`, and `bot`.
             When `include=suggest`, also returns `suggested_profiles`,
             `suggested_hashtags`, and `profile_suggestions`.

@@ -141,6 +141,9 @@ func (h Handlers) Search(w http.ResponseWriter, r *http.Request) {
 		response["identities"] = result.Identities
 	}
 	if len(snap.SurfaceErrors) > 0 {
+		if result.ExactHex {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		response["surface_errors"] = snap.SurfaceErrors
 		if result.SearchEngine != "degraded" {
 			response["search_engine"] = "degraded"

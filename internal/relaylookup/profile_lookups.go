@@ -100,7 +100,7 @@ func (c *Client) invalidateProfileNegatives(pubkey string) {
 func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (map[string]readmodel.ObservedProfile, error) {
 	found := make(map[string]readmodel.ObservedProfile)
 	if !c.Enabled() {
-		if c != nil && c.publicOnly && len(pubkeys) != 0 && readmodel.DirectLookupCaller(ctx, "profile") != "" {
+		if c != nil && c.publicOnly && len(pubkeys) != 0 && (readmodel.DirectLookupCaller(ctx, "profile") != "" || readmodel.WantsExactSearchStatus(ctx)) {
 			return found, readmodel.ErrFallbackLookupIncomplete
 		}
 		return found, nil
@@ -181,7 +181,7 @@ func (c *Client) FetchProfilesByPubkeys(ctx context.Context, pubkeys []string) (
 				found[key] = p
 			}
 			if firstErr == nil &&
-				(readmodel.DirectLookupCaller(ctx, "profile") != "" || !errors.Is(active.err, readmodel.ErrFallbackLookupIncomplete)) {
+				(readmodel.DirectLookupCaller(ctx, "profile") != "" || readmodel.WantsExactSearchStatus(ctx) || !errors.Is(active.err, readmodel.ErrFallbackLookupIncomplete)) {
 				firstErr = active.err
 			}
 		}

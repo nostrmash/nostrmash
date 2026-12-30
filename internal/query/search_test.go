@@ -1094,3 +1094,36 @@ func TestProfilePageReturnsFallbackErrorAfterEmptyIndexResponse(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestSearchHexExpiredBudgetDoesNotStartOptionalWork(t *testing.T) {
+	key := strings.Repeat("a", 64)
+	for _, cancelInEvent := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(WithSearchDiagnostics(t.Context()))
+		var eventCalls int
+		svc := mustNewServiceWithOptions(t, fakeReader{
+			getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) { return nil, store.ErrNotFound },
+			getProfileByPubkeyFn: func(context.Context, string) (store.ProfileProjection, error) {
+				return store.ProfileProjection{}, store.ErrNotFound
+			},
+		}, ServiceOptions{FallbackReader: fakeFallbackReader{
+			fetchEventsByIDsFn: func(context.Context, []string) (map[string]json.RawMessage, error) {
+				eventCalls++
+				cancel()
+				return nil, context.Canceled
+			},
+			fetchProfilesByPubkeysFn: func(context.Context, []string) (map[string]readmodel.ObservedProfile, error) {
+				t.Error("profile lookup after cancellation")
+				return nil, nil
+			},
+		}})
+		if !cancelInEvent {
+			cancel()
+		}
+		result, err := svc.SearchPrepared(ctx, GlobalSearchParams{Query: key, IncludeSuggestions: true})
+		cancel()
+		faults := CurrentSearchDiagnostics(ctx).SurfaceErrors
+		if err != nil || len(result.Events)+len(result.Profiles) > 0 || faults["profiles"] != "lookup_unavailable" || faults["notes"] != "lookup_unavailable" || (eventCalls == 1) != cancelInEvent {
+			t.Fatalf("calls=%d faults=%v err=%v", eventCalls, faults, err)
+		}
+	}
+}

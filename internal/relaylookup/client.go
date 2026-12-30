@@ -296,7 +296,7 @@ func (c *Client) FetchObservedEventsByIDs(ctx context.Context, ids []string) (ma
 		return out, nil
 	}
 	if len(relays) == 0 {
-		if (c.publicOnly || c.Enabled()) && readmodel.DirectLookupCaller(ctx, "event") != "" {
+		if (c.publicOnly || c.Enabled()) && (readmodel.DirectLookupCaller(ctx, "event") != "" || readmodel.WantsExactSearchStatus(ctx)) {
 			return out, readmodel.ErrFallbackLookupIncomplete
 		}
 		return out, nil
@@ -349,7 +349,7 @@ func (c *Client) fetchObservedEvents(ctx context.Context, ids, relays, serving [
 	for id, match := range targets.winners {
 		out[id] = readmodel.ObservedEvent{RawJSON: match.raw, RelayObservations: match.receipts}
 	}
-	if len(out) == 0 && readmodel.DirectLookupCaller(ctx, "event") != "" {
+	if len(out) == 0 && (readmodel.DirectLookupCaller(ctx, "event") != "" || readmodel.WantsExactSearchStatus(ctx)) {
 		return out, page.incompleteError()
 	}
 	return out, nil
