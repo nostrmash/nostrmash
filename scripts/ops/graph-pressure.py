@@ -159,7 +159,8 @@ class GraphOutput:
                 self.publish(self.output, self.gid, dict(
                     epoch=budget["epoch"], mount_id=budget["mount_id"], postgres_system_id=budget["postgres_system_id"],
                     generation=cfg["generation"], digest=cfg["digest"], observed_at=self.at.isoformat(),
-                    allow=True, mutate=mutate, max_tier=limits[0] if mutate else 0,
+                    allow=True, mutate=mutate,
+                    retire_unspent=mutate and cfg.get("retire_unspent") is True, max_tier=limits[0] if mutate else 0,
                     maintenance=limits[1] or not mutate))
             else:
                 self.publish(self.output, self.gid, {"allow": False})

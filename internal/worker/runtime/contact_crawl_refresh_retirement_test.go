@@ -410,8 +410,26 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					t.Fatalf("Balanced refresh settlement: winner=%s edges=%d gains=%d losses=%d error=%v", winner, edges, gains, losses, err)
 				}
 				if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" || disjoint {
-					until := time.Now().Add(10 * time.Second)
-					result, err := st.PurgeCrawlRefreshPredecessor(ctx, time.Now().Add(time.Hour), now, retention.CrawlRetirementPermit{EventID: previous.ID, ValidUntil: until, PressureHealthyUntil: until, PressureSafe: true, MaxWALBytes: 32 << 20})
+					due := time.Now().Add(time.Hour)
+					attempt := func() (retention.CrawlRetirementResult, error) {
+						return retireContactAfterDrain(ctx, st, controlDir, authority.Digest, due, now)
+					}
+					if result, err := attempt(); err != nil || result.Deleted || result.WALBytes != 0 {
+						t.Fatalf("unapproved disposal %+v %v", result, err)
+					}
+					var grant contactlist.GraphPressure
+					if _, err := contactlist.ReadControl(controlDir+"/graph.json", &grant); err != nil {
+						t.Fatal(err)
+					}
+					grant.RetireUnspent = true
+					raw, err := json.Marshal(grant)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(controlDir+"/graph.json", raw, 0600); err != nil {
+						t.Fatal(err)
+					}
+					result, err := attempt()
 					t.Logf("balanced targets=%d bytes=%d refresh and retirement=%v cluster_wal=%d retired=%+v", len(currentTags), len(previous.RawJSON), time.Since(refreshStart), walSince(refreshWAL), result)
 					if err != nil || !result.Deleted {
 						t.Fatalf("balanced retirement: %+v %v", result, err)

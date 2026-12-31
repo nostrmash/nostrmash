@@ -20,11 +20,12 @@ type Lease struct {
 
 type GraphPressure struct {
 	Lease
-	Generation  uint64 `json:"generation"`
-	Digest      string `json:"digest"`
-	Tier        *int   `json:"max_tier"`
-	Mutate      bool   `json:"mutate"`
-	Maintenance *bool  `json:"maintenance"`
+	Generation    uint64 `json:"generation"`
+	Digest        string `json:"digest"`
+	Tier          *int   `json:"max_tier"`
+	RetireUnspent bool   `json:"retire_unspent,omitempty"`
+	Mutate        bool   `json:"mutate"`
+	Maintenance   *bool  `json:"maintenance"`
 }
 
 func ReadControl(path string, value any) ([]byte, error) {

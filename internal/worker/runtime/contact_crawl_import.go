@@ -18,6 +18,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/model"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/store"
+	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
 
 func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, handlers *derivation.Handlers, claim jobs.Job, dir string) error {
@@ -156,19 +157,39 @@ func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, h
 // Both observations come from the same read-only host mount. Use the
 // original job deadline even when a later lease has been issued.
 func workerGraphAllowed(dir string, in jobs.ContactCrawlImportPayload, now time.Time) bool {
+	graph, ok := workerGraphWindow(dir, now)
+	return ok && graph.Epoch == in.GraphEpoch && graph.MountID == in.GraphMount && graph.PGSystemID == in.GraphPG &&
+		graph.Generation == in.LifecycleGeneration && graph.Digest == in.LifecycleDigest && in.GraphTier != nil &&
+		*in.GraphTier >= 0 && *graph.Tier >= *in.GraphTier && (!*graph.Maintenance || *in.GraphTier == 0 || in.Refresh) && now.Before(in.ValidUntil)
+}
+
+func workerGraphWindow(dir string, now time.Time) (contactlist.GraphPressure, bool) {
 	var graph contactlist.GraphPressure
 	var live contactlist.Lease
 	if _, err := contactlist.ReadControl(filepath.Join(dir, "admission.json"), &live); err != nil {
-		return false
+		return graph, false
 	}
 	if _, err := contactlist.ReadControl(filepath.Join(dir, "graph.json"), &graph); err != nil {
-		return false
+		return graph, false
 	}
 	valid := func(l contactlist.Lease) bool {
 		return l.Allow != nil && *l.Allow && l.Epoch != "" && l.MountID != "" && l.PGSystemID != "" && !l.ObservedAt.After(now) && now.Sub(l.ObservedAt) < 15*time.Second
 	}
-	return valid(live) && valid(graph.Lease) && graph.Mutate && graph.Epoch == live.Epoch && graph.PGSystemID == live.PGSystemID && graph.MountID == live.MountID &&
-		graph.Epoch == in.GraphEpoch && graph.MountID == in.GraphMount && graph.PGSystemID == in.GraphPG &&
-		graph.Generation > 0 && graph.Generation == in.LifecycleGeneration && graph.Digest != "" && graph.Digest == in.LifecycleDigest && graph.Tier != nil && in.GraphTier != nil &&
-		*in.GraphTier >= 0 && *graph.Tier >= *in.GraphTier && *graph.Tier <= 4 && graph.Maintenance != nil && (!*graph.Maintenance || *in.GraphTier == 0 || in.Refresh) && now.Before(in.ValidUntil)
+	return graph, valid(live) && valid(graph.Lease) && graph.Mutate && graph.Epoch == live.Epoch && graph.PGSystemID == live.PGSystemID && graph.MountID == live.MountID && graph.Generation > 0 && len(graph.Digest) == 64 && graph.Tier != nil && *graph.Tier >= 0 && *graph.Tier <= 4 && graph.Maintenance != nil
+}
+
+// Maintenance is opt-in even when acquisition is active. The original
+// window bounds a single attempt after a completed normal retention drain.
+func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir, pin string, age, grace time.Time) (retention.CrawlRetirementResult, error) {
+	start := time.Now()
+	grant, ok := workerGraphWindow(dir, start)
+	until := grant.ObservedAt.Add(15 * time.Second)
+	if !ok || !grant.RetireUnspent || pin != grant.Digest || until.Sub(start) < 5*time.Second {
+		return retention.CrawlRetirementResult{}, nil
+	}
+	allowed := func() bool {
+		g, ok := workerGraphWindow(dir, time.Now())
+		return ok && g.RetireUnspent && g.Generation == grant.Generation && g.Digest == pin && g.Epoch == grant.Epoch && g.PGSystemID == grant.PGSystemID && g.MountID == grant.MountID
+	}
+	return st.RetireDueContact(ctx, age, grace, until, grant.Generation, pin, allowed)
 }
