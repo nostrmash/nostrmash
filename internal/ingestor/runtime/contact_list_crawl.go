@@ -78,7 +78,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		}
 		return "admission_busy"
 	}
-	work, err := st.ClaimContactDispatch(ctx, *p.Tier, cfg.MaxPending, cfg.MaxHops, *p.Maintenance)
+	work, err := st.ClaimContactDispatch(ctx, *p.Tier, cfg.MaxPending, cfg.MaxHops, *p.Maintenance, p.Mutate)
 	if err != nil {
 		return "claim_error"
 	}
@@ -162,11 +162,11 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		return "confirmed"
 	}
 	if !current.Mutate || !p.Mutate {
-		return fail("resource_deferred")
+		return fail("available_deferred")
 	}
 	if err := a.handle(queueCtx, process, work, result.best, cooldown, current); err != nil {
 		if errors.Is(err, store.ErrContactMutationHeld) {
-			return fail("resource_deferred")
+			return fail("available_deferred")
 		}
 		if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
 			return fail("retirement_full")

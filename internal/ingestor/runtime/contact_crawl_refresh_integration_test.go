@@ -115,13 +115,13 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 	}
 	guard := &crawlBackoff{fetcher: backfill.WebsocketFetcher{}, relays: make(map[string]crawlRelayState)}
 	process := strings.Repeat("a", 32)
-	held := true
+	held, mutate := true, false
 	admission.window = func(now time.Time) (graphPressure, error) {
 		if held {
 			return graphPressure{}, errContinuousHold
 		}
 		tier, maintenance := 0, false
-		return graphPressure{Lease: continuousLease{ObservedAt: now}, Mutate: true, Tier: &tier, Maintenance: &maintenance}, nil
+		return graphPressure{Lease: continuousLease{ObservedAt: now}, Mutate: mutate, Tier: &tier, Maintenance: &maintenance}, nil
 	}
 	run := func() string {
 		return dispatchContact(ctx, process, active, cfg, []string{relay}, []string{relay}, nil, false, guard, admission)
@@ -130,10 +130,24 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 		t.Fatalf("unfunded crawl %s", got)
 	}
 	held = false
-	if got := run(); got != "queued" || requests.Load() != 1 {
+	if got := run(); got != "available_deferred" || requests.Load() != 1 {
+		t.Fatalf("expected available observation: %s", got)
+	}
+	var preserved bool
+	if err := pool.QueryRow(ctx, `SELECT consecutive_failures=0 AND last_error='available_deferred' AND lease_token IS NULL AND (SELECT mutation_after IS NULL FROM contact_list_crawl_cursor WHERE id=1) FROM contact_list_crawl WHERE pubkey=$1`, prior.Event.Pubkey).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("incorrect failure charge %t %v", preserved, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET dispatch_after=NULL; UPDATE contact_list_crawl SET next_eligible_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "idle" || requests.Load() != 1 {
+		t.Fatalf("repeated unfunded request %s", got)
+	}
+	mutate = true
+	if got := run(); got != "queued" || requests.Load() != 2 {
 		t.Fatalf("dispatch %s requests %d", got, requests.Load())
 	}
-	if got := run(); got != "admission_busy" || requests.Load() != 1 {
+	if got := run(); got != "admission_busy" || requests.Load() != 2 {
 		t.Fatalf("duplicate dispatch %s", got)
 	}
 	work, err := queue.ClaimAvailableForPool(ctx, "scoped-refresh", jobs.WorkerPoolBackfill, 1)

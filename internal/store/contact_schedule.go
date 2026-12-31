@@ -29,7 +29,7 @@ type crawlPage struct {
 
 // ClaimContactDispatch funds relay I/O independently of durable mutations.
 // Abandoned network starts expire after an hour even across restarts.
-func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hops int, maintenance bool) (ContactDispatch, error) {
+func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hops int, maintenance, mutate bool) (ContactDispatch, error) {
 	var work ContactDispatch
 	if tier < 0 || tier > 4 || cap <= 0 || cap > 100000 || hops < 0 || hops > 2 {
 		return work, errors.New("invalid contact crawl envelope")
@@ -48,11 +48,11 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 			return err
 		}
 		var turn int
-		var funded bool
+		var funded, mutationReady bool
 		var room int
 		var page crawlPage
-		if err := tx.QueryRow(ctx, `SELECT next_lane,coalesce(dispatch_after<=clock_timestamp(),true),
- 60-(SELECT count(*) FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour') FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &funded, &room); err != nil || !funded || room <= 0 {
+		if err := tx.QueryRow(ctx, `SELECT next_lane,coalesce(mutation_after<=clock_timestamp(),true),coalesce(dispatch_after<=clock_timestamp(),true),
+ 60-(SELECT count(*) FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour') FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &mutationReady, &funded, &room); err != nil || !funded || room <= 0 {
 			return err
 		}
 		// Give new seeds room even on a full frontier. Evict only unleased
@@ -119,7 +119,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		}
 		// The graph snapshot is a scheduling hint only. Check active seeds
 		// independently of snapshot age. Every sixth opportunity is oldest due.
-		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.Tier, &work.Attempts)
+		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth, mutate && mutationReady).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.Tier, &work.Attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -150,7 +150,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 const contactDispatchSQL = `
 WITH critical AS MATERIALIZED (
  SELECT q.pubkey,0 AS tier FROM trust_seeds s JOIN contact_list_crawl q USING(pubkey)
- WHERE s.is_active AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
+ WHERE s.is_active AND ($6::boolean OR q.last_error IS DISTINCT FROM 'available_deferred') AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
  AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
  ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
@@ -160,7 +160,7 @@ WITH critical AS MATERIALIZED (
         CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier
  FROM contact_list_crawl q LEFT JOIN trust_graph_snapshot g USING(pubkey)
  LEFT JOIN contact_lists_latest l USING(pubkey)
- WHERE $1::int>0 AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
+ WHERE $1::int>0 AND ($6::boolean OR q.last_error IS DISTINCT FROM 'available_deferred') AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
  AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.is_active AND s.pubkey=q.pubkey)
  AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)

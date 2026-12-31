@@ -26,7 +26,7 @@ func TestContactDispatchFencesRestartsAndPrioritizesInactiveProfiles(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		w, err := a.ClaimContactDispatch(ctx, tier, 2, 2, maintenance)
+		w, err := a.ClaimContactDispatch(ctx, tier, 2, 2, maintenance, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestContactDispatchBackgroundTurnUnderSeedStorm(t *testing.T) {
 		t.Fatal(err)
 	}
 	for turn := 0; turn < 6; turn++ {
-		w, err := a.ClaimContactDispatch(ctx, 1, 100, 1, false)
+		w, err := a.ClaimContactDispatch(ctx, 1, 100, 1, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +116,7 @@ func TestContactDispatchFullFrontier(t *testing.T) {
 			t.Fatal(err)
 		}
 		start := time.Now()
-		work, err := a.ClaimContactDispatch(ctx, 2, 100000, 2, false)
+		work, err := a.ClaimContactDispatch(ctx, 2, 100000, 2, false, true)
 		t.Logf("turn=%d elapsed=%v", turn, time.Since(start))
 		if err != nil || work.Pubkey == "" || turn == 1 && work.Predecessor == "" {
 			t.Fatalf("full frontier failed: %+v %v", work, err)
@@ -160,7 +160,7 @@ func TestContactDispatchAdoptsLiveWinnerAndExpandsTwoHops(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w, err := a.ClaimContactDispatch(ctx, 2, 20, 2, false)
+		w, err := a.ClaimContactDispatch(ctx, 2, 20, 2, false, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,10 +194,10 @@ func TestContactFundingAndDetachedPriority(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at) VALUES(repeat('c',64),1,now()-interval '2 days')`); err != nil {
 		t.Fatal(err)
 	}
-	if w, err := a.ClaimContactDispatch(ctx, 2, 100, 2, false); err != nil || w.Pubkey != "" {
+	if w, err := a.ClaimContactDispatch(ctx, 2, 100, 2, false, true); err != nil || w.Pubkey != "" {
 		t.Fatalf("historical hop leaked %+v %v", w, err)
 	}
-	w, err := a.ClaimContactDispatch(ctx, 4, 100, 2, false)
+	w, err := a.ClaimContactDispatch(ctx, 4, 100, 2, false, true)
 	if err != nil || w.Tier != 4 || w.Routes != 1 {
 		t.Fatalf("passive exploration %+v %v", w, err)
 	}
@@ -229,13 +229,13 @@ func TestContactFundingAndDetachedPriority(t *testing.T) {
  UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,relay_starts=array_fill(now(),ARRAY[60])`); err != nil {
 		t.Fatal(err)
 	}
-	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false); err != nil || w.Pubkey != "" {
+	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false, true); err != nil || w.Pubkey != "" {
 		t.Fatal("relay window bypass", err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET relay_starts=array_fill(now()-interval '61 minutes',ARRAY[60])`); err != nil {
 		t.Fatal(err)
 	}
-	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false); err != nil || w.Routes != 3 {
+	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false, true); err != nil || w.Routes != 3 {
 		t.Fatal("network funding did not recover independently", err)
 	}
 }
