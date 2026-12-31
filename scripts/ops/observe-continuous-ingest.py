@@ -137,9 +137,11 @@ def validate_queues(limits, *, allow_cooldown=False):
     if not isinstance(limits, dict) or limits.keys() != queue_groups(limits).keys():
         raise ValueError("the queue review must cover all workloads")
     for group, limit in limits.items():
-        if "cooldown_aware_resume" in limit and (not allow_cooldown or group != "author-analytics"
-                                                  or type(limit["cooldown_aware_resume"]) is not bool):
-            raise ValueError("cooldown-aware resume is limited to the ordinary author queue")
+        cooldown_flags = {"cooldown_aware_resume", "cooldown_aware_admission"} & limit.keys()
+        if cooldown_flags and (not allow_cooldown or group != "author-analytics"
+                               or len(cooldown_flags) != 1
+                               or any(type(limit[flag]) is not bool for flag in cooldown_flags)):
+            raise ValueError("choose one cooldown policy for the ordinary author queue")
         high = byte_value(limit, "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
         byte_value(limit, "low", maximum=high - 1)
         byte_value(limit, "max_age_seconds", minimum=1)
@@ -237,6 +239,12 @@ def near_limit(allocated, ceiling, previous, elapsed):
                 and (allocated - previous) * TRANSITION_WARNING_SECONDS >= (ceiling - allocated) * elapsed))
 
 
+def analytics_sample_limit(high):
+    # Allow one additional batch of cooling obligations while bounding the
+    # ready-work census. A saturated sample always closes admission.
+    return min(MAX_QUEUE_SAMPLE_ROWS, 2 * high)
+
+
 class WorkloadQueues:
     def __init__(self, limits):
         self.limits = limits
@@ -251,19 +259,23 @@ class WorkloadQueues:
         below_low = True
         for group, queues in self.groups.items():
             limit = self.limits[group]
-            depth = sum(byte_value(counts, queue, maximum=limit["high"]) for queue in queues)
+            cooldown_aware = limit.get("cooldown_aware_admission", False)
+            sample_limit = analytics_sample_limit(limit["high"]) if cooldown_aware else limit["high"]
+            depth = sum(byte_value(counts, queue, maximum=sample_limit) for queue in queues)
             age = max(ages[queue] for queue in queues)
             if not math.isfinite(age) or age < 0:
                 raise ValueError("invalid queue age")
-            resume_depth = depth
-            if limit.get("cooldown_aware_resume"):
-                resume_depth = byte_value(sample["resume_depths"], "author_analytics", maximum=depth)
-            below_low = below_low and resume_depth <= limit["low"]
+            demand = depth
+            if cooldown_aware or limit.get("cooldown_aware_resume"):
+                demand = byte_value(sample["resume_depths"], "author_analytics", maximum=depth)
+            below_low = below_low and demand <= limit["low"]
             if age >= limit["max_age_seconds"]:
                 reason = "age"
-            elif depth >= limit["high"]:
+            elif cooldown_aware and depth >= sample_limit:
+                reason = "backlog"
+            elif (demand if cooldown_aware else depth) >= limit["high"]:
                 reason = "depth"
-            elif group in self.paused and resume_depth > limit["low"]:
+            elif group in self.paused and demand > limit["low"]:
                 reason = "drain"
             else:
                 continue
@@ -373,16 +385,20 @@ def queue_query(budget):
         cap = byte_value(limits[group], "high", minimum=1, maximum=MAX_QUEUE_SAMPLE_ROWS)
         for queue in queues:
             table, stamp, predicate = QUEUE_SOURCES[queue]
-            if queue == "author_analytics" and limits[group].get("cooldown_aware_resume"):
+            if queue == "author_analytics" and (
+                    limits[group].get("cooldown_aware_resume") or limits[group].get("cooldown_aware_admission")):
+                if limits[group].get("cooldown_aware_admission"):
+                    cap = analytics_sample_limit(cap)
                 # Match the serving sweeper's claim lease and refresh gap.
                 # Active claims still count as work. A missing fresh projection
-                # never earns a cooldown discount. The raw sample stays capped.
+                # never earns a cooldown discount. Hitting this separate
+                # sample bound holds admission regardless of measured demand.
                 entries.append(f"""'{queue}',(SELECT json_build_array(count(*),
                     GREATEST(0,extract(epoch FROM now()-min(q.marked_at))),
-                    count(*) FILTER (WHERE q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS NULL))
+                    count(*) FILTER (WHERE q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS DISTINCT FROM true))
                     FROM (SELECT pubkey,marked_at,claimed_at FROM {table} ORDER BY marked_at,pubkey LIMIT {cap}) q
-                    LEFT JOIN LATERAL (SELECT true AS present FROM author_engagement_stats e
-                        WHERE e.pubkey=q.pubkey AND e.updated_at >= now()-interval '3 minutes' LIMIT 1) fresh ON true)""")
+                    LEFT JOIN LATERAL (SELECT bool_and(recent.updated_at <= now()) AS present FROM (SELECT e.updated_at FROM author_engagement_stats e
+                        WHERE e.pubkey=q.pubkey AND e.updated_at >= now()-interval '3 minutes') recent) fresh ON true)""")
                 continue
             entries.append(
                 f"'{queue}',(SELECT json_build_array(count(*), GREATEST(0, "
@@ -427,7 +443,7 @@ def capture(budget, directory):
         queue_samples = sample.pop("queue_samples")
         sample["outstanding_queues"] = {name: counts[0] for name, counts in queue_samples.items()}
         sample["oldest_queue_seconds"] = {name: counts[1] for name, counts in queue_samples.items()}
-        if budget["queue_budgets"]["author-analytics"].get("cooldown_aware_resume"):
+        if len(queue_samples["author_analytics"]) == 3:
             sample["resume_depths"] = {"author_analytics": queue_samples["author_analytics"][2]}
     sample["pending"] = sum(sample["outstanding_queues"].values())
     return dict(sample, mount_id=mount, free=fs.f_bavail * fs.f_frsize,

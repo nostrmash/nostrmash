@@ -339,10 +339,10 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             state.observe(sample)
 
-    def test_author_resume_discounts_only_verified_cooldown(self):
+    def test_author_admission_discounts_only_verified_cooldown(self):
         limits = deepcopy(REVIEWED_QUEUES)
         limit = limits["author-analytics"]
-        limit.update(high=20, low=10, cooldown_aware_resume=True)
+        limit.update(high=20, low=10, cooldown_aware_admission=True)
         with self.assertRaisesRegex(ValueError, "ordinary author queue"):
             validate_budget(dict(self.budget, queue_budgets=limits))
         observer["validate_queues"](limits, allow_cooldown=True)
@@ -351,20 +351,38 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         ages = dict(derivation=0, search=0, author_analytics=185, profile_statistics=0)
         resume = dict(author_analytics=2)
         sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages, resume_depths=resume)
-        self.assertEqual(state.observe(sample), (["queue-author-analytics-depth"], True))
-        counts["author_analytics"] = 16
+        counts["author_analytics"] = 24
+        self.assertEqual(state.observe(sample), ([], True))
+        resume["author_analytics"] = 20
+        self.assertEqual(state.observe(sample), (["queue-author-analytics-depth"], False))
         resume["author_analytics"] = 12
         self.assertEqual(state.observe(sample), (["queue-author-analytics-drain"], False))
         resume["author_analytics"] = 3
         self.assertEqual(state.observe(sample), ([], True))
+        counts["derivation"] = limits["foreground"]["high"]
+        self.assertEqual(state.observe(sample)[0], ["queue-foreground-depth"])
+        counts["derivation"] = 0
+        counts["author_analytics"] = 40
+        self.assertEqual(state.observe(sample)[0], ["queue-author-analytics-backlog"])
+        counts["author_analytics"] = 24
         ages["author_analytics"] = limit["max_age_seconds"]
-        self.assertEqual(state.observe(sample), (["queue-author-analytics-age"], True))
-        resume["author_analytics"] = 17
+        self.assertEqual(state.observe(sample)[0], ["queue-author-analytics-age"])
+        resume["author_analytics"] = 25
         with self.assertRaises(ValueError):
             state.observe(sample)
         query = observer["queue_query"](dict(self.budget, queue_budgets=limits))
-        self.assertIn("FROM pending_author_analytics_recomputes ORDER BY marked_at,pubkey LIMIT 20", query)
-        self.assertIn("q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS NULL", query)
+        self.assertIn("FROM pending_author_analytics_recomputes ORDER BY marked_at,pubkey LIMIT 40", query)
+        self.assertIn("q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS DISTINCT FROM true", query)
+        limit["cooldown_aware_resume"] = True
+        with self.assertRaises(ValueError):
+            observer["validate_queues"](limits, allow_cooldown=True)
+        del limit["cooldown_aware_admission"]
+        observer["validate_queues"](limits, allow_cooldown=True)
+        sample["outstanding_queues"]["author_analytics"] = 20
+        sample["oldest_queue_seconds"]["author_analytics"] = 30
+        sample["resume_depths"]["author_analytics"] = 0
+        self.assertEqual(WorkloadQueues(limits).observe(sample), (["queue-author-analytics-depth"], True))
+
 
 
     def test_explicit_search_budget_keeps_search_and_derivation_independent(self):
