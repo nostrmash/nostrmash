@@ -31,8 +31,16 @@ func (h *Handlers) projectFollowNotifications(ctx context.Context, author, event
 			INSERT INTO follow_notification_receipts SELECT fingerprint FROM eligible ORDER BY fingerprint
 			ON CONFLICT DO NOTHING RETURNING fingerprint
 		)
-		SELECT e.followed_pubkey FROM eligible e JOIN claimed USING (fingerprint)
-		ORDER BY e.followed_pubkey
+		-- A low estimate on a new author makes a nested loop over two
+        -- materialized sets quadratic. Group once by the receipt key.
+        SELECT min(followed_pubkey) AS recipient
+        FROM (
+            SELECT fingerprint,followed_pubkey,false AS won FROM eligible
+            UNION ALL
+            SELECT fingerprint,NULL::text,true FROM claimed
+        ) joined
+        GROUP BY fingerprint HAVING bool_or(won)
+        ORDER BY recipient
 	`, author, createdAt, eventID)
 	if err != nil {
 		return fmt.Errorf("claim follow notifications: %w", err)
