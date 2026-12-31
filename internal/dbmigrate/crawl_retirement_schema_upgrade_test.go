@@ -62,3 +62,36 @@ func TestCrawlRetirementSchemaKeepsOrdinaryPurgeAndQualificationState(t *testing
 		t.Fatal(err)
 	}
 }
+
+func TestPreserveOpenCrawlDebtAcrossUpgrade(t *testing.T) {
+	ctx := t.Context()
+	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "crawl obligations"), "crawl_obligations")
+	if err := dbmigrate.MigrateMatching(ctx, pool, "185", func(name string) bool { return name < "000186_" }); err != nil {
+		t.Fatal(err)
+	}
+	var before uint32
+	if err := pool.QueryRow(ctx, `SELECT pg_relation_filenode('replaceable_event_purge')`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO replaceable_event_purge(event_id,created_at,crawl_retire_wal_bytes,crawl_retire_reserved_at)
+ SELECT lpad(to_hex(i),64,'0'),i,33554432,now() FROM generate_series(1,7) i;
+ INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at) VALUES(repeat('c',64),1,now());
+ INSERT INTO replaceable_event_purge(event_id,created_at) VALUES('ordinary',8)`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := dbmigrate.Migrate(ctx, pool, "186"); err != nil {
+			t.Fatal(err)
+		}
+		// Legacy winner cleanup must leave existing debt intact even on replay.
+		if _, err := pool.Exec(ctx, `DELETE FROM replaceable_event_purge WHERE created_at<=8`); err != nil {
+			t.Fatal(err)
+		}
+		var intact bool
+		if err := pool.QueryRow(ctx, `SELECT pg_relation_filenode('replaceable_event_purge')=$1 AND count(*)=7
+ AND sum(crawl_retire_wal_bytes)=234881024 AND count(crawl_retire_spent_at)=0
+ AND EXISTS(SELECT FROM contact_list_crawl WHERE pubkey=repeat('c',64) AND hop=1) FROM replaceable_event_purge`, before).Scan(&intact); err != nil || !intact {
+			t.Fatalf("upgrade lost state or rewrote heap: %v", err)
+		}
+	}
+}
