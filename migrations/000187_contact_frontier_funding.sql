@@ -8,3 +8,9 @@ ALTER TABLE contact_list_crawl_cursor
     ADD COLUMN relay_starts timestamptz[] NOT NULL DEFAULT '{}'
         CHECK (cardinality(relay_starts) <= 60),
     ADD COLUMN graph_after text NOT NULL DEFAULT '';
+
+-- Remember only the ordering key of a verified change deferred by pressure.
+-- This hint prevents an older relay result from extending the refresh timer.
+ALTER TABLE contact_list_crawl
+    ADD COLUMN deferred_id text,
+    ADD COLUMN deferred_created_at bigint;

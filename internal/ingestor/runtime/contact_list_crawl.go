@@ -137,24 +137,41 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		return fail("no_candidate")
 	}
 	now := time.Now()
+	candidate := result.best.event
+	if nostr.ParseEventAttributes(candidate.ID, candidate.Tags).Expired(now.Unix()) {
+		return fail("expired")
+	}
+	if work.Predecessor != "" && crawlEventWins(&nostr.Event{ID: work.Predecessor, CreatedAt: work.PredecessorAt}, candidate) ||
+		work.DeferredID != "" && crawlEventWins(&nostr.Event{ID: work.DeferredID, CreatedAt: work.DeferredAt}, candidate) {
+		return fail("older_candidate")
+	}
+	deferObservation := func() string {
+		if candidate.ID == work.Predecessor {
+			return fail("resource_deferred")
+		}
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := st.DeferContactChange(release, work, candidate.ID, candidate.CreatedAt); err != nil {
+			return fail("recheck_deferred")
+		}
+		metrics.IncContactListCrawlPubkey("available_deferred")
+		return "available_deferred"
+	}
 	current, err := a.window(now)
 	if err != nil || *current.Tier < work.Tier {
-		return fail("resource_deferred")
+		return deferObservation()
 	}
 	if *current.Maintenance && work.Tier > 0 && work.Predecessor == "" {
-		return fail("resource_deferred")
+		return deferObservation()
 	}
 	end := current.ObservedAt.Add(continuousObservationLifetime)
 	if finite.Err() != nil || end.Sub(now) < 5*time.Second {
-		return fail("resource_deferred")
+		return deferObservation()
 	}
 	queueCtx, stop := context.WithDeadline(ctx, end)
 	defer stop()
 	cooldown := contactRefreshDelay(work.Tier, work.Resident, result.best.event.ID == work.Predecessor)
 	if result.best.event.ID == work.Predecessor {
-		if nostr.ParseEventAttributes(result.best.event.ID, result.best.event.Tags).Expired(now.Unix()) {
-			return fail("expired")
-		}
 		if err := st.ConfirmContactObservation(queueCtx, work, result.best.event.ID, cooldown); err != nil {
 			return fail("recheck_deferred")
 		}
@@ -162,11 +179,11 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		return "confirmed"
 	}
 	if !current.Mutate || !p.Mutate {
-		return fail("available_deferred")
+		return deferObservation()
 	}
 	if err := a.handle(queueCtx, process, work, result.best, cooldown, current); err != nil {
 		if errors.Is(err, store.ErrContactMutationHeld) {
-			return fail("available_deferred")
+			return deferObservation()
 		}
 		if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
 			return fail("retirement_full")

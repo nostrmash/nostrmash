@@ -63,7 +63,11 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 			return
 		}
 		requests.Add(1)
-		if err := conn.WriteJSON([]any{"EVENT", message[1], fixture.Synthetic.Later}); err != nil {
+		response := fixture.Synthetic.Later
+		if r.URL.Path == "/old" {
+			response = fixture.Synthetic.Prior
+		}
+		if err := conn.WriteJSON([]any{"EVENT", message[1], response}); err != nil {
 			t.Error(err)
 			return
 		}
@@ -115,6 +119,13 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 	}
 	guard := &crawlBackoff{fetcher: backfill.WebsocketFetcher{}, relays: make(map[string]crawlRelayState)}
 	process := strings.Repeat("a", 32)
+	staleServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/old"
+		relayServer.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer staleServer.Close()
+	routes := []string{"ws" + strings.TrimPrefix(staleServer.URL, "http"), relay}
+	cfg.RelayAllowlist = routes
 	held, mutate := true, false
 	admission.window = func(now time.Time) (graphPressure, error) {
 		if held {
@@ -124,30 +135,51 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 		return graphPressure{Lease: continuousLease{ObservedAt: now}, Mutate: mutate, Tier: &tier, Maintenance: &maintenance}, nil
 	}
 	run := func() string {
-		return dispatchContact(ctx, process, active, cfg, []string{relay}, []string{relay}, nil, false, guard, admission)
+		return dispatchContact(ctx, process, active, cfg, routes, routes, nil, false, guard, admission)
 	}
 	if got := run(); got != "pressure" || requests.Load() != 0 {
 		t.Fatalf("unfunded crawl %s", got)
 	}
 	held = false
-	if got := run(); got != "available_deferred" || requests.Load() != 1 {
+	if got := run(); got != "available_deferred" || requests.Load() != 2 {
 		t.Fatalf("expected available observation: %s", got)
 	}
 	var preserved bool
-	if err := pool.QueryRow(ctx, `SELECT consecutive_failures=0 AND last_error='available_deferred' AND lease_token IS NULL AND (SELECT mutation_after IS NULL FROM contact_list_crawl_cursor WHERE id=1) FROM contact_list_crawl WHERE pubkey=$1`, prior.Event.Pubkey).Scan(&preserved); err != nil || !preserved {
+	if err := pool.QueryRow(ctx, `SELECT consecutive_failures=0 AND last_error='available_deferred' AND deferred_id=$2 AND next_eligible_at BETWEEN now()+interval '50s' AND now()+interval '60s' AND lease_token IS NULL AND (SELECT mutation_after IS NULL FROM contact_list_crawl_cursor WHERE id=1) FROM contact_list_crawl WHERE pubkey=$1`, prior.Event.Pubkey, later.Event.ID).Scan(&preserved); err != nil || !preserved {
 		t.Fatalf("incorrect failure charge %t %v", preserved, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET dispatch_after=NULL; UPDATE contact_list_crawl SET next_eligible_at=now()`); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(); got != "idle" || requests.Load() != 1 {
+	if got := run(); got != "idle" || requests.Load() != 2 {
 		t.Fatalf("repeated unfunded request %s", got)
 	}
 	mutate = true
-	if got := run(); got != "queued" || requests.Load() != 2 {
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET mutation_after=now()+interval '1 minute'`); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "idle" || requests.Load() != 2 {
+		t.Fatalf("durable cooldown bypass %s", got)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET mutation_after=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	// The second turn rotates onto just the stale route. Reopening the
+	// lifecycle must not lose the deferred ordering boundary.
+	active, err = st.OpenLiveLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "older_candidate" || requests.Load() != 3 {
+		t.Fatalf("stale confirmation %s requests %d", got, requests.Load())
+	}
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET dispatch_after=NULL; UPDATE contact_list_crawl SET next_eligible_at=now()`); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(); got != "queued" || requests.Load() != 5 {
 		t.Fatalf("dispatch %s requests %d", got, requests.Load())
 	}
-	if got := run(); got != "admission_busy" || requests.Load() != 2 {
+	if got := run(); got != "admission_busy" || requests.Load() != 5 {
 		t.Fatalf("duplicate dispatch %s", got)
 	}
 	work, err := queue.ClaimAvailableForPool(ctx, "scoped-refresh", jobs.WorkerPoolBackfill, 1)

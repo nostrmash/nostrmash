@@ -13,11 +13,14 @@ import (
 // expectation, never authority to overwrite a newer local or deleted list.
 type ContactDispatch struct {
 	ContactListCrawlEntry
-	Predecessor string
-	Tier        int
-	Attempts    int
-	Routes      int
-	Resident    int
+	Predecessor   string
+	PredecessorAt int64
+	DeferredID    string
+	DeferredAt    int64
+	Tier          int
+	Attempts      int
+	Routes        int
+	Resident      int
 }
 
 // A page is current only inside the expansion transaction. Never promote
@@ -119,7 +122,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		}
 		// The graph snapshot is a scheduling hint only. Check active seeds
 		// independently of snapshot age. Every sixth opportunity is oldest due.
-		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth, mutate && mutationReady).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.Tier, &work.Attempts)
+		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth, mutate && mutationReady).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.PredecessorAt, &work.DeferredID, &work.DeferredAt, &work.Tier, &work.Attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -174,7 +177,7 @@ WITH critical AS MATERIALIZED (
     WHEN $3 IN(1,3) THEN NOT refresh ELSE refresh END,
     CASE WHEN $3<>5 THEN tier END,next_eligible_at,pubkey LIMIT 256)
 ), picked AS (
- SELECT q.pubkey,c.tier,coalesce(l.event_id,'') predecessor FROM candidates c JOIN contact_list_crawl q USING(pubkey)
+ SELECT q.pubkey,c.tier,coalesce(l.event_id,'') predecessor,coalesce(l.created_at,0) predecessor_at FROM candidates c JOIN contact_list_crawl q USING(pubkey)
  LEFT JOIN contact_lists_latest l USING(pubkey) LEFT JOIN trust_pubkeys_latest t USING(pubkey)
  WHERE q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  ORDER BY CASE WHEN $3=5 THEN c.tier=0 ELSE c.tier<>0 END,
@@ -186,7 +189,8 @@ WITH critical AS MATERIALIZED (
 )
 UPDATE contact_list_crawl q SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '1 minute',
  attempts=attempts+1,updated_at=now() FROM picked p WHERE p.pubkey=q.pubkey
- RETURNING q.pubkey,q.hop,q.lease_token::text,p.predecessor,p.tier,q.attempts`
+ RETURNING q.pubkey,q.hop,q.lease_token::text,p.predecessor,p.predecessor_at,
+ coalesce(q.deferred_id,''),coalesce(q.deferred_created_at,0),p.tier,q.attempts`
 
 func seedGraphWindow(ctx context.Context, tx pgx.Tx, room, tier int) (int, error) {
 	var inserted int
@@ -262,4 +266,24 @@ func (s *PostgresStore) ReserveContactRetirementWindow(ctx context.Context, ref 
 		return err
 	})
 	return granted && err == nil, err
+}
+
+// DeferContactChange settles a network observation with no job. The leased
+// author is the only row touched. A later retry still needs the signed event.
+func (a *LiveLifecycle) DeferContactChange(ctx context.Context, work ContactDispatch, id string, createdAt int64) error {
+	return a.finishContactListClaim(ctx, work.ContactListCrawlEntry, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl
+ SET deferred_id=$3, deferred_created_at=$4, last_error='available_deferred',
+ next_eligible_at=now()+interval '60 seconds',updated_at=now(), lease_token=NULL,lease_until=NULL
+ WHERE pubkey=$1 AND lease_token=$2::uuid AND lease_until>statement_timestamp()
+ AND (deferred_id IS NULL OR deferred_created_at<$4 OR (deferred_created_at=$4 AND deferred_id>=$3))
+ AND NOT relay_intel_deleted($1,3,'',$3,$4)`, work.Pubkey, work.Token, id, createdAt)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrContactMutationHeld
+		}
+		return nil
+	})
 }
