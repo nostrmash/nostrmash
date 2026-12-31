@@ -130,6 +130,9 @@ func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, h
 		metrics.IncContactListCrawlPubkey("admission_deferred")
 		return settleUnused("database_pressure")
 	}
+	if errors.Is(err, store.ErrContactExecutionTimeout) {
+		return settleUnused("execution_timeout")
+	}
 	if errors.Is(err, store.ErrContactMutationHeld) {
 		return settleUnused("pressure_revoked")
 	}

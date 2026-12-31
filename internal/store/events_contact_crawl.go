@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
@@ -16,6 +17,8 @@ import (
 	"github.com/nostrmash/nostrmash/internal/qualification"
 	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
+
+var ErrContactExecutionTimeout = errors.New("contact transaction rolled back before commit")
 
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
@@ -90,6 +93,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if err != nil {
 		return false, fmt.Errorf("begin crawl admission: %w", err)
 	}
+	backend := tx.Conn().PgConn().PID()
 	committed, commitStarted := false, false
 	defer func() {
 		// Record attempted work after rollback or commit, even if the
@@ -97,10 +101,30 @@ func (s *PostgresStore) InsertCrawledContactList(
 		observeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
 		defer stop()
 		rollbackErr := tx.Rollback(observeCtx)
-		// No COMMIT was sent. Only classify a local execution timeout as a
-		// deferral if PostgreSQL has also acknowledged the rollback.
-		if !commitStarted && rollbackErr == nil && errors.Is(err, context.DeadlineExceeded) {
-			err = errors.Join(err, ErrContactMutationHeld)
+		// Never infer settlement from a timeout during COMMIT. Before
+		// COMMIT, prove rollback or termination before measuring final WAL.
+		var pgErr *pgconn.PgError
+		serverTimeout := errors.As(err, &pgErr) && pgErr.Code == "25P04"
+		if !commitStarted && (errors.Is(err, context.DeadlineExceeded) || serverTimeout) {
+			stopped := rollbackErr == nil
+			if !stopped {
+				var gone bool
+				// The driver can discard a connection when cancellation wins
+				// the race with PostgreSQL's transaction timeout.
+				for probe := 0; probe < 4; probe++ {
+					if e := s.pool.QueryRow(observeCtx, `SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1)`, backend).Scan(&gone); e != nil {
+						break
+					}
+					if gone {
+						stopped = true
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if stopped {
+				err = errors.Join(err, ErrContactExecutionTimeout)
+			}
 		}
 		wal, readErr := contactCrawlWALSince(observeCtx, s.pool, work.WALStartLSN)
 		if readErr != nil {

@@ -91,7 +91,13 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				if disjoint {
 					currentTags[0][1] = strings.Repeat("6", 64)
 				}
-				for i := range 14998 {
+				// Always cross the 15,360 dirty threshold. Exercise the
+				// largest timed stress case on the dedicated database.
+				size := 15000
+				if disjoint && os.Getenv("TEST_CRAWL_RETIREMENT_DATABASE_URL") == "" {
+					size = 8000
+				}
+				for i := range size - 2 {
 					tag := []string{"p", fmt.Sprintf("%064x", i+100)}
 					previousTags = append(previousTags, tag)
 					if disjoint {
@@ -353,7 +359,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			}
 			if disjoint {
 				// Pre-existing work outside this voter must remain pending, including
-				// when the swap needs synchronous repair of 30,000 affected targets.
+				// when the swap needs synchronous repair of all affected targets.
 				if _, err := pool.Exec(ctx, `INSERT INTO qualified_audience_dirty_targets(pubkey) VALUES(repeat('f',64));
  INSERT INTO qualified_audience_counts(pubkey,follower_count) SELECT followed_pubkey,1 FROM follower_edges`); err != nil {
 					t.Fatal(err)
@@ -384,7 +390,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					}
 					t.Logf("refresh elapsed=%v cluster_wal=%d", time.Since(refreshStart), walSince(refreshWAL))
 					var positive, negative, left int
-					if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE c.follower_count=1 AND e.source_event_id=$1),count(*) FILTER(WHERE e.source_event_id IS NULL),(SELECT count(*) FROM qualified_audience_dirty_targets WHERE pubkey<>repeat('f',64)) FROM qualified_audience_counts c LEFT JOIN follower_edges e ON c.pubkey=e.followed_pubkey`, current.ID).Scan(&positive, &negative, &left); err != nil || positive != 15000 || negative != 0 || left != 0 {
+					if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE c.follower_count=1 AND e.source_event_id=$1),count(*) FILTER(WHERE e.source_event_id IS NULL),(SELECT count(*) FROM qualified_audience_dirty_targets WHERE pubkey<>repeat('f',64)) FROM qualified_audience_counts c LEFT JOIN follower_edges e ON c.pubkey=e.followed_pubkey`, current.ID).Scan(&positive, &negative, &left); err != nil || positive != len(currentTags) || negative != 0 || left != 0 {
 						t.Fatalf("repair %d %d %d %v", positive, negative, left, err)
 					}
 				} else if !accepted || dirty != 2 {
@@ -406,7 +412,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				    (SELECT count(*) FROM follower_gain_events WHERE source_event_id=$2),
 				    (SELECT count(*) FROM follower_loss_events WHERE follower_pubkey=$1 AND followed_pubkey=$3)`,
 					current.Pubkey, current.ID, removed).Scan(&winner, &edges, &gains, &losses)
-				if err != nil || winner != current.ID || edges != len(currentTags) || gains != 1 && !disjoint || disjoint && gains != 15000 || losses != 1 {
+				if err != nil || winner != current.ID || edges != len(currentTags) || gains != 1 && !disjoint || disjoint && gains != len(currentTags) || losses != 1 {
 					t.Fatalf("Balanced refresh settlement: winner=%s edges=%d gains=%d losses=%d error=%v", winner, edges, gains, losses, err)
 				}
 				if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" || disjoint {
