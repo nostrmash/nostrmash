@@ -55,6 +55,11 @@ class GraphPressureTest(unittest.TestCase):
                     g.observe(dict(sample, monotonic=i), [])
                 self.assertEqual(sum(r["allow"] for r in out), 1)
                 self.assertEqual(out[-1]["max_tier"], 4)
+                g.observe(dict(sample, monotonic=45), [], eligible=False)
+                self.assertFalse(out[-1]["allow"])
+                self.assertEqual(g.quiet_since, 4)
+                g.observe(dict(sample, monotonic=46), [])
+                self.assertFalse(out[-1]["allow"])
                 g.observe(None, [])
                 self.assertFalse(out[-1]["allow"])
                 for i in range(48, 85, 4):

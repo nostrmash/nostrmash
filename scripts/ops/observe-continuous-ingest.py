@@ -491,7 +491,9 @@ def run(budget, output, reader_gid, graph=None):
                 postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat(), allow=allow))
         if graph is not None:
             try:
-                graph.observe(previous if allow and below_low else None, warnings)
+                # Queue demand revokes work immediately. It is not a WAL spike.
+                physical = previous if all(is_queue_hold(h) for h in holds) else None
+                graph.observe(physical, warnings, eligible=allow and below_low)
             except Exception as error:
                 # A failed optional observation cannot interrupt the live lease.
                 graph.quiet_since = None

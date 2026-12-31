@@ -98,14 +98,14 @@ class GraphOutput:
         self.quiet_since = None
         self.publish(self.output, self.gid, {"allow": False})
 
-    def observe(self, sample, warnings):
+    def observe(self, sample, warnings, *, eligible=True):
         try:
-            self._observe(sample, warnings)
+            self._observe(sample, warnings, eligible)
         except Exception:
             self.revoke()
             raise
 
-    def _observe(self, sample, warnings):
+    def _observe(self, sample, warnings, eligible):
         # At most one probe. Never wait for Docker or Prometheus in the
         # shared observer. A hold discards the prior result even after recovery.
         prior, self.previous = self.previous, sample
@@ -121,6 +121,12 @@ class GraphOutput:
             return
         if self.quiet_since is None:
             self.quiet_since = now
+        if not eligible:
+            # Preserve measured physical history. Discard outstanding probes
+            # even if they finish while the queue drains.
+            self.started = -1
+            self.publish(self.output, self.gid, {"allow": False})
+            return
         if now - self.quiet_since < 30:
             return
         budget, cfg = self.budget, self.cfg
