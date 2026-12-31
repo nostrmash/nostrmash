@@ -3,6 +3,7 @@ package trust_test
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPublicQualificationKeepsUnchangedTargetsDuringCatchup(t *testing.T) {
@@ -57,7 +58,8 @@ func TestPublicQualificationCatchupFences(t *testing.T) {
 	}{
 		{"single_slice", 512, "", ""},
 		{"low_headroom", 513, "UPDATE qualified_audience_publication SET expires_at=now()+interval '60 minutes'", ""},
-		{"expired", 513, "UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second'", ""},
+		{"expired_ceiling", 16385, "UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second'", "ceiling"},
+		{"expired", 14106, "UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second'", ""},
 		{"missing_seal", 513, "DELETE FROM qualified_audience_count_seal", ""},
 		{"invalidated", 513, "UPDATE qualified_audience_publication SET invalidated=true", ""},
 		{"changed_moderation", 513, "UPDATE qualified_audience_moderation SET revision=revision+1", ""},
@@ -100,6 +102,12 @@ func TestPublicQualificationCatchupFences(t *testing.T) {
 				}
 				return
 			}
+			if tc.name == "expired" {
+				if err != nil || p.Generation != 2 || p.Phase != "ready" || p.Reconciled != 0 || p.DirtyBefore != 0 {
+					t.Fatalf("carried expired work into full replacement %+v %v", p, err)
+				}
+				return
+			}
 			if err != nil || p.Generation != 2 || p.Reconciled != 512 {
 				t.Fatalf("failed to replace %+v %v", p, err)
 			}
@@ -107,5 +115,94 @@ func TestPublicQualificationCatchupFences(t *testing.T) {
 				t.Fatalf("unexpected replacement phase %+v", p)
 			}
 		})
+	}
+}
+
+func TestPublicQualificationExpiredEpochFence(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed, target, late := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	exec("INSERT INTO trust_seeds(pubkey) VALUES($1)", seed)
+	exec("INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops,refreshed_at) VALUES($1,0,true,0,now()-interval '25 minutes')", seed)
+	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 1 || p.Phase != "ready" {
+		t.Fatalf("initial %+v %v", p, e)
+	}
+	exec("INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES ('source',$1,10,3,'sig','','{}'::jsonb)", seed)
+	exec("UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second'")
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(1,14106) i")
+	exec("UPDATE trust_graph_snapshot SET refreshed_at=now()")
+	edge := `INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+ VALUES ($1,$2,'source',10,1)`
+	exec(edge, target, seed) // missed while expired, visible only through a full rebuild
+	state := func(gen int, phase string, dirty int) {
+		t.Helper()
+		var ok bool
+		if err := pool.QueryRow(ctx, `SELECT generation=$1 AND phase=$2 AND (SELECT count(*) FROM qualified_audience_dirty_targets)=$3
+ AND (SELECT follower_count IS NULL FROM read_qualified_follower_count($4,true)) FROM qualified_audience_publication`, gen, phase, dirty, target).Scan(&ok); err != nil || !ok {
+			t.Fatalf("invalid state %d %s %d: %v", gen, phase, dirty, err)
+		}
+	}
+	exec(`CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture failpoint'; END; $$;
+ CREATE TRIGGER reject_cleanup AFTER DELETE ON qualified_audience_dirty_targets FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()`)
+	if _, e := s.AdvancePublicQualification(ctx, ""); e == nil || !strings.Contains(e.Error(), "fixture failpoint") {
+		t.Fatalf("cleanup %v", e)
+	}
+	state(1, "ready", 14106)
+	exec(`DROP TRIGGER reject_cleanup ON qualified_audience_dirty_targets;
+ CREATE FUNCTION stall_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(2); RETURN NULL; END; $$;
+ CREATE TRIGGER delay_cleanup BEFORE DELETE ON qualified_audience_dirty_targets FOR EACH STATEMENT EXECUTE FUNCTION stall_cleanup()`)
+	if _, e := s.AdvancePublicQualification(ctx, ""); e == nil ||
+		(!strings.Contains(e.Error(), "statement timeout") && !strings.Contains(e.Error(), "deadline exceeded")) {
+		t.Fatalf("cleanup timeout %v", e)
+	}
+	state(1, "ready", 14106)
+	exec(`DROP TRIGGER delay_cleanup ON qualified_audience_dirty_targets;
+ CREATE TRIGGER reject_pin BEFORE DELETE ON qualified_audience_voters FOR EACH STATEMENT EXECUTE FUNCTION refuse_change()`)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(15704,2)"); err != nil {
+		t.Fatal(err)
+	}
+	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 1 {
+		t.Fatalf("fence crossed %+v %v", p, e)
+	}
+	state(1, "ready", 14106)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var lsn string
+	if err := pool.QueryRow(ctx, "SELECT pg_current_wal_insert_lsn()::text").Scan(&lsn); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if _, e := s.AdvancePublicQualification(ctx, ""); e == nil || !strings.Contains(e.Error(), "fixture failpoint") {
+		t.Fatalf("pin %v", e)
+	}
+	elapsed := time.Since(started)
+	var wal int64
+	if err := pool.QueryRow(ctx, "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),$1::pg_lsn)::bigint", lsn).Scan(&wal); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("14106 marks through interrupted pin, elapsed=%v cluster WAL=%d", elapsed, wal)
+	state(2, "preparing", 0)
+	exec(edge, late, seed)
+	state(2, "preparing", 1)
+	exec("DROP TRIGGER reject_pin ON qualified_audience_voters")
+	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 2 || p.Phase != "ready" || p.Reconciled != 1 {
+		t.Fatalf("resume %+v %v", p, e)
+	}
+	for _, key := range []string{target, late} {
+		var valid bool
+		if e := pool.QueryRow(ctx, `SELECT status='ready' AND generation=2 AND follower_count=1 FROM read_qualified_follower_count($1,true)`, key).Scan(&valid); e != nil || !valid {
+			t.Fatalf("missed membership %v", e)
+		}
 	}
 }

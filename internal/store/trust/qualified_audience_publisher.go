@@ -187,7 +187,7 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 				}
 			}
 			if !catchUp {
-				next, err := p.start(ctx, *snapshot, s.phase == "disabled")
+				next, err := p.start(ctx, *snapshot, s)
 				if err != nil || next == 0 {
 					return progress, err
 				}
@@ -306,14 +306,21 @@ func (p *qualificationPublisher) fence(ctx context.Context, work func(pgx.Tx) er
 	})
 }
 
-func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, initial bool) (int64, error) {
+func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, previous qualifiedAudienceState) (int64, error) {
 	var generation int64
 	policy := QualifiedAudiencePolicy
 	if p.publicScope != "" {
 		policy = p.publicScope
 	}
+	expired := p.publicScope != "" && previous.expired && previous.phase != "disabled"
+	if expired {
+		// Limit the entire transition, including the publication row lock.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 250*time.Millisecond)
+		defer cancel()
+	}
 	err := p.fence(ctx, func(tx pgx.Tx) error {
-		if initial {
+		if previous.phase == "disabled" {
 			// A disabled read-committed writer skips the advisory fence. Wait
 			// for a naturally idle boundary by trying the table lock without
 			// waiting while holding the exclusive publisher fence.
@@ -321,12 +328,36 @@ func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, 
 				return err
 			}
 		}
-		return tx.QueryRow(ctx, `
+		if expired {
+			if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='150ms'"); err != nil {
+				return err
+			}
+		}
+		err := tx.QueryRow(ctx, `
 			UPDATE qualified_audience_publication
 			SET generation=generation+1, phase='preparing', snapshot_at=$1, policy=$3,
 			    electorate_at=NULL, moderation_revision=NULL, expires_at=$2, published_at=NULL, invalidated=false
-			WHERE singleton RETURNING generation
-		`, snapshot, p.expiry(snapshot), policy).Scan(&generation)
+			WHERE singleton AND generation=$4 AND phase=$5
+			    AND (NOT $6::boolean OR (policy=$3 AND expires_at <= statement_timestamp()))
+			RETURNING generation
+		`, snapshot, p.expiry(snapshot), policy, previous.generation, previous.phase, expired).Scan(&generation)
+		if err != nil || !expired {
+			return err
+		}
+
+		// Expiry stopped change capture. Only a full aggregate can serve the
+		// new epoch. Under the exclusive graph writer fence all old marks
+		// predate that aggregate. Commit their retirement with preparing,
+		// never independently. Post-fence writers still mark every edit.
+		var excess bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)`).Scan(&excess); err != nil {
+			return err
+		}
+		if excess {
+			return fmt.Errorf("expired qualification dirty-target ceiling exceeded")
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM qualified_audience_dirty_targets`)
+		return err
 	})
 	if qualificationLockUnavailable(err) {
 		return 0, nil
