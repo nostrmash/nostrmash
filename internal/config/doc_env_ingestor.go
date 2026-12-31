@@ -3,6 +3,12 @@ package config
 func configEnvDocsIngestor() []EnvVarDoc {
 	return []EnvVarDoc{
 		{
+			Name:         "INGESTOR_CONTINUOUS_FAIR_DISPATCH",
+			Runtimes:     []string{"ingestor"},
+			DefaultValue: "false",
+			Description:  "Canary fair dispatch on the existing continuous admission rate and write limits.",
+		},
+		{
 			Name:         "INGESTOR_BACKFILL_CONNECT_TIMEOUT",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,

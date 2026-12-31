@@ -23,6 +23,12 @@ import (
 )
 
 func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
+	t.Run("restored", func(t *testing.T) { testGuardedSignedProfileReachesCanonicalDerivation(t, false) })
+	t.Run("fair_dispatch", func(t *testing.T) { testGuardedSignedProfileReachesCanonicalDerivation(t, true) })
+}
+
+func testGuardedSignedProfileReachesCanonicalDerivation(t *testing.T, fair bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "guarded signed profile"), "guarded_profile")
@@ -55,6 +61,15 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	free.Store(continuousMinimumFree)
 	r.admission = &continuousAdmission{config: cfg.Runtime, attempts: attempts,
 		slot: make(chan struct{}, 1), baseline: []string{"wss://one.example", "wss://two.example"}, available: func() (uint64, error) { return free.Load(), nil }}
+	if fair {
+		dispatch := newContinuousDispatch(r.admission)
+		r.admission.dispatch = dispatch
+		go dispatch.run(ctx)
+		defer func() {
+			cancel()
+			<-dispatch.stopped
+		}()
+	}
 	lease := continuousLease{"fresh", "8:1", "42", time.Now(), &hold}
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
 	path := filepath.Join(dir, "p.sock")
@@ -213,7 +228,8 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	if err := client.PersistFallbackEventObservations(ctx, id, noteReceipts[:1]); err == nil {
 		t.Fatal("event lookup accepted a different signed event")
 	}
-	persisted, err := client.AdmitFallbackNote(ctx, noteID, noteReceipts)
+	deferred := readmodel.WithAdmissionWorkload(ctx, readmodel.AdmissionDeferredNote)
+	persisted, err := client.AdmitFallbackNote(deferred, noteID, noteReceipts)
 	if err != nil || !persisted.Present || !persisted.Inserted {
 		t.Fatalf("canonical note insertion not acknowledged: %+v, %v", persisted, err)
 	}
