@@ -57,16 +57,13 @@ func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int, adopt
 				FROM contact_list_crawl WHERE pubkey > c.expansion_scan_after
 				ORDER BY pubkey LIMIT 256
 			) q ON true WHERE c.id = 1
-		) , adopted AS (
-            UPDATE contact_list_crawl q SET expansion_event_id=l.event_id,expansion_after='',expansion_done=false,expansion_max_hops=$1
-            FROM candidate_window w JOIN contact_lists_latest l USING(pubkey)
-            JOIN replaceable_state r ON r.pubkey=l.pubkey AND r.kind=3 AND r.d_tag='' AND r.event_id=l.event_id
-            WHERE $2 AND q.pubkey=w.pubkey AND w.hop<$1 AND w.expansion_event_id IS DISTINCT FROM l.event_id
-              AND NOT relay_intel_deleted(w.pubkey,3,'',l.event_id,l.created_at)
-        ), picked AS (
-            SELECT * FROM candidate_window WHERE expansion_event_id IS NOT NULL AND hop < $1
-			  AND (NOT expansion_done OR expansion_max_hops IS DISTINCT FROM $1)
-			ORDER BY pubkey LIMIT 1
+		), picked AS (
+            SELECT w.pubkey FROM candidate_window w
+            LEFT JOIN contact_lists_latest l ON $2 AND w.pubkey=l.pubkey
+            WHERE w.hop<$1 AND (
+              (w.expansion_event_id IS NOT NULL AND (NOT w.expansion_done OR w.expansion_max_hops IS DISTINCT FROM $1))
+              OR (l.event_id IS NOT NULL AND w.expansion_event_id IS DISTINCT FROM l.event_id))
+            ORDER BY pubkey LIMIT 1
 		), advanced AS (
 			UPDATE contact_list_crawl_cursor
 			SET expansion_scan_after = COALESCE((SELECT pubkey FROM picked), (SELECT max(pubkey) FROM candidate_window), '')
@@ -86,12 +83,29 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 	if _, err := tx.Exec(ctx, `SELECT relay_intel_lock_coordinate($1, 3, '')`, source.pubkey); err != nil {
 		return 0, 0, err
 	}
+	if source.foundational {
+		// Acquire the source coordinate before touching its lease row.
+		// Old local heads open expansion, but only a newly observed live
+		// winner may defer a due re-fetch. Never write last_complete_at here.
+		if _, err := tx.Exec(ctx, `
+          UPDATE contact_list_crawl q SET expansion_event_id=l.event_id,expansion_after='',expansion_done=false,expansion_max_hops=$2,
+            next_eligible_at=CASE WHEN q.lease_token IS NULL AND e.first_seen_at>now()-interval '1 hour'
+               THEN greatest(q.next_eligible_at,e.first_seen_at+interval '1 hour') ELSE q.next_eligible_at END
+          FROM contact_lists_latest l JOIN replaceable_state r ON r.pubkey=l.pubkey AND r.kind=3 AND r.d_tag='' AND r.event_id=l.event_id
+          JOIN events e ON e.id=l.event_id AND e.kind=3 AND e.pubkey=l.pubkey
+          WHERE q.pubkey=$1 AND q.pubkey=l.pubkey AND q.expansion_event_id IS DISTINCT FROM l.event_id
+            AND NOT relay_intel_deleted(q.pubkey,3,'',l.event_id,l.created_at)
+            AND NOT EXISTS(SELECT FROM event_attributes x WHERE x.event_id=l.event_id AND x.expires_at<=extract(epoch from now())::bigint)
+        `, source.pubkey, maxHops); err != nil {
+			return 0, 0, err
+		}
+	}
 	var expected, after string
 	var policy int
 	var hop int
 	err := tx.QueryRow(ctx, `
 		SELECT expansion_event_id, expansion_after, expansion_max_hops, hop
-		FROM contact_list_crawl WHERE pubkey = $1 AND (NOT expansion_done OR expansion_max_hops IS DISTINCT FROM $2)
+		FROM contact_list_crawl WHERE pubkey = $1 AND expansion_event_id IS NOT NULL AND (NOT expansion_done OR expansion_max_hops IS DISTINCT FROM $2)
 		FOR UPDATE
 	`, source.pubkey, maxHops).Scan(&expected, &after, &policy, &hop)
 	if errors.Is(err, pgx.ErrNoRows) {

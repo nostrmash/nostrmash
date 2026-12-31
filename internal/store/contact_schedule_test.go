@@ -122,3 +122,62 @@ func TestContactDispatchFullFrontier(t *testing.T) {
 		}
 	}
 }
+
+func TestContactDispatchAdoptsLiveWinnerAndExpandsTwoHops(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	seed, first, second := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey,is_active) VALUES($1,true)`, seed); err != nil {
+		t.Fatal(err)
+	}
+	head := func(author, target, id string) {
+		t.Helper()
+		insertCrawlEvent(t, ctx, pool, id, author, 3, "{}")
+		for _, stmt := range []string{
+			`INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+     VALUES($1,3,'',$2,1,1)`,
+			`INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+     VALUES($1,$2,1,jsonb_build_array($3::text),1)`,
+			`INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+     VALUES($3,$1,$2,1,1)`,
+		} {
+			args := []any{author, id}
+			if strings.Contains(stmt, "$3") {
+				args = append(args, target)
+			}
+			if _, err := pool.Exec(ctx, stmt, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	head(seed, first, "seed-list")
+	head(first, second, "first-list")
+	advance := func() ContactDispatch {
+		t.Helper()
+		a, err := NewPostgresStore(pool).OpenLiveLifecycle(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := a.ClaimContactDispatch(ctx, 2, 20, 2, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	w := advance()
+	if w.Pubkey != first || w.Tier != 1 || w.Predecessor != "first-list" {
+		t.Fatalf("first: %+v", w)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE contact_list_crawl_cursor SET dispatch_after=NULL"); err != nil {
+		t.Fatal(err)
+	}
+	w = advance()
+	if w.Pubkey != second || w.Tier != 2 || w.Predecessor != "" {
+		t.Fatalf("second: %+v", w)
+	}
+	var observed bool
+	if err := pool.QueryRow(ctx, `SELECT bool_or(last_complete_at IS NOT NULL) FROM contact_list_crawl`).Scan(&observed); err != nil || observed {
+		t.Fatal("local expansion fabricated a relay check", err)
+	}
+}
