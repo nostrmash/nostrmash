@@ -481,6 +481,41 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		checkCanonical(t, deleted, false, 0)
 		finish(t, work)
 	})
+	t.Run("statement cancellation rolls back before the next author", func(t *testing.T) {
+		if _, err := pool.Exec(ctx, `CREATE FUNCTION hold_projection() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$;
+ CREATE TRIGGER hold_projection BEFORE INSERT ON follower_edges FOR EACH ROW EXECUTE FUNCTION hold_projection()`); err != nil {
+			t.Fatal(err)
+		}
+		event := signedCrawlEvent(t, 6201, 161, [][]string{{"p", strings.Repeat("e", 64)}})
+		input, work := stage(t, event)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, false, 0)
+		var released bool
+		if err := pool.QueryRow(ctx, `SELECT lease_token IS NULL AND last_error='database_pressure' AND next_eligible_at>now() FROM contact_list_crawl WHERE pubkey=$1`, input.Author).Scan(&released); err != nil || !released {
+			t.Fatalf("timeout still owns work %t %v", released, err)
+		}
+		if err := queue.CompleteJob(ctx, work.ID, "crawl-worker"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, "DROP TRIGGER hold_projection ON follower_edges; DROP FUNCTION hold_projection()"); err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.CheckContactCrawlImportSlot(ctx, input.PermitProcess); err != nil {
+			t.Fatal(err)
+		}
+		next := signedCrawlEvent(t, 6202, 162, [][]string{{"p", strings.Repeat("e", 64)}})
+		_, retry := stage(t, next)
+		if err := processContactCrawlImport(ctx, st, handlers, retry); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, next, true, 1)
+		if err := queue.CompleteJob(ctx, retry.ID, "crawl-worker"); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("rollback burns the attempt before a new permit", func(t *testing.T) {
 		tags := [][]string{{"p", strings.Repeat("e", 64)}}
 		event := signedCrawlEvent(t, 8, 159, tags)

@@ -90,13 +90,18 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if err != nil {
 		return false, fmt.Errorf("begin crawl admission: %w", err)
 	}
-	committed := false
+	committed, commitStarted := false, false
 	defer func() {
 		// Record attempted work after rollback or commit, even if the
 		// permit canceled SQL. Aborted transactions also generated WAL.
 		observeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
 		defer stop()
-		_ = tx.Rollback(observeCtx)
+		rollbackErr := tx.Rollback(observeCtx)
+		// No COMMIT was sent. Only classify a local execution timeout as a
+		// deferral if PostgreSQL has also acknowledged the rollback.
+		if !commitStarted && rollbackErr == nil && errors.Is(err, context.DeadlineExceeded) {
+			err = errors.Join(err, ErrContactMutationHeld)
+		}
 		wal, readErr := contactCrawlWALSince(observeCtx, s.pool, work.WALStartLSN)
 		if readErr != nil {
 			err = errors.Join(err, fmt.Errorf("%w: cannot observe first-import settlement: %v", ErrContactCrawlWALBudget, readErr))
@@ -227,6 +232,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 			return false, ErrContactMutationHeld
 		}
 	}
+	commitStarted = true
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit crawl first import: %w", err)
 	}
