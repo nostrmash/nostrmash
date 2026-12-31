@@ -59,11 +59,14 @@ def external_checks(cfg, container):
     # Critical recovery requires explicit enablement and public readiness. The
     # admission lease, local latency and all other hard checks still apply.
     query = lambda q: PRESSURE["query_value"](cfg["prometheus"], q)
-    other = [c for c in cfg["checks"] if c["name"] != "api_errors"]
+    # Source ages are sampled after the start of the 15 s authority
+    # window. Require enough remaining lifetime through its last instant.
+    other = [dict(c, max_age_seconds=c["max_age_seconds"] - 15)
+             for c in cfg["checks"] if c["name"] != "api_errors"]
     if PRESSURE["evaluate"](other, query):
         return None
     api = next(c for c in cfg["checks"] if c["name"] == "api_errors")
-    if not 0 <= query(api["age_query"]) <= api["max_age_seconds"]:
+    if not 0 <= query(api["age_query"]) <= api["max_age_seconds"] - 15:
         return None
     rate = query(api["query"])
     if not api["min"] <= rate <= 1:

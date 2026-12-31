@@ -99,6 +99,11 @@ class GraphPressureTest(unittest.TestCase):
             self.assertEqual(check(self.cfg, "test"), "critical")
             sample["api"] = .021
             self.assertIs(check(self.cfg, "test"), False)
+            sample["api_age"] = 76
+            self.assertIsNone(check(self.cfg, "test"))
+            sample.update(api_age=5, age=76)
+            self.assertIsNone(check(self.cfg, "test"))
+            sample["age"] = 9
             sample["api_age"] = 91
             self.assertIsNone(check(self.cfg, "test"))
             sample.update(api_age=5, api=.004)
