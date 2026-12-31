@@ -907,7 +907,7 @@ func (s *PostgresStore) latestAuthorKindRaw(ctx context.Context, pubkey string, 
 	err := s.pool.QueryRow(ctx, `
 		SELECT raw_json::text
 		FROM events
-		WHERE pubkey = $1 AND kind = $2
+		WHERE pubkey = $1 AND kind = $2 AND NOT relay_intel_deleted(pubkey,kind,'',id,created_at)
 		ORDER BY created_at DESC, id ASC
 		LIMIT 1
 	`, pubkey, kind).Scan(&raw)

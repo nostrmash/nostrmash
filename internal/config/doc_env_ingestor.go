@@ -101,11 +101,11 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Description:  "Maximum relays dialed for one pubkey during a contact-list crawl.",
 		},
 		{
-			Name:         "INGESTOR_CONTACT_CRAWL_PILOT_FILE",
+			Name:         "INGESTOR_CONTACT_CRAWL_PRESSURE_FILE",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "Read-only path to the required finite single-author, process-bound `first_import_v2` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work.",
+			Description:  "Read-only aggregate graph pressure heartbeat. Missing, mismatched or expired observations prevent work.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL",

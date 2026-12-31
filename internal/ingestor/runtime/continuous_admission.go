@@ -70,8 +70,8 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 		}
 	}
 	if crawl := cfg.ContactCrawl; crawl.Enabled && (cfg.Shared.LifecyclePin == "" ||
-		crawl.BatchSize != 1 || len(crawl.RelayAllowlist) == 0 || !filepath.IsAbs(crawl.PilotFile)) {
-		return nil, nil, errors.New("continuous admission permits only a pinned, separately authorized first-import crawler")
+		crawl.BatchSize != 1 || len(crawl.RelayAllowlist) == 0 || !filepath.IsAbs(crawl.PressureFile) || crawl.MaxHops > 2 || crawl.MaxRelaysPerPubkey > 3 || crawl.MaxPending > 100000) {
+		return nil, nil, errors.New("continuous admission permits only a pinned crawler with bounded work and aggregate pressure checks")
 	}
 	mount := bootstrapPlan{MountPath: p.AdmissionMount, MountID: p.AdmissionMountID}
 	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))

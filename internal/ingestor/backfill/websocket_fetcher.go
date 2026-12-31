@@ -270,10 +270,10 @@ func parseNostrEnvelope(frame []byte) (envType string, subID string, payload []b
 	if err := json.Unmarshal(env[1], &subID); err != nil {
 		return "", "", nil, false
 	}
-	if envType == "EVENT" && len(env) >= 3 {
+	if envType == "EVENT" && len(env) == 3 {
 		return envType, subID, env[2], true
 	}
-	if envType == "EOSE" || envType == "CLOSED" {
+	if envType == "EOSE" && len(env) == 2 || envType == "CLOSED" {
 		return envType, subID, nil, true
 	}
 	return "", "", nil, false

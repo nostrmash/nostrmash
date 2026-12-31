@@ -108,7 +108,7 @@ type IngestorContactCrawlConfig struct {
 	RefetchInterval    time.Duration
 	RetryDelay         time.Duration
 	RelayAllowlist     []string
-	PilotFile          string
+	PressureFile       string
 }
 
 // LoadIngestor reads ingestor configuration from environment variables.
@@ -234,7 +234,7 @@ func LoadIngestor() (IngestorConfig, error) {
 		ContactCrawl: IngestorContactCrawlConfig{
 			Enabled:            getEnvBool("INGESTOR_CONTACT_CRAWL_ENABLED", false),
 			Interval:           getEnvDuration("INGESTOR_CONTACT_CRAWL_INTERVAL", time.Minute),
-			BatchSize:          getEnvInt("INGESTOR_CONTACT_CRAWL_BATCH_SIZE", 20),
+			BatchSize:          getEnvInt("INGESTOR_CONTACT_CRAWL_BATCH_SIZE", 1),
 			SeedBatch:          getEnvInt("INGESTOR_CONTACT_CRAWL_SEED_BATCH", 200),
 			SeedRescanInterval: getEnvDuration("INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL", 6*time.Hour),
 			MaxHops:            contactCrawlMaxHops,
@@ -243,7 +243,7 @@ func LoadIngestor() (IngestorConfig, error) {
 			RefetchInterval:    getEnvDuration("INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL", 168*time.Hour),
 			RetryDelay:         getEnvDuration("INGESTOR_CONTACT_CRAWL_RETRY_DELAY", 10*time.Minute),
 			RelayAllowlist:     parseCSVEnv("INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST"),
-			PilotFile:          strings.TrimSpace(getEnv("INGESTOR_CONTACT_CRAWL_PILOT_FILE", "")),
+			PressureFile:       strings.TrimSpace(getEnv("INGESTOR_CONTACT_CRAWL_PRESSURE_FILE", "")),
 		},
 		AuthorMetadataDiscovery: IngestorAuthorMetadataDiscoveryConfig{
 			Enabled:           getEnvBool("INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED", true),

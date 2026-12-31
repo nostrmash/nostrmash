@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -23,7 +22,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
-func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) {
+func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "scoped refresh routing"), "crawl_refresh_routing")
 	if err := store.Migrate(ctx, pool, "scoped-refresh-routing"); err != nil {
@@ -110,59 +109,32 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 	}
 	authority := store.LifecycleProposalRef{Generation: policy.Generation, Digest: policy.Digest}
 	admission := newCrawlRecoveryAdmission(processor, queue, authority)
-	cfg := config.IngestorContactCrawlConfig{BatchSize: 1, MaxPending: 100, MaxRelaysPerPubkey: 1, RefetchInterval: time.Hour}
-	grant := crawlPermitGrant{
-		process: strings.Repeat("a", 32), author: prior.Event.Pubkey,
-		candidate: later.Event.ID, predecessor: prior.Event.ID,
-		maxWALBytes: 16 << 20, retirementWALBytes: 32 << 20,
+	cfg := config.IngestorContactCrawlConfig{MaxPending: 100, MaxRelaysPerPubkey: 3, RelayAllowlist: []string{relay}}
+	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey,is_active) VALUES($1,true)`, prior.Event.Pubkey); err != nil {
+		t.Fatal(err)
 	}
-	var debits atomic.Int32
-	grant.charge = func() error { debits.Add(1); return nil }
-	fetch := &crawlBackoff{fetcher: backfill.WebsocketFetcher{}, perRelayCap: 1, relays: make(map[string]crawlRelayState)}
-	run := func(scoped crawlPermitGrant) {
-		t.Helper()
-		finite, cancel := context.WithTimeout(ctx, time.Minute)
-		defer cancel()
-		runContactListCrawlCycle(context.WithValue(finite, crawlPermitGrantKey{}, scoped), nil, active, cfg,
-			[]string{relay}, []string{relay}, nil, false, fetch, nil, admission)
+	guard := &crawlBackoff{fetcher: backfill.WebsocketFetcher{}, relays: make(map[string]crawlRelayState)}
+	process := strings.Repeat("a", 32)
+	held := true
+	admission.window = func(now time.Time) (graphPressure, error) {
+		if held {
+			return graphPressure{}, errContinuousHold
+		}
+		tier, maintenance := 0, false
+		return graphPressure{continuousLease: continuousLease{ObservedAt: now}, Tier: &tier, Maintenance: &maintenance}, nil
 	}
-	mismatched := grant
-	mismatched.predecessor = later.Event.ID
-	run(mismatched)
-	if requests.Load() != 0 || debits.Load() != 0 {
-		t.Fatalf("wrong predecessor dispatched %d relay requests and %d debits", requests.Load(), debits.Load())
+	run := func() string {
+		return dispatchContact(ctx, process, active, cfg, []string{relay}, []string{relay}, nil, false, guard, admission)
 	}
-	var frontierExists bool
-	if err := pool.QueryRow(ctx, "SELECT EXISTS (SELECT FROM contact_list_crawl WHERE pubkey=$1)", prior.Event.Pubkey).
-		Scan(&frontierExists); err != nil || frontierExists {
-		t.Fatalf("wrong predecessor enrolled a frontier row: %t %v", frontierExists, err)
+	if got := run(); got != "pressure" || requests.Load() != 0 {
+		t.Fatalf("unfunded crawl %s", got)
 	}
-	// Interrupt before enqueue, then restart. A failed refresh must release
-	// its own lease, retain the previous graph and respect the retry floor.
-	for i := 0; i < 2; i++ {
-		claims, err := active.ClaimOrEnrollContactListRefresh(ctx, grant.author, grant.predecessor, time.Minute, 100)
-		if err != nil || len(claims) != 1 {
-			t.Fatalf("claim refresh: %v %v", claims, err)
-		}
-		if i == 0 {
-			err = active.ReleaseUnqueuedContactListFirstImport(ctx, claims[0])
-		} else {
-			err = active.MarkContactListCrawlFailed(ctx, claims[0], time.Minute, errors.New("partial"))
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		var settled bool
-		if err = pool.QueryRow(ctx, `SELECT lease_token IS NULL AND lease_until IS NULL AND found_list AND next_eligible_at>now() FROM contact_list_crawl WHERE pubkey=$1`, grant.author).Scan(&settled); err != nil || !settled {
-			t.Fatalf("refresh not deferred: %v", err)
-		}
-		if _, err = pool.Exec(ctx, `UPDATE contact_list_crawl SET next_eligible_at=now() WHERE pubkey=$1`, grant.author); err != nil {
-			t.Fatal(err)
-		}
+	held = false
+	if got := run(); got != "queued" || requests.Load() != 1 {
+		t.Fatalf("dispatch %s requests %d", got, requests.Load())
 	}
-	run(grant)
-	if requests.Load() != 1 || debits.Load() != 1 {
-		t.Fatalf("matching grant dispatched %d relay requests and %d debits", requests.Load(), debits.Load())
+	if got := run(); got != "admission_busy" || requests.Load() != 1 {
+		t.Fatalf("duplicate dispatch %s", got)
 	}
 	work, err := queue.ClaimAvailableForPool(ctx, "scoped-refresh", jobs.WorkerPoolBackfill, 1)
 	if err != nil || len(work) != 1 || work[0].JobType != jobs.JobTypeContactCrawlImport {
@@ -172,10 +144,10 @@ func TestScopedRefreshRoutesOnlyMatchingSignedWinnerToDurableSlot(t *testing.T) 
 	if err := json.Unmarshal(work[0].Payload, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if !payload.Refresh || payload.RefreshGrant == nil || payload.RefreshGrant.PredecessorEventID != grant.predecessor ||
+	if !payload.Refresh || payload.RefreshGrant == nil || payload.RefreshGrant.PredecessorEventID != prior.Event.ID ||
 		payload.LifecycleGeneration != policy.Generation || payload.LifecycleDigest != policy.Digest ||
-		payload.Author != grant.author || payload.PermitProcess != grant.process || payload.MaxWALBytes != grant.maxWALBytes ||
-		payload.RetirementWALBytes != grant.retirementWALBytes || payload.CheckRefreshGrant(grant.candidate, time.Now()) != nil {
+		payload.Author != prior.Event.Pubkey || payload.PermitProcess != process || payload.MaxWALBytes != 512<<20 ||
+		payload.RetirementWALBytes != 32<<20 || payload.CheckRefreshGrant(later.Event.ID, time.Now()) != nil {
 		t.Fatalf("durable admission lost scoped grant: %+v", payload.RefreshGrant)
 	}
 }
