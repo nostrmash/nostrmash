@@ -337,7 +337,10 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 1 || p.Phase != "ready" {
 		t.Fatalf("initial %+v %v", p, e)
 	}
-	exec("UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second'")
+	if p, e := s.RepairPublicQualification(ctx, "", 1, true); e == nil || p.Reconciled != 0 {
+		t.Fatalf("expired repair touched a fresh generation %+v %v", p, e)
+	}
+	exec("UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second', invalidated=true; DELETE FROM qualified_audience_count_seal")
 	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(0,17000)i")
 	exec("INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES('source',$1,10,3,'sig','','{}'::jsonb)", seed)
 	edge := `INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
@@ -359,7 +362,7 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 	var safe bool
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM qualified_audience_dirty_targets)=16361
   AND (SELECT follower_count=1 FROM qualified_audience_counts WHERE pubkey=$1)
-  AND (SELECT status='stale' AND follower_count IS NULL FROM read_qualified_follower_count($1,true))`, pending).Scan(&safe); err != nil || !safe {
+  AND (SELECT status IN ('stale','pending') AND follower_count IS NULL FROM read_qualified_follower_count($1,true))`, pending).Scan(&safe); err != nil || !safe {
 		t.Fatalf("repair changed the public boundary %t %v", safe, err)
 	}
 	if p, e := s.RepairPublicQualification(ctx, "", 1, true); e == nil || p.Reconciled != 0 {

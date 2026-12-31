@@ -476,7 +476,9 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 	return targets, err
 }
 
-// RepairPublicQualification can only repair the specified sealed generation.
+// RepairPublicQualification only repairs the specified scoped generation.
+// An expired generation stays unavailable even if the old seal was lost.
+// A full rebuild must count all edges and seal the next generation.
 // It never elects, rebuilds, extends or publishes. Every slice requires fresh
 // supervision. Expired repair stops once ordinary full renewal can proceed.
 // DirtyBefore saturates at 16,385.
@@ -531,12 +533,14 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 				SELECT NOT $3::boolean OR EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
 				FROM qualified_audience_publication p
 				JOIN qualified_audience_moderation m USING(singleton)
-				JOIN qualified_audience_count_seal c ON c.generation=p.generation
 				WHERE p.singleton AND p.generation=$1 AND p.phase IN ('ready','draining')
-				  AND p.policy=$2 AND p.moderation_revision=m.revision AND NOT p.invalidated
+				  AND p.policy=$2
 				  AND CASE WHEN $3::boolean THEN p.expires_at <= clock_timestamp()
-				           ELSE p.expires_at > clock_timestamp()+interval '4 seconds' END
-				FOR SHARE OF p,m,c
+				           ELSE p.expires_at > clock_timestamp()+interval '4 seconds'
+				             AND p.moderation_revision=m.revision AND NOT p.invalidated
+				             AND EXISTS (SELECT FROM qualified_audience_count_seal c
+				                         WHERE c.generation=p.generation FOR SHARE) END
+				FOR SHARE OF p,m
 			`, repairGeneration, p.publicScope, expired).Scan(&needsDrain)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("qualified audience repair fence changed")
