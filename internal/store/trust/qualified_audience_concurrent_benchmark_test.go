@@ -100,10 +100,15 @@ func BenchmarkQualifiedAudiencePublisherConcurrentChurn(b *testing.B) {
 			b.Fatalf("dirty queue did not converge after %d writes and %d slices", len(all), drainPasses)
 		}
 		elapsed := time.Since(start)
-		var mismatches int
-		if err = pool.QueryRow(ctx, `WITH expected AS (SELECT followed_pubkey AS pubkey,count(*) AS n FROM follower_edges e JOIN qualified_audience_voters v ON v.pubkey=e.follower_pubkey GROUP BY followed_pubkey)
-  SELECT count(*) FROM expected FULL JOIN qualified_audience_counts c USING (pubkey) WHERE COALESCE(expected.n,0)<>COALESCE(c.follower_count,0)`).Scan(&mismatches); err != nil || mismatches != 0 {
-			b.Fatalf("oracle mismatches=%d err=%v", mismatches, err)
+		// Partition both inputs identically, including extra keys. Keep the
+		// full oracle within the per-backend temporary storage budget.
+		for bucket := range 8 {
+			var mismatches int
+			if err = pool.QueryRow(ctx, `WITH expected AS (SELECT followed_pubkey AS pubkey,count(*) AS n FROM follower_edges e JOIN qualified_audience_voters v ON v.pubkey=e.follower_pubkey WHERE (hashtext(followed_pubkey)&7)=$1 GROUP BY followed_pubkey),
+ actual AS (SELECT pubkey,follower_count FROM qualified_audience_counts WHERE (hashtext(pubkey)&7)=$1)
+ SELECT count(*) FROM expected FULL JOIN actual c USING (pubkey) WHERE COALESCE(expected.n,0)<>COALESCE(c.follower_count,0)`, bucket).Scan(&mismatches); err != nil || mismatches != 0 {
+				b.Fatalf("oracle partition %d mismatches=%d err=%v", bucket, mismatches, err)
+			}
 		}
 		slices.Sort(all)
 		p95 := all[(95*len(all)+99)/100-1]
