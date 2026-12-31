@@ -148,8 +148,8 @@ def validate_operating_budget(budget):
             or type(budget["version"]) is not int or budget["version"] != 1):
         raise ValueError("unknown or incomplete operating policy")
     validate_resource_identity(budget)
-    byte_value(budget, "physical_reserve_bytes", minimum=1)
-    ceiling = byte_value(budget, "durable_ceiling_bytes", minimum=1)
+    byte_value(budget, "physical_reserve_bytes", minimum=RESERVE)
+    ceiling = byte_value(budget, "durable_ceiling_bytes", minimum=1, maximum=DURABLE_CEILING)
     byte_value(budget, "meili_drain_bytes", minimum=1, maximum=ceiling)
     if set(budget["families"]) != FAMILIES.keys():
         raise ValueError("the operating policy must account for every storage family")
@@ -200,6 +200,26 @@ def apply_transition(budget, transition):
 def durable_commitment(budget):
     return (budget["meili_drain_bytes"]
             + sum(family["outstanding_and_peak_bytes"] for family in budget["families"].values()))
+
+
+def operating_capacity(budget, sample):
+    """Stock includes all indexes. Never add family totals to pg_database_size.
+
+    Use the active Balanced engine boundaries. A work reservation is a
+    future increment, not a second copy of already allocated disk blocks.
+    WAL and rollback stock are already absent from filesystem free space.
+    """
+    pg = byte_value(sample, "pg_bytes", minimum=1)
+    search = byte_value(sample, "meili_bytes", minimum=1)
+    drain = byte_value(budget, "meili_drain_bytes", minimum=1)
+    work = max(WORK_BYTES, durable_commitment(budget))
+    return dict(
+        durable=budget["durable_ceiling_bytes"] - pg - search - work,
+        postgres=320 * GB - pg - (work - drain),
+        search=10 * GB - search - drain,
+        physical=byte_value(sample, "free") - budget["physical_reserve_bytes"]
+                 - budget["other_reserved_bytes"] - work,
+    )
 
 
 def near_limit(allocated, ceiling, previous, elapsed):
@@ -256,11 +276,19 @@ def evaluate(budget, sample, previous, trend=None):
     physical_reserve = budget["physical_reserve_bytes"] if operating else RESERVE
     durable_ceiling = budget["durable_ceiling_bytes"] if operating else DURABLE_CEILING
     physical_floor = physical_reserve + budget["other_reserved_bytes"] + work
-    if sample["free"] < physical_floor:
-        holds.append("physical-reserve")
     durable = sample["pg_bytes"] + sample["meili_bytes"]
-    if durable + work >= durable_ceiling:
-        holds.append("durable-ceiling")
+    if operating:
+        room = operating_capacity(budget, sample)
+        if room["physical"] < 0:
+            holds.append("physical-reserve")
+        if min(room["durable"], room["postgres"], room["search"]) <= 0:
+            holds.append("durable-ceiling")
+            holds.extend(k + "-ceiling" for k in ("postgres", "search") if room[k] <= 0)
+    else:
+        if sample["free"] < physical_floor:
+            holds.append("physical-reserve")
+        if durable + work >= durable_ceiling:
+            holds.append("durable-ceiling")
     elapsed = sample["monotonic"] - trend["monotonic"] if trend is not None else 0
     if operating:
         prev_durable = trend["pg_bytes"] + trend["meili_bytes"] + work if trend else None
@@ -450,7 +478,8 @@ def resource_report(budget, sample):
                 retained_wal_bytes=sample["retained_wal"], wal_position_bytes=sample["wal_position"],
                 temporary_bytes=sample["temporary_bytes"], families=families)
     if budget.get("operating"):
-        report.update(policy="operating-v1", physical_reserve_bytes=budget["physical_reserve_bytes"],
+        report.update(policy="operating-v1", headroom_bytes=operating_capacity(budget, sample),
+                      physical_reserve_bytes=budget["physical_reserve_bytes"],
                       durable_ceiling_bytes=budget["durable_ceiling_bytes"],
                       durable_commitment_bytes=durable_commitment(budget),
                       other_reserved_bytes=budget["other_reserved_bytes"],

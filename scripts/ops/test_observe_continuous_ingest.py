@@ -96,7 +96,7 @@ class ContinuousIngestObservationTest(unittest.TestCase):
     def test_operating_policy_restarts_without_transition_or_family_ceilings(self):
         budget = self.load_operating()
         self.assertEqual(self.load_operating(), budget)
-        self.sample.update(pg_bytes=65_000_000_000, meili_bytes=12_000_000_000)
+        self.sample.update(pg_bytes=65_000_000_000, meili_bytes=8_000_000_000)
         self.sample["tables"]["events"] = 20_000_000_000
         holds, warnings = evaluate(budget, self.sample, self.previous)
         self.assertEqual(holds, [])
@@ -119,7 +119,7 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         sample = dict(self.sample, free=available - 1, pg_bytes=committed, retained_wal=8_000_000_000,
                       temporary_bytes=1 << 30, qualification_held=False, wal_position=10**9)
         holds, _ = evaluate(budget, sample, self.previous)
-        self.assertEqual(set(holds), {"physical-reserve", "durable-ceiling", "retained-wal-or-temp",
+        self.assertEqual(set(holds), {"physical-reserve", "durable-ceiling", "postgres-ceiling", "retained-wal-or-temp",
                                       "qualification-fence", "generated-wal"})
         self.assertIn("no-comparable-wal-sample", evaluate(budget, self.sample, None)[0])
         self.assertEqual(evaluate(budget, dict(self.sample, mount_id="8:2"), self.previous)[0], ["resource-identity"])
@@ -128,6 +128,31 @@ class ContinuousIngestObservationTest(unittest.TestCase):
             search=1, derivation=0, author_analytics=0, profile_statistics=0),
             oldest_queue_seconds=dict(search=20., derivation=0., author_analytics=0., profile_statistics=0.)))
         self.assertEqual(holds, ["queue-search-age"])
+
+    def test_shared_headroom_counts_competing_commitments_once(self):
+        budget = self.load_operating()
+        gb = 10**9
+        budget["families"]["graph_edges"]["advisory_bytes"] = 5_250_000_000
+        # The 16.83 GB central case would stop discovery under the old graph fence.
+        sample = dict(self.sample, pg_bytes=42*gb, meili_bytes=7*gb)
+        sample["tables"]["follower_edges"] = 16_480_000_000
+        holds, warnings = evaluate(budget, sample, self.previous)
+        self.assertEqual(holds, [])
+        self.assertIn("graph_edges", warnings)
+        capacity = observer["operating_capacity"]
+        work = 350_000_000 * len(FAMILIES)
+        headroom = capacity(budget, sample)
+        self.assertEqual(headroom, dict(postgres=278*gb-work, search=2_970_000_000,
+            durable=281*gb-work-30_000_000, physical=455*gb-work-30_000_000))
+        for key, field in (("postgres","pg_bytes"), ("search","meili_bytes")):
+            full = dict(sample)
+            full[field] += headroom[key]
+            self.assertIn(key+"-ceiling", evaluate(budget, full, self.previous)[0])
+            full[field] -= 1
+            self.assertNotIn(key+"-ceiling", evaluate(budget, full, self.previous)[0])
+        for change in (dict(physical_reserve_bytes=99*gb), dict(durable_ceiling_bytes=331*gb)):
+            with self.assertRaises(ValueError):
+                self.load_operating(dict(self.operating_policy(), **change))
 
     def test_operating_policy_refuses_legacy_fallback_and_malformed_commitments(self):
         with self.assertRaises((KeyError, ValueError)):
