@@ -1,0 +1,52 @@
+package read
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/nostrmash/nostrmash/internal/nostr"
+)
+
+// LocalSignedContactList reads the accepted source without waiting for a
+// graph projection. A tie crossing the bounded window is unresolved.
+// Fail closed when a surviving replaceable head identifies a better version.
+func (s *Read) LocalSignedContactList(ctx context.Context, author string) (json.RawMessage, error) {
+	var raw []byte
+	var id string
+	var created int64
+	var unresolved bool
+	err := s.pool.QueryRow(ctx, `
+ SELECT coalesce(winner.id,''),coalesce(winner.created_at,0),
+ winner.verification_over_budget OR EXISTS(
+   SELECT FROM replaceable_state r WHERE r.pubkey=source.pubkey AND r.kind=3 AND r.d_tag=''
+     AND (winner.id IS NULL OR r.created_at>winner.created_at OR (r.created_at=winner.created_at AND r.event_id<winner.id))
+     AND NOT relay_intel_deleted(r.pubkey,3,'',r.event_id,r.created_at)
+ ),
+ CASE WHEN octet_length(e.raw_json::text)<=524288 THEN e.raw_json END
+ FROM (VALUES($1::text)) source(pubkey)`+nostr.NewestAcceptedContactListSQL+`
+ LEFT JOIN events e ON e.id=winner.id AND e.kind=3 AND e.pubkey=source.pubkey`, author).Scan(&id, &created, &unresolved, &raw)
+	if err != nil {
+		return nil, err
+	}
+	if unresolved {
+		return nil, errors.New("contact list winner unresolved")
+	}
+	if id == "" {
+		return nil, nil
+	}
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return nil, errors.New("contact list payload unavailable")
+	}
+	checked := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
+	if !checked.Valid() || checked.Event.Kind != 3 || checked.Event.Pubkey != author || checked.Event.ID != id || checked.Event.CreatedAt != created {
+		return nil, errors.New("contact list source mismatch")
+	}
+	if nostr.ParseEventAttributes(id, checked.Event.Tags).Expired(time.Now().Unix()) {
+		return nil, nil
+	}
+	return compact.Bytes(), nil
+}

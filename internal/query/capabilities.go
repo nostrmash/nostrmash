@@ -84,6 +84,7 @@ type trustCapabilities struct {
 }
 
 type replaceableCapabilities struct {
+	contact             signedContactCapability
 	event               parameterizedReplaceableEventCapability
 	list                parameterizedReplaceableListCapability
 	listByIdentifier    parameterizedReplaceableListByIdentifierCapability
