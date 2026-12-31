@@ -87,7 +87,7 @@ func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, h
 	}
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
 		store.ContactCrawlImportWork{
-			Control: control, Authority: store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
+			MutationToken: input.ClaimToken, Control: control, Authority: store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
 			MaxWALBytes:          input.MaxWALBytes,
 			WALStartLSN:          input.WALStartLSN,
 			RefreshPredecessorID: refreshPredecessor,

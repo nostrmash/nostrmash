@@ -939,7 +939,7 @@ func TestLoad_LiveResumeDefaults(t *testing.T) {
 		t.Fatalf("unexpected trust fetch defaults: %#v", cfg.TrustFetch)
 	}
 	if cfg.ContactCrawl.Enabled ||
-		cfg.ContactCrawl.Interval != time.Minute ||
+		cfg.ContactCrawl.Interval != 15*time.Second ||
 		cfg.ContactCrawl.BatchSize != 1 ||
 		cfg.ContactCrawl.SeedBatch != 200 ||
 		cfg.ContactCrawl.SeedRescanInterval != 6*time.Hour ||

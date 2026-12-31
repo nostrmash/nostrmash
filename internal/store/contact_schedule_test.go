@@ -214,7 +214,7 @@ func TestContactFundingAndDetachedPriority(t *testing.T) {
 			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if err := ReserveContactMutation(ctx, tx); err != nil {
+		if err := ReserveContactMutation(ctx, tx, "00000000-0000-0000-0000-000000000001"); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -226,13 +226,13 @@ func TestContactFundingAndDetachedPriority(t *testing.T) {
 		t.Fatalf("double charge %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey,is_active) VALUES(repeat('a',64),true);
- UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,relay_starts=array_fill(now(),ARRAY[60])`); err != nil {
+ UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,relay_starts=array_fill(now(),ARRAY[240])`); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false, true); err != nil || w.Pubkey != "" {
 		t.Fatal("relay window bypass", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET relay_starts=array_fill(now()-interval '61 minutes',ARRAY[60])`); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET relay_starts=array_fill(now()-interval '61 minutes',ARRAY[240])`); err != nil {
 		t.Fatal(err)
 	}
 	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false, true); err != nil || w.Routes != 3 {
@@ -293,5 +293,27 @@ func TestContactDispatchDeferredBoundary(t *testing.T) {
 	w = claim(false)
 	if w.Pubkey == "" || w.DeferredID != "" {
 		t.Fatal("expired hint survived")
+	}
+}
+
+func TestMeasuredMutationPacing(t *testing.T) {
+	for _, tc := range []struct {
+		wal  int64
+		secs int
+	}{{-1, 300}, {0, 19}, {1430000, 19}, {100_190_000, 112}, {256 << 20, 300}, {512 << 20, 300}} {
+		if d := contactMutationDelay(tc.wal); d != time.Duration(tc.secs)*time.Second {
+			t.Fatalf("wal %d delay %v", tc.wal, d)
+		}
+	}
+	// Check the upper bound against a mixed workload including one
+	// full charge at the edge of each trailing hour.
+	var used int64
+	for elapsed, i := time.Duration(0), 0; elapsed < time.Hour; i++ {
+		wal := []int64{1400000, 8 << 20, 180 << 20, 512 << 20, 100 << 20}[i%5]
+		elapsed += contactMutationDelay(wal)
+		used += min(max(wal*2, 32<<20), 512<<20)
+	}
+	if used > 6<<30+512<<20 {
+		t.Fatalf("WAL pacing %d", used)
 	}
 }

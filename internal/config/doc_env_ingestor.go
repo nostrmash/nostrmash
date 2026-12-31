@@ -76,8 +76,8 @@ func configEnvDocsIngestor() []EnvVarDoc {
 			Name:         "INGESTOR_CONTACT_CRAWL_INTERVAL",
 			Runtimes:     []string{"ingestor"},
 			Required:     false,
-			DefaultValue: "1m",
-			Description:  "Poll interval. The durable cursor also enforces a minimum of 230 seconds between starts.",
+			DefaultValue: "15s",
+			Description:  "Polling interval. The persistent cursor enforces at least 15 seconds between starts and separate mutation pacing.",
 		},
 		{
 			Name:         "INGESTOR_CONTACT_CRAWL_MAX_HOPS",

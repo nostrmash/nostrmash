@@ -226,7 +226,7 @@ func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attemp
 	return routes
 }
 
-// Bound maintenance demand as the frontier fills. One minute separates
+// Bound maintenance demand as the frontier fills. Fifteen seconds separate
 // starts. Budget four turns per resident for a full stable refresh cycle
 // beyond the first hop, prioritizing direct links eight to one. These are
 // due times. The independent durable/network gates still own execution.
@@ -235,7 +235,7 @@ func contactRefreshDelay(tier, resident int, stable bool) time.Duration {
 		return 12 * time.Hour
 	}
 	base := [...]time.Duration{0, 48, 120, 336, 720}[tier] * time.Hour
-	floor := time.Duration(resident) * 2 * time.Minute
+	floor := time.Duration(resident) * 30 * time.Second
 	if tier == 1 {
 		floor /= 8
 	}

@@ -91,7 +91,7 @@ Do not hand-edit this file.
 | `INGESTOR_BOOTSTRAP_PLAN` | `ingestor` | optional | `-` | Absolute path to a one-shot, operator-issued live bootstrap plan. |
 | `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `1` | Use one author per funded dispatch. |
 | `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a live lifecycle binding, aggregate pressure approval and an explicit relay allowlist. |
-| `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | Poll interval. The durable cursor also enforces a minimum of 230 seconds between starts. |
+| `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `15s` | Polling interval. The persistent cursor enforces at least 15 seconds between starts and separate mutation pacing. |
 | `INGESTOR_CONTACT_CRAWL_MAX_HOPS` | `ingestor` | optional | `2` | How far to walk p-tags from hop-0 pubkeys. 0 fetches queued authors and does not enqueue who they follow. |
 | `INGESTOR_CONTACT_CRAWL_MAX_PENDING` | `ingestor` | optional | `100000` | Maximum resident rows in the contact-list crawl queue, including cooldowns and active leases. Deferred expansion waits for capacity. |
 | `INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY` | `ingestor` | optional | `3` | Maximum relays dialed for one pubkey during a contact-list crawl. |

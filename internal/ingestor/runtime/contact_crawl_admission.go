@@ -51,7 +51,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 				if err := store.FenceContactCrawl(ctx, tx, authority); err != nil {
 					return err
 				}
-				if err := store.ReserveContactMutation(ctx, tx); err != nil {
+				if err := store.ReserveContactMutation(ctx, tx, entry.Token); err != nil {
 					return err
 				}
 				return store.LockContactCrawlFirstImportTx(ctx, tx, entry)

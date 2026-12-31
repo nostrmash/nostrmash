@@ -23,6 +23,7 @@ var ErrContactExecutionTimeout = errors.New("contact transaction rolled back bef
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
 type ContactCrawlImportWork struct {
+	MutationToken        string
 	Control              func() bool
 	Authority            LifecycleProposalRef
 	MaxWALBytes          int64
@@ -132,6 +133,22 @@ func (s *PostgresStore) InsertCrawledContactList(
 			return
 		}
 		metrics.ObserveContactCrawlWAL(wal, committed)
+		if committed && err == nil && work.MutationToken != "" && wal >= 0 && wal <= work.MaxWALBytes && work.Control != nil && work.Control() {
+			// The original reservation is already durable. Failure of this
+			// optional reduction leaves the longer interval intact.
+			_ = pgx.BeginFunc(observeCtx, s.pool, func(tx pgx.Tx) error {
+				if e := FenceContactCrawl(observeCtx, tx, work.Authority); e != nil {
+					return e
+				}
+				if e := jobs.LockContactCrawlImportTx(observeCtx, tx, claim); e != nil {
+					return e
+				}
+				_, e := tx.Exec(observeCtx, `UPDATE contact_list_crawl_cursor
+ SET mutation_after=least(mutation_after,clock_timestamp()+make_interval(secs=>$2)),mutation_token=NULL
+ WHERE id=1 AND mutation_token=$1::uuid AND mutation_after IS NOT NULL`, work.MutationToken, contactMutationDelay(wal).Seconds())
+				return e
+			})
+		}
 		if wal > work.MaxWALBytes && !errors.Is(err, ErrContactCrawlWALBudget) {
 			err = errors.Join(err, fmt.Errorf("%w after settlement: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes))
 		}

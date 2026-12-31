@@ -233,7 +233,7 @@ func LoadIngestor() (IngestorConfig, error) {
 		},
 		ContactCrawl: IngestorContactCrawlConfig{
 			Enabled:            getEnvBool("INGESTOR_CONTACT_CRAWL_ENABLED", false),
-			Interval:           getEnvDuration("INGESTOR_CONTACT_CRAWL_INTERVAL", time.Minute),
+			Interval:           getEnvDuration("INGESTOR_CONTACT_CRAWL_INTERVAL", 15*time.Second),
 			BatchSize:          getEnvInt("INGESTOR_CONTACT_CRAWL_BATCH_SIZE", 1),
 			SeedBatch:          getEnvInt("INGESTOR_CONTACT_CRAWL_SEED_BATCH", 200),
 			SeedRescanInterval: getEnvDuration("INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL", 6*time.Hour),

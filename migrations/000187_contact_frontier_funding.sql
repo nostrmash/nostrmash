@@ -4,9 +4,10 @@ SET LOCAL lock_timeout='2s';
 ALTER TABLE contact_list_crawl_cursor
     ADD COLUMN dispatch_after timestamptz,
     ADD COLUMN mutation_after timestamptz,
+    ADD COLUMN mutation_token uuid,
     ADD COLUMN retirement_after timestamptz,
     ADD COLUMN relay_starts timestamptz[] NOT NULL DEFAULT '{}'
-        CHECK (cardinality(relay_starts) <= 60),
+        CHECK (cardinality(relay_starts) <= 240),
     ADD COLUMN graph_after text NOT NULL DEFAULT '';
 
 -- Remember only the ordering key of a verified change deferred by pressure.

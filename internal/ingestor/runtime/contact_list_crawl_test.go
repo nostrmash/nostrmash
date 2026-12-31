@@ -158,7 +158,7 @@ func TestContactRefreshEconomics(t *testing.T) {
 		return float64(count) * day / float64(stable)
 	}
 	daily := 2*need(0, 20) + need(1, 3282) + need(2, 40176)
-	if daily > 720 || contactRefreshDelay(0, 100000, true) != 12*time.Hour {
+	if daily > 2880 || contactRefreshDelay(0, 100000, true) != 12*time.Hour {
 		t.Fatal(daily)
 	}
 	t.Logf("steady-state route requirement %.1f/day before retries and churn", daily)

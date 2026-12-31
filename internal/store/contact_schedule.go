@@ -55,7 +55,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		var room int
 		var page crawlPage
 		if err := tx.QueryRow(ctx, `SELECT next_lane,coalesce(mutation_after<=clock_timestamp(),true),coalesce(dispatch_after<=clock_timestamp(),true),
- 60-(SELECT count(*) FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour') FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &mutationReady, &funded, &room); err != nil || !funded || room <= 0 {
+ 240-(SELECT count(*) FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour') FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &mutationReady, &funded, &room); err != nil || !funded || room <= 0 {
 			return err
 		}
 		// Give new seeds room even on a full frontier. Evict only unleased
@@ -153,7 +153,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 			work.Routes = min(room, 3)
 		}
 		_, err = tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET next_lane=(next_lane+1)%6,
- dispatch_after=clock_timestamp()+interval '60 seconds',
+ dispatch_after=clock_timestamp()+interval '15 seconds',
  relay_starts=ARRAY(SELECT t FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour')
  || array_fill(clock_timestamp(),ARRAY[$1::integer]),updated_at=now() WHERE id=1`, work.Routes)
 		return err
@@ -222,12 +222,12 @@ func seedGraphWindow(ctx context.Context, tx pgx.Tx, room, tier int) (int, error
 	return inserted, err
 }
 
-// Reserve only changed observations in the same commit as enqueue. Retain
-// the full WAL brake after failures. Fifteen 512 MiB starts per rolling
-// hour leave 512 MiB of the 8 GiB envelope for frontier and observations.
-func ReserveContactMutation(ctx context.Context, tx pgx.Tx) error {
-	tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET mutation_after=clock_timestamp()+interval '240 seconds'
-  WHERE id=1 AND (mutation_after IS NULL OR mutation_after<=clock_timestamp())`)
+// Initially pace at the full physical WAL brake. A crash, failed
+// transaction or lost acknowledgement cannot release capacity early.
+func ReserveContactMutation(ctx context.Context, tx pgx.Tx, token string) error {
+	tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl_cursor
+ SET mutation_after=clock_timestamp()+interval '300 seconds', mutation_token=$1::uuid
+ WHERE id=1 AND (mutation_after IS NULL OR mutation_after<=clock_timestamp())`, token)
 	if err != nil {
 		return err
 	}
@@ -235,6 +235,17 @@ func ReserveContactMutation(ctx context.Context, tx pgx.Tx) error {
 		return ErrContactMutationHeld
 	}
 	return nil
+}
+
+// Pace at 6 GiB per hour plus one 512 MiB boundary operation. Account
+// for cluster activity through commit, including concurrent ingestion.
+// The margin covers follow-up accounting and measurement uncertainty.
+func contactMutationDelay(wal int64) time.Duration {
+	if wal < 0 || wal >= 256<<20 {
+		return 300 * time.Second
+	}
+	charge := max(int64(32<<20), wal*2)
+	return time.Duration((charge*300+(512<<20)-1)/(512<<20)) * time.Second
 }
 
 var ErrContactMutationHeld = errors.New("contact mutation held")
