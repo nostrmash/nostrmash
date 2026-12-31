@@ -240,6 +240,10 @@ def exercise(root, before, candidate, successor, port):
     assert json.loads(receipt)["handled"] is True
     assert dispatch(*serial, publication=True)["action"] == "already_handled"
 
+    controller = client.request("GET", "/deployments/applications/" + application + "?take=1")["deployments"]
+    assert len(controller) == 1
+    assert controller[0]["status"] == "finished" and controller[0]["commit"] == candidate
+    assert running_probe()["Image"] != image
     restore = root / "restore.json"
     restore.write_text(json.dumps(compose))
     docker("image", "load", "-i", str(root / "previous.tar"), timeout=45)
@@ -249,8 +253,6 @@ def exercise(root, before, candidate, successor, port):
     restored = running_probe()
     assert restored["Image"] == image
     assert restored["State"]["Health"]["Status"] == "healthy"
-    controller = client.request("GET", "/deployments/applications/" + application + "?take=1")["deployments"]
-    assert len(controller) == 1
     for _ in range(2):
         coolify["reconcile_restored_pin"](client, application, repository, branch, candidate, before,
                                           controller[0]["deployment_uuid"])

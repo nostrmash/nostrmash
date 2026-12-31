@@ -14,4 +14,4 @@ jobs:
         with:
           fetch-depth: 0
       - name: Rehearse forward, reverse and subsequent Coolify deployment
-        run: bash scripts/release/rehearse-coolify.sh "f3f879cf5debdea44ea4b3c47bb93aad545346c6" "4ca362c0ff0cb95fe62a70ce3ca007714363af18"
+        run: bash scripts/release/rehearse-coolify.sh "9c4df497d2f03cdaf3ca6ba42ff83d166e68e80b" "2a782b3f92dd5393f59ea22d35e705b7331550c3"

@@ -1,7 +1,7 @@
 services:
   probe:
     image: mirror.gcr.io/library/alpine:3.23
-    command: ["sh", "-ec", "printf candidate > /tmp/nm-release; exec sleep 600"]
+    command: ["sh", "-ec", "printf successor > /tmp/nm-release; exec sleep 600"]
     healthcheck:
       test: ["CMD", "test", "-s", "/tmp/nm-release"]
       interval: 1s
