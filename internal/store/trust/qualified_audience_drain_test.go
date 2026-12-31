@@ -383,8 +383,27 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT status='pending' AND follower_count IS NULL FROM read_qualified_follower_count($1,true)`, missed).Scan(&safe); err != nil || !safe {
 		t.Fatalf("handoff leaked a count %v %v", safe, err)
 	}
-	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 2 || p.Phase != "ready" {
-		t.Fatalf("renewal %+v %v", p, e)
+	// A stalled ordinary publisher can leave a preparing generation above
+	// the boundary. One bounded repair may reopen that path while every
+	// read remains pending. Later aggregation still sees all existing edges.
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(100001,116385)i")
+	if p, e := s.RepairPublicQualification(ctx, "", 2, trust.QualificationRepairDraining); e == nil || p.Reconciled != 0 {
+		t.Fatalf("draining grant touched an unfinished build %+v %v", p, e)
+	}
+	if p, e := s.RepairPublicQualification(ctx, "", 2, trust.QualificationRepairBuilding); e != nil || p.Phase != "preparing" || p.Reconciled != 64 {
+		t.Fatalf("unfinished build repair %+v %v", p, e)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status='pending' AND follower_count IS NULL FROM read_qualified_follower_count($1,true)`, missed).Scan(&safe); err != nil || !safe {
+		t.Fatalf("unfinished build leaked a count %v %v", safe, err)
+	}
+	for i := 0; i < 32; i++ {
+		p, e := s.AdvancePublicQualification(ctx, "")
+		if e != nil || p.Generation != 2 {
+			t.Fatalf("renewal %d %+v %v", i, p, e)
+		}
+		if i < 31 && p.Phase != "draining" || i == 31 && p.Phase != "ready" {
+			t.Fatalf("unexpected phase %d %+v", i, p)
+		}
 	}
 	for _, key := range []string{pending, missed} {
 		if err := pool.QueryRow(ctx, `SELECT status='ready' AND follower_count=1 FROM read_qualified_follower_count($1,true)`, key).Scan(&safe); err != nil || !safe {

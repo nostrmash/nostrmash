@@ -485,17 +485,19 @@ const (
 	QualificationRepairFresh    QualificationRepairMode = "fresh"
 	QualificationRepairDraining QualificationRepairMode = "draining"
 	QualificationRepairExpired  QualificationRepairMode = "expired"
+	QualificationRepairBuilding QualificationRepairMode = "building"
 )
 
 // RepairPublicQualification only repairs the specified scoped generation.
 // An expired generation stays unavailable even if the old seal was lost.
 // A full rebuild must count all edges and seal the next generation.
-// Fresh repair only reconciles marks. Expired repair may also prepare a
+// An oversized unfinished build can drain marks while reads are withheld.
+// The aggregate still recomputes every target. Expired repair can prepare a
 // verified replacement after loss of the seal or invalidation. The normal
 // publisher owns electorate pinning, aggregation and publication.
 // DirtyBefore saturates at 16,385.
 func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, mode QualificationRepairMode) (QualifiedAudienceProgress, error) {
-	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairExpired {
+	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairExpired && mode != QualificationRepairBuilding {
 		return QualifiedAudienceProgress{}, fmt.Errorf("invalid public repair mode")
 	}
 	if generation <= 0 {
@@ -538,7 +540,7 @@ func (p *qualificationPublisher) prepareExpiredRepair(ctx context.Context, progr
 	err := p.conn.QueryRow(ctx, `
 		SELECT snapshot_at
 		FROM qualified_audience_publication p
-		WHERE singleton AND generation=$1 AND phase IN ('ready','draining')
+		WHERE singleton AND generation=$1 AND phase IN ('ready','draining','preparing','building')
 		  AND policy=$2 AND expires_at=snapshot_at+interval '2 hours'
 		  AND expires_at <= statement_timestamp()
 		  AND (invalidated OR NOT EXISTS (
@@ -588,18 +590,25 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 		if repairGeneration > 0 {
 			var needsDrain bool
 			err := tx.QueryRow(ctx, `
-				SELECT NOT $3::boolean OR EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
+				SELECT $3 NOT IN ('expired','building') OR
+				       EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
 				FROM qualified_audience_publication p
 				JOIN qualified_audience_moderation m USING(singleton)
-				WHERE p.singleton AND p.generation=$1 AND p.phase IN ('ready','draining')
-				  AND p.policy=$2 AND (NOT $4::boolean OR p.phase='draining')
-				  AND CASE WHEN $3::boolean THEN p.expires_at <= clock_timestamp()
-				           ELSE p.expires_at > clock_timestamp()+interval '4 seconds'
-				             AND p.moderation_revision=m.revision AND NOT p.invalidated
-				             AND EXISTS (SELECT FROM qualified_audience_count_seal c
-				                         WHERE c.generation=p.generation FOR SHARE) END
+				WHERE p.singleton AND p.generation=$1 AND p.policy=$2
+				  AND CASE
+				    WHEN $3='expired' THEN p.expires_at <= clock_timestamp()
+				      AND p.phase IN ('ready','draining','preparing','building')
+				    WHEN $3='building' THEN p.expires_at > clock_timestamp()+interval '4 seconds'
+				      AND p.phase IN ('preparing','building') AND NOT p.invalidated AND p.published_at IS NULL
+				      AND NOT EXISTS (SELECT FROM qualified_audience_count_seal c WHERE c.generation=p.generation)
+				    ELSE p.expires_at > clock_timestamp()+interval '4 seconds'
+				      AND p.phase IN ('ready','draining') AND ($3<>'draining' OR p.phase='draining')
+				      AND p.moderation_revision=m.revision AND NOT p.invalidated
+				      AND EXISTS (SELECT FROM qualified_audience_count_seal c
+				                  WHERE c.generation=p.generation FOR SHARE)
+				    END
 				FOR SHARE OF p,m
-			`, repairGeneration, p.publicScope, mode == QualificationRepairExpired, mode == QualificationRepairDraining).Scan(&needsDrain)
+			`, repairGeneration, p.publicScope, string(mode)).Scan(&needsDrain)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("qualified audience repair fence changed")
 			}
