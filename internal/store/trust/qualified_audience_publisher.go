@@ -494,11 +494,11 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 type QualificationRepairMode string
 
 const (
-	QualificationRepairFresh        QualificationRepairMode = "fresh"
-	QualificationRepairDraining     QualificationRepairMode = "draining"
-	QualificationRepairDrainingOver QualificationRepairMode = "draining-over"
-	QualificationRepairExpired      QualificationRepairMode = "expired"
-	QualificationRepairBuilding     QualificationRepairMode = "building"
+	QualificationRepairFresh    QualificationRepairMode = "fresh"
+	QualificationRepairDraining QualificationRepairMode = "draining"
+	QualificationRepairOver     QualificationRepairMode = "over"
+	QualificationRepairExpired  QualificationRepairMode = "expired"
+	QualificationRepairBuilding QualificationRepairMode = "building"
 )
 
 // RepairPublicQualification only repairs the specified scoped generation.
@@ -510,7 +510,7 @@ const (
 // publisher owns electorate pinning, aggregation and publication.
 // DirtyBefore saturates at 16,385.
 func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, mode QualificationRepairMode) (QualifiedAudienceProgress, error) {
-	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairDrainingOver && mode != QualificationRepairExpired && mode != QualificationRepairBuilding {
+	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairOver && mode != QualificationRepairExpired && mode != QualificationRepairBuilding {
 		return QualifiedAudienceProgress{}, fmt.Errorf("invalid public repair mode")
 	}
 	if generation <= 0 {
@@ -615,7 +615,7 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 				      AND p.phase IN ('preparing','building') AND NOT p.invalidated AND p.published_at IS NULL
 				      AND NOT EXISTS (SELECT FROM qualified_audience_count_seal c WHERE c.generation=p.generation)
 				    ELSE p.expires_at > clock_timestamp()+interval '4 seconds'
-				      AND p.phase IN ('ready','draining') AND ($3 NOT IN ('draining','draining-over') OR p.phase='draining')
+				      AND p.phase IN ('ready','draining') AND ($3<>'draining' OR p.phase='draining')
 				      AND p.moderation_revision=m.revision AND NOT p.invalidated
 				      AND EXISTS (SELECT FROM qualified_audience_count_seal c
 				                  WHERE c.generation=p.generation FOR SHARE)
@@ -639,7 +639,7 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 			WITH claimed AS MATERIALIZED (
 				SELECT pubkey, revision FROM qualified_audience_dirty_targets
 				WHERE CASE
-				  WHEN $2 IN ('expired','building','draining-over') THEN
+				  WHEN $2 IN ('expired','building','over') THEN
 				    EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
 				  WHEN $2='draining' THEN
 				    NOT EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)

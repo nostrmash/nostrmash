@@ -39,7 +39,7 @@ func main() {
 		err = apptrustworker.RunQualifiedAudienceShadow(ctx, log, os.Stdin)
 	case len(os.Args) == 2 && os.Args[1] == "qualification-publish-once":
 		err = apptrustworker.RunPublicQualification(ctx, log, os.Stdin)
-	case len(os.Args) == 3 && (os.Args[1] == "qualification-repair-once" || os.Args[1] == "qualification-repair-expired-once" || os.Args[1] == "qualification-repair-draining-once" || os.Args[1] == "qualification-repair-draining-over-once" || os.Args[1] == "qualification-repair-building-once"):
+	case len(os.Args) == 3 && (os.Args[1] == "qualification-repair-once" || os.Args[1] == "qualification-repair-expired-once" || os.Args[1] == "qualification-repair-draining-once" || os.Args[1] == "qualification-repair-over-once" || os.Args[1] == "qualification-repair-building-once"):
 		var gen int64
 		gen, err = strconv.ParseInt(os.Args[2], 10, 64)
 		if err == nil {
@@ -49,15 +49,15 @@ func main() {
 				mode = trust.QualificationRepairExpired
 			case "qualification-repair-draining-once":
 				mode = trust.QualificationRepairDraining
-			case "qualification-repair-draining-over-once":
-				mode = trust.QualificationRepairDrainingOver
+			case "qualification-repair-over-once":
+				mode = trust.QualificationRepairOver
 			case "qualification-repair-building-once":
 				mode = trust.QualificationRepairBuilding
 			}
 			err = apptrustworker.RunPublicRepair(ctx, log, os.Stdin, gen, mode)
 		}
 	default:
-		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once|qualification-repair-once GENERATION|qualification-repair-expired-once GENERATION|qualification-repair-draining-once GENERATION|qualification-repair-draining-over-once GENERATION|qualification-repair-building-once GENERATION]")
+		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once|qualification-repair-once GENERATION|qualification-repair-expired-once GENERATION|qualification-repair-draining-once GENERATION|qualification-repair-over-once GENERATION|qualification-repair-building-once GENERATION]")
 	}
 	if err != nil {
 		log.Error("trust_worker_run", "error", err)
