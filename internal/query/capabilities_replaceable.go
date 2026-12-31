@@ -26,6 +26,7 @@ type eventsByATagAndKindCapability interface {
 }
 
 func adaptReplaceableCapabilities(reader any, caps *serviceCapabilities) {
+	caps.replaceable.contact, _ = reader.(signedContactCapability)
 	if r, ok := reader.(parameterizedReplaceableEventCapability); ok {
 		caps.replaceable.event = r
 	}

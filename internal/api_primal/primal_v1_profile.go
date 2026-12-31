@@ -117,7 +117,7 @@ func (g WSGateway) primalV1ContactList(ctx context.Context, kwargs map[string]an
 	if err := validatePubkeyHex(pubkey); err != nil {
 		return nil, errors.New("error")
 	}
-	raws, err := g.query.GetRecentEventsByKindAndPubkey(ctx, 3, pubkey, 1)
+	raws, err := g.query.LocalContactList(ctx, pubkey)
 	if err != nil {
 		return nil, errors.New("error")
 	}
@@ -206,7 +206,7 @@ func (g WSGateway) relayTagsForPubkey(ctx context.Context, pubkey string) ([]any
 			return tags, nil
 		}
 	}
-	lists, err := g.query.GetRecentEventsByKindAndPubkey(ctx, 3, pubkey, 1)
+	lists, err := g.query.LocalContactList(ctx, pubkey)
 	if err != nil || len(lists) == 0 {
 		return []any{}, nil
 	}

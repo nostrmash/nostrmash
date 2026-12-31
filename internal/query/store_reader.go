@@ -102,6 +102,7 @@ type ModerationReads interface {
 
 // ReplaceableReads bundles the parameterized-replaceable capability surface.
 type ReplaceableReads interface {
+	signedContactCapability
 	parameterizedReplaceableEventCapability
 	parameterizedReplaceableListCapability
 	parameterizedReplaceableListByIdentifierCapability
