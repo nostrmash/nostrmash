@@ -100,7 +100,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		defer cancel()
 		delay := max(cfg.RetryDelay, 30*time.Minute)
 		if reason == "no_candidate" {
-			delay = max(delay, 6*time.Hour)
+			delay = max(delay, [...]time.Duration{6, 48, 120, 168, 168}[work.Tier]*time.Hour)
 		}
 		if st.MarkContactListCrawlFailed(release, work.ContactListCrawlEntry, delay, errors.New(reason)) != nil {
 			return "settlement_failed"
@@ -124,7 +124,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	guard.mu.Lock()
 	approved = slices.DeleteFunc(approved, func(url string) bool { return time.Now().Before(guard.relays[url].retryAfter) })
 	guard.mu.Unlock()
-	limit := min(3, cfg.MaxRelaysPerPubkey)
+	limit := min(work.Routes, cfg.MaxRelaysPerPubkey)
 	if limit < 1 || len(approved) == 0 {
 		return fail("no_route")
 	}
@@ -158,8 +158,18 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	queueCtx, stop := context.WithDeadline(ctx, end)
 	defer stop()
 	cooldown := [...]time.Duration{12, 48, 120, 336, 720}[work.Tier] * time.Hour
-	if result.best.event.ID == work.Predecessor && work.Tier > 0 {
-		cooldown *= 2
+	if result.best.event.ID == work.Predecessor {
+		if work.Tier > 0 {
+			cooldown *= 2
+		}
+		if nostr.ParseEventAttributes(result.best.event.ID, result.best.event.Tags).Expired(now.Unix()) {
+			return fail("expired")
+		}
+		if err := st.ConfirmContactObservation(queueCtx, work, result.best.event.ID, cooldown); err != nil {
+			return fail("recheck_deferred")
+		}
+		metrics.IncContactListCrawlPubkey("admission_unchanged")
+		return "confirmed"
 	}
 	if err := a.handle(queueCtx, process, work, result.best, cooldown); err != nil {
 		if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
@@ -183,6 +193,9 @@ func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attemp
 	all := selectContactCrawlRelays(preferred, fallback, approved, nil, tls, len(approved))
 	if len(all) == 0 || limit < 1 {
 		return nil
+	}
+	if attempt > 0 && limit == 1 {
+		return []string{all[(attempt-1)%len(all)]}
 	}
 	if attempt > 0 && attempt%2 == 0 {
 		return []string{all[(attempt/2-1)%len(all)]}

@@ -69,7 +69,8 @@ func TestContactDispatchBackgroundTurnUnderSeedStorm(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey,is_active) SELECT lpad(to_hex(n),64,'0'),true FROM generate_series(1,20) n;
- INSERT INTO contact_list_crawl(pubkey,hop) VALUES(repeat('e',64),1)`); err != nil {
+ INSERT INTO contact_list_crawl(pubkey,hop) VALUES(repeat('e',64),1);
+ INSERT INTO trust_graph_snapshot(pubkey,min_hops,genuine_min_hops) VALUES(repeat('e',64),1,1)`); err != nil {
 		t.Fatal(err)
 	}
 	for turn := 0; turn < 6; turn++ {
@@ -179,5 +180,62 @@ func TestContactDispatchAdoptsLiveWinnerAndExpandsTwoHops(t *testing.T) {
 	var observed bool
 	if err := pool.QueryRow(ctx, `SELECT bool_or(last_complete_at IS NOT NULL) FROM contact_list_crawl`).Scan(&observed); err != nil || observed {
 		t.Fatal("local expansion fabricated a relay check", err)
+	}
+}
+
+func TestContactFundingAndDetachedPriority(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test")
+	a, err := NewPostgresStore(pool).OpenLiveLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at) VALUES(repeat('c',64),1,now()-interval '2 days')`); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := a.ClaimContactDispatch(ctx, 2, 100, 2, false); err != nil || w.Pubkey != "" {
+		t.Fatalf("historical hop leaked %+v %v", w, err)
+	}
+	w, err := a.ClaimContactDispatch(ctx, 4, 100, 2, false)
+	if err != nil || w.Tier != 4 || w.Routes != 1 {
+		t.Fatalf("passive exploration %+v %v", w, err)
+	}
+	if err := a.MarkContactListCrawlFailed(ctx, w.ContactListCrawlEntry, time.Hour, context.DeadlineExceeded); err != nil {
+		t.Fatal(err)
+	}
+	var starts int
+	if err := pool.QueryRow(ctx, `SELECT cardinality(relay_starts) FROM contact_list_crawl_cursor WHERE mutation_after IS NULL`).Scan(&starts); err != nil || starts != 1 {
+		t.Fatalf("miss incorrectly charged %d %v", starts, err)
+	}
+	reserve := func() error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if err := ReserveContactMutation(ctx, tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	if err := reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve(); err != ErrContactMutationHeld {
+		t.Fatalf("double charge %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey,is_active) VALUES(repeat('a',64),true);
+ UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,relay_starts=array_fill(now(),ARRAY[60])`); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false); err != nil || w.Pubkey != "" {
+		t.Fatal("relay window bypass", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET relay_starts=array_fill(now()-interval '61 minutes',ARRAY[60])`); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := a.ClaimContactDispatch(ctx, 0, 100, 2, false); err != nil || w.Routes != 3 {
+		t.Fatal("network funding did not recover independently", err)
 	}
 }

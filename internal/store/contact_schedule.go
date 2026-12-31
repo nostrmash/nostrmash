@@ -16,12 +16,18 @@ type ContactDispatch struct {
 	Predecessor string
 	Tier        int
 	Attempts    int
+	Routes      int
 }
 
-// ClaimContactDispatch serializes frontier work on the existing singleton.
-// Charge the full 512 MiB even on cancellation or a relay miss. At least
-// 230 seconds between starts allows at most 16 starts (48 relay requests)
-// in any trailing hour. Retirement is separately charged at commit.
+// A page is current only inside the expansion transaction. Never promote
+// a detached author using a historical queue hop.
+type crawlPage struct {
+	keys  []string
+	depth int
+}
+
+// ClaimContactDispatch funds relay I/O independently of durable mutations.
+// Abandoned network starts expire after an hour even across restarts.
 func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hops int, maintenance bool) (ContactDispatch, error) {
 	var work ContactDispatch
 	if tier < 0 || tier > 4 || cap <= 0 || cap > 100000 || hops < 0 || hops > 2 {
@@ -42,7 +48,10 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		}
 		var turn int
 		var funded bool
-		if err := tx.QueryRow(ctx, `SELECT next_lane,coalesce(dispatch_after<=clock_timestamp(),true) FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &funded); err != nil || !funded {
+		var room int
+		var page crawlPage
+		if err := tx.QueryRow(ctx, `SELECT next_lane,coalesce(dispatch_after<=clock_timestamp(),true),
+ 60-(SELECT count(*) FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour') FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &funded, &room); err != nil || !funded || room <= 0 {
 			return err
 		}
 		// Give new seeds room even on a full frontier. Evict only unleased
@@ -82,6 +91,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 			}
 			if source.pubkey != "" {
 				source.foundational = true
+				source.current = &page
 				inserted, removed, err := expandCrawlSource(ctx, tx, source, depth, max(0, cap-resident))
 				if err != nil {
 					return err
@@ -108,7 +118,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		}
 		// The graph snapshot is a scheduling hint only. Check active seeds
 		// independently of snapshot age. Every sixth opportunity is oldest due.
-		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.Tier, &work.Attempts)
+		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.Tier, &work.Attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -119,7 +129,14 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		if work.Predecessor != "" {
 			work.Lane = "bounded_refresh"
 		}
-		_, err = tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET next_lane=(next_lane+1)%6, dispatch_after=clock_timestamp()+interval '230 seconds',updated_at=now() WHERE id=1`)
+		work.Routes = 1
+		if work.Tier == 0 && work.Attempts%2 == 1 {
+			work.Routes = min(room, 3)
+		}
+		_, err = tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET next_lane=(next_lane+1)%6,
+ dispatch_after=clock_timestamp()+interval '60 seconds',
+ relay_starts=ARRAY(SELECT t FROM unnest(relay_starts) t WHERE t>statement_timestamp()-interval '1 hour')
+ || array_fill(clock_timestamp(),ARRAY[$1::integer]),updated_at=now() WHERE id=1`, work.Routes)
 		return err
 	})
 	if err != nil {
@@ -137,8 +154,8 @@ WITH critical AS MATERIALIZED (
  ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
 ), due AS MATERIALIZED (
  SELECT q.pubkey,q.next_eligible_at,q.last_error IS NOT NULL retry,l.event_id IS NOT NULL refresh,
-   CASE WHEN g.genuine_min_hops>0 THEN least(g.genuine_min_hops,4)
-        WHEN q.hop BETWEEN 1 AND 2 THEN q.hop ELSE 4 END AS tier
+   least(CASE WHEN g.genuine_min_hops>0 THEN g.genuine_min_hops ELSE 4 END,
+        CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier
  FROM contact_list_crawl q LEFT JOIN trust_graph_snapshot g USING(pubkey)
  LEFT JOIN contact_lists_latest l USING(pubkey)
  WHERE $1::int>0 AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
@@ -183,4 +200,46 @@ func seedGraphWindow(ctx context.Context, tx pgx.Tx, room, tier int) (int, error
   ON CONFLICT(pubkey) DO NOTHING RETURNING pubkey
  ) SELECT count(*) FROM enrolled`, min(128, room), tier).Scan(&inserted)
 	return inserted, err
+}
+
+// Reserve only changed observations in the same commit as enqueue. Retain
+// the full WAL brake after failures. Fifteen 512 MiB starts per rolling
+// hour leave 512 MiB of the 8 GiB envelope for frontier and observations.
+func ReserveContactMutation(ctx context.Context, tx pgx.Tx) error {
+	tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET mutation_after=clock_timestamp()+interval '240 seconds'
+  WHERE id=1 AND (mutation_after IS NULL OR mutation_after<=clock_timestamp())`)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrContactMutationHeld
+	}
+	return nil
+}
+
+var ErrContactMutationHeld = errors.New("contact mutation held")
+
+// ConfirmContactObservation records a signed exact replay without creating
+// a job or touching the projection. Recheck under the coordinate to avoid
+// extending the interval across a concurrent deletion or replacement.
+func (a *LiveLifecycle) ConfirmContactObservation(ctx context.Context, work ContactDispatch, id string, cooldown time.Duration) error {
+	if id == "" || work.Predecessor != id || cooldown <= 0 {
+		return ErrContactMutationHeld
+	}
+	return a.finishContactListClaim(ctx, work.ContactListCrawlEntry, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT relay_intel_lock_coordinate($1,3,'')", work.Pubkey); err != nil {
+			return err
+		}
+		if err := LockContactCrawlFirstImportTx(ctx, tx, work.ContactListCrawlEntry); err != nil {
+			return err
+		}
+		state, err := checkContactCrawlWinner(ctx, tx, work.Pubkey, id)
+		if err != nil {
+			return err
+		}
+		if state != "current" {
+			return ErrContactMutationHeld
+		}
+		return MarkContactListFirstImportFetchedTx(ctx, tx, work.ContactListCrawlEntry, id, cooldown)
+	})
 }

@@ -43,6 +43,7 @@ func (s *PostgresStore) AdvanceContactListExpansion(ctx context.Context, maxHops
 
 type crawlExpansionSource struct {
 	foundational bool
+	current      *crawlPage
 	pubkey       string
 }
 
@@ -191,6 +192,9 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 	}
 	if considered > 0 {
 		after = keys[considered-1]
+		if source.current != nil {
+			*source.current = crawlPage{keys[:considered], hop + 1}
+		}
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE contact_list_crawl

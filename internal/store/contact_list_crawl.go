@@ -790,7 +790,7 @@ func markContactListCrawlFailed(ctx context.Context, q interface {
 		UPDATE contact_list_crawl
 		SET last_error = $3,
 		    next_eligible_at = now() + make_interval(secs =>
-		        LEAST(GREATEST($2, 86400), $2 * (1 << LEAST(consecutive_failures, 4)))),
+		        LEAST(GREATEST($2, CASE WHEN $3='no_candidate' AND $2>21600 THEN 7776000 ELSE 86400 END), $2 * (1 << LEAST(consecutive_failures, 4)))),
 		    consecutive_failures = LEAST(consecutive_failures + 1, 4),
 		    updated_at = now(), lease_token = NULL, lease_until = NULL
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
