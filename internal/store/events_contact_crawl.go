@@ -23,6 +23,7 @@ var ErrContactExecutionTimeout = errors.New("contact transaction rolled back bef
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
 type ContactCrawlImportWork struct {
+	CriticalRecovery     bool
 	MutationToken        string
 	Control              func() bool
 	Authority            LifecycleProposalRef
@@ -133,7 +134,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 			return
 		}
 		metrics.ObserveContactCrawlWAL(wal, committed)
-		if committed && err == nil && work.MutationToken != "" && wal >= 0 && wal <= work.MaxWALBytes && work.Control != nil && work.Control() {
+		if committed && err == nil && !work.CriticalRecovery && work.MutationToken != "" && wal >= 0 && wal <= work.MaxWALBytes && work.Control != nil && work.Control() {
 			// The original reservation is already durable. Failure of this
 			// optional reduction leaves the longer interval intact.
 			_ = pgx.BeginFunc(observeCtx, s.pool, func(tx pgx.Tx) error {
@@ -158,6 +159,12 @@ func (s *PostgresStore) InsertCrawledContactList(
 	}
 	if err := FenceContactCrawl(ctx, tx, work.Authority); err != nil {
 		return false, err
+	}
+	if work.CriticalRecovery {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT is_active FROM trust_seeds WHERE pubkey=$1 FOR SHARE`, event.Pubkey).Scan(&active); err != nil || !active {
+			return false, ErrContactMutationHeld
+		}
 	}
 	if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
 		return false, err

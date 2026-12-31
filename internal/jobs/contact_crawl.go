@@ -35,6 +35,7 @@ var (
 )
 
 type ContactCrawlImportPayload struct {
+	CriticalRecovery    bool                      `json:"critical_recovery,omitempty"`
 	GraphEpoch          string                    `json:"graph_epoch,omitempty"`
 	GraphMount          string                    `json:"graph_mount,omitempty"`
 	GraphPG             string                    `json:"graph_pg,omitempty"`

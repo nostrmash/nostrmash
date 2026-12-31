@@ -56,7 +56,7 @@ def external_checks(cfg, container):
                    for row in roles)):
         return None
     # Distinguish an observed error rate from a missing/stale sample.
-    # A degraded API allows only critical lookups and existing-list confirmations. The
+    # Critical recovery requires explicit enablement and public readiness. The
     # admission lease, local latency and all other hard checks still apply.
     query = lambda q: PRESSURE["query_value"](cfg["prometheus"], q)
     other = [c for c in cfg["checks"] if c["name"] != "api_errors"]
@@ -68,7 +68,8 @@ def external_checks(cfg, container):
     rate = query(api["query"])
     if not api["min"] <= rate <= 1:
         return None
-    if rate > api["max"]:
+    recovery = rate > api["max"]
+    if recovery and (cfg.get("critical_recovery") is not True or rate > .02):
         return False
     # Leave renewal and drain exclusive access to background graph capacity.
     sql = """SELECT p.phase='ready' AND NOT p.invalidated AND r.status='ready'
@@ -94,7 +95,9 @@ def external_checks(cfg, container):
     value = result.stdout.strip()
     if value not in ("t", "f"):
         return None
-    return value == "t"
+    if value != "t":
+        return False
+    return "critical" if recovery else True
 
 
 class GraphOutput:
@@ -156,11 +159,16 @@ class GraphOutput:
             completed, self.pending = self.pending, None
             if (self.started >= self.quiet_since and 0 <= time.monotonic() - self.started < 9
                     and (mutate := completed.result()) is not None):
+                recovery = mutate == "critical"
+                if recovery and limits[1]:
+                    self.revoke()
+                    return
                 self.publish(self.output, self.gid, dict(
                     epoch=budget["epoch"], mount_id=budget["mount_id"], postgres_system_id=budget["postgres_system_id"],
                     generation=cfg["generation"], digest=cfg["digest"], observed_at=self.at.isoformat(),
-                    allow=True, mutate=mutate,
-                    retire_unspent=mutate and cfg.get("retire_unspent") is True, max_tier=limits[0] if mutate else min(limits[0], 2),
+                    allow=True, mutate=bool(mutate), recovery=recovery,
+                    retire_unspent=mutate is True and cfg.get("retire_unspent") is True,
+                    max_tier=0 if recovery else limits[0] if mutate else min(limits[0], 2),
                     maintenance=limits[1] or not mutate))
             else:
                 self.publish(self.output, self.gid, {"allow": False})

@@ -23,6 +23,7 @@ type GraphPressure struct {
 	Generation    uint64 `json:"generation"`
 	Digest        string `json:"digest"`
 	Tier          *int   `json:"max_tier"`
+	Recovery      bool   `json:"recovery,omitempty"`
 	RetireUnspent bool   `json:"retire_unspent,omitempty"`
 	Mutate        bool   `json:"mutate"`
 	Maintenance   *bool  `json:"maintenance"`

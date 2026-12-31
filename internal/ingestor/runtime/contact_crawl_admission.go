@@ -43,7 +43,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 				deadline = drain
 			}
 			payload := jobs.ContactCrawlImportPayload{
-				GraphTier: &work.Tier, GraphEpoch: origin.Epoch, GraphMount: origin.MountID, GraphPG: origin.PGSystemID, LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
+				CriticalRecovery: origin.Recovery, GraphTier: &work.Tier, GraphEpoch: origin.Epoch, GraphMount: origin.MountID, GraphPG: origin.PGSystemID, LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
 				Event: verified.RawJSON, Relay: candidate.relay, ObservedAt: observedAt,
 				ValidUntil: deadline, Author: entry.Pubkey, ClaimToken: entry.Token, Cooldown: cooldown,
 			}

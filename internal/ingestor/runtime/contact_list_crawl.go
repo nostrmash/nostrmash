@@ -179,7 +179,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		metrics.IncContactListCrawlPubkey("admission_unchanged")
 		return "confirmed"
 	}
-	if !current.Mutate || !p.Mutate {
+	if !current.Mutate || !p.Mutate || current.Recovery != p.Recovery || current.Recovery && work.Tier != 0 {
 		return deferObservation()
 	}
 	if err := a.handle(queueCtx, process, work, result.best, cooldown, current); err != nil {

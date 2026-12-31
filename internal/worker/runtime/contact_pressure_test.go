@@ -37,6 +37,16 @@ func TestWorkerGraphAuthority(t *testing.T) {
 		}
 	}
 	check(true)
+	g.Recovery = true
+	check(false)
+	payload.CriticalRecovery = true
+	check(false)
+	tier = 0
+	check(true)
+	g.Recovery = false
+	check(false)
+	tier = 1
+	payload.CriticalRecovery = false
 	for _, field := range []*string{&payload.GraphEpoch, &payload.GraphMount, &payload.GraphPG} {
 		original := *field
 		*field = "another"

@@ -87,7 +87,7 @@ func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, h
 	}
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
 		store.ContactCrawlImportWork{
-			MutationToken: input.ClaimToken, Control: control, Authority: store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
+			CriticalRecovery: input.CriticalRecovery, MutationToken: input.ClaimToken, Control: control, Authority: store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
 			MaxWALBytes:          input.MaxWALBytes,
 			WALStartLSN:          input.WALStartLSN,
 			RefreshPredecessorID: refreshPredecessor,
@@ -162,7 +162,7 @@ func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, h
 // original job deadline even when a later lease has been issued.
 func workerGraphAllowed(dir string, in jobs.ContactCrawlImportPayload, now time.Time) bool {
 	graph, ok := workerGraphWindow(dir, now)
-	return ok && graph.Epoch == in.GraphEpoch && graph.MountID == in.GraphMount && graph.PGSystemID == in.GraphPG &&
+	return ok && graph.Recovery == in.CriticalRecovery && (!graph.Recovery || *graph.Tier == 0) && graph.Epoch == in.GraphEpoch && graph.MountID == in.GraphMount && graph.PGSystemID == in.GraphPG &&
 		graph.Generation == in.LifecycleGeneration && graph.Digest == in.LifecycleDigest && in.GraphTier != nil &&
 		*in.GraphTier >= 0 && *graph.Tier >= *in.GraphTier && (!*graph.Maintenance || *in.GraphTier == 0 || in.Refresh) && now.Before(in.ValidUntil)
 }
@@ -189,12 +189,12 @@ func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir s
 	pin := cfg.Shared.LifecyclePin
 	grant, ok := workerGraphWindow(dir, start)
 	until := grant.ObservedAt.Add(15 * time.Second)
-	if !ok || grant.Epoch != cfg.DatasetEpoch || grant.MountID != cfg.AdmissionMountID || grant.PGSystemID != cfg.AdmissionPGSystemID || !grant.RetireUnspent || pin != grant.Digest || until.Sub(start) < 5*time.Second {
+	if !ok || grant.Recovery || grant.Epoch != cfg.DatasetEpoch || grant.MountID != cfg.AdmissionMountID || grant.PGSystemID != cfg.AdmissionPGSystemID || !grant.RetireUnspent || pin != grant.Digest || until.Sub(start) < 5*time.Second {
 		return retention.CrawlRetirementResult{}, nil
 	}
 	allowed := func() bool {
 		g, ok := workerGraphWindow(dir, time.Now())
-		return ok && g.RetireUnspent && g.Generation == grant.Generation && g.Digest == pin && g.Epoch == grant.Epoch && g.PGSystemID == grant.PGSystemID && g.MountID == grant.MountID
+		return ok && !g.Recovery && g.RetireUnspent && g.Generation == grant.Generation && g.Digest == pin && g.Epoch == grant.Epoch && g.PGSystemID == grant.PGSystemID && g.MountID == grant.MountID
 	}
 	admitted, err := st.ReserveContactRetirementWindow(ctx, store.LifecycleProposalRef{Generation: grant.Generation, Digest: pin})
 	if err != nil || !admitted {

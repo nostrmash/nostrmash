@@ -90,6 +90,15 @@ class GraphPressureTest(unittest.TestCase):
                 "subprocess.run") as run:
             self.assertIs(check(self.cfg, "test"), False)
             run.assert_not_called()
+            sample["api"] = .015
+            self.assertIs(check(self.cfg, "test"), False)
+            self.cfg["critical_recovery"] = True
+            run.return_value.stdout = "f"
+            self.assertIs(check(self.cfg, "test"), False)
+            run.return_value.stdout = "t"
+            self.assertEqual(check(self.cfg, "test"), "critical")
+            sample["api"] = .021
+            self.assertIs(check(self.cfg, "test"), False)
             sample["api_age"] = 91
             self.assertIsNone(check(self.cfg, "test"))
             sample.update(api_age=5, api=.004)
