@@ -11,6 +11,7 @@ import (
 
 	apptrustworker "github.com/nostrmash/nostrmash/internal/app/trustworker"
 	"github.com/nostrmash/nostrmash/internal/logging"
+	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
 
 var (
@@ -38,14 +39,21 @@ func main() {
 		err = apptrustworker.RunQualifiedAudienceShadow(ctx, log, os.Stdin)
 	case len(os.Args) == 2 && os.Args[1] == "qualification-publish-once":
 		err = apptrustworker.RunPublicQualification(ctx, log, os.Stdin)
-	case len(os.Args) == 3 && (os.Args[1] == "qualification-repair-once" || os.Args[1] == "qualification-repair-expired-once"):
+	case len(os.Args) == 3 && (os.Args[1] == "qualification-repair-once" || os.Args[1] == "qualification-repair-expired-once" || os.Args[1] == "qualification-repair-draining-once"):
 		var gen int64
 		gen, err = strconv.ParseInt(os.Args[2], 10, 64)
 		if err == nil {
-			err = apptrustworker.RunPublicRepair(ctx, log, os.Stdin, gen, os.Args[1] == "qualification-repair-expired-once")
+			mode := trust.QualificationRepairFresh
+			switch os.Args[1] {
+			case "qualification-repair-expired-once":
+				mode = trust.QualificationRepairExpired
+			case "qualification-repair-draining-once":
+				mode = trust.QualificationRepairDraining
+			}
+			err = apptrustworker.RunPublicRepair(ctx, log, os.Stdin, gen, mode)
 		}
 	default:
-		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once|qualification-repair-once GENERATION|qualification-repair-expired-once GENERATION]")
+		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once|qualification-repair-once GENERATION|qualification-repair-expired-once GENERATION|qualification-repair-draining-once GENERATION]")
 	}
 	if err != nil {
 		log.Error("trust_worker_run", "error", err)

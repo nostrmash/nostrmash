@@ -20,24 +20,24 @@ const shadowHeartbeatTimeout = 10 * time.Second
 // RunQualifiedAudienceShadow is the operator entry point. The caller must
 // stream fresh pressure observations on stdin for the entire invocation.
 func RunQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
-	return runQualification(ctx, log, pressure, false, 0, false)
+	return runQualification(ctx, log, pressure, false, 0, "")
 }
 
 // RunPublicQualification advances a single supervised slice. The usual worker
 // startup and the one-shot shadow never opt in to public publication.
 func RunPublicQualification(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
-	return runQualification(ctx, log, pressure, true, 0, false)
+	return runQualification(ctx, log, pressure, true, 0, "")
 }
 
 // RunPublicRepair requires the same pressure and lifecycle checks as publication.
-func RunPublicRepair(ctx context.Context, log *slog.Logger, pressure io.Reader, generation int64, expired bool) error {
+func RunPublicRepair(ctx context.Context, log *slog.Logger, pressure io.Reader, generation int64, mode trust.QualificationRepairMode) error {
 	if generation <= 0 {
 		return fmt.Errorf("invalid generation")
 	}
-	return runQualification(ctx, log, pressure, true, generation, expired)
+	return runQualification(ctx, log, pressure, true, generation, mode)
 }
 
-func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader, publish bool, repair int64, expired bool) error {
+func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader, publish bool, repair int64, mode trust.QualificationRepairMode) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	ready := make(chan struct{})
@@ -71,7 +71,7 @@ func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader,
 			return err
 		}
 		if repair > 0 {
-			p, err := trust.New(pool).RepairPublicQualification(ctx, cfg.Shared.LifecyclePin, repair, expired)
+			p, err := trust.New(pool).RepairPublicQualification(ctx, cfg.Shared.LifecyclePin, repair, mode)
 			if err != nil {
 				return err
 			}

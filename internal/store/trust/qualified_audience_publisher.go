@@ -242,7 +242,7 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 			return progress, fmt.Errorf("qualification shadow dirty-target ceiling exceeded")
 		}
 	}
-	if err := p.drain(ctx, &progress, 0, false); err != nil {
+	if err := p.drain(ctx, &progress, 0, ""); err != nil {
 		return progress, err
 	}
 	if progress.Phase == "draining" {
@@ -476,13 +476,24 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 	return targets, err
 }
 
+type QualificationRepairMode string
+
+const (
+	QualificationRepairFresh    QualificationRepairMode = "fresh"
+	QualificationRepairDraining QualificationRepairMode = "draining"
+	QualificationRepairExpired  QualificationRepairMode = "expired"
+)
+
 // RepairPublicQualification only repairs the specified scoped generation.
 // An expired generation stays unavailable even if the old seal was lost.
 // A full rebuild must count all edges and seal the next generation.
 // It never elects, rebuilds, extends or publishes. Every slice requires fresh
 // supervision. Expired repair stops once ordinary full renewal can proceed.
 // DirtyBefore saturates at 16,385.
-func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, expired bool) (QualifiedAudienceProgress, error) {
+func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, mode QualificationRepairMode) (QualifiedAudienceProgress, error) {
+	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairExpired {
+		return QualifiedAudienceProgress{}, fmt.Errorf("invalid public repair mode")
+	}
 	if generation <= 0 {
 		return QualifiedAudienceProgress{}, fmt.Errorf("positive publication generation required")
 	}
@@ -499,7 +510,7 @@ func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, gener
 		if p.publicScope == "" || progress.DirtyBefore == 0 {
 			return progress, fmt.Errorf("no scoped repair work")
 		}
-		err = p.drain(ctx, &progress, generation, expired)
+		err = p.drain(ctx, &progress, generation, mode)
 		return progress, err
 	})
 	if err == nil && (result.Generation != generation || result.Reconciled == 0) {
@@ -508,10 +519,10 @@ func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, gener
 	return result, err
 }
 
-func (p *qualificationPublisher) drain(ctx context.Context, progress *QualifiedAudienceProgress, repairGeneration int64, expired bool) error {
+func (p *qualificationPublisher) drain(ctx context.Context, progress *QualifiedAudienceProgress, repairGeneration int64, mode QualificationRepairMode) error {
 	for i := 0; i < qualificationBatchLimit; i++ {
 		started := time.Now()
-		reconciled, err := p.reconcile(ctx, repairGeneration, expired)
+		reconciled, err := p.reconcile(ctx, repairGeneration, mode)
 		progress.Repair += time.Since(started)
 		if err != nil {
 			return err
@@ -524,7 +535,7 @@ func (p *qualificationPublisher) drain(ctx context.Context, progress *QualifiedA
 	return nil
 }
 
-func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration int64, expired bool) (int, error) {
+func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration int64, mode QualificationRepairMode) (int, error) {
 	var reconciled int
 	err := p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
 		if repairGeneration > 0 {
@@ -534,14 +545,14 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 				FROM qualified_audience_publication p
 				JOIN qualified_audience_moderation m USING(singleton)
 				WHERE p.singleton AND p.generation=$1 AND p.phase IN ('ready','draining')
-				  AND p.policy=$2
+				  AND p.policy=$2 AND (NOT $4::boolean OR p.phase='draining')
 				  AND CASE WHEN $3::boolean THEN p.expires_at <= clock_timestamp()
 				           ELSE p.expires_at > clock_timestamp()+interval '4 seconds'
 				             AND p.moderation_revision=m.revision AND NOT p.invalidated
 				             AND EXISTS (SELECT FROM qualified_audience_count_seal c
 				                         WHERE c.generation=p.generation FOR SHARE) END
 				FOR SHARE OF p,m
-			`, repairGeneration, p.publicScope, expired).Scan(&needsDrain)
+			`, repairGeneration, p.publicScope, mode == QualificationRepairExpired, mode == QualificationRepairDraining).Scan(&needsDrain)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("qualified audience repair fence changed")
 			}

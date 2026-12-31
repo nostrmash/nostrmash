@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
 
 func TestPublicQualificationKeepsUnchangedTargetsDuringCatchup(t *testing.T) {
@@ -271,7 +273,7 @@ func TestPublicQualificationDrainsBurstWithOngoingChurn(t *testing.T) {
 		if step.change != "" {
 			exec(step.change)
 		}
-		if r, err := s.RepairPublicQualification(ctx, step.pin, step.gen, false); err == nil || r.Reconciled != 0 {
+		if r, err := s.RepairPublicQualification(ctx, step.pin, step.gen, trust.QualificationRepairFresh); err == nil || r.Reconciled != 0 {
 			t.Fatalf("unfenced repair %+v %v", r, err)
 		}
 		if step.restore != "" {
@@ -286,7 +288,7 @@ func TestPublicQualificationDrainsBurstWithOngoingChurn(t *testing.T) {
 	if _, err := lock.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(15704,1)"); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := s.RepairPublicQualification(ctx, "", 1, false); err == nil || r.Reconciled != 0 {
+	if r, err := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairFresh); err == nil || r.Reconciled != 0 {
 		t.Fatalf("reported success under lock %+v %v", r, err)
 	}
 	if err := lock.Rollback(ctx); err != nil {
@@ -297,7 +299,7 @@ func TestPublicQualificationDrainsBurstWithOngoingChurn(t *testing.T) {
 		exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series($1::int,$1::int+63) i", 40000+slice*64)
 		pending += 64
 		if pending > 512 {
-			p, err = s.RepairPublicQualification(ctx, "", 1, false)
+			p, err = s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairFresh)
 		} else {
 			p, err = s.AdvancePublicQualification(ctx, "")
 		}
@@ -337,11 +339,13 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 1 || p.Phase != "ready" {
 		t.Fatalf("initial %+v %v", p, e)
 	}
-	if p, e := s.RepairPublicQualification(ctx, "", 1, true); e == nil || p.Reconciled != 0 {
-		t.Fatalf("expired repair touched a fresh generation %+v %v", p, e)
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(0,17000)i")
+	for _, mode := range []trust.QualificationRepairMode{trust.QualificationRepairExpired, trust.QualificationRepairDraining} {
+		if p, e := s.RepairPublicQualification(ctx, "", 1, mode); e == nil || p.Reconciled != 0 {
+			t.Fatalf("repair crossed fresh ready state %+v %v", p, e)
+		}
 	}
 	exec("UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second', invalidated=true; DELETE FROM qualified_audience_count_seal")
-	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(0,17000)i")
 	exec("INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES('source',$1,10,3,'sig','','{}'::jsonb)", seed)
 	edge := `INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
  VALUES ($1,$2,'source',10,1)`
@@ -351,11 +355,11 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 	if p, e := s.AdvancePublicQualification(ctx, ""); e == nil || p.Generation != 1 {
 		t.Fatalf("regular publication crossed ceiling %+v %v", p, e)
 	}
-	if p, e := s.RepairPublicQualification(ctx, "", 2, true); e == nil || p.Reconciled != 0 {
+	if p, e := s.RepairPublicQualification(ctx, "", 2, trust.QualificationRepairExpired); e == nil || p.Reconciled != 0 {
 		t.Fatalf("wrong generation repaired %+v %v", p, e)
 	}
 	for i, want := range []int{512, 128} {
-		if p, e := s.RepairPublicQualification(ctx, "", 1, true); e != nil || p.Reconciled != want || p.Generation != 1 || p.Phase != "ready" {
+		if p, e := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairExpired); e != nil || p.Reconciled != want || p.Generation != 1 || p.Phase != "ready" {
 			t.Fatalf("repair %d %+v %v", i, p, e)
 		}
 	}
@@ -365,7 +369,7 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
   AND (SELECT status IN ('stale','pending') AND follower_count IS NULL FROM read_qualified_follower_count($1,true))`, pending).Scan(&safe); err != nil || !safe {
 		t.Fatalf("repair changed the public boundary %t %v", safe, err)
 	}
-	if p, e := s.RepairPublicQualification(ctx, "", 1, true); e == nil || p.Reconciled != 0 {
+	if p, e := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairExpired); e == nil || p.Reconciled != 0 {
 		t.Fatalf("obsolete grant repaired below boundary %+v %v", p, e)
 	}
 	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 2 || p.Phase != "ready" {
