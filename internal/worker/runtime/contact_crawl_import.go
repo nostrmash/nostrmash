@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,11 +38,12 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	ctx, cancel := context.WithDeadline(ctx, input.ValidUntil)
 	defer cancel()
 
-	if len(input.Event) > jobs.ContactCrawlImportMaxBytes {
+	var compact bytes.Buffer
+	if len(input.Event) > 2*jobs.ContactCrawlImportMaxBytes || json.Compact(&compact, input.Event) != nil || compact.Len() > jobs.ContactCrawlImportMaxBytes {
 		metrics.IncContactListCrawlPubkey("admission_over_budget")
 		return settleUnused()
 	}
-	result := nostr.ParseAndValidate(input.Event, nostr.Options{})
+	result := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
 	if !result.Valid() || result.Event.Kind != 3 || input.Author != result.Event.Pubkey || input.ClaimToken == "" || input.Cooldown <= 0 {
 		return fmt.Errorf("first-import reservation contains an invalid contact event")
 	}

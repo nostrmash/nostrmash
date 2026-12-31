@@ -36,8 +36,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 			if work.Predecessor != "" {
 				lane = "bounded_refresh"
 			}
-			if verified.Event.Pubkey != entry.Pubkey || entry.Lane != lane || entry.Token == "" || cooldown <= 0 ||
-				!store.CrawlFirstImportFits(entry.Pubkey, verified.RawJSON, verified.Event.Tags) {
+			if verified.Event.Pubkey != entry.Pubkey || entry.Lane != lane || entry.Token == "" || cooldown <= 0 {
 				return fmt.Errorf("signed contact list exceeds crawl admission scope")
 			}
 			if drain := observedAt.Add(jobs.ContactCrawlImportDrain); deadline.After(drain) {

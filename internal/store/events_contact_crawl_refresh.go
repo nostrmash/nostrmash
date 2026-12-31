@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,13 +49,10 @@ func crawlRefreshPredecessorTx(ctx context.Context, tx pgx.Tx, event model.Event
 		return nil, "", false, err
 	}
 
-	// Set replacement writes every prior and next edge, including retained
-	// relationships whose source event changes. Test the combined limit
-	// before materializing the predecessor payload or inserting the event.
-	remaining := ContactCrawlFirstImportMaxTargets - len(contactlist.Targets(event.Pubkey, tags))
-	if same {
-		remaining = ContactCrawlFirstImportMaxTargets
-	}
+	// A distinct signed target consumes at least 64 bytes on wire.
+	// Probe one sentinel beyond what a transport-sized predecessor can
+	// represent, independently of the size of the replacement.
+	const remaining = jobs.ContactCrawlImportMaxBytes / 64
 	rows, err := tx.Query(ctx, `
 		SELECT followed_pubkey, source_event_id, contact_list_created_at
 		FROM follower_edges WHERE follower_pubkey = $1
@@ -109,14 +107,18 @@ func crawlRefreshPredecessorTx(ctx context.Context, tx pgx.Tx, event model.Event
 		WHERE c.pubkey = $1 AND c.event_id = $2
 		  AND NOT EXISTS (SELECT 1 FROM event_attributes a WHERE a.event_id=e.id AND a.expires_at IS NOT NULL)
 		FOR KEY SHARE OF e
-	`, event.Pubkey, predecessorID, jobs.ContactCrawlImportMaxBytes).Scan(&raw, &projection)
+	`, event.Pubkey, predecessorID, 2*jobs.ContactCrawlImportMaxBytes).Scan(&raw, &projection)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, "", false, nil
 	}
 	if err != nil {
 		return nil, "", false, fmt.Errorf("load bounded refresh evidence: %w", err)
 	}
-	proof := nostr.ParseAndValidate(raw, nostr.Options{})
+	var compact bytes.Buffer
+	if json.Compact(&compact, raw) != nil {
+		return nil, "", false, nil
+	}
+	proof := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
 	var projected []string
 	if !proof.Valid() || proof.Event.Kind != 3 || proof.Event.ID != predecessorID ||
 		proof.Event.Pubkey != event.Pubkey || proof.Event.CreatedAt != predecessorCreated ||

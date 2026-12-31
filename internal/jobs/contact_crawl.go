@@ -18,7 +18,9 @@ const (
 	JobTypeContactCrawlImport  = "contact_crawl_first_import"
 	contactCrawlSlot           = JobTypeContactCrawlImport + ":slot"
 	ContactCrawlImportAttempts = 1
-	ContactCrawlImportMaxBytes = 24 << 10
+	// Use the normal validated event envelope. JSONB spacing in the queue
+	// and predecessor proof is removed before re-validating this limit.
+	ContactCrawlImportMaxBytes = 256 << 10
 	ContactCrawlImportDrain    = 15 * time.Second
 	ContactCrawlMaxRetirements = 32
 	ContactCrawlRetirementWAL  = 32 << 20

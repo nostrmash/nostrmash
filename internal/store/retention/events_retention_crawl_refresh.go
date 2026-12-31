@@ -20,7 +20,7 @@ import (
 const (
 	crawlRetireMaxChildren   = 512
 	crawlRetireMaxChildBytes = 512 << 10
-	crawlRetireMaxRawBytes   = 24 << 10
+	crawlRetireMaxRawBytes   = 512 << 10 // bounded JSONB representation of a 256 KiB event
 	crawlRetireMaxPermit     = 15 * time.Second
 )
 

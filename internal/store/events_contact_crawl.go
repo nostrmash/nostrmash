@@ -15,13 +15,6 @@ import (
 	"github.com/nostrmash/nostrmash/internal/model"
 )
 
-// These are implementation ceilings for the offline first-import mode.
-// Actual production permit limits must be set using measured database cost.
-const (
-	ContactCrawlFirstImportMaxTargets   = 64
-	ContactCrawlFirstImportMaxTagValues = 256
-)
-
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
 type ContactCrawlImportWork struct {
@@ -81,7 +74,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if event.Kind != 3 || !contactlist.ValidPubkey(event.Pubkey) || !contactlist.ValidPubkey(event.ID) || strings.TrimSpace(relayURL) == "" {
 		return false, fmt.Errorf("crawl first import requires a validated kind-3 event and relay")
 	}
-	if !CrawlFirstImportFits(event.Pubkey, event.RawJSON, tags) {
+	if len(event.RawJSON) > jobs.ContactCrawlImportMaxBytes {
 		return false, nil
 	}
 
@@ -234,20 +227,4 @@ func contactCrawlWALSince(ctx context.Context, db crawlWinnerReader, startLSN st
 		return 0, fmt.Errorf("first-import WAL insert location regressed")
 	}
 	return bytes, nil
-}
-
-// CrawlFirstImportFits bounds payload, expanded tag rows and relationship
-// writes independently. Even ignored tags count against the tag-value budget.
-func CrawlFirstImportFits(author string, raw []byte, tags [][]string) bool {
-	if len(raw) > jobs.ContactCrawlImportMaxBytes {
-		return false
-	}
-	values := 0
-	for _, tag := range tags {
-		values += len(tag)
-		if values > ContactCrawlFirstImportMaxTagValues {
-			return false
-		}
-	}
-	return len(contactlist.Targets(author, tags)) <= ContactCrawlFirstImportMaxTargets
 }

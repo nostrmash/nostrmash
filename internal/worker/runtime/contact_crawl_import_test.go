@@ -178,7 +178,7 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		finish(t, work)
 	})
 	t.Run("accepts bounded large and empty first lists", func(t *testing.T) {
-		for _, size := range []int{store.ContactCrawlFirstImportMaxTargets, 0} {
+		for _, size := range []int{64, 65, 166, 547, 1000, 0} {
 			tags := make([][]string, 0, size)
 			for i := range size {
 				tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+1000)})
@@ -627,16 +627,16 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		finish(t, work)
 	})
 
-	t.Run("over-budget and expired attempts leave no accepted work", func(t *testing.T) {
-		tags := make([][]string, 0, store.ContactCrawlFirstImportMaxTargets+1)
-		for i := range store.ContactCrawlFirstImportMaxTargets + 1 {
+	t.Run("expired attempts leave no accepted work", func(t *testing.T) {
+		tags := make([][]string, 0, 65)
+		for i := range 65 {
 			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+3000)})
 		}
 		for _, spec := range []struct {
 			key     uint64
 			tags    [][]string
 			expired bool
-		}{{6, tags, false}, {7, nil, true}} {
+		}{{6, tags, true}, {7, nil, true}} {
 			event := signedCrawlEvent(t, spec.key, 160, spec.tags)
 			input, work := stage(t, event)
 			if spec.expired {
@@ -697,7 +697,7 @@ func signedCrawlEvent(t testing.TB, keySeed uint64, timestamp int64, tags [][]st
 // BenchmarkContactCrawlFirstImport measures the signed first-import path on
 // PostgreSQL. Run on an otherwise idle disposable server to attribute WAL.
 func BenchmarkContactCrawlFirstImport(b *testing.B) {
-	for _, size := range []int{1, store.ContactCrawlFirstImportMaxTargets} {
+	for _, size := range []int{1, 64, 547, 1000} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
 			ctx := b.Context()
 			pool := dbtest.SetupSchemaPool(b, ctx, dbtest.DatabaseURL(b, "contact crawl benchmark"), "crawl_bench")
