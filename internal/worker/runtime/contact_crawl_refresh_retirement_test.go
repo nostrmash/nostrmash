@@ -45,6 +45,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 		{name: "invalid_surviving_signature", wantError: retention.ErrCrawlRetirementDeferred},
 		{name: "misaligned_timestamp", wantError: retention.ErrCrawlRetirementDeferred},
 		{name: "balanced"},
+		{name: "balanced_near_envelope"},
 		{name: "balanced_large_verified_profile"},
 		{name: "historical_bridged_predecessor", bridged: true},
 		{name: "legacy", relays: 128, legacyTags: 128},
@@ -78,6 +79,13 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				previousTags = append(previousTags, []string{"legacy", fmt.Sprintf("legacy-%d", i)})
 			}
 			currentTags := [][]string{{"p", kept}, {"p", gained}}
+			if fixture.name == "balanced_near_envelope" {
+				for i := range 3498 {
+					tag := []string{"p", fmt.Sprintf("%064x", i+100)}
+					previousTags = append(previousTags, tag)
+					currentTags = append(currentTags, tag)
+				}
+			}
 			expiry := []string{"expiration", fmt.Sprint(now.Add(time.Hour).Unix())}
 			if fixture.expiringPredecessor {
 				previousTags = append(previousTags, expiry)
@@ -99,6 +107,19 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			}
 			if err := queue.CompleteJob(ctx, bundle[0].ID, worker); err != nil {
 				t.Fatal(err)
+			}
+			if fixture.name == "balanced_near_envelope" {
+				// Fixture an already reconciled graph from the actual signed
+				// predecessor. The separate first-import fixture starts cold.
+				if _, err := pool.Exec(ctx, `INSERT INTO profile_public_stats(pubkey,follower_count,following_count,derivation_version)
+                    SELECT followed_pubkey,1,0,$1::integer FROM follower_edges
+                    UNION ALL SELECT follower_pubkey,0,count(*)::int,$1 FROM follower_edges GROUP BY follower_pubkey
+                    ON CONFLICT(pubkey) DO UPDATE SET follower_count=excluded.follower_count,following_count=excluded.following_count,derivation_version=excluded.derivation_version`, derivation.ProfilePublicStatsVersion); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `DELETE FROM pending_profile_stats_recomputes WHERE pubkey IN (SELECT pubkey FROM profile_public_stats)`); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if fixture.name == "balanced_large_verified_profile" {
 				if _, err := pool.Exec(ctx, `INSERT INTO follower_edges
@@ -137,7 +158,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			refreshStore := interface {
 				ClaimContactListRefresh(context.Context, string, string, time.Duration) ([]store.ContactListCrawlEntry, error)
 			}(st)
-			if fixture.name == "balanced" || fixture.name == "balanced_large_verified_profile" {
+			if strings.HasPrefix(fixture.name, "balanced") {
 				raw, err := os.ReadFile("../../../docs/design/lifecycle/balanced-minimum-review.json")
 				if err != nil {
 					t.Fatal(err)
@@ -225,7 +246,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					t.Fatalf("worker accepted a legacy refresh payload without a grant: %v", err)
 				}
 			}
-			if fixture.name == "balanced" {
+			if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" {
 				var reserved jobs.ContactCrawlImportPayload
 				if err := json.Unmarshal(work[0].Payload, &reserved); err != nil {
 					t.Fatal(err)
@@ -275,7 +296,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					t.Fatalf("refresh failed to apply a single genuine gain to the existing profile: %d %v", counters, err)
 				}
 			}
-			if fixture.name == "balanced" || fixture.name == "balanced_large_verified_profile" {
+			if strings.HasPrefix(fixture.name, "balanced") {
 				var winner string
 				var edges, gains, losses int
 				err := pool.QueryRow(ctx, `SELECT
@@ -284,12 +305,13 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				    (SELECT count(*) FROM follower_gain_events WHERE source_event_id=$2),
 				    (SELECT count(*) FROM follower_loss_events WHERE follower_pubkey=$1 AND followed_pubkey=$3)`,
 					current.Pubkey, current.ID, removed).Scan(&winner, &edges, &gains, &losses)
-				if err != nil || winner != current.ID || edges != 2 || gains != 1 || losses != 1 {
+				if err != nil || winner != current.ID || edges != len(currentTags) || gains != 1 || losses != 1 {
 					t.Fatalf("Balanced refresh settlement: winner=%s edges=%d gains=%d losses=%d error=%v", winner, edges, gains, losses, err)
 				}
-				if fixture.name == "balanced" {
+				if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" {
 					until := time.Now().Add(10 * time.Second)
 					result, err := st.PurgeCrawlRefreshPredecessor(ctx, time.Now().Add(time.Hour), now, retention.CrawlRetirementPermit{EventID: previous.ID, ValidUntil: until, PressureHealthyUntil: until, PressureSafe: true, MaxWALBytes: 32 << 20})
+					t.Logf("balanced targets=%d bytes=%d refresh and retirement=%v cluster_wal=%d retired=%+v", len(currentTags), len(previous.RawJSON), time.Since(refreshStart), walSince(refreshWAL), result)
 					if err != nil || !result.Deleted {
 						t.Fatalf("balanced retirement: %+v %v", result, err)
 					}
