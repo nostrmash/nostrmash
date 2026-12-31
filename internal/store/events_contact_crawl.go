@@ -74,7 +74,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 ) (persisted bool, err error) {
 	refresh := work.RefreshPredecessorID != ""
 	if s == nil || s.pool == nil || work.Project == nil || work.Preflight == nil || work.MaxWALBytes <= 0 || work.WALStartLSN == "" ||
-		(refresh && (work.MarkCurrent == nil || work.RetirementWALBytes <= 0 || !contactlist.ValidPubkey(work.RefreshPredecessorID))) ||
+		(refresh && (work.MarkCurrent == nil || work.RetirementWALBytes != jobs.ContactCrawlRetirementWAL || !contactlist.ValidPubkey(work.RefreshPredecessorID))) ||
 		(!refresh && work.RetirementWALBytes != 0) {
 		return false, fmt.Errorf("crawl first-import admission is unavailable")
 	}

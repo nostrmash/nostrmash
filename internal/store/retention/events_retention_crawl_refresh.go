@@ -58,14 +58,14 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	supersededBefore, deadGraceBefore time.Time,
 	permit CrawlRetirementPermit,
 ) (result CrawlRetirementResult, err error) {
-	if s == nil || s.pool == nil || supersededBefore.IsZero() || deadGraceBefore.IsZero() {
+	if s == nil || s.pool == nil || s.reverser == nil || supersededBefore.IsZero() || deadGraceBefore.IsZero() {
 		return result, fmt.Errorf("invalid crawl retirement target or retention grace")
 	}
 	now := time.Now()
 	eventID := permit.EventID
 	if !contactlist.ValidPubkey(eventID) || !permit.PressureSafe || !permit.PressureHealthyUntil.After(now) ||
 		!permit.ValidUntil.After(now) || permit.ValidUntil.After(now.Add(crawlRetireMaxPermit)) ||
-		permit.MaxWALBytes <= 0 || (permit.TrimOversized && permit.ExpectedSpentAt == nil) {
+		permit.MaxWALBytes <= 0 || permit.MaxWALBytes > 32<<20 || (permit.TrimOversized && permit.ExpectedSpentAt == nil) {
 		return result, fmt.Errorf("%w: missing, unhealthy or expired maintenance permit", ErrCrawlRetirementDeferred)
 	}
 	end := permit.ValidUntil
@@ -162,6 +162,14 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
 		return result, err
 	}
+	// Use the same lock order as ordinary superseded-event retention.
+	var locked bool
+	if err := tx.QueryRow(ctx, authorRecentDeleteLockSQL).Scan(&locked); err != nil {
+		return result, err
+	}
+	if !locked {
+		return result, lifecycle.ErrRetentionDeleteBusy
+	}
 	if err := lockCrawlRetirementPredecessor(ctx, tx, eventID, spentAt, supersededBefore, deadGraceBefore); err != nil {
 		return result, err
 	}
@@ -178,7 +186,7 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 			err = checkCrawlRetirementWAL(ctx, tx, start, walCap)
 		}
 		if err == nil {
-			err = deleteCrawlRetirementPredecessor(ctx, tx, eventID, spentAt)
+			err = s.deleteCrawlRetirementPredecessor(ctx, tx, eventID, spentAt)
 		}
 	}
 	if err != nil {
@@ -200,15 +208,39 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	return result, nil
 }
 
-func deleteCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID string, spentAt time.Time) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM events WHERE id=$1", eventID)
+func (s *Retention) deleteCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID string, spentAt time.Time) error {
+	var author string
+	var created int64
+	var credited bool
+	err := tx.QueryRow(ctx, `
+ WITH removed AS (
+  DELETE FROM events WHERE id=$1 AND kind=3 RETURNING id,pubkey,created_at
+ ), retired AS (
+  DELETE FROM applied_stat_deltas AS a USING removed AS r
+  WHERE a.event_id=r.id AND a.projection='author_hourly_activity' RETURNING a.event_id
+ )
+ SELECT pubkey,created_at,EXISTS(SELECT FROM retired) FROM removed
+ `, eventID).Scan(&author, &created, &credited)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: predecessor changed", ErrCrawlRetirementDeferred)
+	}
 	if err != nil {
 		return fmt.Errorf("delete verified crawl predecessor: %w", err)
 	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("%w: predecessor changed", ErrCrawlRetirementDeferred)
+	// Re-read the retained minimum in a new statement after taking the
+	// profile lock, just as in ordinary superseded-event retention.
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM profile_public_stats WHERE pubkey=$1 FOR NO KEY UPDATE", author); err != nil {
+		return err
 	}
-	tag, err = tx.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id=$1 AND crawl_retire_spent_at=$2", eventID, spentAt)
+	if err := s.reverser.RefreshProfileTimeJoinedTx(ctx, tx, []string{author}); err != nil {
+		return err
+	}
+	if credited {
+		if err := retireHourlyCredits(ctx, tx, []string{author}, []int64{created}); err != nil {
+			return err
+		}
+	}
+	tag, err := tx.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id=$1 AND crawl_retire_spent_at=$2", eventID, spentAt)
 	if err != nil {
 		return err
 	}
