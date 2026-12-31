@@ -1,9 +1,12 @@
 package retention
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -173,6 +176,9 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	if err := lockCrawlRetirementPredecessor(ctx, tx, eventID, spentAt, supersededBefore, deadGraceBefore); err != nil {
 		return result, err
 	}
+	if err := verifyCrawlSuccessor(ctx, tx, eventID); err != nil {
+		return result, err
+	}
 	if err := checkCrawlRetirementWAL(ctx, tx, start, walCap); err != nil {
 		return result, err
 	}
@@ -287,6 +293,7 @@ func lockCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID stri
 		    JOIN contact_lists_latest c ON c.pubkey=source.pubkey AND c.event_id=r.event_id
 		    JOIN events old ON old.id=$1
 		    WHERE NOT winner.verification_over_budget AND winner.id=r.event_id
+              AND winner.created_at=r.created_at AND c.created_at=r.created_at
 		      AND (old.created_at<r.created_at OR (old.created_at=r.created_at AND old.id>r.event_id))
 		)
 		AND NOT EXISTS (
@@ -324,6 +331,62 @@ func checkCrawlRetirementWAL(ctx context.Context, db crawlRetireQueryRower, star
 	wal, err := crawlRetirementWAL(ctx, db, start)
 	if err != nil || wal > cap {
 		return fmt.Errorf("%w: observed=%d limit=%d observation_error=%v", ErrCrawlRetirementWAL, wal, cap, err)
+	}
+	return nil
+}
+
+// The coordinate is held and the accepted head has just been fenced.
+// Never discard the prior source on the strength of matching IDs alone.
+func verifyCrawlSuccessor(ctx context.Context, tx pgx.Tx, old string) error {
+	const limit = 256 << 10
+	var author, id string
+	var created int64
+	var raw, members []byte
+	err := tx.QueryRow(ctx, `
+ SELECT c.pubkey,c.event_id,c.created_at,e.raw_json,c.contacts_json
+ FROM events p JOIN contact_lists_latest c ON c.pubkey=p.pubkey
+ JOIN events e ON e.id=c.event_id AND e.pubkey=c.pubkey AND e.kind=3 AND e.created_at=c.created_at
+ WHERE p.id=$1 AND octet_length(e.raw_json::text)<=$2 AND octet_length(c.contacts_json::text)<=$2
+ AND NOT EXISTS (SELECT FROM event_attributes a WHERE a.event_id=e.id AND a.expires_at IS NOT NULL)
+ FOR SHARE OF c,e`, old, 2*limit).Scan(&author, &id, &created, &raw, &members)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCrawlRetirementDeferred
+	}
+	if err != nil {
+		return err
+	}
+	var compact bytes.Buffer
+	var targets []string
+	if json.Compact(&compact, raw) != nil || json.Unmarshal(members, &targets) != nil || targets == nil {
+		return ErrCrawlRetirementDeferred
+	}
+	proof := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{MaxRawJSONBytes: limit})
+	if !proof.Valid() || proof.Event.Kind != 3 || proof.Event.Pubkey != author || proof.Event.CreatedAt != created || proof.Event.ID != id ||
+		nostr.ParseEventAttributes(id, proof.Event.Tags).ExpiresAt != nil || !slices.Equal(contactlist.Targets(author, proof.Event.Tags), targets) {
+		return ErrCrawlRetirementDeferred
+	}
+	rows, err := tx.Query(ctx, `SELECT followed_pubkey,source_event_id,contact_list_created_at FROM follower_edges WHERE follower_pubkey=$1 ORDER BY followed_pubkey LIMIT $2 FOR SHARE`, author, len(targets)+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var target, source string
+		var at int64
+		if err := rows.Scan(&target, &source, &at); err != nil {
+			return err
+		}
+		if i >= len(targets) || target != targets[i] || source != id || at != created {
+			return ErrCrawlRetirementDeferred
+		}
+		i++
+	}
+	if rows.Err() != nil {
+		return rows.Err()
+	}
+	if i != len(targets) {
+		return ErrCrawlRetirementDeferred
 	}
 	return nil
 }

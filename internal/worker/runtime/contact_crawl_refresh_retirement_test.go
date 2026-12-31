@@ -41,6 +41,9 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 		expiringCandidate    bool
 	}{
 		{name: "small"},
+		{name: "contended"},
+		{name: "invalid_surviving_signature", wantError: retention.ErrCrawlRetirementDeferred},
+		{name: "misaligned_timestamp", wantError: retention.ErrCrawlRetirementDeferred},
 		{name: "balanced"},
 		{name: "balanced_large_verified_profile"},
 		{name: "historical_bridged_predecessor", bridged: true},
@@ -372,6 +375,40 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
  AND EXISTS(SELECT FROM profile_public_stats WHERE pubkey=$2 AND time_joined=$3)`, previous.ID, current.Pubkey, previous.CreatedAt).Scan(&claimed); err != nil || !claimed {
 					t.Fatalf("missing prior credit or profile minimum: %v", err)
 				}
+			}
+			switch fixture.name {
+			case "invalid_surviving_signature":
+				if _, err := pool.Exec(ctx, `UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb(repeat('0',128))) WHERE id=$1`, current.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "misaligned_timestamp":
+				if _, err := pool.Exec(ctx, `UPDATE contact_lists_latest SET created_at=created_at+1 WHERE pubkey=$1`, current.Pubkey); err != nil {
+					t.Fatal(err)
+				}
+			case "contended":
+				guard, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer guard.Rollback(ctx)
+				if _, err := guard.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('nostrmash-author-recent-delete'))`); err != nil {
+					t.Fatal(err)
+				}
+				busy, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+				if !errors.Is(err, lifecycle.ErrRetentionDeleteBusy) || busy.Deleted {
+					t.Fatalf("expected safe busy hold, got %+v %v", busy, err)
+				}
+				if err := guard.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var spent time.Time
+				if err := pool.QueryRow(ctx, `SELECT crawl_retire_spent_at FROM replaceable_event_purge p JOIN events e ON p.event_id=e.id WHERE e.id=$1 AND p.crawl_retire_attempts=1`, previous.ID).Scan(&spent); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+					t.Fatalf("spent claim reused: %v", err)
+				}
+				permit.ExpectedSpentAt = &spent
 			}
 			retireStart := time.Now()
 			retired, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
