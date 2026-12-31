@@ -1,5 +1,7 @@
 name: Coolify isolated reversal
 on:
+  push:
+    branches: [ops/coolify-reverse-rehearsal]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,4 +14,4 @@ jobs:
         with:
           fetch-depth: 0
       - name: Rehearse forward, reverse and subsequent Coolify deployment
-        run: bash scripts/release/rehearse-coolify.sh "$(git rev-parse HEAD~2)" "$(git rev-parse HEAD~1)"
+        run: bash scripts/release/rehearse-coolify.sh "f3f879c" "4ca362c"
