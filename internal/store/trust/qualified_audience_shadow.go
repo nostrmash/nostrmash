@@ -83,9 +83,17 @@ func (s *Trust) RunQualifiedAudienceShadow(ctx context.Context, record func(Qual
 }
 
 func configureQualificationShadowTransaction(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `SET LOCAL transaction_timeout='155s';
-		SET LOCAL max_parallel_workers_per_gather=0;
-		SET LOCAL work_mem='16MB'; SET LOCAL hash_mem_multiplier=1`); err != nil {
+	if _, err := tx.Exec(ctx, `SET LOCAL transaction_timeout='155s'`); err != nil {
+		return err
+	}
+	return restrictQualificationResources(ctx, tx)
+}
+
+// The writer may already have stricter transaction and memory budgets.
+func restrictQualificationResources(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `SET LOCAL max_parallel_workers_per_gather=0;
+ SET LOCAL hash_mem_multiplier=1;
+ SELECT set_config('work_mem','16MB',true) WHERE pg_size_bytes(current_setting('work_mem'))>16777216`); err != nil {
 		return err
 	}
 	var limited bool

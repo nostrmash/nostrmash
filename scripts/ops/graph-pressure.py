@@ -70,8 +70,16 @@ def external_checks(cfg, container):
     sql = """SELECT p.phase='ready' AND NOT p.invalidated AND r.status='ready'
         AND r.generation=p.generation AND p.expires_at>now()+interval '20 minutes'
         AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 8192 LIMIT 1)
-        AND NOT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory'
-                       AND classid=15704 AND objid=1 AND granted)
+        AND p.policy=(SELECT 'local-qualified-genuine-v1/' || active_generation::text || '/' ||
+              coalesce(active_digest,'legacy') || '/' || seed_hash FROM lifecycle_policy_state
+              CROSS JOIN (SELECT encode(sha256(convert_to(string_agg(pubkey,',' ORDER BY pubkey COLLATE "C"),'UTF8')),'hex') seed_hash
+                 FROM (SELECT pubkey FROM trust_seeds WHERE is_active LIMIT 1025) s
+                 HAVING count(*) BETWEEN 1 AND 1024 AND bool_and(pubkey COLLATE "C" ~ '^[0-9a-f]{64}$')) seeds
+              WHERE singleton AND (active_generation=0 OR active_digest IS NOT NULL))
+        AND NOT EXISTS(SELECT FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+                       WHERE l.locktype='advisory' AND l.classid=15704 AND l.objid=1 AND l.objsubid=2
+                       AND l.mode='ExclusiveLock' AND l.granted AND l.database=a.datid
+                       AND a.datname=current_database() AND a.application_name='nostrmash-qualification-shadow')
         FROM qualified_audience_publication p
         CROSS JOIN read_qualified_follower_count(NULL::text,true) r WHERE singleton"""
     result = subprocess.run(["docker", "exec", "--env",

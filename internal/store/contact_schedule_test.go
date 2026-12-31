@@ -213,7 +213,7 @@ func TestContactFundingAndDetachedPriority(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 		if err := ReserveContactMutation(ctx, tx); err != nil {
 			return err
 		}

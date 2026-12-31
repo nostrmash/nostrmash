@@ -46,7 +46,7 @@ func runContactListCrawlLoop(ctx context.Context, log *slog.Logger, st *store.Li
 		return
 	}
 	var boot [16]byte
-	rand.Read(boot[:])
+	_, _ = rand.Read(boot[:])
 	process := hex.EncodeToString(boot[:])
 	guard := &crawlBackoff{fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState)}
 	// Wait after the claim. A fixed ticker races the database dispatch deadline.

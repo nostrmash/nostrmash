@@ -159,7 +159,7 @@ func TestGraphWindowRequiresTwoFreshMatchingObservations(t *testing.T) {
 	g := continuousAdmission{available: func() (uint64, error) { return continuousMinimumFree, nil }}
 	g.config.ContinuousAdmission = dir + "/live"
 	g.config.DatasetEpoch, g.config.AdmissionMountID, g.config.AdmissionPGSystemID = "fresh", "8:1", "42"
-	lease := continuousLease{"fresh", "8:1", "42", now, &ok}
+	lease := continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now, Allow: &ok}
 	writeContinuousLease(t, dir+"/live", lease)
 	ref := store.LifecycleProposalRef{Generation: 1, Digest: strings.Repeat("a", 64)}
 	p := graphPressure{Lease: lease, Generation: 1, Digest: ref.Digest, Tier: &tier, Maintenance: &maintenance, Mutate: true}

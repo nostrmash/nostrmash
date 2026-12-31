@@ -13,6 +13,8 @@ import (
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/qualification"
+	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
 
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
@@ -192,6 +194,24 @@ func (s *PostgresStore) InsertCrawledContactList(
 			}
 		}
 	}
+	if work.Control != nil && !unchanged {
+		var burst bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 15360 LIMIT 1)").Scan(&burst); err != nil {
+			return false, err
+		}
+		if burst {
+			if !work.Control() {
+				return false, ErrContactMutationHeld
+			}
+			ok, err := trust.RepairContactBurstTx(ctx, tx, event.Pubkey, previous, contactlist.Targets(event.Pubkey, tags))
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, ErrContactMutationHeld
+			}
+		}
+	}
 	wal, err = contactCrawlWALSince(ctx, tx, work.WALStartLSN)
 	if err != nil {
 		return false, err
@@ -258,7 +278,7 @@ func contactPublicationWindow(ctx context.Context, tx pgx.Tx) error {
 	}
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM qualified_audience_publication p
  CROSS JOIN read_qualified_follower_count(NULL::text,true) r
- WHERE p.singleton AND p.phase='ready' AND NOT p.invalidated AND p.expires_at>clock_timestamp()+interval '20 minutes'
+ WHERE p.singleton AND p.policy=`+qualification.ScopeSQL+` AND p.phase='ready' AND NOT p.invalidated AND p.expires_at>clock_timestamp()+interval '20 minutes'
  AND r.status='ready' AND r.generation=p.generation)
  AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 15360 LIMIT 1)`).Scan(&granted); err != nil {
 		return err

@@ -455,10 +455,51 @@ func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
 		// Edge writers can already hold a different target in this batch.
 		// Lock only at clear time, after the bounded selection. A skipped
 		// target keeps its marker and its count stays hidden until repaired.
-		return tx.QueryRow(ctx, `
-			WITH claimed AS MATERIALIZED (
+		return tx.QueryRow(ctx, reconcileAudienceSQL, qualificationBatchSize, nil).Scan(&reconciled)
+	})
+	return reconciled, err
+}
+
+// RepairContactBurstTx is only for the existing graph writer holding the
+// publication guard. Never leave a sealed generation above the host ceiling.
+// Repair only this voter's changed targets and keep all other markers intact.
+func RepairContactBurstTx(ctx context.Context, tx pgx.Tx, author string, previous, next []string) (bool, error) {
+	if err := restrictQualificationResources(ctx, tx); err != nil {
+		return false, err
+	}
+	var valid bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(15704,1)
+ AND EXISTS (SELECT FROM qualified_audience_voters WHERE pubkey=$1)
+ AND EXISTS (SELECT FROM qualified_audience_publication p JOIN qualified_audience_moderation m USING(singleton)
+ JOIN qualified_audience_count_seal c ON c.generation=p.generation
+ WHERE p.phase='ready' AND NOT p.invalidated AND p.expires_at>clock_timestamp()
+ AND p.moderation_revision=m.revision AND p.policy=`+qualification.ScopeSQL+`)`, author).Scan(&valid); err != nil || !valid {
+		return false, err
+	}
+	// Both lists are sorted, unique and exclude the author.
+	var changed []string
+	for len(previous) > 0 || len(next) > 0 {
+		switch {
+		case len(next) == 0 || len(previous) > 0 && previous[0] < next[0]:
+			changed = append(changed, previous[0])
+			previous = previous[1:]
+		case len(previous) == 0 || next[0] < previous[0]:
+			changed = append(changed, next[0])
+			next = next[1:]
+		default:
+			previous, next = previous[1:], next[1:]
+		}
+	}
+	var repaired int
+	err := tx.QueryRow(ctx, reconcileAudienceSQL, len(changed), changed).Scan(&repaired)
+	return repaired == len(changed), err
+}
+
+const reconcileAudienceSQL = `
+ WITH claimed AS MATERIALIZED (
 				SELECT pubkey, revision FROM qualified_audience_dirty_targets
-				ORDER BY pubkey LIMIT $1
+				WHERE $2::text[] IS NULL OR pubkey=ANY($2)
+ ORDER BY pubkey LIMIT $1
 			), counts AS MATERIALIZED (
 				SELECT c.pubkey,c.revision, (
 					SELECT count(*)
@@ -485,10 +526,7 @@ func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
 				RETURNING d.pubkey
 			)
 			SELECT count(*) FROM cleared
-		`, qualificationBatchSize).Scan(&reconciled)
-	})
-	return reconciled, err
-}
+		`
 
 func (p *qualificationPublisher) publish(ctx context.Context, generation int64) (bool, error) {
 	var published bool
