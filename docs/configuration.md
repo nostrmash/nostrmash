@@ -89,17 +89,17 @@ Do not hand-edit this file.
 | `INGESTOR_BACKFILL_SINCE` | `ingestor` | optional | `-` | Optional inclusive lower timestamp bound for backfill. |
 | `INGESTOR_BACKFILL_UNTIL` | `ingestor` | optional | `-` | Optional inclusive upper timestamp bound for backfill. |
 | `INGESTOR_BOOTSTRAP_PLAN` | `ingestor` | optional | `-` | Absolute path to a one-shot, operator-issued live bootstrap plan. |
-| `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `20` | Pubkeys fetched per contact-list crawl cycle. |
-| `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a valid finite pilot permit, healthy pressure telemetry and an explicit relay allowlist. |
-| `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | How often contact-list crawl work can start. The finite first-import mode fetches from the existing queue. |
+| `INGESTOR_CONTACT_CRAWL_BATCH_SIZE` | `ingestor` | optional | `1` | Use one author per funded dispatch. |
+| `INGESTOR_CONTACT_CRAWL_ENABLED` | `ingestor` | optional | `false` | Request contact-list crawl operation. Work requires a live lifecycle binding, aggregate pressure approval and an explicit relay allowlist. |
+| `INGESTOR_CONTACT_CRAWL_INTERVAL` | `ingestor` | optional | `1m` | Poll interval. The durable cursor also enforces a minimum of 230 seconds between starts. |
 | `INGESTOR_CONTACT_CRAWL_MAX_HOPS` | `ingestor` | optional | `2` | How far to walk p-tags from hop-0 pubkeys. 0 fetches queued authors and does not enqueue who they follow. |
 | `INGESTOR_CONTACT_CRAWL_MAX_PENDING` | `ingestor` | optional | `100000` | Maximum resident rows in the contact-list crawl queue, including cooldowns and active leases. Deferred expansion waits for capacity. |
 | `INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY` | `ingestor` | optional | `3` | Maximum relays dialed for one pubkey during a contact-list crawl. |
-| `INGESTOR_CONTACT_CRAWL_PILOT_FILE` | `ingestor` | optional | `-` | Read-only path to the required finite single-author, process-bound `first_import_v2` permit and pressure heartbeat. Missing, invalid or expired authorization prevents work. |
-| `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` | `ingestor` | optional | `168h` | Wait after a finished contact-list fetch (list found or confirmed absent) before fetching that pubkey again. |
-| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents pilot work. |
-| `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Wait after every relay fails before retrying that pubkey. Also how long a claimed row stays leased if the process stops mid-fetch. |
-| `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Hop-0 pubkeys queued per contact-list crawl cycle. Active trust seeds are queued first, then note authors who have no contact list yet. |
+| `INGESTOR_CONTACT_CRAWL_PRESSURE_FILE` | `ingestor` | optional | `-` | Read-only aggregate graph pressure heartbeat. Missing, mismatched or expired observations prevent work. |
+| `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` | `ingestor` | optional | `168h` | Legacy configuration. Refresh now depends on tier and whether the list changed. |
+| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents acquisition. |
+| `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Relay cooldown and minimum retry delay. Failed author checks back off separately. |
+| `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Legacy configuration. Autonomous enrollment is limited to 200 active seeds per pass. |
 | `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` | `ingestor` | optional | `6h` | After one full pass of profile_public_stats, wait this long before scanning for new authors again. |
 | `INGESTOR_DEDUP_CACHE_SIZE` | `ingestor` | optional | `100000` | Entries in the in-memory duplicate short-circuit cache; repeat relay sightings of already-persisted events skip validation and the canonical insert (a provenance upsert still runs). 0 disables. |
 | `INGESTOR_DROP_BRIDGED` | `ingestor` | optional | `true` | Drop every event that carries a NIP-48 proxy tag (content copied in from ActivityPub, RSS, or another network) before the trust gate, in every gate mode. The author is not observed and nothing is stored; the drop is counted as nostrmash_ingest_gate_decisions_total{decision="reject_bridged"}. |

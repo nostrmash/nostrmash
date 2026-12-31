@@ -462,7 +462,7 @@ def resource_report(budget, sample):
     return report
 
 
-def run(budget, output, reader_gid):
+def run(budget, output, reader_gid, graph=None):
     previous = None
     trend = None
     recovery = AdmissionRecovery()
@@ -489,6 +489,13 @@ def run(budget, output, reader_gid):
         allow = recovery.observe(holds, below_low)
         PUBLISH(output, reader_gid, dict(epoch=budget["epoch"], mount_id=budget["mount_id"],
                 postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat(), allow=allow))
+        if graph is not None:
+            try:
+                graph.observe(previous if allow and below_low else None, warnings)
+            except Exception as error:
+                # A failed optional observation cannot interrupt the live lease.
+                graph.quiet_since = None
+                print("graph held", type(error).__name__, file=sys.stderr, flush=True)
         status = (allow, holds, warnings)
         if status != last_status:
             report = dict(allow=allow, holds=holds, warnings=warnings)
@@ -542,6 +549,7 @@ def main():
     policy.add_argument("--transition", type=Path, help="reviewed continuous-only ceiling overrides")
     policy.add_argument("--operating-policy", action="store_true", help="use a versioned ordinary operating budget")
     parser.add_argument("--shadow", action="store_true", help="compare with legacy without publishing")
+    parser.add_argument("--graph-policy", type=Path)
     args = parser.parse_args()
     try:
         budget = load_budget(args.budget, args.queue_policy, operating=args.operating_policy)
@@ -555,7 +563,14 @@ def main():
             raise ValueError("shadow requires a transition")
         with args.output.with_name(args.output.name + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(budget, args.output, args.reader_gid)
+            graph = None
+            if args.graph_policy is not None:
+                if not args.operating_policy or args.output.name == "graph.json":
+                    raise ValueError("graph observation requires a separate operating lease")
+                create = runpy.run_path(str(Path(__file__).with_name("graph-pressure.py")))["GraphOutput"]
+                graph = create(args.graph_policy, args.output.with_name("graph.json"), budget, FAMILIES,
+                               max(WORK_BYTES, durable_commitment(budget)), PUBLISH, args.reader_gid)
+            run(budget, args.output, args.reader_gid, graph)
     except (OSError, KeyError, TypeError, ValueError) as error:
         print(f"Continuous admission observer could not start: {type(error).__name__}", file=sys.stderr)
         return 1

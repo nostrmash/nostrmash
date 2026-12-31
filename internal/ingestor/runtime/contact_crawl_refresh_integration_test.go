@@ -151,3 +151,42 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 		t.Fatalf("durable admission lost scoped grant: %+v", payload.RefreshGrant)
 	}
 }
+
+func TestGraphWindowRequiresTwoFreshMatchingObservations(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	ok, maintenance, tier := true, false, 2
+	g := continuousAdmission{available: func() (uint64, error) { return continuousMinimumFree, nil }}
+	g.config.ContinuousAdmission = dir + "/live"
+	g.config.DatasetEpoch, g.config.AdmissionMountID, g.config.AdmissionPGSystemID = "fresh", "8:1", "42"
+	lease := continuousLease{"fresh", "8:1", "42", now, &ok}
+	writeContinuousLease(t, dir+"/live", lease)
+	ref := store.LifecycleProposalRef{Generation: 1, Digest: strings.Repeat("a", 64)}
+	p := graphPressure{lease, 1, ref.Digest, &tier, &maintenance}
+	check := func(want bool) {
+		t.Helper()
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/graph.json", raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := g.graphWindow(dir+"/graph.json", ref, now); (err == nil) != want {
+			t.Fatalf("window=%v expected=%t", err, want)
+		}
+	}
+	check(true)
+	p.ObservedAt = now.Add(-15 * time.Second)
+	check(false)
+	p.ObservedAt = now
+	p.Generation++
+	check(false)
+	p.Generation--
+	p.Maintenance = nil
+	check(false)
+	p.Maintenance = &maintenance
+	lease.ObservedAt = now.Add(-time.Minute)
+	writeContinuousLease(t, dir+"/live", lease)
+	check(false)
+}

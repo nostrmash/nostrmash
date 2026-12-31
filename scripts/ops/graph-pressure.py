@@ -1,0 +1,119 @@
+"""Optional graph output of the continuous observer. Never issues individual grants."""
+
+import concurrent.futures
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import time
+
+HERE = Path(__file__).resolve().parent
+PRESSURE = runpy.run_path(str(HERE / "crawl-pilot-observer.py"))
+REPORT = runpy.run_path(str(HERE / "production-readback.py"))["report"]
+MAXIMUM = dict(queue_age=10, worker_failures=.01, critical_latency=.1, api_errors=.01,
+               database_pool=.8, database_wait=.2, trust_active=0,
+               trust_publication_age=4500, trust_rss=4831838208)
+
+
+def validate(cfg):
+    PRESSURE["validate_pressure_checks"](cfg)
+    if {c["name"] for c in cfg["checks"]} != MAXIMUM.keys():
+        raise ValueError("incomplete graph pressure policy")
+    for check in cfg["checks"]:
+        if (check["max_age_seconds"] > 90 or check.get("min", -1) < 0
+                or check["max"] > MAXIMUM[check["name"]]):
+            raise ValueError("graph check outside reviewed bounds")
+    if (type(cfg["max_tier"]) is not int or cfg["max_tier"] not in range(5)
+            or not re.fullmatch("[0-9a-f]{40}", cfg["revision"])
+            or not re.fullmatch("[0-9a-f]{64}", cfg["digest"])
+            or type(cfg["generation"]) is not int or cfg["generation"] <= 0):
+        raise ValueError("unbound graph pressure policy")
+
+
+def stage(maximum, ratios, warnings):
+    # The physical and per-family measures include outstanding commitments.
+    pressure = max(ratios)
+    if pressure >= 1:
+        return None
+    if pressure >= .95 or warnings:
+        return min(maximum, 1), True
+    if pressure >= .9:
+        return min(maximum, 2), False
+    return maximum, False
+
+
+def external_checks(cfg, container):
+    if any(row.get("health") != "healthy" or
+           (row["role"] not in ("edge", "meilisearch") and row["source"] != cfg["revision"])
+           for row in REPORT(cfg["project"])):
+        return False
+    if PRESSURE["evaluate"](cfg["checks"], lambda q: PRESSURE["query_value"](cfg["prometheus"], q)):
+        return False
+    # Leave renewal and drain exclusive access to background graph capacity.
+    sql = """SELECT p.phase='ready' AND NOT p.invalidated AND r.status='ready'
+        AND r.generation=p.generation AND p.expires_at>now()+interval '60 minutes'
+        AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 199 LIMIT 1)
+        AND NOT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory'
+                       AND classid=15704 AND objid=1 AND granted)
+        FROM qualified_audience_publication p
+        CROSS JOIN read_qualified_follower_count(NULL::text,true) r WHERE singleton"""
+    result = subprocess.run(["docker", "exec", "--env",
+        "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=1s -c lock_timeout=125ms",
+        container, "sh", "-ec",
+        'exec psql -XAtq -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d postgres -c "$1"',
+        "psql", sql], capture_output=True, text=True, timeout=3, check=True)
+    return result.stdout.strip() == "t"
+
+
+class GraphOutput:
+    def __init__(self, path, output, budget, families, commitment, publish, gid):
+        self.cfg = json.loads(path.read_text())
+        validate(self.cfg)
+        self.budget, self.families, self.commitment = budget, families, commitment
+        self.output, self.publish, self.gid = output, publish, gid
+        self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        self.pending = self.previous = self.quiet_since = None
+
+    def observe(self, sample, warnings):
+        # At most one probe. Never wait for Docker or Prometheus in the
+        # shared observer. A hold discards the prior result even after recovery.
+        prior, self.previous = self.previous, sample
+        if not sample or not prior:
+            self.quiet_since = None
+            return
+        now = sample["monotonic"]
+        elapsed = now - prior["monotonic"]
+        wal = sample["wal_position"] - prior["wal_position"]
+        if (not 0 < elapsed <= 12 or not 0 <= wal < 24_000_000 * elapsed
+                or sample["free"] < 120_000_000_000 or sample["retained_wal"] >= 8_000_000_000):
+            self.quiet_since = None
+            return
+        if self.quiet_since is None:
+            self.quiet_since = now
+        if now - self.quiet_since < 30:
+            return
+        budget, cfg = self.budget, self.cfg
+        ratios = [(sample["pg_bytes"] + sample["meili_bytes"] + self.commitment)
+                  / min(330_000_000_000, budget["durable_ceiling_bytes"]),
+                  (sample["meili_bytes"] + max(30_000_000, budget["meili_drain_bytes"])) / 10_000_000_000]
+        for name in ("graph_edges", "graph_lists", "graph_history"):
+            family = budget["families"][name]
+            used = sum(sample["tables"][t] for t in self.families[name])
+            ratios.append((used + family["outstanding_and_peak_bytes"]) / family["advisory_bytes"])
+        limits = stage(cfg["max_tier"], ratios, warnings)
+        if limits is None:
+            self.quiet_since = None
+            return
+        if self.pending is not None:
+            if not self.pending.done():
+                return
+            completed, self.pending = self.pending, None
+            if (self.started >= self.quiet_since and 0 <= time.monotonic() - self.started < 9
+                    and completed.result()):
+                self.publish(self.output, self.gid, dict(
+                    epoch=budget["epoch"], mount_id=budget["mount_id"], postgres_system_id=budget["postgres_system_id"],
+                    generation=cfg["generation"], digest=cfg["digest"], observed_at=self.at.isoformat(),
+                    allow=True, max_tier=limits[0], maintenance=limits[1]))
+        self.started, self.at = now, sample["observed_at"]
+        self.pending = self.pool.submit(external_checks, cfg, budget["postgres_container"])

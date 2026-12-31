@@ -1,0 +1,61 @@
+import concurrent.futures
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from unittest.mock import patch
+
+mod = runpy.run_path(str(Path(__file__).with_name("graph-pressure.py")))
+
+
+class GraphPressureTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = dict(project="test", revision="a"*40, digest="b"*64, generation=1, max_tier=4,
+                        prometheus="http://localhost:9090",
+                        checks=[dict(name=k, max=v, min=0, query="q", age_query="age", max_age_seconds=90)
+                                for k, v in mod["MAXIMUM"].items()])
+
+    def test_require_existing_limits_and_complete_checks(self):
+        mod["validate"](self.cfg)
+        self.cfg["checks"][0]["max"] += 1
+        with self.assertRaises(ValueError):
+            mod["validate"](self.cfg)
+        self.cfg["checks"].pop(0)
+        with self.assertRaises(ValueError):
+            mod["validate"](self.cfg)
+
+    def test_pressure_preserves_lower_stage(self):
+        stage = mod["stage"]
+        self.assertEqual(stage(4, [.5, .6], []), (4, False))
+        self.assertEqual(stage(4, [.5, .91], []), (2, False))
+        self.assertEqual(stage(0, [.95], []), (0, True))
+        self.assertEqual(stage(4, [.5], ["forecast"]), (1, True))
+        self.assertIsNone(stage(4, [.5, 1], []))
+
+    def test_late_probe_cannot_launch_after_hold(self):
+        out = []
+        groups = ["graph_edges", "graph_lists", "graph_history"]
+        budget = dict(epoch="A", mount_id="1:1", postgres_system_id="42", postgres_container="test",
+                      durable_ceiling_bytes=330_000_000_000, meili_drain_bytes=30_000_000,
+                      families={k: dict(outstanding_and_peak_bytes=1, advisory_bytes=1000) for k in groups})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"policy"
+            path.write_text(json.dumps(self.cfg))
+            g = mod["GraphOutput"](path, None, budget, {k: (k,) for k in groups}, 10,
+                                   lambda _, __, sample: out.append(sample), 1)
+            self.addCleanup(g.pool.shutdown)
+            sample = dict(wal_position=1, free=200_000_000_000, retained_wal=1, pg_bytes=1,
+                          meili_bytes=1, tables={k: 1 for k in groups}, observed_at=datetime.now(timezone.utc))
+            done = concurrent.futures.Future()
+            done.set_result(True)
+            with patch.object(g.pool, "submit", return_value=done), patch("time.monotonic", return_value=45):
+                for i in range(0, 45, 4):
+                    g.observe(dict(sample, monotonic=i), [])
+                self.assertEqual(len(out), 1)
+                self.assertEqual(out[0]["max_tier"], 4)
+                g.observe(None, [])
+                for i in range(48, 85, 4):
+                    g.observe(dict(sample, monotonic=i), [])
+                self.assertEqual(len(out), 1)

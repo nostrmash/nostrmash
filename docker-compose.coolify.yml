@@ -162,13 +162,6 @@ services:
   ingestor:
     <<: *nostrmash-service
     command: ["/app/ingestor"]
-    volumes:
-      # An empty directory is safe. A root-owned host observer writes permits.
-      # Mount the directory so atomic file replacement is visible in the container.
-      - type: bind
-        source: ${NOSTRMASH_GRAPH_PRESSURE_DIR:-/var/lib/nostrmash/contact-crawl}
-        target: /run/nostrmash/contact-crawl
-        read_only: true
     depends_on:
       <<: *depends-on-migrate
     environment:
@@ -212,7 +205,7 @@ services:
       INGESTOR_CONTACT_CRAWL_SEED_BATCH: ${INGESTOR_CONTACT_CRAWL_SEED_BATCH:-200}
       INGESTOR_CONTACT_CRAWL_MAX_HOPS: ${INGESTOR_CONTACT_CRAWL_MAX_HOPS:-2}
       INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST: ${INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST:-}
-      INGESTOR_CONTACT_CRAWL_PRESSURE_FILE: ${INGESTOR_CONTACT_CRAWL_PRESSURE_FILE:-/run/nostrmash/contact-crawl/pressure.json}
+      INGESTOR_CONTACT_CRAWL_PRESSURE_FILE: ${INGESTOR_CONTACT_CRAWL_PRESSURE_FILE:-/run/nostrmash/continuous/graph.json}
       RELAY_REGISTRY_ENABLED: ${RELAY_REGISTRY_ENABLED:-false}
       RELAY_REGISTRY_RECONCILE_POLL_INTERVAL: ${RELAY_REGISTRY_RECONCILE_POLL_INTERVAL:-30s}
       RELAY_REGISTRY_RECONCILE_DRAIN_TIMEOUT: ${RELAY_REGISTRY_RECONCILE_DRAIN_TIMEOUT:-10s}

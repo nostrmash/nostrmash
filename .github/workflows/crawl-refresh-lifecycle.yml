@@ -10,6 +10,10 @@ on:
   pull_request:
     paths:
       - 'internal/**/*crawl*'
+      - 'internal/store/contact_schedule*'
+      - 'migrations/*contact_frontier*'
+      - 'scripts/ops/*graph*'
+      - 'scripts/ops/observe-continuous-ingest.py'
       - 'cmd/worker/crawl_retirement*'
       - 'scripts/ops/*crawl*'
       - '.github/workflows/crawl-refresh-lifecycle.yml'
@@ -47,6 +51,6 @@ jobs:
       - name: Qualify scoped refresh, transport, settlement and the separate retirement guard
         run: >-
           go test -race -p 1 ./internal/ingestor/runtime ./internal/jobs ./internal/store ./internal/store/retention
-          ./internal/worker/runtime ./cmd/worker -run 'Contact|Crawl|Refresh' -v -count=1 -timeout=8m
-      - name: Validate the separate refresh and first-import permit observers
-        run: python3 -B -m unittest discover -s scripts/ops -p test_crawl_pilot_observer.py
+          ./internal/worker/runtime ./cmd/worker -run 'Contact|Crawl|Refresh|Autonomous|GraphWindow|PartialOrRejected' -v -count=1 -timeout=8m
+      - name: Validate aggregate pressure, live observation and rollback utilities
+        run: python3 -B -m unittest discover -s scripts/ops
