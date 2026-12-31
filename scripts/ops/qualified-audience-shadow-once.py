@@ -31,7 +31,7 @@ def load_observer():
     return observer
 
 
-def run_shadow(observer, config, container, filesystem, command):
+def run_shadow(observer, config, container, filesystem, command, *, before_start=None):
     limits = config["local_limits"]
     for field in ("min_free_bytes", "max_retained_wal_bytes",
                   "max_generated_wal_bytes_per_second", "max_generated_wal_bytes"):
@@ -74,6 +74,8 @@ def run_shadow(observer, config, container, filesystem, command):
                     + f" retained_wal_bytes={current[3]} free_bytes={current[1]}"
                 )
             if child is None:
+                if before_start is not None:
+                    before_start()
                 child = subprocess.Popen(command, stdin=subprocess.PIPE, text=True)
             now_ms = time.time_ns() // 1_000_000
             try:

@@ -54,6 +54,7 @@ type qualificationPublisher struct {
 	shadowGeneration int64
 	publicScope      string
 	lifecyclePin     string
+	repairDeadline   time.Time
 }
 
 // AdvanceQualifiedAudience runs one bounded work slice. The single publisher
@@ -270,6 +271,17 @@ func (p *qualificationPublisher) transaction(ctx context.Context, isolation pgx.
 	if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='150s';
 		SET LOCAL work_mem='32MB'`); err != nil {
 		return err
+	}
+	if !p.repairDeadline.IsZero() {
+		// The server must release repair work even if a disconnected
+		// supervisor's cancellation cannot reach its active statement.
+		remaining := time.Until(p.repairDeadline).Milliseconds()
+		if remaining < 1 {
+			return context.DeadlineExceeded
+		}
+		if _, err := tx.Exec(ctx, "SELECT set_config('statement_timeout',$1,true)", fmt.Sprintf("%dms", remaining)); err != nil {
+			return err
+		}
 	}
 	if p.publicScope != "" {
 		if err := p.checkScope(ctx, tx); err != nil {
@@ -508,6 +520,7 @@ func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, gener
 	defer cancel()
 	result, err := s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
 		p.lifecyclePin = pin
+		p.repairDeadline, _ = ctx.Deadline()
 		progress := QualifiedAudienceProgress{Generation: generation}
 		err := p.conn.QueryRow(ctx, `SELECT `+qualification.ScopeSQL+`,phase,(SELECT count(*) FROM (SELECT FROM qualified_audience_dirty_targets LIMIT 16385) d)
  FROM qualified_audience_publication WHERE singleton AND generation=$1`, generation).Scan(&p.publicScope, &progress.Phase, &progress.DirtyBefore)
@@ -589,17 +602,11 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 	var reconciled int
 	err := p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
 		if repairGeneration > 0 {
-			var needsDrain bool
+			var authorized bool
 			err := tx.QueryRow(ctx, `
-				SELECT CASE
-				    WHEN $3 IN ('expired','building','draining-over') THEN backlog.over_boundary
-				    WHEN $3='draining' THEN NOT backlog.over_boundary
-				    ELSE true END
+				SELECT true
 				FROM qualified_audience_publication p
 				JOIN qualified_audience_moderation m USING(singleton)
-				CROSS JOIN (SELECT EXISTS (
-				    SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1
-				) AS over_boundary) backlog
 				WHERE p.singleton AND p.generation=$1 AND p.policy=$2
 				  AND CASE
 				    WHEN $3='expired' THEN p.expires_at <= clock_timestamp()
@@ -614,11 +621,11 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 				                  WHERE c.generation=p.generation FOR SHARE)
 				    END
 				FOR SHARE OF p,m
-			`, repairGeneration, p.publicScope, string(mode)).Scan(&needsDrain)
+			`, repairGeneration, p.publicScope, string(mode)).Scan(&authorized)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("qualified audience repair fence changed")
 			}
-			if err != nil || !needsDrain {
+			if err != nil {
 				return err
 			}
 		}
@@ -631,6 +638,12 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 		return tx.QueryRow(ctx, `
 			WITH claimed AS MATERIALIZED (
 				SELECT pubkey, revision FROM qualified_audience_dirty_targets
+				WHERE CASE
+				  WHEN $2 IN ('expired','building','draining-over') THEN
+				    EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
+				  WHEN $2='draining' THEN
+				    NOT EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
+				  ELSE true END
 				ORDER BY pubkey LIMIT $1
 			), counts AS MATERIALIZED (
 				SELECT c.pubkey,c.revision, (
@@ -658,7 +671,7 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 				RETURNING d.pubkey
 			)
 			SELECT count(*) FROM cleared
-		`, qualificationBatchSize).Scan(&reconciled)
+		`, qualificationBatchSize, string(mode)).Scan(&reconciled)
 	})
 	return reconciled, err
 }
