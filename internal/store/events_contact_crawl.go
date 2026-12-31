@@ -74,7 +74,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 ) (persisted bool, err error) {
 	refresh := work.RefreshPredecessorID != ""
 	if s == nil || s.pool == nil || work.Project == nil || work.Preflight == nil || work.MaxWALBytes <= 0 || work.WALStartLSN == "" ||
-		(refresh && (work.MarkCurrent == nil || work.RetirementWALBytes <= 0 || !contactlist.ValidPubkey(work.RefreshPredecessorID))) ||
+		(refresh && (work.MarkCurrent == nil || work.RetirementWALBytes != jobs.ContactCrawlRetirementWAL || !contactlist.ValidPubkey(work.RefreshPredecessorID))) ||
 		(!refresh && work.RetirementWALBytes != 0) {
 		return false, fmt.Errorf("crawl first-import admission is unavailable")
 	}
@@ -139,6 +139,13 @@ func (s *PostgresStore) InsertCrawledContactList(
 		}
 	}
 	if refresh && !unchanged {
+		// An older scoped predecessor may have become current again after
+		// a deletion. Its existing obligation belongs to lifecycle recovery.
+		// Leave both the original CAS and current projection untouched.
+		var reserved bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM replaceable_event_purge WHERE event_id=$1 AND crawl_retire_wal_bytes IS NOT NULL)`, predecessorID).Scan(&reserved); err != nil || reserved {
+			return false, err
+		}
 		if err := jobs.CheckContactCrawlRetirementCapacity(ctx, tx); err != nil {
 			return false, err
 		}

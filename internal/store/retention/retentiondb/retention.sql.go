@@ -567,7 +567,7 @@ func (q *Queries) PurgeStaleTrustedProfileDiscoveryCandidates(ctx context.Contex
 const purgeSupersededReplaceableEvents = `-- name: PurgeSupersededReplaceableEvents :one
 WITH unqueue_winners AS (
     DELETE FROM replaceable_event_purge p
-    WHERE EXISTS (
+    WHERE p.crawl_retire_wal_bytes IS NULL AND EXISTS (
         SELECT 1 FROM replaceable_state rs
         WHERE rs.event_id = p.event_id
     )
@@ -576,7 +576,7 @@ WITH unqueue_winners AS (
 gone AS (
     SELECT p.event_id
     FROM replaceable_event_purge p
-    WHERE NOT EXISTS (
+    WHERE p.crawl_retire_wal_bytes IS NULL AND NOT EXISTS (
         SELECT 1 FROM events e WHERE e.id = p.event_id
     )
     LIMIT $1
@@ -584,7 +584,7 @@ gone AS (
 removed_gone AS (
     DELETE FROM replaceable_event_purge p
     USING gone g
-    WHERE p.event_id = g.event_id
+    WHERE p.event_id = g.event_id AND p.crawl_retire_wal_bytes IS NULL
 ),
 candidates AS (
     SELECT p.event_id

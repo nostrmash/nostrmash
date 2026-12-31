@@ -21,6 +21,7 @@ const (
 	ContactCrawlImportMaxBytes = 24 << 10
 	ContactCrawlImportDrain    = 15 * time.Second
 	ContactCrawlMaxRetirements = 32
+	ContactCrawlRetirementWAL  = 32 << 20
 )
 
 var (
@@ -74,7 +75,7 @@ func (p ContactCrawlImportPayload) CheckRefreshGrant(candidateID string, now tim
 		!contactlist.ValidPubkey(g.PredecessorEventID) || !contactlist.ValidPubkey(g.CandidateEventID) ||
 		g.Author != p.Author || g.Process != p.PermitProcess || g.CandidateEventID != candidateID ||
 		g.MaxWALBytes <= 0 || g.MaxWALBytes != p.MaxWALBytes ||
-		g.RetirementWALBytes <= 0 || g.RetirementWALBytes != p.RetirementWALBytes ||
+		g.RetirementWALBytes != ContactCrawlRetirementWAL || g.RetirementWALBytes != p.RetirementWALBytes ||
 		!g.ExpiresAt.After(now) || g.ExpiresAt.After(now.Add(ContactCrawlImportDrain)) ||
 		p.ValidUntil.After(g.ExpiresAt) {
 		return ErrContactCrawlRefreshGrant
@@ -94,16 +95,17 @@ func CheckContactCrawlRetirementCapacity(ctx context.Context, tx pgx.Tx) error {
 		return ErrContactCrawlRetirementFull
 	}
 	var outstanding int
+	var held int64
 	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM (
-		   SELECT event_id FROM replaceable_event_purge
+		SELECT count(*), coalesce(sum(crawl_retire_wal_bytes),0)::bigint FROM (
+		   SELECT crawl_retire_wal_bytes FROM replaceable_event_purge
 		   WHERE crawl_retire_wal_bytes IS NOT NULL
 		   ORDER BY crawl_retire_reserved_at, event_id LIMIT $1
 		) bounded
-	`, ContactCrawlMaxRetirements).Scan(&outstanding); err != nil {
+	`, ContactCrawlMaxRetirements).Scan(&outstanding, &held); err != nil {
 		return err
 	}
-	if outstanding >= ContactCrawlMaxRetirements {
+	if outstanding >= ContactCrawlMaxRetirements || held > (ContactCrawlMaxRetirements-1)*ContactCrawlRetirementWAL {
 		return ErrContactCrawlRetirementFull
 	}
 	return nil

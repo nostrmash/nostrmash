@@ -43,10 +43,22 @@ func TestContactCrawlRetirementCapacitySerializesAndCountsSpent(t *testing.T) {
 	if err := jobs.CheckContactCrawlRetirementCapacity(ctx, two); !errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
 		t.Fatalf("spent and oversized obligations did not block admission: %v", err)
 	}
+	if tag, err := two.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id='last'"); err != nil || tag.RowsAffected() != 0 {
+		t.Fatalf("unspent reservation erased: %v", err)
+	}
+	if _, err := two.Exec(ctx, "UPDATE replaceable_event_purge SET crawl_retire_spent_at=now(),crawl_retire_attempts=1 WHERE event_id='last'"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := two.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id='last'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := jobs.CheckContactCrawlRetirementCapacity(ctx, two); err != nil {
 		t.Fatalf("settlement failed to make space visible: %v", err)
+	}
+	if _, err := two.Exec(ctx, "UPDATE replaceable_event_purge SET crawl_retire_wal_bytes=1073741824 WHERE event_id='protected-1'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.CheckContactCrawlRetirementCapacity(ctx, two); !errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
+		t.Fatalf("byte cap ignored: %v", err)
 	}
 }

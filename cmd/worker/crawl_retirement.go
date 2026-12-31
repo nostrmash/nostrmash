@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/store/retention"
 )
@@ -83,7 +84,9 @@ func runCrawlRetirement(ctx context.Context, log *slog.Logger, args []string) er
 	if err != nil {
 		return fmt.Errorf("verify scoped crawl retirement authority: %w", err)
 	}
-	result, err := retention.New(pool).PurgeCrawlRefreshPredecessor(
+	sweeper := retention.New(pool)
+	sweeper.SetIncrementalStatsReverser(derivation.NewHandlers(pool))
+	result, err := sweeper.PurgeCrawlRefreshPredecessor(
 		ctx, now.Add(-policy.MinAge), now.Add(-policy.DeadGrace), permit,
 	)
 	log.Info("scoped_crawl_retirement_result", "event_id", permit.EventID, "deleted", result.Deleted,

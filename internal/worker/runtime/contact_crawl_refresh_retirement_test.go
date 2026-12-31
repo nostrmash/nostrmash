@@ -41,6 +41,9 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 		expiringCandidate    bool
 	}{
 		{name: "small"},
+		{name: "contended"},
+		{name: "invalid_surviving_signature", wantError: retention.ErrCrawlRetirementDeferred},
+		{name: "misaligned_timestamp", wantError: retention.ErrCrawlRetirementDeferred},
 		{name: "balanced"},
 		{name: "balanced_large_verified_profile"},
 		{name: "historical_bridged_predecessor", bridged: true},
@@ -63,6 +66,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				t.Fatal(err)
 			}
 			st, queue, handlers := store.NewPostgresStore(pool), jobs.NewQueue(pool), derivation.NewHandlers(pool)
+			st.Retention.SetIncrementalStatsReverser(handlers)
 			const worker = "crawl-retirement-fixture"
 			kept, removed, gained := strings.Repeat("3", 64), strings.Repeat("4", 64), strings.Repeat("5", 64)
 			now := time.Now().UTC()
@@ -283,6 +287,23 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				if err != nil || winner != current.ID || edges != 2 || gains != 1 || losses != 1 {
 					t.Fatalf("Balanced refresh settlement: winner=%s edges=%d gains=%d losses=%d error=%v", winner, edges, gains, losses, err)
 				}
+				if fixture.name == "balanced" {
+					until := time.Now().Add(10 * time.Second)
+					due := time.Now().Add(time.Hour)
+					// No matching aggregate authority may spend a reservation.
+					for _, tc := range []struct {
+						ok  bool
+						pin string
+					}{{false, authority.Digest}, {true, strings.Repeat("f", 64)}} {
+						if _, err := st.RetireDueContact(ctx, due, now, until, authority.Generation, tc.pin, func() bool { return tc.ok }); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+							t.Fatalf("invalid aggregate grant %v", err)
+						}
+					}
+					result, err := st.RetireDueContact(ctx, due, now, until, authority.Generation, authority.Digest, func() bool { return true })
+					if err != nil || !result.Deleted {
+						t.Fatalf("balanced retirement: %+v %v", result, err)
+					}
+				}
 				return
 			}
 			if fixture.wrongPredecessor || fixture.expiringPredecessor || fixture.expiringCandidate {
@@ -358,6 +379,47 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if _, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, retention.CrawlRetirementPermit{}); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
 				t.Fatalf("missing permit unexpectedly authorized retirement: %v", err)
 			}
+			if fixture.name == "small" {
+				var claimed bool
+				if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT FROM applied_stat_deltas WHERE projection='author_hourly_activity' AND event_id=$1)
+ AND EXISTS(SELECT FROM profile_public_stats WHERE pubkey=$2 AND time_joined=$3)`, previous.ID, current.Pubkey, previous.CreatedAt).Scan(&claimed); err != nil || !claimed {
+					t.Fatalf("missing prior credit or profile minimum: %v", err)
+				}
+			}
+			switch fixture.name {
+			case "invalid_surviving_signature":
+				if _, err := pool.Exec(ctx, `UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb(repeat('0',128))) WHERE id=$1`, current.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "misaligned_timestamp":
+				if _, err := pool.Exec(ctx, `UPDATE contact_lists_latest SET created_at=created_at+1 WHERE pubkey=$1`, current.Pubkey); err != nil {
+					t.Fatal(err)
+				}
+			case "contended":
+				guard, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = guard.Rollback(ctx) }()
+				if _, err := guard.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('nostrmash-author-recent-delete'))`); err != nil {
+					t.Fatal(err)
+				}
+				busy, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
+				if !errors.Is(err, lifecycle.ErrRetentionDeleteBusy) || busy.Deleted {
+					t.Fatalf("expected safe busy hold, got %+v %v", busy, err)
+				}
+				if err := guard.Rollback(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var spent time.Time
+				if err := pool.QueryRow(ctx, `SELECT crawl_retire_spent_at FROM replaceable_event_purge p JOIN events e ON p.event_id=e.id WHERE e.id=$1 AND p.crawl_retire_attempts=1`, previous.ID).Scan(&spent); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+					t.Fatalf("spent claim reused: %v", err)
+				}
+				permit.ExpectedSpentAt = &spent
+			}
 			retireStart := time.Now()
 			retired, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
 			retireElapsed := time.Since(retireStart)
@@ -370,6 +432,17 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				}
 			} else if err != nil || !retired.Deleted {
 				t.Fatalf("verified scoped retirement did not succeed: %+v (%v)", retired, err)
+			}
+			if retired.Deleted && fixture.name == "small" {
+				var aligned bool
+				if err := pool.QueryRow(ctx, `SELECT
+ NOT EXISTS(SELECT FROM applied_stat_deltas WHERE projection='author_hourly_activity' AND event_id=$1)
+ AND EXISTS(SELECT FROM profile_public_stats WHERE pubkey=$2 AND time_joined=$3::bigint)
+ AND (SELECT coalesce(sum(authored_event_count),0) FROM author_hourly_activity WHERE pubkey=$2)
+ = (SELECT count(*) FROM applied_stat_deltas a JOIN events e ON e.id=a.event_id WHERE e.pubkey=$2 AND a.projection='author_hourly_activity')
+ `, previous.ID, current.Pubkey, current.CreatedAt).Scan(&aligned); err != nil || !aligned {
+					t.Fatalf("retirement left stale author state: %v", err)
+				}
 			}
 			second, err := st.PurgeCrawlRefreshPredecessor(ctx, expired, deadGrace, permit)
 			if second.Deleted || !errors.Is(err, retention.ErrCrawlRetirementDeferred) {

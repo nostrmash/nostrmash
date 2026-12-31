@@ -1,9 +1,12 @@
 package retention
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,22 +53,67 @@ type CrawlRetirementResult struct {
 	WALBytes   int64
 }
 
-// PurgeCrawlRefreshPredecessor makes one explicitly permitted attempt against
-// one named predecessor. Ordinary sweeps skip this queue row. No scheduler
-// invokes this method until a scoped maintenance permit is available.
+// RetireDueContact spends at most one original reservation. The caller
+// supplies independent, expiring maintenance authority. A lost, oversized or
+// previously spent attempt always requires separate recovery and fresh WAL.
+func (s *Retention) RetireDueContact(ctx context.Context, age, grace, until time.Time, generation uint64, digest string, allowed func() bool) (CrawlRetirementResult, error) {
+	var result CrawlRetirementResult
+	if s == nil || s.pool == nil || generation == 0 || len(digest) != 64 || allowed == nil || !allowed() || !until.After(time.Now()) {
+		return result, ErrCrawlRetirementDeferred
+	}
+	pick, stop := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer stop()
+	var id string
+	err := s.pool.QueryRow(pick, `SELECT p.event_id FROM replaceable_event_purge p
+ JOIN events e ON e.id=p.event_id
+ JOIN contact_lists_latest l ON l.pubkey=e.pubkey AND l.event_id<>e.id
+ WHERE p.crawl_retire_wal_bytes BETWEEN 1 AND 33554432
+ AND p.crawl_retire_spent_at IS NULL AND p.crawl_retire_attempts=0 AND NOT p.crawl_retire_oversized
+ AND e.kind=3 AND e.first_seen_at<$1
+ AND NOT EXISTS(SELECT FROM jobs WHERE idempotency_key='derive_event_bundle:' || e.id
+ AND (status IN ('pending','running') OR (status='dead' AND updated_at>$2)))
+ ORDER BY p.crawl_retire_reserved_at,p.event_id LIMIT 1`, age, grace).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	check := func(ctx context.Context, tx pgx.Tx) error {
+		var pinned bool
+		if err := tx.QueryRow(ctx, `SELECT generation=$1 AND digest IS NOT DISTINCT FROM $2 FROM lifecycle_claim_canonical_write()`, generation, digest).Scan(&pinned); err != nil {
+			return err
+		}
+		if !pinned || !allowed() {
+			return ErrCrawlRetirementDeferred
+		}
+		return nil
+	}
+	return s.purgeCrawlRefreshPredecessor(ctx, age, grace, CrawlRetirementPermit{EventID: id, ValidUntil: until, PressureHealthyUntil: until, PressureSafe: true, MaxWALBytes: 32 << 20}, check)
+}
+
+// PurgeCrawlRefreshPredecessor is the explicitly authorized recovery path.
 func (s *Retention) PurgeCrawlRefreshPredecessor(
 	ctx context.Context,
 	supersededBefore, deadGraceBefore time.Time,
 	permit CrawlRetirementPermit,
 ) (result CrawlRetirementResult, err error) {
-	if s == nil || s.pool == nil || supersededBefore.IsZero() || deadGraceBefore.IsZero() {
+	return s.purgeCrawlRefreshPredecessor(ctx, supersededBefore, deadGraceBefore, permit, nil)
+}
+
+func (s *Retention) purgeCrawlRefreshPredecessor(
+	ctx context.Context,
+	supersededBefore, deadGraceBefore time.Time,
+	permit CrawlRetirementPermit, check func(context.Context, pgx.Tx) error,
+) (result CrawlRetirementResult, err error) {
+	if s == nil || s.pool == nil || s.reverser == nil || supersededBefore.IsZero() || deadGraceBefore.IsZero() {
 		return result, fmt.Errorf("invalid crawl retirement target or retention grace")
 	}
 	now := time.Now()
 	eventID := permit.EventID
 	if !contactlist.ValidPubkey(eventID) || !permit.PressureSafe || !permit.PressureHealthyUntil.After(now) ||
 		!permit.ValidUntil.After(now) || permit.ValidUntil.After(now.Add(crawlRetireMaxPermit)) ||
-		permit.MaxWALBytes <= 0 || (permit.TrimOversized && permit.ExpectedSpentAt == nil) {
+		permit.MaxWALBytes <= 0 || permit.MaxWALBytes > 32<<20 || (permit.TrimOversized && permit.ExpectedSpentAt == nil) {
 		return result, fmt.Errorf("%w: missing, unhealthy or expired maintenance permit", ErrCrawlRetirementDeferred)
 	}
 	end := permit.ValidUntil
@@ -100,6 +148,11 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	err = pgx.BeginFunc(claimCtx, s.pool, func(tx pgx.Tx) error {
 		if err := lifecycle.BindServingTransaction(claimCtx, tx); err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(claimCtx, tx); err != nil {
+				return err
+			}
 		}
 		return tx.QueryRow(claimCtx, `
 		UPDATE replaceable_event_purge p
@@ -162,7 +215,23 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
 		return result, err
 	}
+	if check != nil {
+		if err := check(ctx, tx); err != nil {
+			return result, err
+		}
+	}
+	// Use the same lock order as ordinary superseded-event retention.
+	var locked bool
+	if err := tx.QueryRow(ctx, authorRecentDeleteLockSQL).Scan(&locked); err != nil {
+		return result, err
+	}
+	if !locked {
+		return result, lifecycle.ErrRetentionDeleteBusy
+	}
 	if err := lockCrawlRetirementPredecessor(ctx, tx, eventID, spentAt, supersededBefore, deadGraceBefore); err != nil {
+		return result, err
+	}
+	if err := verifyCrawlSuccessor(ctx, tx, eventID); err != nil {
 		return result, err
 	}
 	if err := checkCrawlRetirementWAL(ctx, tx, start, walCap); err != nil {
@@ -178,7 +247,7 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 			err = checkCrawlRetirementWAL(ctx, tx, start, walCap)
 		}
 		if err == nil {
-			err = deleteCrawlRetirementPredecessor(ctx, tx, eventID, spentAt)
+			err = s.deleteCrawlRetirementPredecessor(ctx, tx, eventID, spentAt)
 		}
 	}
 	if err != nil {
@@ -186,6 +255,11 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	}
 	if err := checkCrawlRetirementWAL(ctx, tx, start, walCap); err != nil {
 		return result, err
+	}
+	if check != nil {
+		if err := check(ctx, tx); err != nil {
+			return result, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return result, err
@@ -200,15 +274,39 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	return result, nil
 }
 
-func deleteCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID string, spentAt time.Time) error {
-	tag, err := tx.Exec(ctx, "DELETE FROM events WHERE id=$1", eventID)
+func (s *Retention) deleteCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID string, spentAt time.Time) error {
+	var author string
+	var created int64
+	var credited bool
+	err := tx.QueryRow(ctx, `
+ WITH removed AS (
+  DELETE FROM events WHERE id=$1 AND kind=3 RETURNING id,pubkey,created_at
+ ), retired AS (
+  DELETE FROM applied_stat_deltas AS a USING removed AS r
+  WHERE a.event_id=r.id AND a.projection='author_hourly_activity' RETURNING a.event_id
+ )
+ SELECT pubkey,created_at,EXISTS(SELECT FROM retired) FROM removed
+ `, eventID).Scan(&author, &created, &credited)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: predecessor changed", ErrCrawlRetirementDeferred)
+	}
 	if err != nil {
 		return fmt.Errorf("delete verified crawl predecessor: %w", err)
 	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("%w: predecessor changed", ErrCrawlRetirementDeferred)
+	// Re-read the retained minimum in a new statement after taking the
+	// profile lock, just as in ordinary superseded-event retention.
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM profile_public_stats WHERE pubkey=$1 FOR NO KEY UPDATE", author); err != nil {
+		return err
 	}
-	tag, err = tx.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id=$1 AND crawl_retire_spent_at=$2", eventID, spentAt)
+	if err := s.reverser.RefreshProfileTimeJoinedTx(ctx, tx, []string{author}); err != nil {
+		return err
+	}
+	if credited {
+		if err := retireHourlyCredits(ctx, tx, []string{author}, []int64{created}); err != nil {
+			return err
+		}
+	}
+	tag, err := tx.Exec(ctx, "DELETE FROM replaceable_event_purge WHERE event_id=$1 AND crawl_retire_spent_at=$2", eventID, spentAt)
 	if err != nil {
 		return err
 	}
@@ -255,6 +353,7 @@ func lockCrawlRetirementPredecessor(ctx context.Context, tx pgx.Tx, eventID stri
 		    JOIN contact_lists_latest c ON c.pubkey=source.pubkey AND c.event_id=r.event_id
 		    JOIN events old ON old.id=$1
 		    WHERE NOT winner.verification_over_budget AND winner.id=r.event_id
+              AND winner.created_at=r.created_at AND c.created_at=r.created_at
 		      AND (old.created_at<r.created_at OR (old.created_at=r.created_at AND old.id>r.event_id))
 		)
 		AND NOT EXISTS (
@@ -292,6 +391,62 @@ func checkCrawlRetirementWAL(ctx context.Context, db crawlRetireQueryRower, star
 	wal, err := crawlRetirementWAL(ctx, db, start)
 	if err != nil || wal > cap {
 		return fmt.Errorf("%w: observed=%d limit=%d observation_error=%v", ErrCrawlRetirementWAL, wal, cap, err)
+	}
+	return nil
+}
+
+// The coordinate is held and the accepted head has just been fenced.
+// Never discard the prior source on the strength of matching IDs alone.
+func verifyCrawlSuccessor(ctx context.Context, tx pgx.Tx, old string) error {
+	const limit = 256 << 10
+	var author, id string
+	var created int64
+	var raw, members []byte
+	err := tx.QueryRow(ctx, `
+ SELECT c.pubkey,c.event_id,c.created_at,e.raw_json,c.contacts_json
+ FROM events p JOIN contact_lists_latest c ON c.pubkey=p.pubkey
+ JOIN events e ON e.id=c.event_id AND e.pubkey=c.pubkey AND e.kind=3 AND e.created_at=c.created_at
+ WHERE p.id=$1 AND octet_length(e.raw_json::text)<=$2 AND octet_length(c.contacts_json::text)<=$2
+ AND NOT EXISTS (SELECT FROM event_attributes a WHERE a.event_id=e.id AND a.expires_at IS NOT NULL)
+ FOR SHARE OF c,e`, old, 2*limit).Scan(&author, &id, &created, &raw, &members)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrCrawlRetirementDeferred
+	}
+	if err != nil {
+		return err
+	}
+	var compact bytes.Buffer
+	var targets []string
+	if json.Compact(&compact, raw) != nil || json.Unmarshal(members, &targets) != nil || targets == nil {
+		return ErrCrawlRetirementDeferred
+	}
+	proof := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{MaxRawJSONBytes: limit})
+	if !proof.Valid() || proof.Event.Kind != 3 || proof.Event.Pubkey != author || proof.Event.CreatedAt != created || proof.Event.ID != id ||
+		nostr.ParseEventAttributes(id, proof.Event.Tags).ExpiresAt != nil || !slices.Equal(contactlist.Targets(author, proof.Event.Tags), targets) {
+		return ErrCrawlRetirementDeferred
+	}
+	rows, err := tx.Query(ctx, `SELECT followed_pubkey,source_event_id,contact_list_created_at FROM follower_edges WHERE follower_pubkey=$1 ORDER BY followed_pubkey LIMIT $2 FOR SHARE`, author, len(targets)+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var target, source string
+		var at int64
+		if err := rows.Scan(&target, &source, &at); err != nil {
+			return err
+		}
+		if i >= len(targets) || target != targets[i] || source != id || at != created {
+			return ErrCrawlRetirementDeferred
+		}
+		i++
+	}
+	if rows.Err() != nil {
+		return rows.Err()
+	}
+	if i != len(targets) {
+		return ErrCrawlRetirementDeferred
 	}
 	return nil
 }

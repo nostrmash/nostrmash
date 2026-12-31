@@ -28,13 +28,16 @@ func checkCrawlRetirementChildren(ctx context.Context, tx pgx.Tx, eventID string
 	`); err != nil {
 		return 0, 0, err
 	}
-	// The existing note-delete trigger only handles kind 1. Any new owner
+	// The lifecycle statement barrier validates our bound writer, and the
+	// existing note-delete trigger only handles kind 1. Any new owner
 	// of event-delete work needs its own bound before this path can use it.
 	var hasEventDeleteTrigger bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 		    SELECT 1 FROM pg_trigger t WHERE t.tgrelid='events'::regclass
 		      AND NOT t.tgisinternal AND t.tgenabled<>'D' AND (t.tgtype::int & 8)<>0
+                  AND NOT (t.tgname='lifecycle_write_barrier' AND t.tgtype=62
+                           AND t.tgfoid='require_active_lifecycle_writer()'::regprocedure)
 		      AND NOT (t.tgname='trg_search_document_note_delete'
 		               AND t.tgfoid='delete_search_document_note()'::regprocedure)
 		)
@@ -100,6 +103,8 @@ func crawlRetireForeignKeys(ctx context.Context, tx pgx.Tx) ([]crawlRetireFK, er
 		       AND NOT EXISTS (
 		           SELECT 1 FROM pg_trigger t WHERE t.tgrelid=c.conrelid
 		             AND NOT t.tgisinternal AND t.tgenabled<>'D' AND (t.tgtype::int & 8)<>0
+                  AND NOT (t.tgname='lifecycle_write_barrier' AND t.tgtype=62
+                           AND t.tgfoid='require_active_lifecycle_writer()'::regprocedure)
 		       ) AS leaf_cascade
 		FROM pg_constraint c
 		JOIN pg_class rel ON rel.oid=c.conrelid
