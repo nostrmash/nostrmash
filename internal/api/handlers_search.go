@@ -322,6 +322,9 @@ func (h Handlers) SearchNotes(w http.ResponseWriter, r *http.Request) {
 		response["corrected_query"] = snap.CorrectedQuery
 	}
 	if len(snap.SurfaceErrors) > 0 {
+		if snap.SurfaceErrors["notes"] == "lookup_unavailable" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		response["surface_errors"] = snap.SurfaceErrors
 	}
 	if degraded {
@@ -436,6 +439,9 @@ func (h Handlers) SearchProfiles(w http.ResponseWriter, r *http.Request) {
 		response["corrected_query"] = snap.CorrectedQuery
 	}
 	if len(snap.SurfaceErrors) > 0 {
+		if snap.SurfaceErrors["profiles"] == "lookup_unavailable" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		response["surface_errors"] = snap.SurfaceErrors
 	}
 	if degraded {

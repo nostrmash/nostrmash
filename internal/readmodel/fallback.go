@@ -21,7 +21,7 @@ var ErrProfileLookupCompletedMiss = errors.New("profile lookup completed without
 
 type exactSearchStatusKey struct{}
 
-// WithExactSearchStatus requests completion evidence for a combined hex search.
+// WithExactSearchStatus requests completion evidence for an exact search.
 // It does not grant primary admission, ranking, refresh or persistence.
 func WithExactSearchStatus(ctx context.Context) context.Context {
 	return context.WithValue(ctx, exactSearchStatusKey{}, true)
@@ -29,7 +29,12 @@ func WithExactSearchStatus(ctx context.Context) context.Context {
 
 func WantsExactSearchStatus(ctx context.Context) bool {
 	want, _ := ctx.Value(exactSearchStatusKey{}).(bool)
-	return want && FallbackSurfaceFrom(ctx) == FallbackSearch
+	switch FallbackSurfaceFrom(ctx) {
+	case FallbackSearch, FallbackSearchNotes, FallbackSearchProfiles:
+		return want
+	default:
+		return false
+	}
 }
 
 type profileMissEvidenceKey struct{}

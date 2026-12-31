@@ -2387,6 +2387,10 @@ paths:
             `total_is_estimate`, `correction_applied`, optional
             `corrected_query`, and `next_cursor` when another page may exist.
             Ranking matches `GET /api/v1/search` for the same `q`.
+            In open mode a temporary failure of the exact event lookup
+            sets `surface_errors.notes` to `lookup_unavailable` and
+            `Cache-Control: no-store`. Empty results with this marker do
+            not establish absence.
         '400':
           $ref: '#/components/responses/Error'
   /api/v1/search/profiles:
@@ -2433,6 +2437,10 @@ paths:
             `correction_applied`, optional `corrected_query`, and
             `next_cursor` when another page may exist. Ranking matches
             `GET /api/v1/search` for the same `q`.
+            In open mode a temporary failure of the exact profile lookup
+            sets `surface_errors.profiles` to `lookup_unavailable` and
+            `Cache-Control: no-store`. Ranked matches and pagination remain
+            available independently of the exact lookup.
         '400':
           $ref: '#/components/responses/Error'
   /api/v1/search/suggest:

@@ -412,8 +412,17 @@ func TestProfileSummaryEvidenceRequiresTheCurrentCompletedScope(t *testing.T) {
 }
 
 func TestExactSearchStatusKeepsOptionalAdmission(t *testing.T) {
-	for _, entity := range []string{"event", "profile"} {
-		t.Run(entity, func(t *testing.T) {
+	for _, tc := range []struct {
+		entity  string
+		surface readmodel.FallbackSurface
+	}{
+		{"event", readmodel.FallbackSearch},
+		{"profile", readmodel.FallbackSearch},
+		{"event", readmodel.FallbackSearchNotes},
+		{"profile", readmodel.FallbackSearchProfiles},
+	} {
+		t.Run(string(tc.surface)+"/"+tc.entity, func(t *testing.T) {
+			entity := tc.entity
 			var calls atomic.Int32
 			relay := profileLookupRelay(t, func(conn *websocket.Conn, sub string, _ []string) {
 				if calls.Add(1) >= 3 {
@@ -430,7 +439,7 @@ func TestExactSearchStatusKeepsOptionalAdmission(t *testing.T) {
 				_, err := client.FetchProfilesByPubkeys(ctx, keys)
 				return err
 			}
-			legacy := readmodel.WithFallbackSurface(t.Context(), readmodel.FallbackSearch)
+			legacy := readmodel.WithFallbackSurface(t.Context(), tc.surface)
 			exact := readmodel.WithExactSearchStatus(legacy)
 			release, err := client.reserveLookup(legacy, entity)
 			if err != nil {

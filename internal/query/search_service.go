@@ -180,6 +180,9 @@ func (s Service) SearchProfilesPage(ctx context.Context, params ProfileSearchPar
 		if IsNotFound(err) && ps.fallback != nil {
 			relayStart := time.Now()
 			relayCtx, cancel := context.WithTimeout(ctx, profileSearchRelayBudget)
+			if ps.policy.mode == trustModeOpen && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackSearchProfiles {
+				relayCtx = readmodel.WithExactSearchStatus(relayCtx)
+			}
 			profile, err = ps.fetchMissingProfile(relayCtx, key, err)
 			cancel()
 			metrics.ObserveProfileSearchPhase("relay", pageType, relayStart)
@@ -256,6 +259,9 @@ func (s Service) SearchNotes(ctx context.Context, params NotesSearchParams) (out
 
 	stripped := strings.TrimSpace(strings.TrimPrefix(normalized.Query, "nostr:"))
 	if eid := canonicalizeEventIdentifier(stripped); eid.EventID != "" {
+		if s.fallbackPolicy().mode == trustModeOpen && readmodel.FallbackSurfaceFrom(ctx) == readmodel.FallbackSearchNotes {
+			ctx = readmodel.WithExactSearchStatus(ctx)
+		}
 		raw, getErr := s.GetEventByID(eid.lookupContext(ctx), eid.EventID)
 		if getErr != nil {
 			if IsNotFound(getErr) {
