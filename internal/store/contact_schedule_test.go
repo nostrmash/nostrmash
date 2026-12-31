@@ -88,3 +88,37 @@ func TestContactDispatchBackgroundTurnUnderSeedStorm(t *testing.T) {
 		}
 	}
 }
+
+func TestContactDispatchFullFrontier(t *testing.T) {
+	ctx := context.Background()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	a, err := NewPostgresStore(pool).OpenLiveLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO contact_list_crawl(pubkey,hop)
+ SELECT lpad(to_hex(n),64,'0'),2 FROM generate_series(1,100000) n;
+ INSERT INTO trust_graph_snapshot(pubkey,min_hops,genuine_min_hops)
+ SELECT pubkey,2,2 FROM contact_list_crawl;
+ INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json,first_seen_at)
+ VALUES(repeat('e',64),lpad(to_hex(100000),64,'0'),3,1,'fixture','','{}',now());
+ INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+ VALUES(lpad(to_hex(100000),64,'0'),repeat('e',64),1,'[]',1);
+ UPDATE contact_list_crawl_cursor SET next_lane=1;
+ ANALYZE contact_list_crawl;
+ ANALYZE trust_graph_snapshot;`); err != nil {
+		t.Fatal(err)
+	}
+	for _, turn := range []int{1, 5, 0} {
+		if _, err := pool.Exec(ctx, "UPDATE contact_list_crawl_cursor SET next_lane=$1,dispatch_after=NULL", turn); err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		work, err := a.ClaimContactDispatch(ctx, 2, 100000, 2, false)
+		t.Logf("turn=%d elapsed=%v", turn, time.Since(start))
+		if err != nil || work.Pubkey == "" || turn == 1 && work.Predecessor == "" {
+			t.Fatalf("full frontier failed: %+v %v", work, err)
+		}
+	}
+}

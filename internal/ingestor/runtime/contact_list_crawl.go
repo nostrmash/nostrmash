@@ -79,7 +79,10 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	if err != nil {
 		return "pressure"
 	}
-	if a.checkSlot(ctx, process) != nil {
+	if err := a.checkSlot(ctx, process); err != nil {
+		if errors.Is(err, jobs.ErrContactCrawlImportHalted) {
+			return "admission_halted"
+		}
 		return "admission_busy"
 	}
 	work, err := st.ClaimContactDispatch(ctx, *p.Tier, cfg.MaxPending, cfg.MaxHops, *p.Maintenance)
@@ -95,7 +98,11 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		metrics.IncContactListCrawlPubkey(reason)
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if st.MarkContactListCrawlFailed(release, work.ContactListCrawlEntry, max(cfg.RetryDelay, 10*time.Minute), errors.New(reason)) != nil {
+		delay := max(cfg.RetryDelay, 30*time.Minute)
+		if reason == "no_candidate" {
+			delay = max(delay, 6*time.Hour)
+		}
+		if st.MarkContactListCrawlFailed(release, work.ContactListCrawlEntry, delay, errors.New(reason)) != nil {
 			return "settlement_failed"
 		}
 		return reason
@@ -121,16 +128,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	if limit < 1 || len(approved) == 0 {
 		return fail("no_route")
 	}
-	routes := selectContactCrawlRelays(preferred, fallback, approved, disabled, tls, limit)
-	// Reserve one alternative even if all advertised routes fill the budget.
-	if len(routes) == limit && limit > 1 {
-		for _, url := range selectContactCrawlRelays(nil, fallback, approved, disabled, tls, len(approved)) {
-			if !slices.Contains(routes[:limit-1], url) {
-				routes[limit-1] = url
-				break
-			}
-		}
-	}
+	routes := crawlRoutes(preferred, fallback, approved, tls, limit, work.Attempts)
 	if len(routes) == 0 {
 		return fail("no_route")
 	}
@@ -176,4 +174,27 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		}
 	}
 	return "queued"
+}
+
+// A failing preferred route must not veto an alternative indefinitely.
+// The first pass reserves fallback space. Subsequent passes interleave
+// complete fan-out with rotating single-route checks.
+func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attempt int) []string {
+	all := selectContactCrawlRelays(preferred, fallback, approved, nil, tls, len(approved))
+	if len(all) == 0 || limit < 1 {
+		return nil
+	}
+	if attempt > 0 && attempt%2 == 0 {
+		return []string{all[(attempt/2-1)%len(all)]}
+	}
+	routes := all[:min(len(all), limit)]
+	if len(routes) == limit && limit > 1 {
+		for _, url := range selectContactCrawlRelays(nil, fallback, approved, nil, tls, len(approved)) {
+			if !slices.Contains(routes[:limit-1], url) {
+				routes[limit-1] = url
+				break
+			}
+		}
+	}
+	return routes
 }

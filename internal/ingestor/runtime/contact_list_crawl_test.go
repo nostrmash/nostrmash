@@ -120,3 +120,21 @@ func TestPartialOrRejectedPageDoesNotCertifyCandidate(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlRetriesCanExcludeFailedRoutes(t *testing.T) {
+	preferred := []string{"wss://a.example", "wss://b.example", "wss://c.example"}
+	fallback := []string{"wss://d.example"}
+	approved := append(preferred, fallback...)
+	seen := map[string]bool{}
+	for attempt := 1; attempt <= 8; attempt++ {
+		routes := crawlRoutes(preferred, fallback, approved, true, 3, attempt)
+		if len(routes) == 1 {
+			seen[routes[0]] = true
+		} else if len(routes) != 3 || routes[2] != fallback[0] {
+			t.Fatalf("missing fallback: %v", routes)
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("route starvation %v", seen)
+	}
+}

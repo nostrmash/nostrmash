@@ -23,6 +23,7 @@ var ErrContactCrawlHistoryBudget = errors.New("profile history exceeds the conta
 // transaction. Rebuilds consume the strict shared history allowance.
 // Incremental profiles reuse an existing public counter baseline.
 type ContactCrawlProfileStatsPlan struct {
+	Repair      string
 	rebuild     []string
 	incremental []string
 }
@@ -122,6 +123,9 @@ func planCrawlProfileStats(ctx context.Context, tx pgx.Tx, event model.Event, im
 		}
 		total, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
 		if err != nil {
+			if errors.Is(err, ErrContactCrawlHistoryBudget) {
+				plan.Repair = pubkey
+			}
 			return plan, err
 		}
 		remaining -= total

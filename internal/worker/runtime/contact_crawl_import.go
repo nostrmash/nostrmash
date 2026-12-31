@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/metrics"
@@ -22,8 +23,9 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	if err := json.Unmarshal(claim.Payload, &input); err != nil {
 		return fmt.Errorf("decode first-import reservation: %w", err)
 	}
-	settleUnused := func() error {
-		err := events.SettleUnusedContactCrawlImport(ctx, claim, input)
+	var plan derivation.ContactCrawlProfileStatsPlan
+	settleUnused := func(reason string) error {
+		err := events.SettleUnusedContactCrawlImport(ctx, claim, input, reason, plan.Repair)
 		if errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrLifecycleGeneration) {
 			return nil
 		}
@@ -33,7 +35,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	// ingestor issues another lease. Expiration settles unused work.
 	if !input.ValidUntil.After(time.Now()) {
 		metrics.IncContactListCrawlPubkey("admission_expired")
-		return settleUnused()
+		return settleUnused("expired")
 	}
 	ctx, cancel := context.WithDeadline(ctx, input.ValidUntil)
 	defer cancel()
@@ -41,7 +43,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	var compact bytes.Buffer
 	if len(input.Event) > 2*jobs.ContactCrawlImportMaxBytes || json.Compact(&compact, input.Event) != nil || compact.Len() > jobs.ContactCrawlImportMaxBytes {
 		metrics.IncContactListCrawlPubkey("admission_over_budget")
-		return settleUnused()
+		return settleUnused("payload_budget")
 	}
 	result := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
 	if !result.Valid() || result.Event.Kind != 3 || input.Author != result.Event.Pubkey || input.ClaimToken == "" || input.Cooldown <= 0 {
@@ -56,14 +58,14 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	}
 	if nostr.ParseEventAttributes(result.Event.ID, result.Event.Tags).Expired(time.Now().Unix()) {
 		metrics.IncContactListCrawlPubkey("admission_expired")
-		return settleUnused()
+		return settleUnused("expired")
 	}
 	event := model.Event{
 		ID: result.Event.ID, Pubkey: result.Event.Pubkey, Kind: result.Event.Kind,
 		CreatedAt: result.Event.CreatedAt, Sig: result.Event.Sig, Content: result.Event.Content,
 		RawJSON: result.RawJSON, FirstSeenAt: input.ObservedAt,
 	}
-	var plan derivation.ContactCrawlProfileStatsPlan
+
 	checked := false
 	mark := func(ctx context.Context, tx pgx.Tx) error {
 		err := store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
@@ -110,13 +112,20 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.IncContactListCrawlPubkey("admission_wal_stop")
 		return err
 	}
+	// These server errors abort the transaction. Unknown settlement,
+	// interrupted connections and WAL brakes stay hard stops.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014" || pgErr.Code == "40P01") {
+		metrics.IncContactListCrawlPubkey("admission_deferred")
+		return settleUnused("database_pressure")
+	}
 	if errors.Is(err, derivation.ErrContactCrawlHistoryBudget) {
 		metrics.IncContactListCrawlPubkey("admission_history_over_budget")
-		return settleUnused()
+		return settleUnused("history_budget")
 	}
 	if errors.Is(err, derivation.ErrContactCrawlImportDeferred) || errors.Is(err, jobs.ErrContactCrawlRetirementFull) || errors.Is(err, jobs.ErrJobNotOwned) || errors.Is(err, store.ErrContactCrawlLeaseLost) || errors.Is(err, store.ErrLifecycleGeneration) {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
-		return settleUnused()
+		return settleUnused("resource_deferred")
 	}
 	if err != nil {
 		metrics.IncContactListCrawlPubkey("admission_failed")
@@ -127,7 +136,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.RecordContactListCrawlCheck()
 	} else if !persisted {
 		metrics.IncContactListCrawlPubkey("admission_deferred")
-		return settleUnused()
+		return settleUnused("precondition_changed")
 	}
 	return nil
 }

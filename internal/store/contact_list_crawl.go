@@ -666,7 +666,7 @@ func (a *LiveLifecycle) ReleaseUnqueuedContactListFirstImport(ctx context.Contex
 // SettleUnusedContactCrawlImport releases a worker's exact lease on an unused
 // terminal attempt. The original lease time remains a retry floor and the
 // process grant remains charged for the attempt.
-func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, claim jobs.Job, input jobs.ContactCrawlImportPayload) error {
+func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, claim jobs.Job, input jobs.ContactCrawlImportPayload, reason string, repair string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -679,7 +679,23 @@ func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, clai
 		if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
 			return err
 		}
-		return releaseContactListFirstImportTx(ctx, tx, ContactListCrawlEntry{Pubkey: input.Author, Token: input.ClaimToken})
+		// Do not lose a later owner's lease when an old job expires.
+		tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl SET last_error=$3,
+         next_eligible_at=now()+ interval '30 minutes'*(1<<least(consecutive_failures,4)),
+         consecutive_failures=least(consecutive_failures+1,4),
+         lease_token=NULL,lease_until=NULL,updated_at=now()
+         WHERE pubkey=$1 AND lease_token=$2::uuid`, input.Author, input.ClaimToken, reason)
+		if err != nil || tag.RowsAffected() == 0 || !contactlist.ValidPubkey(repair) || !input.ValidUntil.After(time.Now()) {
+			return err
+		}
+		// One repair per funded attempt. The ordinary guarded worker owns
+		// rebuilds, including high-history hubs. Preserve outstanding claims.
+		_, err = tx.Exec(ctx, `INSERT INTO pending_profile_stats_recomputes(pubkey,requires_public_stats)
+        SELECT $1,true WHERE NOT EXISTS(SELECT FROM pending_profile_stats_recomputes OFFSET 199 LIMIT 1)
+        ON CONFLICT(pubkey) DO UPDATE SET requires_public_stats=true,
+        marked_at=greatest(clock_timestamp(),pending_profile_stats_recomputes.marked_at+interval '1 microsecond')
+        WHERE NOT pending_profile_stats_recomputes.requires_public_stats`, repair)
+		return err
 	})
 }
 
@@ -774,7 +790,7 @@ func markContactListCrawlFailed(ctx context.Context, q interface {
 		UPDATE contact_list_crawl
 		SET last_error = $3,
 		    next_eligible_at = now() + make_interval(secs =>
-		        LEAST(GREATEST($2, 3600), $2 * (1 << LEAST(consecutive_failures, 3)))),
+		        LEAST(GREATEST($2, 86400), $2 * (1 << LEAST(consecutive_failures, 4)))),
 		    consecutive_failures = LEAST(consecutive_failures + 1, 4),
 		    updated_at = now(), lease_token = NULL, lease_until = NULL
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()

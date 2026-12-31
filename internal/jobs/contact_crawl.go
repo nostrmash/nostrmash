@@ -191,7 +191,7 @@ func (q *Queue) enqueueContactCrawl(ctx context.Context, payload ContactCrawlImp
 	if !locked {
 		return ErrContactCrawlImportOccupied
 	}
-	if payload.Refresh {
+	if payload.Refresh && payload.RefreshGrant.CandidateEventID != payload.RefreshGrant.PredecessorEventID {
 		if err := CheckContactCrawlRetirementCapacity(ctx, tx); err != nil {
 			return err
 		}
