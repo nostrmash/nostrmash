@@ -65,7 +65,10 @@ func checkContactResponse(t *testing.T, st *store.PostgresStore, event model.Eve
 	mux.HandleFunc("GET /primal/ws/v1", g.Handle)
 	s := httptest.NewServer(mux)
 	defer s.Close()
-	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http")+"/primal/ws/v1", nil)
+	c, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.URL, "http")+"/primal/ws/v1", nil)
+	if response != nil {
+		_ = response.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

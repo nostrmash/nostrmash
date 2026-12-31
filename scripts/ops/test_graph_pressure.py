@@ -60,3 +60,27 @@ class GraphPressureTest(unittest.TestCase):
                 for i in range(48, 85, 4):
                     g.observe(dict(sample, monotonic=i), [])
                 self.assertEqual(sum(r["allow"] for r in out), 1)
+
+    def test_api_degradation_is_distinct_from_unknown_or_unsafe(self):
+        roles = [dict(role=role, health="healthy", source=self.cfg["revision"])
+                 for role in ("api", "ingestor", "worker", "trust_worker", "edge", "meilisearch")]
+        api = next(c for c in self.cfg["checks"] if c["name"] == "api_errors")
+        api.update(query="api", age_query="api_age")
+        sample = dict(api=.023, api_age=9, q=0, age=9)
+        check = mod["external_checks"]
+        with patch.dict(check.__globals__, REPORT=lambda _: roles), patch.dict(
+                mod["PRESSURE"], query_value=lambda _, q: sample[q]), patch(
+                "subprocess.run") as run:
+            self.assertIs(check(self.cfg, "test"), False)
+            run.assert_not_called()
+            sample["api_age"] = 91
+            self.assertIsNone(check(self.cfg, "test"))
+            sample.update(api_age=5, api=.004)
+            run.return_value.stdout = "f"
+            self.assertIs(check(self.cfg, "test"), False)
+            run.return_value.stdout = "t"
+            self.assertIs(check(self.cfg, "test"), True)
+            run.return_value.stdout = ""
+            self.assertIsNone(check(self.cfg, "test"))
+            roles.pop()
+            self.assertIsNone(check(self.cfg, "test"))

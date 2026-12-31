@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"path/filepath"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +20,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
-func processContactCrawlImport(ctx context.Context, events *store.PostgresStore, handlers *derivation.Handlers, claim jobs.Job) error {
+func processCrawlWithControl(ctx context.Context, events *store.PostgresStore, handlers *derivation.Handlers, claim jobs.Job, dir string) error {
 	var input jobs.ContactCrawlImportPayload
 	if err := json.Unmarshal(claim.Payload, &input); err != nil {
 		return fmt.Errorf("decode first-import reservation: %w", err)
@@ -66,6 +68,13 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		RawJSON: result.RawJSON, FirstSeenAt: input.ObservedAt,
 	}
 
+	var control func() bool
+	if dir != "" {
+		control = func() bool { return workerGraphAllowed(dir, input, time.Now()) }
+		if !control() {
+			return settleUnused("pressure_revoked")
+		}
+	}
 	checked := false
 	mark := func(ctx context.Context, tx pgx.Tx) error {
 		err := store.MarkContactListFirstImportFetchedTx(ctx, tx, store.ContactListCrawlEntry{
@@ -76,7 +85,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 	}
 	persisted, err := events.InsertCrawledContactList(ctx, claim, event, result.Event.Tags, input.Relay,
 		store.ContactCrawlImportWork{
-			Authority:            store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
+			Control: control, Authority: store.LifecycleProposalRef{Generation: input.LifecycleGeneration, Digest: input.LifecycleDigest},
 			MaxWALBytes:          input.MaxWALBytes,
 			WALStartLSN:          input.WALStartLSN,
 			RefreshPredecessorID: refreshPredecessor,
@@ -119,6 +128,9 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.IncContactListCrawlPubkey("admission_deferred")
 		return settleUnused("database_pressure")
 	}
+	if errors.Is(err, store.ErrContactMutationHeld) {
+		return settleUnused("pressure_revoked")
+	}
 	if errors.Is(err, derivation.ErrContactCrawlHistoryBudget) {
 		metrics.IncContactListCrawlPubkey("admission_history_over_budget")
 		return settleUnused("history_budget")
@@ -139,4 +151,23 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		return settleUnused("precondition_changed")
 	}
 	return nil
+}
+
+// Both observations come from the same read-only host mount. Use the
+// original job deadline even when a later lease has been issued.
+func workerGraphAllowed(dir string, in jobs.ContactCrawlImportPayload, now time.Time) bool {
+	var graph contactlist.GraphPressure
+	var live contactlist.Lease
+	if _, err := contactlist.ReadControl(filepath.Join(dir, "admission.json"), &live); err != nil {
+		return false
+	}
+	if _, err := contactlist.ReadControl(filepath.Join(dir, "graph.json"), &graph); err != nil {
+		return false
+	}
+	valid := func(l contactlist.Lease) bool {
+		return l.Allow != nil && *l.Allow && l.Epoch != "" && l.MountID != "" && l.PGSystemID != "" && !l.ObservedAt.After(now) && now.Sub(l.ObservedAt) < 15*time.Second
+	}
+	return valid(live) && valid(graph.Lease) && graph.Mutate && graph.Epoch == live.Epoch && graph.PGSystemID == live.PGSystemID && graph.MountID == live.MountID &&
+		graph.Generation > 0 && graph.Generation == in.LifecycleGeneration && graph.Digest != "" && graph.Digest == in.LifecycleDigest && graph.Tier != nil && in.GraphTier != nil &&
+		*in.GraphTier >= 0 && *graph.Tier >= *in.GraphTier && *graph.Tier <= 4 && graph.Maintenance != nil && (!*graph.Maintenance || *in.GraphTier == 0 || in.Refresh) && now.Before(in.ValidUntil)
 }

@@ -795,3 +795,7 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 		})
 	}
 }
+
+func processContactCrawlImport(ctx context.Context, events *store.PostgresStore, handlers *derivation.Handlers, claim jobs.Job) error {
+	return processCrawlWithControl(ctx, events, handlers, claim, "")
+}

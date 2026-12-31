@@ -20,13 +20,7 @@ import (
 
 // The existing host admission mount communicates aggregate headroom only.
 // A heartbeat cannot nominate authors, relays, events or individual jobs.
-type graphPressure struct {
-	continuousLease
-	Generation  uint64 `json:"generation"`
-	Digest      string `json:"digest"`
-	Tier        *int   `json:"max_tier"`
-	Maintenance *bool  `json:"maintenance"`
-}
+type graphPressure = contactlist.GraphPressure
 
 func (g *continuousAdmission) graphWindow(path string, ref store.LifecycleProposalRef, now time.Time) (graphPressure, error) {
 	var p graphPressure
@@ -171,7 +165,13 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		metrics.IncContactListCrawlPubkey("admission_unchanged")
 		return "confirmed"
 	}
+	if !current.Mutate || !p.Mutate {
+		return fail("resource_deferred")
+	}
 	if err := a.handle(queueCtx, process, work, result.best, cooldown); err != nil {
+		if errors.Is(err, store.ErrContactMutationHeld) {
+			return fail("resource_deferred")
+		}
 		if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
 			return fail("retirement_full")
 		}

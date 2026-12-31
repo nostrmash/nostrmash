@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -29,13 +30,7 @@ const (
 
 var errContinuousHold = errors.New("continuous live admission held")
 
-type continuousLease struct {
-	Epoch      string    `json:"epoch"`
-	MountID    string    `json:"mount_id"`
-	PGSystemID string    `json:"postgres_system_id"`
-	ObservedAt time.Time `json:"observed_at"`
-	Allow      *bool     `json:"allow"`
-}
+type continuousLease = contactlist.Lease
 
 type continuousAdmission struct {
 	config    config.IngestorRuntimeConfig

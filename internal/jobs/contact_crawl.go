@@ -35,6 +35,7 @@ var (
 )
 
 type ContactCrawlImportPayload struct {
+	GraphTier           *int                      `json:"graph_tier,omitempty"`
 	LifecycleGeneration uint64                    `json:"lifecycle_generation,omitempty"`
 	LifecycleDigest     string                    `json:"lifecycle_digest,omitempty"`
 	Event               json.RawMessage           `json:"event"`

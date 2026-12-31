@@ -121,7 +121,7 @@ func TestAutonomousSeedRefreshToDurableSlot(t *testing.T) {
 			return graphPressure{}, errContinuousHold
 		}
 		tier, maintenance := 0, false
-		return graphPressure{continuousLease: continuousLease{ObservedAt: now}, Tier: &tier, Maintenance: &maintenance}, nil
+		return graphPressure{Lease: continuousLease{ObservedAt: now}, Mutate: true, Tier: &tier, Maintenance: &maintenance}, nil
 	}
 	run := func() string {
 		return dispatchContact(ctx, process, active, cfg, []string{relay}, []string{relay}, nil, false, guard, admission)
@@ -162,7 +162,7 @@ func TestGraphWindowRequiresTwoFreshMatchingObservations(t *testing.T) {
 	lease := continuousLease{"fresh", "8:1", "42", now, &ok}
 	writeContinuousLease(t, dir+"/live", lease)
 	ref := store.LifecycleProposalRef{Generation: 1, Digest: strings.Repeat("a", 64)}
-	p := graphPressure{lease, 1, ref.Digest, &tier, &maintenance}
+	p := graphPressure{Lease: lease, Generation: 1, Digest: ref.Digest, Tier: &tier, Maintenance: &maintenance, Mutate: true}
 	check := func(want bool) {
 		t.Helper()
 		raw, err := json.Marshal(p)

@@ -18,6 +18,7 @@ import (
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
 type ContactCrawlImportWork struct {
+	Control              func() bool
 	Authority            LifecycleProposalRef
 	MaxWALBytes          int64
 	WALStartLSN          string
@@ -144,6 +145,14 @@ func (s *PostgresStore) InsertCrawledContactList(
 		}
 	}
 	if !unchanged {
+		if work.Control != nil {
+			if !work.Control() {
+				return false, ErrContactMutationHeld
+			}
+			if err := contactPublicationWindow(ctx, tx); err != nil {
+				return false, err
+			}
+		}
 		if err := work.Preflight(ctx, tx, previous); err != nil {
 			return false, err
 		}
@@ -190,6 +199,14 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if wal > work.MaxWALBytes {
 		return false, fmt.Errorf("%w before commit: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes)
 	}
+	if work.Control != nil {
+		if err := contactPublicationWindow(ctx, tx); err != nil {
+			return false, err
+		}
+		if !work.Control() {
+			return false, ErrContactMutationHeld
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit crawl first import: %w", err)
 	}
@@ -227,4 +244,27 @@ func contactCrawlWALSince(ctx context.Context, db crawlWinnerReader, startLSN st
 		return 0, fmt.Errorf("first-import WAL insert location regressed")
 	}
 	return bytes, nil
+}
+
+// The publisher owns the exclusive session lock. Never block its work
+// behind a queued graph job. Count a bounded prefix including our writes.
+func contactPublicationWindow(ctx context.Context, tx pgx.Tx) error {
+	var granted bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(15704,1)`).Scan(&granted); err != nil {
+		return err
+	}
+	if !granted {
+		return ErrContactMutationHeld
+	}
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM qualified_audience_publication p
+ CROSS JOIN read_qualified_follower_count(NULL::text,true) r
+ WHERE p.singleton AND p.phase='ready' AND NOT p.invalidated AND p.expires_at>clock_timestamp()+interval '20 minutes'
+ AND r.status='ready' AND r.generation=p.generation)
+ AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 15360 LIMIT 1)`).Scan(&granted); err != nil {
+		return err
+	}
+	if !granted {
+		return ErrContactMutationHeld
+	}
+	return nil
 }

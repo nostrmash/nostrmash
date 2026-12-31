@@ -44,16 +44,32 @@ def stage(maximum, ratios, warnings):
 
 
 def external_checks(cfg, container):
-    if any(row.get("health") != "healthy" or
-           (row["role"] not in ("edge", "meilisearch") and row["source"] != cfg["revision"])
-           for row in REPORT(cfg["project"])):
-        return False
-    if PRESSURE["evaluate"](cfg["checks"], lambda q: PRESSURE["query_value"](cfg["prometheus"], q)):
+    roles = REPORT(cfg["project"])
+    if (len(roles) != 6 or {r["role"] for r in roles} !=
+            {"edge", "meilisearch", "worker", "trust_worker", "api", "ingestor"}
+            or any(row.get("health") != "healthy" or
+                   (row["role"] not in ("edge", "meilisearch") and row["source"] != cfg["revision"])
+                   for row in roles)):
+        return None
+    # Distinguish an observed error rate from a missing/stale sample.
+    # A degraded API allows only critical network observations. The
+    # admission lease, local latency and all other hard checks still apply.
+    query = lambda q: PRESSURE["query_value"](cfg["prometheus"], q)
+    other = [c for c in cfg["checks"] if c["name"] != "api_errors"]
+    if PRESSURE["evaluate"](other, query):
+        return None
+    api = next(c for c in cfg["checks"] if c["name"] == "api_errors")
+    if not 0 <= query(api["age_query"]) <= api["max_age_seconds"]:
+        return None
+    rate = query(api["query"])
+    if not api["min"] <= rate <= 1:
+        return None
+    if rate > api["max"]:
         return False
     # Leave renewal and drain exclusive access to background graph capacity.
     sql = """SELECT p.phase='ready' AND NOT p.invalidated AND r.status='ready'
-        AND r.generation=p.generation AND p.expires_at>now()+interval '60 minutes'
-        AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 199 LIMIT 1)
+        AND r.generation=p.generation AND p.expires_at>now()+interval '20 minutes'
+        AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 8192 LIMIT 1)
         AND NOT EXISTS(SELECT FROM pg_locks WHERE locktype='advisory'
                        AND classid=15704 AND objid=1 AND granted)
         FROM qualified_audience_publication p
@@ -63,7 +79,10 @@ def external_checks(cfg, container):
         container, "sh", "-ec",
         'exec psql -XAtq -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d postgres -c "$1"',
         "psql", sql], capture_output=True, text=True, timeout=3, check=True)
-    return result.stdout.strip() == "t"
+    value = result.stdout.strip()
+    if value not in ("t", "f"):
+        return None
+    return value == "t"
 
 
 class GraphOutput:
@@ -122,11 +141,12 @@ class GraphOutput:
                 return
             completed, self.pending = self.pending, None
             if (self.started >= self.quiet_since and 0 <= time.monotonic() - self.started < 9
-                    and completed.result()):
+                    and (mutate := completed.result()) is not None):
                 self.publish(self.output, self.gid, dict(
                     epoch=budget["epoch"], mount_id=budget["mount_id"], postgres_system_id=budget["postgres_system_id"],
                     generation=cfg["generation"], digest=cfg["digest"], observed_at=self.at.isoformat(),
-                    allow=True, max_tier=limits[0], maintenance=limits[1]))
+                    allow=True, mutate=mutate, max_tier=limits[0] if mutate else 0,
+                    maintenance=limits[1] or not mutate))
             else:
                 self.publish(self.output, self.gid, {"allow": False})
         self.started, self.at = now, sample["observed_at"]
