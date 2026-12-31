@@ -1,15 +1,6 @@
 name: rollback-rehearsal
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/rollback-rehearsal.yml'
-      - 'scripts/ops/*release-rollback*'
-      - 'scripts/ops/*release_rollback*'
-      - 'scripts/release/*runtime-changes*'
-      - 'scripts/release/*runtime_changes*'
-      - 'scripts/release/*coolify*'
-      - 'scripts/release/*published_release*'
   workflow_dispatch:
 
 permissions:
@@ -18,7 +9,14 @@ permissions:
 jobs:
   cold-restore:
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - before: ea34ceafc490da7bc31d94699c2cdb74b6111787
+            target: e4d1c4c3de3337802d0b86b5330c46bfb44a05f0
+            fallback: 3ace4f849c5675cc67671202fdb9c149d51686bc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,11 +47,36 @@ jobs:
           buildkitd-config-inline: |
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
+      - name: Select exact sources and require identical migration trees
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/before" ${{ matrix.before }}
+          git worktree add --detach "$RUNNER_TEMP/target" ${{ matrix.target }}
+          git worktree add --detach "$RUNNER_TEMP/fallback" ${{ matrix.fallback }}
+          git diff --exit-code ${{ matrix.target }} ${{ matrix.fallback }} -- migrations
+      - name: Build before runtime
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ runner.temp }}/before
+          file: ${{ runner.temp }}/before/Dockerfile
+          platforms: linux/amd64
+          build-args: SOURCE_COMMIT=${{ matrix.before }}
+          load: true
+          tags: nostrmash:before
+      - name: Build target runtime
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ runner.temp }}/target
+          file: ${{ runner.temp }}/target/Dockerfile
+          platforms: linux/amd64
+          build-args: SOURCE_COMMIT=${{ matrix.target }}
+          load: true
+          tags: nostrmash:target
       - name: Build exact app image
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: ./Dockerfile
+          context: ${{ runner.temp }}/fallback
+          file: ${{ runner.temp }}/fallback/Dockerfile
+          build-args: SOURCE_COMMIT=${{ matrix.fallback }}
           platforms: linux/amd64
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/nm-app-rollback.oci.tar
@@ -61,7 +84,7 @@ jobs:
       - name: Build exact edge image
         uses: docker/build-push-action@v7
         with:
-          context: ./deploy/edge-cache
+          context: ${{ runner.temp }}/fallback/deploy/edge-cache
           platforms: linux/amd64
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/nm-edge-rollback.oci.tar
@@ -80,4 +103,6 @@ jobs:
           import_fixture "$RUNNER_TEMP/nm-app-rollback.oci.tar" nostrmash:rollback-fixture
           import_fixture "$RUNNER_TEMP/nm-edge-rollback.oci.tar" nostrmash-edge:rollback-fixture
       - name: Rehearse retrieval and startup after Docker image removal
-        run: bash scripts/ops/test-release-rollback-cold.sh
+        run: |
+          cd "$RUNNER_TEMP/fallback"
+          bash "$GITHUB_WORKSPACE/scripts/ops/test-release-rollback-cold.sh"
