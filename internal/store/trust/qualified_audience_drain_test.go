@@ -206,3 +206,35 @@ func TestPublicQualificationExpiredEpochFence(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicQualificationPinsOnlyChangedVoters(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES (repeat('a',64));
+ INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops,refreshed_at)
+ VALUES (repeat('a',64),0,true,0,now()-interval '25 minutes'),
+        (repeat('b',64),1,false,1,now()-interval '25 minutes'),
+        (repeat('c',64),1,false,NULL,now()-interval '25 minutes')`)
+	advance := func(gen int64) {
+		t.Helper()
+		if p, err := s.AdvancePublicQualification(ctx, ""); err != nil || p.Generation != gen || p.Phase != "ready" || p.Voters != 2 {
+			t.Fatalf("generation %d got %+v %v", gen, p, err)
+		}
+	}
+	advance(1)
+	exec(`CREATE FUNCTION keep_voter() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF OLD.pubkey=repeat('a',64) THEN RAISE EXCEPTION 'rewrote stable voter'; END IF;
+ RETURN OLD; END; $$;
+ CREATE TRIGGER keep_seed BEFORE DELETE OR UPDATE ON qualified_audience_voters FOR EACH ROW EXECUTE FUNCTION keep_voter();
+ UPDATE trust_graph_snapshot SET refreshed_at=now(),genuine_min_hops=CASE left(pubkey,1) WHEN 'a' THEN 0 WHEN 'c' THEN 1 END`)
+	advance(2)
+	var valid bool
+	if err := pool.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(pubkey IN (repeat('a',64),repeat('c',64))) FROM qualified_audience_voters`).Scan(&valid); err != nil || !valid {
+		t.Fatalf("wrong pinned voters %v", err)
+	}
+}
