@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -141,4 +142,24 @@ func TestCrawlRetriesCanExcludeFailedRoutes(t *testing.T) {
 	if len(seen) != 4 {
 		t.Fatalf("route starvation %v", seen)
 	}
+}
+
+func TestContactRefreshEconomics(t *testing.T) {
+	const cohort = 20 + 3282 + 40176
+	day := float64(24 * time.Hour)
+	// At the measured mature cohort, stable refreshes including the
+	// critical two-route average must leave at least half the request ceiling.
+	need := func(tier, count int) float64 {
+		changed := contactRefreshDelay(tier, cohort, false)
+		stable := contactRefreshDelay(tier, cohort, true)
+		if tier > 0 && changed >= stable {
+			t.Fatal("no adaptation")
+		}
+		return float64(count) * day / float64(stable)
+	}
+	daily := 2*need(0, 20) + need(1, 3282) + need(2, 40176)
+	if daily > 720 || contactRefreshDelay(0, 100000, true) != 12*time.Hour {
+		t.Fatal(daily)
+	}
+	t.Logf("steady-state route requirement %.1f/day before retries and churn", daily)
 }

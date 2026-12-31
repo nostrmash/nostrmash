@@ -52,7 +52,7 @@ def external_checks(cfg, container):
                    for row in roles)):
         return None
     # Distinguish an observed error rate from a missing/stale sample.
-    # A degraded API allows only critical network observations. The
+    # A degraded API allows only critical lookups and existing-list confirmations. The
     # admission lease, local latency and all other hard checks still apply.
     query = lambda q: PRESSURE["query_value"](cfg["prometheus"], q)
     other = [c for c in cfg["checks"] if c["name"] != "api_errors"]
@@ -96,7 +96,8 @@ def external_checks(cfg, container):
 class GraphOutput:
     def __init__(self, path, output, budget, families, commitment, publish, gid):
         self.path = path
-        self.cfg = json.loads(path.read_text())
+        self.policy = path.read_text()
+        self.cfg = json.loads(self.policy)
         validate(self.cfg)
         self.budget, self.families, self.commitment = budget, families, commitment
         self.output, self.publish, self.gid = output, publish, gid
@@ -118,7 +119,7 @@ class GraphOutput:
         # At most one probe. Never wait for Docker or Prometheus in the
         # shared observer. A hold discards the prior result even after recovery.
         prior, self.previous = self.previous, sample
-        if not sample or not prior or json.loads(self.path.read_text()) != self.cfg:
+        if not sample or not prior or self.path.read_text() != self.policy:
             self.revoke()
             return
         now = sample["monotonic"]
@@ -161,7 +162,7 @@ class GraphOutput:
                     epoch=budget["epoch"], mount_id=budget["mount_id"], postgres_system_id=budget["postgres_system_id"],
                     generation=cfg["generation"], digest=cfg["digest"], observed_at=self.at.isoformat(),
                     allow=True, mutate=mutate,
-                    retire_unspent=mutate and cfg.get("retire_unspent") is True, max_tier=limits[0] if mutate else 0,
+                    retire_unspent=mutate and cfg.get("retire_unspent") is True, max_tier=limits[0] if mutate else min(limits[0], 2),
                     maintenance=limits[1] or not mutate))
             else:
                 self.publish(self.output, self.gid, {"allow": False})

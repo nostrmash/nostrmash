@@ -150,11 +150,8 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	}
 	queueCtx, stop := context.WithDeadline(ctx, end)
 	defer stop()
-	cooldown := [...]time.Duration{12, 48, 120, 336, 720}[work.Tier] * time.Hour
+	cooldown := contactRefreshDelay(work.Tier, work.Resident, result.best.event.ID == work.Predecessor)
 	if result.best.event.ID == work.Predecessor {
-		if work.Tier > 0 {
-			cooldown *= 2
-		}
 		if nostr.ParseEventAttributes(result.best.event.ID, result.best.event.Tags).Expired(now.Unix()) {
 			return fail("expired")
 		}
@@ -209,4 +206,24 @@ func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attemp
 		}
 	}
 	return routes
+}
+
+// Bound maintenance demand as the frontier fills. One minute separates
+// starts. Budget four turns per resident for a full stable refresh cycle
+// beyond the first hop, prioritizing direct links eight to one. These are
+// due times. The independent durable/network gates still own execution.
+func contactRefreshDelay(tier, resident int, stable bool) time.Duration {
+	if tier == 0 {
+		return 12 * time.Hour
+	}
+	base := [...]time.Duration{0, 48, 120, 336, 720}[tier] * time.Hour
+	floor := time.Duration(resident) * 2 * time.Minute
+	if tier == 1 {
+		floor /= 8
+	}
+	delay := max(base, floor)
+	if stable {
+		delay *= 2
+	}
+	return delay
 }

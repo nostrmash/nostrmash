@@ -17,6 +17,7 @@ type ContactDispatch struct {
 	Tier        int
 	Attempts    int
 	Routes      int
+	Resident    int
 }
 
 // A page is current only inside the expansion transaction. Never promote
@@ -129,6 +130,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		if work.Predecessor != "" {
 			work.Lane = "bounded_refresh"
 		}
+		work.Resident = resident
 		work.Routes = 1
 		if work.Tier == 0 && work.Attempts%2 == 1 {
 			work.Routes = min(room, 3)
