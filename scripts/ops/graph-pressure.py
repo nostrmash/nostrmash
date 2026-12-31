@@ -31,14 +31,18 @@ def validate(cfg):
         raise ValueError("unbound graph pressure policy")
 
 
-def stage(maximum, ratios, warnings):
-    # The physical and per-family measures include outstanding commitments.
-    pressure = max(ratios)
-    if pressure >= 1:
+def stage(maximum, room, warnings):
+    # The observer already charged outstanding work. Leave enough additional
+    # room to finish an in-flight maximum mutation and the entire retirement
+    # WAL queue, even if discovery is revoked at the following observation.
+    durable = min(room["postgres"], room["durable"])
+    if durable <= 512 << 20 or room["physical"] <= 1536 << 20 or room["search"] <= 0:
         return None
-    if pressure >= .95 or warnings:
+    # Use remaining usable PG space. Family thresholds remain visible in
+    # the resource report and cannot disable an otherwise funded workload.
+    if durable < 16_000_000_000 or room["search"] < 500_000_000 or "physical-capacity" in warnings:
         return min(maximum, 1), True
-    if pressure >= .9:
+    if durable < 32_000_000_000 or room["search"] < 1_000_000_000 or "durable-capacity" in warnings:
         return min(maximum, 2), False
     return maximum, False
 
@@ -94,17 +98,18 @@ def external_checks(cfg, container):
 
 
 class GraphOutput:
-    def __init__(self, path, output, budget, families, commitment, publish, gid):
+    def __init__(self, path, output, budget, capacity, publish, gid):
         self.path = path
         self.policy = path.read_text()
         self.cfg = json.loads(self.policy)
         validate(self.cfg)
-        self.budget, self.families, self.commitment = budget, families, commitment
+        self.budget, self.capacity = budget, capacity
         self.output, self.publish, self.gid = output, publish, gid
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         self.pending = self.previous = self.quiet_since = None
 
     def revoke(self):
+        self.started = -1
         self.quiet_since = None
         self.publish(self.output, self.gid, {"allow": False})
 
@@ -140,14 +145,7 @@ class GraphOutput:
         if now - self.quiet_since < 30:
             return
         budget, cfg = self.budget, self.cfg
-        ratios = [(sample["pg_bytes"] + sample["meili_bytes"] + self.commitment)
-                  / min(330_000_000_000, budget["durable_ceiling_bytes"]),
-                  (sample["meili_bytes"] + max(30_000_000, budget["meili_drain_bytes"])) / 10_000_000_000]
-        for name in ("graph_edges", "graph_lists", "graph_history"):
-            family = budget["families"][name]
-            used = sum(sample["tables"][t] for t in self.families[name])
-            ratios.append((used + family["outstanding_and_peak_bytes"]) / family["advisory_bytes"])
-        limits = stage(cfg["max_tier"], ratios, warnings)
+        limits = stage(cfg["max_tier"], self.capacity(budget, sample), warnings)
         if limits is None:
             self.revoke()
             return

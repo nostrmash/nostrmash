@@ -602,8 +602,7 @@ def main():
                     if not args.operating_policy:
                         raise ValueError("graph observation requires an operating lease")
                     create = runpy.run_path(str(Path(__file__).with_name("graph-pressure.py")))["GraphOutput"]
-                    graph = create(args.graph_policy, path, budget, FAMILIES,
-                                   max(WORK_BYTES, durable_commitment(budget)), PUBLISH, args.reader_gid)
+                    graph = create(args.graph_policy, path, budget, operating_capacity, PUBLISH, args.reader_gid)
                 except Exception as error:
                     print("graph disabled", type(error).__name__, file=sys.stderr, flush=True)
             run(budget, args.output, args.reader_gid, graph)
