@@ -178,12 +178,15 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		finish(t, work)
 	})
 	t.Run("accepts bounded large and empty first lists", func(t *testing.T) {
-		for _, size := range []int{64, 65, 166, 547, 1000, 3500, 0} {
+		for _, size := range []int{64, 65, 166, 547, 1000, 3500, 5000, 15000, 0} {
 			tags := make([][]string, 0, size)
 			for i := range size {
 				tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+1000)})
 			}
 			event := signedCrawlEvent(t, uint64(size+2), 110, tags)
+			if size >= 5000 {
+				receiveContactFixture(t, st, event)
+			}
 			started := time.Now()
 			_, work := stageWithBudget(t, event, 512<<20, false)
 			if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
@@ -193,6 +196,9 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			var wal int64
 			if err := pool.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),(payload->>'wal_start_lsn')::pg_lsn)::bigint FROM jobs WHERE id=$1`, work.ID).Scan(&wal); err != nil {
 				t.Fatal(err)
+			}
+			if size >= 5000 {
+				checkContactResponse(t, st, event)
 			}
 			t.Logf("first targets=%d bytes=%d elapsed=%v cluster_wal=%d", size, len(event.RawJSON), time.Since(started), wal)
 			finish(t, work)
@@ -640,11 +646,11 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 	})
 
 	t.Run("near envelope refresh removes only the changed edge", func(t *testing.T) {
-		tags := make([][]string, 3499)
+		tags := make([][]string, 14999)
 		for i := range tags {
 			tags[i] = []string{"p", fmt.Sprintf("%064x", i+1000)}
 		}
-		event := signedCrawlEvent(t, 3502, 111, tags)
+		event := signedCrawlEvent(t, 15002, 111, tags)
 		started := time.Now()
 		_, work := stageWithBudget(t, event, 512<<20, true)
 		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {

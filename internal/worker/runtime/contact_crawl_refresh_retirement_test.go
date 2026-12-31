@@ -80,7 +80,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			}
 			currentTags := [][]string{{"p", kept}, {"p", gained}}
 			if fixture.name == "balanced_near_envelope" {
-				for i := range 3498 {
+				for i := range 14998 {
 					tag := []string{"p", fmt.Sprintf("%064x", i+100)}
 					previousTags = append(previousTags, tag)
 					currentTags = append(currentTags, tag)

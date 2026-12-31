@@ -118,7 +118,7 @@ func crawlRefreshPredecessorTx(ctx context.Context, tx pgx.Tx, event model.Event
 	if json.Compact(&compact, raw) != nil {
 		return nil, "", false, nil
 	}
-	proof := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
+	proof := nostr.ValidateContactList(compact.Bytes(), nostr.Options{})
 	var projected []string
 	if !proof.Valid() || proof.Event.Kind != 3 || proof.Event.ID != predecessorID ||
 		proof.Event.Pubkey != event.Pubkey || proof.Event.CreatedAt != predecessorCreated ||

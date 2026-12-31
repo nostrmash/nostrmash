@@ -72,12 +72,16 @@ func fetchCrawlAuthors(ctx context.Context, fetcher crawlPageFetcher, routes map
 				if ctx.Err() != nil {
 					page.err = ctx.Err()
 				} else {
+					frameBytes := int64(257 << 10)
+					if kind == 3 {
+						frameBytes = nostr.ContactListWireBytes + 1024
+					}
 					filters := make([]backfill.PageRequest, 0, len(chunk))
 					for _, author := range chunk {
 						filters = append(filters, backfill.PageRequest{Kinds: []int{kind}, Authors: []string{author}, Limit: 1})
 					}
 					page.data, page.err = fetcher.FetchBoundedPage(ctx, relay, filters, backfill.PageLimits{
-						Timeout: 8 * time.Second, FrameBytes: 257 << 10, TotalBytes: 2 << 20, Frames: 32,
+						Timeout: 8 * time.Second, FrameBytes: frameBytes, TotalBytes: 2 << 20, Frames: 32,
 						WireReadBytes: crawlWireReadBytes, WireWriteBytes: crawlWireWriteBytes,
 					})
 				}
@@ -124,7 +128,11 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 		allowed[author] = crawlAuthorResult{complete: complete}
 	}
 	for _, payload := range page.data.Events {
-		event := nostr.ParseAndValidate(payload, nostr.Options{})
+		validate := nostr.ParseAndValidate
+		if kind == 3 {
+			validate = nostr.ValidateContactList
+		}
+		event := validate(payload, nostr.Options{})
 		if !event.Valid() {
 			complete = false
 			metrics.IncContactListCrawlPubkey("invalid_event")

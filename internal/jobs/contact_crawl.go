@@ -12,15 +12,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 const (
 	JobTypeContactCrawlImport  = "contact_crawl_first_import"
 	contactCrawlSlot           = JobTypeContactCrawlImport + ":slot"
 	ContactCrawlImportAttempts = 1
-	// Use the normal validated event envelope. JSONB spacing in the queue
+	// Use the bounded signed contact envelope. JSONB spacing in the queue
 	// and predecessor proof is removed before re-validating this limit.
-	ContactCrawlImportMaxBytes = 256 << 10
+	ContactCrawlImportMaxBytes = nostr.ContactListWireBytes
 	ContactCrawlImportDrain    = 15 * time.Second
 	ContactCrawlMaxRetirements = 32
 	ContactCrawlRetirementWAL  = 32 << 20

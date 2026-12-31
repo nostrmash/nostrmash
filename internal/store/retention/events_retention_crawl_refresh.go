@@ -20,7 +20,7 @@ import (
 const (
 	crawlRetireMaxChildren   = 512
 	crawlRetireMaxChildBytes = 512 << 10
-	crawlRetireMaxRawBytes   = 512 << 10 // bounded JSONB representation of a 256 KiB event
+	crawlRetireMaxRawBytes   = 2 * nostr.ContactListWireBytes
 	crawlRetireMaxPermit     = 15 * time.Second
 )
 
@@ -338,7 +338,7 @@ func checkCrawlRetirementWAL(ctx context.Context, db crawlRetireQueryRower, star
 // The coordinate is held and the accepted head has just been fenced.
 // Never discard the prior source on the strength of matching IDs alone.
 func verifyCrawlSuccessor(ctx context.Context, tx pgx.Tx, old string) error {
-	const limit = 256 << 10
+	const limit = nostr.ContactListWireBytes
 	var author, id string
 	var created int64
 	var raw, members []byte
@@ -360,7 +360,7 @@ func verifyCrawlSuccessor(ctx context.Context, tx pgx.Tx, old string) error {
 	if json.Compact(&compact, raw) != nil || json.Unmarshal(members, &targets) != nil || targets == nil {
 		return ErrCrawlRetirementDeferred
 	}
-	proof := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{MaxRawJSONBytes: limit})
+	proof := nostr.ValidateContactList(compact.Bytes(), nostr.Options{})
 	if !proof.Valid() || proof.Event.Kind != 3 || proof.Event.Pubkey != author || proof.Event.CreatedAt != created || proof.Event.ID != id ||
 		nostr.ParseEventAttributes(id, proof.Event.Tags).ExpiresAt != nil || !slices.Equal(contactlist.Targets(author, proof.Event.Tags), targets) {
 		return ErrCrawlRetirementDeferred

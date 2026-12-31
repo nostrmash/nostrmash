@@ -45,7 +45,7 @@ func processContactCrawlImport(ctx context.Context, events *store.PostgresStore,
 		metrics.IncContactListCrawlPubkey("admission_over_budget")
 		return settleUnused("payload_budget")
 	}
-	result := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
+	result := nostr.ValidateContactList(compact.Bytes(), nostr.Options{})
 	if !result.Valid() || result.Event.Kind != 3 || input.Author != result.Event.Pubkey || input.ClaimToken == "" || input.Cooldown <= 0 {
 		return fmt.Errorf("first-import reservation contains an invalid contact event")
 	}

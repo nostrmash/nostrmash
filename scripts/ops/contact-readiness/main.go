@@ -52,7 +52,7 @@ func check(c *websocket.Conn, sub string, s seed) string {
 			if returned == nil {
 				return "no_list"
 			}
-			head := nostr.ParseAndValidate(s.Head, nostr.Options{MaxRawJSONBytes: 1 << 20})
+			head := nostr.ValidateContactList(s.Head, nostr.Options{})
 			targets := contactlist.Targets(s.Pubkey, returned.Tags)
 			if returned.ID != s.ID || returned.CreatedAt != s.Created || s.Contacts == nil || !slices.Equal(targets, s.Contacts) || nostr.ParseEventAttributes(returned.ID, returned.Tags).Expired(time.Now().Unix()) || !s.Aligned || !head.Valid() || !reflect.DeepEqual(returned, head.Event) {
 				return "unconfirmed_head"
@@ -62,7 +62,7 @@ func check(c *websocket.Conn, sub string, s seed) string {
 		if kind != "EVENT" || len(msg) != 3 || returned != nil {
 			return "unexpected_result"
 		}
-		result := nostr.ParseAndValidate(msg[2], nostr.Options{MaxRawJSONBytes: 1 << 20})
+		result := nostr.ValidateContactList(msg[2], nostr.Options{})
 		if !result.Valid() || result.Event.Kind != 3 || result.Event.Pubkey != s.Pubkey {
 			return "invalid_event"
 		}
@@ -83,9 +83,9 @@ func main() {
 		os.Exit(1)
 	}
 	defer c.Close()
-	c.SetReadLimit(1 << 20)
+	c.SetReadLimit(2*nostr.ContactListWireBytes + 1024)
 	scan := bufio.NewScanner(os.Stdin)
-	scan.Buffer(nil, 2<<20)
+	scan.Buffer(nil, 4*nostr.ContactListWireBytes)
 	total, ready, expected := 0, 0, 0
 	for scan.Scan() {
 		var s seed
