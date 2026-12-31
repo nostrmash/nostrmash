@@ -129,6 +129,20 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		if err != nil {
 			return fmt.Errorf("select contact dispatch: %w", err)
 		}
+		// Check deletion evidence only for the one locked row, never for a
+		// full candidate page. Live settlement can also discharge the hint.
+		if work.DeferredID != "" {
+			tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl SET deferred_id=NULL,deferred_created_at=NULL,deferred_expires_at=NULL
+ WHERE pubkey=$1 AND (deferred_expires_at<=extract(epoch FROM statement_timestamp())
+ OR relay_intel_deleted(pubkey,3,'',deferred_id,deferred_created_at)
+ OR ($2::text<>'' AND ($3>deferred_created_at OR ($3=deferred_created_at AND $2<=deferred_id))))`, work.Pubkey, work.Predecessor, work.PredecessorAt)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 1 {
+				work.DeferredID, work.DeferredAt = "", 0
+			}
+		}
 		work.Lane = "first_import"
 		if work.Predecessor != "" {
 			work.Lane = "bounded_refresh"
@@ -153,7 +167,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 const contactDispatchSQL = `
 WITH critical AS MATERIALIZED (
  SELECT q.pubkey,0 AS tier FROM trust_seeds s JOIN contact_list_crawl q USING(pubkey)
- WHERE s.is_active AND ($6::boolean OR q.last_error IS DISTINCT FROM 'available_deferred') AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
+ WHERE s.is_active AND ($6::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
  AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
  ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
@@ -163,7 +177,7 @@ WITH critical AS MATERIALIZED (
         CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier
  FROM contact_list_crawl q LEFT JOIN trust_graph_snapshot g USING(pubkey)
  LEFT JOIN contact_lists_latest l USING(pubkey)
- WHERE $1::int>0 AND ($6::boolean OR q.last_error IS DISTINCT FROM 'available_deferred') AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
+ WHERE $1::int>0 AND ($6::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
  AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.is_active AND s.pubkey=q.pubkey)
  AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
@@ -270,14 +284,14 @@ func (s *PostgresStore) ReserveContactRetirementWindow(ctx context.Context, ref 
 
 // DeferContactChange settles a network observation with no job. The leased
 // author is the only row touched. A later retry still needs the signed event.
-func (a *LiveLifecycle) DeferContactChange(ctx context.Context, work ContactDispatch, id string, createdAt int64) error {
+func (a *LiveLifecycle) DeferContactChange(ctx context.Context, work ContactDispatch, id string, createdAt int64, expiresAt *int64) error {
 	return a.finishContactListClaim(ctx, work.ContactListCrawlEntry, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl
- SET deferred_id=$3, deferred_created_at=$4, last_error='available_deferred',
+ SET deferred_id=$3, deferred_created_at=$4,deferred_expires_at=$5, last_error='available_deferred',
  next_eligible_at=now()+interval '60 seconds',updated_at=now(), lease_token=NULL,lease_until=NULL
  WHERE pubkey=$1 AND lease_token=$2::uuid AND lease_until>statement_timestamp()
  AND (deferred_id IS NULL OR deferred_created_at<$4 OR (deferred_created_at=$4 AND deferred_id>=$3))
- AND NOT relay_intel_deleted($1,3,'',$3,$4)`, work.Pubkey, work.Token, id, createdAt)
+ AND NOT relay_intel_deleted($1,3,'',$3,$4)`, work.Pubkey, work.Token, id, createdAt, expiresAt)
 		if err != nil {
 			return err
 		}

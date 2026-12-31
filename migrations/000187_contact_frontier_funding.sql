@@ -13,4 +13,5 @@ ALTER TABLE contact_list_crawl_cursor
 -- This hint prevents an older relay result from extending the refresh timer.
 ALTER TABLE contact_list_crawl
     ADD COLUMN deferred_id text,
-    ADD COLUMN deferred_created_at bigint;
+    ADD COLUMN deferred_created_at bigint,
+    ADD COLUMN deferred_expires_at bigint;

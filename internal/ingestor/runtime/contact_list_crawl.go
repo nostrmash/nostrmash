@@ -138,7 +138,8 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	}
 	now := time.Now()
 	candidate := result.best.event
-	if nostr.ParseEventAttributes(candidate.ID, candidate.Tags).Expired(now.Unix()) {
+	attrs := nostr.ParseEventAttributes(candidate.ID, candidate.Tags)
+	if attrs.Expired(now.Unix()) {
 		return fail("expired")
 	}
 	if work.Predecessor != "" && crawlEventWins(&nostr.Event{ID: work.Predecessor, CreatedAt: work.PredecessorAt}, candidate) ||
@@ -151,7 +152,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		}
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		if err := st.DeferContactChange(release, work, candidate.ID, candidate.CreatedAt); err != nil {
+		if err := st.DeferContactChange(release, work, candidate.ID, candidate.CreatedAt, attrs.ExpiresAt); err != nil {
 			return fail("recheck_deferred")
 		}
 		metrics.IncContactListCrawlPubkey("available_deferred")

@@ -730,6 +730,7 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 	tag, err := q.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_fetched_at = now(), last_complete_at = now(), found_list = $2, last_error = NULL,
+ deferred_id=NULL, deferred_created_at=NULL, deferred_expires_at=NULL,
 		    consecutive_failures = 0,
 		    next_eligible_at = now() + make_interval(secs => CASE
 		        WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $3 * 0.75
@@ -746,6 +747,9 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 		    expansion_event_id = CASE WHEN $2 THEN $5 ELSE expansion_event_id END,
 		    expansion_max_hops = CASE WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $6 ELSE expansion_max_hops END
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
+ AND (deferred_id IS NULL OR deferred_id=$5 OR EXISTS (
+ SELECT FROM contact_lists_latest l WHERE l.pubkey=$1 AND l.event_id=$5 AND
+ (l.created_at>deferred_created_at OR (l.created_at=deferred_created_at AND l.event_id<=deferred_id))))
 	`, entry.Pubkey, found, max(0, cooldown.Seconds()), entry.Token, winner, maxHops)
 	if err != nil {
 		return err

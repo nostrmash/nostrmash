@@ -239,3 +239,59 @@ func TestContactFundingAndDetachedPriority(t *testing.T) {
 		t.Fatal("network funding did not recover independently", err)
 	}
 }
+
+func TestContactDispatchDeferredBoundary(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey,is_active) VALUES(repeat('a',64),true)`)
+	a, err := NewPostgresStore(pool).OpenLiveLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func(mutate bool) ContactDispatch {
+		t.Helper()
+		exec(`UPDATE contact_list_crawl_cursor SET dispatch_after=NULL; UPDATE contact_list_crawl SET next_eligible_at=now()`)
+		w, err := a.ClaimContactDispatch(ctx, 0, 20, 2, false, mutate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	w := claim(false)
+	id := strings.Repeat("b", 64)
+	if err := a.DeferContactChange(ctx, w, id, 100, nil); err != nil {
+		t.Fatal(err)
+	}
+	w = claim(true)
+	if w.DeferredID != id {
+		t.Fatal("lost boundary")
+	}
+	if err := a.MarkContactListCrawlFailed(ctx, w.ContactListCrawlEntry, time.Minute, context.DeadlineExceeded); err != nil {
+		t.Fatal(err)
+	}
+	if claim(false).Pubkey != "" {
+		t.Fatal("stale retry lost funding gate")
+	}
+	exec(`INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json) VALUES('deletion',repeat('a',64),5,101,'fixture','','{}');
+ INSERT INTO deletion_events(event_id,deleter_pubkey,target_event_id,created_at,derivation_version)
+ VALUES('deletion',repeat('a',64),repeat('b',64),101,1)`)
+	w = claim(true)
+	if w.Pubkey == "" || w.DeferredID != "" {
+		t.Fatal("deleted hint survived")
+	}
+	past := int64(102)
+	if err := a.DeferContactChange(ctx, w, strings.Repeat("c", 64), 101, &past); err != nil {
+		t.Fatal(err)
+	}
+	w = claim(false)
+	if w.Pubkey == "" || w.DeferredID != "" {
+		t.Fatal("expired hint survived")
+	}
+}
