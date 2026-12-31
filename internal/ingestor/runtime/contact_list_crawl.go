@@ -92,6 +92,9 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 		delay := max(cfg.RetryDelay, 30*time.Minute)
+		if reason == "transport_limit" {
+			delay = max(delay, 6*time.Hour)
+		}
 		if reason == "no_candidate" {
 			delay = max(delay, [...]time.Duration{6, 48, 120, 168, 168}[work.Tier]*time.Hour)
 		}
@@ -126,6 +129,9 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 		return fail("no_route")
 	}
 	result := fetchCrawlAuthors(finite, guard, map[string][]string{work.Pubkey: routes}, 3)[work.Pubkey]
+	if result.capped {
+		return fail("transport_limit")
+	}
 	if result.rejected {
 		return fail("invalid_page")
 	}

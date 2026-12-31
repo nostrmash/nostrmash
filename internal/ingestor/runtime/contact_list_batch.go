@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
@@ -36,6 +37,7 @@ type crawlAuthorResult struct {
 	best     crawlCandidate
 	complete bool
 	rejected bool
+	capped   bool
 }
 
 type crawlRelayPage struct {
@@ -103,6 +105,7 @@ func fetchCrawlAuthors(ctx context.Context, fetcher crawlPageFetcher, routes map
 
 func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPage, kind int) {
 	complete := page.err == nil && page.data.EOSESeen
+	capped := errors.Is(page.err, backfill.ErrRelayPageCapped) || errors.Is(page.err, websocket.ErrReadLimit)
 	state := "complete"
 	if !complete {
 		switch {
@@ -110,7 +113,7 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 			state = "throttled"
 		case errors.Is(page.err, backfill.ErrRelayPageClosed):
 			state = "closed"
-		case errors.Is(page.err, backfill.ErrRelayPageCapped):
+		case capped:
 			state = "capped"
 		case errors.Is(page.err, errCrawlRelayCoolingDown):
 			state = "cooldown"
@@ -128,6 +131,11 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 		allowed[author] = crawlAuthorResult{complete: complete}
 	}
 	for _, payload := range page.data.Events {
+		if kind == 3 && len(payload) > nostr.ContactListWireBytes {
+			capped = true
+			complete = false
+			continue
+		}
 		validate := nostr.ParseAndValidate
 		if kind == 3 {
 			validate = nostr.ValidateContactList
@@ -156,6 +164,7 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 	}
 	for _, key := range page.authors {
 		merged := result[key]
+		merged.capped = merged.capped || capped
 		sample := allowed[key]
 		merged.complete = merged.complete && sample.complete && complete
 		merged.rejected = merged.rejected || !complete && page.err == nil && page.data.EOSESeen

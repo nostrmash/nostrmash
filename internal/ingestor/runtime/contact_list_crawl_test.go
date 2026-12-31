@@ -163,3 +163,17 @@ func TestContactRefreshEconomics(t *testing.T) {
 	}
 	t.Logf("steady-state route requirement %.1f/day before retries and churn", daily)
 }
+
+func TestCappedObservationCannotBecomeAnEmptyList(t *testing.T) {
+	for _, page := range []crawlRelayPage{
+		{err: backfill.ErrRelayPageCapped},
+		{data: backfill.PageResult{EOSESeen: true, Events: [][]byte{make([]byte, nostr.ContactListWireBytes+1)}}},
+	} {
+		page.authors = []string{"author"}
+		results := map[string]crawlAuthorResult{"author": {complete: true}}
+		mergeCrawlRelayPage(results, page, 3)
+		if got := results["author"]; got.complete || !got.capped || got.best.event != nil {
+			t.Fatal(got)
+		}
+	}
+}
