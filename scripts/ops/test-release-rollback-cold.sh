@@ -93,6 +93,32 @@ for image in "$app" "$edge"; do
   fi
 done
 
+# Disposable mixed-version recovery. Keep the same database throughout.
+compose() { docker compose -f "$scratch/fixture.yml" "$@"; }
+query() { compose exec -T postgres psql -v ON_ERROR_STOP=1 -XAtq -U fixture -d fixture "$@"; }
+compose up -d --wait postgres
+opts=(--network "${project}_default" -e DATABASE_URL=postgres://fixture:local-fixture-only@postgres:5432/fixture -e MIGRATE_ON_BOOT=false -e MEILI_ENABLED=false -e HTTP_ADDR=:8080)
+docker run --rm "${opts[@]}" nostrmash:before /app/migrate
+query <<'SQL'
+INSERT INTO replaceable_event_purge(event_id,created_at,crawl_retire_wal_bytes,crawl_retire_reserved_at)
+ SELECT lpad(to_hex(i),64,'0'),i,33554432,now() FROM generate_series(1,7) i;
+INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at) VALUES(repeat('c',64),1,now());
+SQL
+docker run --rm "${opts[@]}" nostrmash:target /app/migrate
+test "$(query -c 'SELECT migration_id FROM schema_migrations_audit ORDER BY migration_id DESC LIMIT 1')" = "$schema"
+query -c 'DELETE FROM replaceable_event_purge WHERE created_at<=7'
+if [[ $schema == migrations/000187* ]]; then
+  query -c "UPDATE contact_list_crawl SET deferred_id=repeat('a',64),deferred_created_at=11 WHERE pubkey=repeat('c',64)"
+fi
+docker run --name new-api -d "${opts[@]}" nostrmash:target
+for i in {1..60};do
+  if docker exec new-api wget -qO- http://127.0.0.1:8080/ready;then break;fi
+  sleep 2
+done
+docker exec new-api wget -qO- http://127.0.0.1:8080/ready
+docker stop new-api
+docker rm new-api
+
 python3 scripts/ops/release-rollback.py verify "$scratch/archives/$source" \
   --source "$source" --schema "$schema" --restore-compose "$scratch/restore.json"
 docker load --input "$scratch/archives/$source/images.tar.gz"
@@ -107,3 +133,9 @@ if [[ $(docker compose -f "$scratch/restore.json" exec -T api printenv ROLLBACK_
 fi
 test "$(docker compose -f "$scratch/restore.json" exec -T postgres psql -XAt -U fixture -d fixture \
   -c 'SELECT migration_id FROM schema_migrations_audit ORDER BY migration_id DESC LIMIT 1')" = "$schema"
+test "$(query -c 'SELECT sum(crawl_retire_wal_bytes) FROM replaceable_event_purge WHERE crawl_retire_spent_at IS NULL')" = 234881024
+test "$(query -c "SELECT hop FROM contact_list_crawl WHERE pubkey=repeat('c',64)")" = 1
+if [[ $schema == migrations/000187* ]]; then
+  test "$(query -c "SELECT deferred_created_at FROM contact_list_crawl WHERE deferred_id=repeat('a',64)")" = 11
+fi
+echo "Recovered $schema with 7 unspent obligations and frontier on exact fallback $source"
