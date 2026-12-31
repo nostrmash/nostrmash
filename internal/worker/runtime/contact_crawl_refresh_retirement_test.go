@@ -390,7 +390,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer guard.Rollback(ctx)
+				defer func() { _ = guard.Rollback(ctx) }()
 				if _, err := guard.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('nostrmash-author-recent-delete'))`); err != nil {
 					t.Fatal(err)
 				}
