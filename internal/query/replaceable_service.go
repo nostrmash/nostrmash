@@ -120,3 +120,21 @@ func (s Service) GetLongFormThreadATagReplies(
 	}
 	return nil, unsupportedCapabilityError("long form replies by a-tag")
 }
+
+type signedContactCapability interface {
+	LocalSignedContactList(context.Context, string) (json.RawMessage, error)
+}
+
+// LocalContactList preserves the existing zero-or-one response shape. The
+// production store must implement signedContactCapability at compile time.
+func (s Service) LocalContactList(ctx context.Context, author string) ([]json.RawMessage, error) {
+	if r := s.capabilities.replaceable.contact; r != nil {
+		raw, err := r.LocalSignedContactList(ctx, author)
+		if err != nil || len(raw) == 0 {
+			return nil, err
+		}
+		return []json.RawMessage{raw}, nil
+	}
+	// Reduced readers implement the legacy exact lookup only.
+	return s.GetRecentEventsByKindAndPubkey(ctx, 3, author, 1)
+}
