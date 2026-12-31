@@ -594,19 +594,23 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 
 		expireFixtureGrant(work)
 
-		tags := make([][]string, 0, store.ContactCrawlFirstImportMaxTargets-1)
-		for i := range store.ContactCrawlFirstImportMaxTargets - 1 {
-			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+4000)})
+		// A returned winner retains its original scoped retirement debt.
+		if _, err := pool.Exec(ctx, `INSERT INTO replaceable_event_purge(event_id,created_at,crawl_retire_wal_bytes,crawl_retire_reserved_at)
+         VALUES($1,$2,$3,now())`, next.ID, now, jobs.ContactCrawlRetirementWAL); err != nil {
+			t.Fatal(err)
 		}
-		oversized := signedCrawlEvent(t, 11, now+1, tags)
-		_, work = stageWithBudget(t, oversized, fixtureWAL, true)
+		third := signedCrawlEvent(t, 11, now+1, [][]string{{"p", added}})
+		_, work = stageWithBudget(t, third, fixtureWAL, true)
 		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
 			t.Fatal(err)
 		}
-		checkCanonical(t, oversized, false, 0)
+		checkCanonical(t, third, false, 0)
 		finish(t, work)
-
 		expireFixtureGrant(work)
+		// Clear only the synthetic debt for the independent corruption fixture.
+		if _, err := pool.Exec(ctx, `UPDATE replaceable_event_purge SET crawl_retire_wal_bytes=NULL,crawl_retire_reserved_at=NULL WHERE event_id=$1`, next.ID); err != nil {
+			t.Fatal(err)
+		}
 
 		if _, err := pool.Exec(ctx, `
 			UPDATE follower_edges SET source_event_id = $1

@@ -1,10 +1,13 @@
 package retention
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -12,6 +15,15 @@ import (
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 )
 
+type minimumRefresh struct {
+	IncrementalStatsReverser
+	refreshed []string
+}
+
+func (m *minimumRefresh) RefreshProfileTimeJoinedTx(_ context.Context, _ pgx.Tx, keys []string) error {
+	m.refreshed = keys
+	return nil
+}
 func TestCrawlRetirementParentLockAndRollback(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "scoped retirement"), "crawl_retirement_lock")
@@ -62,6 +74,20 @@ func TestCrawlRetirementParentLockAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Simulate the winner sequence after a successor is deleted and a
+	// subsequent live write replaces the restored predecessor.
+	for _, id := range []string{old, current} {
+		if _, err := pool.Exec(ctx, `UPDATE replaceable_state SET event_id=$1,created_at=(SELECT created_at FROM events WHERE id=$1) WHERE pubkey=$2 AND kind=3`, id, author); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM replaceable_event_purge WHERE event_id=$1`, old); err != nil {
+			t.Fatal(err)
+		}
+		var preserved bool
+		if err := pool.QueryRow(ctx, `SELECT crawl_retire_spent_at=$2 AND crawl_retire_attempts=1 FROM replaceable_event_purge WHERE event_id=$1`, old, spentAt).Scan(&preserved); err != nil || !preserved {
+			t.Fatalf("reservation lost on re-promotion: %v", err)
+		}
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -93,8 +119,14 @@ func TestCrawlRetirementParentLockAndRollback(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("scoped probe got %d children: %v", n, err)
 	}
-	if err := deleteCrawlRetirementPredecessor(ctx, tx, old, spentAt); err != nil {
+	r := New(pool)
+	checker := &minimumRefresh{}
+	r.SetIncrementalStatsReverser(checker)
+	if err := r.deleteCrawlRetirementPredecessor(ctx, tx, old, spentAt); err != nil {
 		t.Fatal(err)
+	}
+	if len(checker.refreshed) != 1 || checker.refreshed[0] != author {
+		t.Fatal("missing profile minimum refresh")
 	}
 	var removed bool
 	if err := tx.QueryRow(ctx, `
