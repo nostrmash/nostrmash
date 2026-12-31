@@ -1,8 +1,20 @@
 package metrics
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"slices"
+
+	"github.com/prometheus/client_golang/prometheus"
+)
 
 var (
+	threadFailureCauses = []string{
+		"busy", "incomplete", "timeout", "canceled", "other",
+		"writer_caller_busy", "writer_rate_limited", "writer_timeout", "writer_follow_up", "writer_other",
+	}
+	threadFailures = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_native_thread_focus_failures_total",
+		Help: "Temporary native thread focus failures after the second local miss, before HTTP response handling.",
+	}, []string{"cause"})
 	directReuse = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nostrmash_direct_http_reuse_total", Help: "Primary note GET responses reused without executing the handler for this caller.",
 	}, []string{"surface", "source"})
@@ -18,7 +30,7 @@ var (
 )
 
 func registerDirectRequests() {
-	registry.MustRegister(directReceived, directInFlight, directFinished, directReuse)
+	registry.MustRegister(directReceived, directInFlight, directFinished, directReuse, threadFailures)
 }
 
 // DirectRequests caches the finite label set once at API startup. Other
@@ -31,6 +43,9 @@ type DirectRequests struct {
 
 func NativeRequests() map[string]*DirectRequests {
 	ensureRegistered()
+	for _, cause := range threadFailureCauses {
+		threadFailures.WithLabelValues(cause)
+	}
 	directReuse.WithLabelValues("note_summary", "cache")
 	directReuse.WithLabelValues("note_summary", "flight")
 	result := map[string]*DirectRequests{}
@@ -46,6 +61,15 @@ func NativeRequests() map[string]*DirectRequests {
 		result[surface] = series
 	}
 	return result
+}
+
+// IncNativeThreadFocusFailure counts query outcomes independently of HTTP status.
+func IncNativeThreadFocusFailure(cause string) {
+	ensureRegistered()
+	if !slices.Contains(threadFailureCauses, cause) {
+		cause = "other"
+	}
+	threadFailures.WithLabelValues(cause).Inc()
 }
 
 func (d *DirectRequests) Begin() {

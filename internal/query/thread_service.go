@@ -78,6 +78,7 @@ func (s threadService) loadHead(ctx context.Context, id string, maxDepth int) (T
 				!errors.Is(observationErr, readmodel.ErrLookupReadThrough) &&
 				!errors.Is(observationErr, readmodel.ErrLookupTrustExcluded) &&
 				!errors.Is(observationErr, readmodel.ErrLookupOutsideRetention) {
+				observeNativeThreadFailure(observationErr)
 				return view, readmodel.ErrDirectLookupUnavailable
 			}
 			observePrimalLookup(ctx, readmodel.FallbackThreadFocus, fallbackFailureResult(observationErr))
