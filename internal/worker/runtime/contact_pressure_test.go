@@ -17,7 +17,7 @@ func TestWorkerGraphAuthority(t *testing.T) {
 	yes, no, tier := true, false, 1
 	lease := contactlist.Lease{Epoch: "A", MountID: "1:2", PGSystemID: "34", ObservedAt: now, Allow: &yes}
 	g := contactlist.GraphPressure{Lease: lease, Generation: 1, Digest: strings.Repeat("a", 64), Tier: &tier, Maintenance: &no, Mutate: true}
-	payload := jobs.ContactCrawlImportPayload{LifecycleGeneration: 1, LifecycleDigest: g.Digest, ValidUntil: now.Add(15 * time.Second), GraphTier: &tier}
+	payload := jobs.ContactCrawlImportPayload{LifecycleGeneration: 1, LifecycleDigest: g.Digest, ValidUntil: now.Add(15 * time.Second), GraphTier: &tier, GraphEpoch: lease.Epoch, GraphMount: lease.MountID, GraphPG: lease.PGSystemID}
 	publish := func(file string, value any) {
 		t.Helper()
 		raw, err := json.Marshal(value)
@@ -37,6 +37,12 @@ func TestWorkerGraphAuthority(t *testing.T) {
 		}
 	}
 	check(true)
+	for _, field := range []*string{&payload.GraphEpoch, &payload.GraphMount, &payload.GraphPG} {
+		original := *field
+		*field = "another"
+		check(false)
+		*field = original
+	}
 	g.Mutate = false
 	check(false)
 	g.Mutate = true

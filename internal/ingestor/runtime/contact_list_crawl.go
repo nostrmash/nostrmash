@@ -37,7 +37,7 @@ func (g *continuousAdmission) graphWindow(path string, ref store.LifecyclePropos
 type crawlRecoveryAdmission struct {
 	window    func(time.Time) (graphPressure, error)
 	checkSlot func(context.Context, string) error
-	handle    func(context.Context, string, store.ContactDispatch, crawlCandidate, time.Duration) error
+	handle    func(context.Context, string, store.ContactDispatch, crawlCandidate, time.Duration, graphPressure) error
 }
 
 func runContactListCrawlLoop(ctx context.Context, log *slog.Logger, st *store.LiveLifecycle, cfg config.IngestorContactCrawlConfig,
@@ -49,8 +49,7 @@ func runContactListCrawlLoop(ctx context.Context, log *slog.Logger, st *store.Li
 	rand.Read(boot[:])
 	process := hex.EncodeToString(boot[:])
 	guard := &crawlBackoff{fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState)}
-	ticker := time.NewTicker(cfg.Interval)
-	defer ticker.Stop()
+	// Wait after the claim. A fixed ticker races the database dispatch deadline.
 	defer metrics.SetContactListCrawlRunning(false)
 	for ctx.Err() == nil {
 		outcome := dispatchContact(ctx, process, st, cfg, fallback, allow, disabled, tls, guard, admission)
@@ -62,7 +61,7 @@ func runContactListCrawlLoop(ctx context.Context, log *slog.Logger, st *store.Li
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(cfg.Interval):
 		}
 	}
 }
@@ -122,7 +121,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	if limit < 1 || len(approved) == 0 {
 		return fail("no_route")
 	}
-	routes := crawlRoutes(preferred, fallback, approved, tls, limit, work.Attempts)
+	routes := crawlRoutes(preferred, fallback, approved, tls, limit, work.Attempts, work.Tier == 0)
 	if len(routes) == 0 {
 		return fail("no_route")
 	}
@@ -168,7 +167,7 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 	if !current.Mutate || !p.Mutate {
 		return fail("resource_deferred")
 	}
-	if err := a.handle(queueCtx, process, work, result.best, cooldown); err != nil {
+	if err := a.handle(queueCtx, process, work, result.best, cooldown, current); err != nil {
 		if errors.Is(err, store.ErrContactMutationHeld) {
 			return fail("resource_deferred")
 		}
@@ -189,16 +188,16 @@ func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycl
 // A failing preferred route must not veto an alternative indefinitely.
 // The first pass reserves fallback space. Subsequent passes interleave
 // complete fan-out with rotating single-route checks.
-func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attempt int) []string {
+func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attempt int, critical bool) []string {
 	all := selectContactCrawlRelays(preferred, fallback, approved, nil, tls, len(approved))
 	if len(all) == 0 || limit < 1 {
 		return nil
 	}
+	if attempt > 0 && critical && attempt%2 == 0 {
+		return []string{all[(attempt/2-1)%len(all)]}
+	}
 	if attempt > 0 && limit == 1 {
 		return []string{all[(attempt-1)%len(all)]}
-	}
-	if attempt > 0 && attempt%2 == 0 {
-		return []string{all[(attempt/2-1)%len(all)]}
 	}
 	routes := all[:min(len(all), limit)]
 	if len(routes) == limit && limit > 1 {

@@ -127,7 +127,11 @@ func TestCrawlRetriesCanExcludeFailedRoutes(t *testing.T) {
 	approved := append(preferred, fallback...)
 	seen := map[string]bool{}
 	for attempt := 1; attempt <= 8; attempt++ {
-		routes := crawlRoutes(preferred, fallback, approved, true, 3, attempt)
+		limit := 3
+		if attempt%2 == 0 {
+			limit = 1
+		}
+		routes := crawlRoutes(preferred, fallback, approved, true, limit, attempt, true)
 		if len(routes) == 1 {
 			seen[routes[0]] = true
 		} else if len(routes) != 3 || routes[2] != fallback[0] {

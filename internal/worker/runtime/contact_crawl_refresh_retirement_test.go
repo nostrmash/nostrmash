@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nostrmash/nostrmash/internal/config"
+	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/derivation"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
@@ -45,6 +46,8 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 		{name: "invalid_surviving_signature", wantError: retention.ErrCrawlRetirementDeferred},
 		{name: "misaligned_timestamp", wantError: retention.ErrCrawlRetirementDeferred},
 		{name: "balanced"},
+		{name: "balanced_publisher_busy"},
+		{name: "balanced_expired_publication"},
 		{name: "balanced_near_envelope"},
 		{name: "balanced_large_verified_profile"},
 		{name: "historical_bridged_predecessor", bridged: true},
@@ -205,6 +208,33 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				Process: strings.Repeat("a", 32), Author: current.Pubkey, PredecessorEventID: previous.ID, CandidateEventID: current.ID,
 				ExpiresAt: payload.ValidUntil, MaxWALBytes: (1 << 63) - 1, RetirementWALBytes: 32 << 20,
 			}
+			var controlDir string
+			var unlock func()
+			if strings.HasPrefix(fixture.name, "balanced") {
+				controlDir = t.TempDir()
+				yes, no, tier := true, false, 0
+				payload.GraphTier = &tier
+				grant.MaxWALBytes = 512 << 20
+				lease := contactlist.Lease{Epoch: "trial", MountID: "1:2", PGSystemID: "34", ObservedAt: observedAt, Allow: &yes}
+				payload.GraphEpoch, payload.GraphMount, payload.GraphPG = lease.Epoch, lease.MountID, lease.PGSystemID
+				g := contactlist.GraphPressure{Lease: lease, Generation: authority.Generation, Digest: authority.Digest, Tier: &tier, Maintenance: &no, Mutate: true}
+				for name, obj := range map[string]any{"admission.json": lease, "graph.json": g} {
+					raw, err := json.Marshal(obj)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(controlDir+"/"+name, raw, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := pool.Exec(ctx, `INSERT INTO qualified_audience_count_seal(generation) VALUES(1);
+                UPDATE qualified_audience_publication SET generation=1,phase='ready',snapshot_at=now(),published_at=now(),electorate_at=now(),expires_at=now()+interval '2 hours',moderation_revision=(SELECT revision FROM qualified_audience_moderation),invalidated=false`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, "INSERT INTO qualified_audience_voters(pubkey) VALUES($1)", current.Pubkey); err != nil {
+					t.Fatal(err)
+				}
+			}
 			firstImport := payload
 			firstImport.PermitProcess, firstImport.MaxWALBytes = grant.Process, grant.MaxWALBytes
 			firstImport.Refresh, firstImport.RetirementWALBytes = true, grant.RetirementWALBytes
@@ -283,12 +313,44 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				}
 				return size
 			}
+			if fixture.name == "balanced_publisher_busy" {
+				publisher, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				unlock = func() { _ = publisher.Rollback(ctx) }
+				defer unlock()
+				if _, err := publisher.Exec(ctx, "SELECT pg_advisory_xact_lock(15704,1)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fixture.name == "balanced_expired_publication" {
+				if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET expires_at=now()"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			refreshWAL, refreshStart := walPosition(), time.Now()
-			if err := processContactCrawlImport(ctx, st, handlers, work[0]); err != nil {
+			if err := processCrawlWithControl(ctx, st, handlers, work[0], controlDir); err != nil {
 				t.Fatal(err)
 			}
 			if err := queue.CompleteJob(ctx, work[0].ID, worker); err != nil {
 				t.Fatal(err)
+			}
+			if controlDir != "" {
+				var dirty int
+				var accepted bool
+				if err := pool.QueryRow(ctx, `SELECT count(*),EXISTS(SELECT FROM events WHERE id=$1) FROM qualified_audience_dirty_targets`, current.ID).Scan(&dirty, &accepted); err != nil {
+					t.Fatal(err)
+				}
+				if unlock != nil || fixture.name == "balanced_expired_publication" {
+					if accepted || dirty != 0 {
+						t.Fatal("publication hold bypass")
+					}
+					return
+				}
+				if !accepted || dirty != 2 {
+					t.Fatalf("expected signed swap to dirty only changed targets: accepted=%t dirty=%d", accepted, dirty)
+				}
 			}
 			if fixture.name == "balanced_large_verified_profile" {
 				var counters int

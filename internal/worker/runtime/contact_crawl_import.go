@@ -168,6 +168,7 @@ func workerGraphAllowed(dir string, in jobs.ContactCrawlImportPayload, now time.
 		return l.Allow != nil && *l.Allow && l.Epoch != "" && l.MountID != "" && l.PGSystemID != "" && !l.ObservedAt.After(now) && now.Sub(l.ObservedAt) < 15*time.Second
 	}
 	return valid(live) && valid(graph.Lease) && graph.Mutate && graph.Epoch == live.Epoch && graph.PGSystemID == live.PGSystemID && graph.MountID == live.MountID &&
+		graph.Epoch == in.GraphEpoch && graph.MountID == in.GraphMount && graph.PGSystemID == in.GraphPG &&
 		graph.Generation > 0 && graph.Generation == in.LifecycleGeneration && graph.Digest != "" && graph.Digest == in.LifecycleDigest && graph.Tier != nil && in.GraphTier != nil &&
 		*in.GraphTier >= 0 && *graph.Tier >= *in.GraphTier && *graph.Tier <= 4 && graph.Maintenance != nil && (!*graph.Maintenance || *in.GraphTier == 0 || in.Refresh) && now.Before(in.ValidUntil)
 }

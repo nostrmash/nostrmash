@@ -17,7 +17,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 	}
 	return &crawlRecoveryAdmission{
 		checkSlot: queue.CheckContactCrawlImportSlot,
-		handle: func(ctx context.Context, process string, work store.ContactDispatch, candidate crawlCandidate, cooldown time.Duration) error {
+		handle: func(ctx context.Context, process string, work store.ContactDispatch, candidate crawlCandidate, cooldown time.Duration, origin graphPressure) error {
 			entry := work.ContactListCrawlEntry
 			deadline, ok := ctx.Deadline()
 			if !ok || ctx.Err() != nil {
@@ -43,7 +43,7 @@ func newCrawlRecoveryAdmission(processor *live.Processor, queue *jobs.Queue, aut
 				deadline = drain
 			}
 			payload := jobs.ContactCrawlImportPayload{
-				GraphTier: &work.Tier, LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
+				GraphTier: &work.Tier, GraphEpoch: origin.Epoch, GraphMount: origin.MountID, GraphPG: origin.PGSystemID, LifecycleGeneration: authority.Generation, LifecycleDigest: authority.Digest,
 				Event: verified.RawJSON, Relay: candidate.relay, ObservedAt: observedAt,
 				ValidUntil: deadline, Author: entry.Pubkey, ClaimToken: entry.Token, Cooldown: cooldown,
 			}
