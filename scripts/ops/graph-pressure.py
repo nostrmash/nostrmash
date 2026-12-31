@@ -95,6 +95,7 @@ def external_checks(cfg, container):
 
 class GraphOutput:
     def __init__(self, path, output, budget, families, commitment, publish, gid):
+        self.path = path
         self.cfg = json.loads(path.read_text())
         validate(self.cfg)
         self.budget, self.families, self.commitment = budget, families, commitment
@@ -117,7 +118,7 @@ class GraphOutput:
         # At most one probe. Never wait for Docker or Prometheus in the
         # shared observer. A hold discards the prior result even after recovery.
         prior, self.previous = self.previous, sample
-        if not sample or not prior:
+        if not sample or not prior or json.loads(self.path.read_text()) != self.cfg:
             self.revoke()
             return
         now = sample["monotonic"]

@@ -411,8 +411,10 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				}
 				if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" || disjoint {
 					due := time.Now().Add(time.Hour)
+					cfg := config.WorkerConfig{DatasetEpoch: "trial", AdmissionMountID: "1:2", AdmissionPGSystemID: "34"}
+					cfg.Shared.LifecyclePin = authority.Digest
 					attempt := func() (retention.CrawlRetirementResult, error) {
-						return retireContactAfterDrain(ctx, st, controlDir, authority.Digest, due, now)
+						return retireContactAfterDrain(ctx, st, controlDir, cfg, due, now)
 					}
 					if result, err := attempt(); err != nil || result.Deleted || result.WALBytes != 0 {
 						t.Fatalf("unapproved disposal %+v %v", result, err)
@@ -429,7 +431,15 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					if err := os.WriteFile(controlDir+"/graph.json", raw, 0600); err != nil {
 						t.Fatal(err)
 					}
+					cfg.DatasetEpoch = "other"
+					if r, err := attempt(); err != nil || r.Deleted || r.WALBytes != 0 {
+						t.Fatal("mismatched worker binding")
+					}
+					cfg.DatasetEpoch = "trial"
 					result, err := attempt()
+					if again, e := store.NewPostgresStore(pool).ReserveContactRetirementWindow(ctx, authority); e != nil || again {
+						t.Fatalf("restart reused retirement window %v %v", again, e)
+					}
 					t.Logf("balanced targets=%d bytes=%d refresh and retirement=%v cluster_wal=%d retired=%+v", len(currentTags), len(previous.RawJSON), time.Since(refreshStart), walSince(refreshWAL), result)
 					if err != nil || !result.Deleted {
 						t.Fatalf("balanced retirement: %+v %v", result, err)

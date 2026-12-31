@@ -55,6 +55,7 @@ class GraphPressureTest(unittest.TestCase):
                     g.observe(dict(sample, monotonic=i), [])
                 self.assertEqual(sum(r["allow"] for r in out), 1)
                 self.assertEqual(out[-1]["max_tier"], 4)
+                self.assertFalse(out[-1]["retire_unspent"])
                 g.observe(dict(sample, monotonic=45), [], eligible=False)
                 self.assertFalse(out[-1]["allow"])
                 self.assertEqual(g.quiet_since, 4)
@@ -65,6 +66,11 @@ class GraphPressureTest(unittest.TestCase):
                 for i in range(48, 85, 4):
                     g.observe(dict(sample, monotonic=i), [])
                 self.assertEqual(sum(r["allow"] for r in out), 1)
+
+                path.write_text(json.dumps({**self.cfg, "retire_unspent": True}))
+                g.observe(dict(sample, monotonic=88), [])
+                self.assertEqual(out[-1], {"allow": False})
+                self.assertIsNone(g.quiet_since)
 
     def test_api_degradation_is_distinct_from_unknown_or_unsafe(self):
         roles = [dict(role=role, health="healthy", source=self.cfg["revision"])

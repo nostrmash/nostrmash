@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"path/filepath"
 	"time"
@@ -180,16 +181,21 @@ func workerGraphWindow(dir string, now time.Time) (contactlist.GraphPressure, bo
 
 // Maintenance is opt-in even when acquisition is active. The original
 // window bounds a single attempt after a completed normal retention drain.
-func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir, pin string, age, grace time.Time) (retention.CrawlRetirementResult, error) {
+func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir string, cfg config.WorkerConfig, age, grace time.Time) (retention.CrawlRetirementResult, error) {
 	start := time.Now()
+	pin := cfg.Shared.LifecyclePin
 	grant, ok := workerGraphWindow(dir, start)
 	until := grant.ObservedAt.Add(15 * time.Second)
-	if !ok || !grant.RetireUnspent || pin != grant.Digest || until.Sub(start) < 5*time.Second {
+	if !ok || grant.Epoch != cfg.DatasetEpoch || grant.MountID != cfg.AdmissionMountID || grant.PGSystemID != cfg.AdmissionPGSystemID || !grant.RetireUnspent || pin != grant.Digest || until.Sub(start) < 5*time.Second {
 		return retention.CrawlRetirementResult{}, nil
 	}
 	allowed := func() bool {
 		g, ok := workerGraphWindow(dir, time.Now())
 		return ok && g.RetireUnspent && g.Generation == grant.Generation && g.Digest == pin && g.Epoch == grant.Epoch && g.PGSystemID == grant.PGSystemID && g.MountID == grant.MountID
+	}
+	admitted, err := st.ReserveContactRetirementWindow(ctx, store.LifecycleProposalRef{Generation: grant.Generation, Digest: pin})
+	if err != nil || !admitted {
+		return retention.CrawlRetirementResult{}, err
 	}
 	return st.RetireDueContact(ctx, age, grace, until, grant.Generation, pin, allowed)
 }

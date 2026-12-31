@@ -243,3 +243,21 @@ func (a *LiveLifecycle) ConfirmContactObservation(ctx context.Context, work Cont
 		return MarkContactListFirstImportFetchedTx(ctx, tx, work.ContactListCrawlEntry, id, cooldown)
 	})
 }
+
+// ReserveContactRetirementWindow also covers the immediate startup drain.
+// Consume the interval before selection even on failure or worker loss.
+func (s *PostgresStore) ReserveContactRetirementWindow(ctx context.Context, ref LifecycleProposalRef) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	var granted bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := FenceContactCrawl(ctx, tx, ref); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET retirement_after=clock_timestamp()+interval '1 hour'
+ WHERE id=1 AND (retirement_after IS NULL OR retirement_after<=statement_timestamp())`)
+		granted = tag.RowsAffected() == 1
+		return err
+	})
+	return granted && err == nil, err
+}

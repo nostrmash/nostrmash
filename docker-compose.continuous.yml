@@ -27,6 +27,9 @@ services:
         bind:
           create_host_path: false
     environment:
+      NOSTRMASH_DATASET_EPOCH: ${NOSTRMASH_DATASET_EPOCH:?set the verified dataset epoch}
+      NOSTRMASH_DATA_MOUNT_ID: ${NOSTRMASH_DATA_MOUNT_ID:?set the verified filesystem identity}
+      NOSTRMASH_PG_SYSTEM_ID: ${NOSTRMASH_PG_SYSTEM_ID:?set the verified PostgreSQL cluster identity}
       MEILI_ENABLED: "true"
       WORKER_CONCURRENCY: ${NOSTRMASH_LIVE_WORKERS:-1}
       WORKER_AUTHOR_ANALYTICS_SWEEPER_ENABLED: "true"
