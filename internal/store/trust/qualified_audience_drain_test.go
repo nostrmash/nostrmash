@@ -345,7 +345,7 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 			t.Fatalf("repair crossed fresh ready state %+v %v", p, e)
 		}
 	}
-	exec("UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second', invalidated=true; DELETE FROM qualified_audience_count_seal")
+	exec("UPDATE qualified_audience_publication SET snapshot_at=now()-interval '2 hours 25 minutes', electorate_at=now()-interval '2 hours 24 minutes', expires_at=now()-interval '25 minutes', invalidated=true; DELETE FROM qualified_audience_count_seal")
 	exec("INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES('source',$1,10,3,'sig','','{}'::jsonb)", seed)
 	edge := `INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
  VALUES ($1,$2,'source',10,1)`
@@ -369,8 +369,19 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
   AND (SELECT status IN ('stale','pending') AND follower_count IS NULL FROM read_qualified_follower_count($1,true))`, pending).Scan(&safe); err != nil || !safe {
 		t.Fatalf("repair changed the public boundary %t %v", safe, err)
 	}
+	exec("UPDATE trust_graph_snapshot SET refreshed_at=(SELECT snapshot_at FROM qualified_audience_publication WHERE singleton)")
+	if p, e := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairExpired); e == nil || p.Generation != 1 {
+		t.Fatalf("handoff accepted an old snapshot %+v %v", p, e)
+	}
+	exec("UPDATE trust_graph_snapshot SET refreshed_at=now()")
+	if p, e := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairExpired); e != nil || p.Generation != 2 || p.Phase != "preparing" || p.Reconciled != 0 {
+		t.Fatalf("handoff %+v %v", p, e)
+	}
 	if p, e := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairExpired); e == nil || p.Reconciled != 0 {
-		t.Fatalf("obsolete grant repaired below boundary %+v %v", p, e)
+		t.Fatalf("replayed grant %+v %v", p, e)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status='pending' AND follower_count IS NULL FROM read_qualified_follower_count($1,true)`, missed).Scan(&safe); err != nil || !safe {
+		t.Fatalf("handoff leaked a count %v %v", safe, err)
 	}
 	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 2 || p.Phase != "ready" {
 		t.Fatalf("renewal %+v %v", p, e)

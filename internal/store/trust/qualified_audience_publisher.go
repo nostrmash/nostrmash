@@ -329,7 +329,8 @@ func (p *qualificationPublisher) start(ctx context.Context, snapshot time.Time, 
 			SET generation=generation+1, phase='preparing', snapshot_at=$1, policy=$3,
 			    electorate_at=NULL, moderation_revision=NULL, expires_at=$2, published_at=NULL, invalidated=false
 			WHERE singleton AND generation=$4 AND phase=$5
-			    AND (NOT $6::boolean OR (policy=$3 AND expires_at <= statement_timestamp()))
+			    AND (NOT $6::boolean OR (policy=$3 AND expires_at <= statement_timestamp()
+				         AND $1 <= statement_timestamp() AND $2 > statement_timestamp()))
 			RETURNING generation
 		`, snapshot, p.expiry(snapshot), policy, previous.generation, previous.phase, expired).Scan(&generation)
 		if err != nil || !expired {
@@ -361,12 +362,7 @@ func qualificationLockUnavailable(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "55P03"
 }
 
-func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) (int64, error) {
-	var voters int64
-	err := p.transaction(ctx, pgx.RepeatableRead, func(tx pgx.Tx) error {
-		var latest *time.Time
-		var valid bool
-		if err := tx.QueryRow(ctx, `
+const genuineQualificationSnapshotSQL = `
 			SELECT max(g.refreshed_at), count(*) > 0 AND
 			    bool_and(g.genuine_min_hops IS NOT DISTINCT FROM 0 AND g.is_seed IS TRUE)
 			    AND min(g.refreshed_at)=max(g.refreshed_at)
@@ -380,7 +376,14 @@ func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) (i
 			    )
 			FROM trust_seeds seed LEFT JOIN trust_graph_snapshot g ON g.pubkey=seed.pubkey
 			WHERE seed.is_active
-		`).Scan(&latest, &valid); err != nil {
+		`
+
+func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) (int64, error) {
+	var voters int64
+	err := p.transaction(ctx, pgx.RepeatableRead, func(tx pgx.Tx) error {
+		var latest *time.Time
+		var valid bool
+		if err := tx.QueryRow(ctx, genuineQualificationSnapshotSQL).Scan(&latest, &valid); err != nil {
 			return err
 		}
 		if !valid || latest == nil || latest.Before(snapshot) {
@@ -487,8 +490,9 @@ const (
 // RepairPublicQualification only repairs the specified scoped generation.
 // An expired generation stays unavailable even if the old seal was lost.
 // A full rebuild must count all edges and seal the next generation.
-// It never elects, rebuilds, extends or publishes. Every slice requires fresh
-// supervision. Expired repair stops once ordinary full renewal can proceed.
+// Fresh repair only reconciles marks. Expired repair may also prepare a
+// verified replacement after loss of the seal or invalidation. The normal
+// publisher owns electorate pinning, aggregation and publication.
 // DirtyBefore saturates at 16,385.
 func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, mode QualificationRepairMode) (QualifiedAudienceProgress, error) {
 	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairExpired {
@@ -507,16 +511,59 @@ func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, gener
 		if err != nil {
 			return progress, err
 		}
-		if p.publicScope == "" || progress.DirtyBefore == 0 {
+		if p.publicScope == "" {
+			return progress, fmt.Errorf("no scoped repair work")
+		}
+		if mode == QualificationRepairExpired && progress.DirtyBefore <= 16384 {
+			return p.prepareExpiredRepair(ctx, progress)
+		}
+		if progress.DirtyBefore == 0 {
 			return progress, fmt.Errorf("no scoped repair work")
 		}
 		err = p.drain(ctx, &progress, generation, mode)
 		return progress, err
 	})
-	if err == nil && (result.Generation != generation || result.Reconciled == 0) {
+	if err == nil && result.Reconciled == 0 && !(mode == QualificationRepairExpired && result.Generation == generation+1 && result.Phase == "preparing") {
 		return result, fmt.Errorf("qualification repair made no progress")
 	}
 	return result, err
+}
+
+// A stale, unsealed or invalidated generation can keep the ordinary lease
+// closed after the oversized queue has drained. Commit only the same bounded
+// preparing transition used by normal publication, leaving all reads withheld.
+func (p *qualificationPublisher) prepareExpiredRepair(ctx context.Context, progress QualifiedAudienceProgress) (QualifiedAudienceProgress, error) {
+	var previousSnapshot, latest *time.Time
+	var valid bool
+	err := p.conn.QueryRow(ctx, `
+		SELECT snapshot_at
+		FROM qualified_audience_publication p
+		WHERE singleton AND generation=$1 AND phase IN ('ready','draining')
+		  AND policy=$2 AND expires_at=snapshot_at+interval '2 hours'
+		  AND expires_at <= statement_timestamp()
+		  AND (invalidated OR NOT EXISTS (
+		      SELECT FROM qualified_audience_count_seal c WHERE c.generation=p.generation))
+	`, progress.Generation, p.publicScope).Scan(&previousSnapshot)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return progress, fmt.Errorf("expired preparation requires an invalidated or unsealed generation")
+	}
+	if err != nil {
+		return progress, err
+	}
+	if err := p.conn.QueryRow(ctx, genuineQualificationSnapshotSQL).Scan(&latest, &valid); err != nil {
+		return progress, err
+	}
+	now := time.Now()
+	if !valid || latest == nil || previousSnapshot == nil || !latest.After(*previousSnapshot) ||
+		latest.After(now) || !now.Before(p.expiry(*latest)) {
+		return progress, fmt.Errorf("expired preparation requires a newer complete genuine seed snapshot")
+	}
+	next, err := p.start(ctx, *latest, qualifiedAudienceState{generation: progress.Generation, phase: progress.Phase, expired: true})
+	if next > 0 && err == nil {
+		progress.Generation = next
+		progress.Phase = "preparing"
+	}
+	return progress, err
 }
 
 func (p *qualificationPublisher) drain(ctx context.Context, progress *QualifiedAudienceProgress, repairGeneration int64, mode QualificationRepairMode) error {

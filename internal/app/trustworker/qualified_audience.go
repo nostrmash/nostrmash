@@ -75,7 +75,7 @@ func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader,
 			if err != nil {
 				return err
 			}
-			log.Info("qualified_audience_repair", "generation", p.Generation, "dirty_before", p.DirtyBefore, "reconciled", p.Reconciled)
+			log.Info("qualified_audience_repair", "generation", p.Generation, "phase", p.Phase, "dirty_before", p.DirtyBefore, "reconciled", p.Reconciled)
 			return context.Cause(ctx)
 		}
 		p, err := trust.New(pool).AdvancePublicQualification(ctx, cfg.Shared.LifecyclePin)
