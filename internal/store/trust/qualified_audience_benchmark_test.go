@@ -85,3 +85,56 @@ func BenchmarkQualifiedAudiencePublisherLifecycle(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkPublicAudienceBreadth exercises more distinct targets than fit in
+// the aggregate hash table. Use disposable PostgreSQL with the runtime role's
+// 64 MiB temp_file_limit and -benchtime=1x. Setup writes 2.27 million edges.
+func BenchmarkPublicAudienceBreadth(b *testing.B) {
+	ctx := b.Context()
+	pool := dbtest.SetupSchemaPool(b, ctx, dbtest.DatabaseURL(b, "audience_breadth"), "audience_breadth")
+	derivationbootstrap.MustMigrate(b, ctx, pool, "test-v1")
+	s := trust.New(pool)
+	var capKB int64
+	if err := pool.QueryRow(ctx, "SELECT setting::bigint FROM pg_settings WHERE name='temp_file_limit' AND unit='kB'").Scan(&capKB); err != nil {
+		b.Fatal(err)
+	}
+	if capKB < 0 || capKB > 65536 {
+		b.Skip("requires disposable PostgreSQL with temp_file_limit at most 64 MiB")
+	}
+	exec := func(q string, args ...any) {
+		b.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			b.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(1,20)i;
+ INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops)
+ SELECT lpad(to_hex(i),64,'0'),CASE WHEN i<=20 THEN 0 ELSE 2 END,i<=20,CASE WHEN i<=20 THEN 0 ELSE 2 END FROM generate_series(1,78000)i;
+ INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json)
+ SELECT pubkey,pubkey,10,3,'sig','','{}'::jsonb FROM trust_graph_snapshot`)
+	// Five distinct voters per target. Vary their keys across the full
+	// electorate and bound each transition table to 10,000 rows.
+	for start := 0; start < 454000; start += 2000 {
+		exec(`INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+  SELECT lpad(to_hex(100000+i),64,'0'),voter,voter,10,1 FROM (
+    SELECT i,lpad(to_hex(1+(i*5+j)%78000),64,'0') AS voter
+    FROM generate_series($1::int,$1::int+1999)i CROSS JOIN generate_series(0,4)j
+  ) cohort`, start)
+	}
+	exec("ANALYZE follower_edges; ANALYZE trust_graph_snapshot")
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		exec("UPDATE trust_graph_snapshot SET refreshed_at=now()")
+		b.StartTimer()
+		p, err := s.AdvancePublicQualification(ctx, "")
+		b.StopTimer()
+		if err != nil || p.Phase != "ready" || p.Generation != int64(i+1) || p.Targets != 454000 || p.Voters != 78000 {
+			b.Fatalf("publication = %+v/%v", p, err)
+		}
+		var valid bool
+		if err := pool.QueryRow(ctx, "SELECT count(*)=454000 AND bool_and(follower_count=5) FROM qualified_audience_counts").Scan(&valid); err != nil || !valid {
+			b.Fatalf("membership mismatch %v", err)
+		}
+	}
+}

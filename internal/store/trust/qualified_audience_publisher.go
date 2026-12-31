@@ -441,6 +441,12 @@ func (p *qualificationPublisher) resetBuild(ctx context.Context) (bool, error) {
 func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64) (int64, error) {
 	var targets int64
 	err := p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
+		// Prefer a streaming group over the existing followed-key index.
+		// A hash of all targets or sorting all joined edges can spill beyond
+		// the runtime role's temporary file ceiling before the LIMIT applies.
+		if _, err := tx.Exec(ctx, `SET LOCAL enable_hashagg=off; SET LOCAL enable_sort=off`); err != nil {
+			return err
+		}
 		// DML preserves MVCC reads during the build. TRUNCATE here would
 		// take access-exclusive locks and block publication status reads.
 		if _, err := tx.Exec(ctx, `DELETE FROM qualified_audience_counts; DELETE FROM qualified_audience_count_seal`); err != nil {
