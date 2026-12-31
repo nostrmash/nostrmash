@@ -135,6 +135,5 @@ func (s Service) LocalContactList(ctx context.Context, author string) ([]json.Ra
 		}
 		return []json.RawMessage{raw}, nil
 	}
-	// Reduced readers implement the legacy exact lookup only.
-	return s.GetRecentEventsByKindAndPubkey(ctx, 3, author, 1)
+	return nil, unsupportedCapabilityError("signed contact list")
 }

@@ -539,3 +539,11 @@ func mustNewWSGateway(tb testing.TB, reader EventReader, options WSGatewayOption
 	}
 	return gateway
 }
+
+func (f fakeEventReader) LocalSignedContactList(ctx context.Context, author string) (json.RawMessage, error) {
+	events, err := f.GetRecentEventsByKindAndPubkey(ctx, 3, author, 1)
+	if err != nil || len(events) == 0 {
+		return nil, err
+	}
+	return events[0], nil
+}
