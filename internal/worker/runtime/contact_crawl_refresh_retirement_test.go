@@ -289,7 +289,17 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				}
 				if fixture.name == "balanced" {
 					until := time.Now().Add(10 * time.Second)
-					result, err := st.PurgeCrawlRefreshPredecessor(ctx, time.Now().Add(time.Hour), now, retention.CrawlRetirementPermit{EventID: previous.ID, ValidUntil: until, PressureHealthyUntil: until, PressureSafe: true, MaxWALBytes: 32 << 20})
+					due := time.Now().Add(time.Hour)
+					// No matching aggregate authority may spend a reservation.
+					for _, tc := range []struct {
+						ok  bool
+						pin string
+					}{{false, authority.Digest}, {true, strings.Repeat("f", 64)}} {
+						if _, err := st.RetireDueContact(ctx, due, now, until, authority.Generation, tc.pin, func() bool { return tc.ok }); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+							t.Fatalf("invalid aggregate grant %v", err)
+						}
+					}
+					result, err := st.RetireDueContact(ctx, due, now, until, authority.Generation, authority.Digest, func() bool { return true })
 					if err != nil || !result.Deleted {
 						t.Fatalf("balanced retirement: %+v %v", result, err)
 					}

@@ -53,13 +53,58 @@ type CrawlRetirementResult struct {
 	WALBytes   int64
 }
 
-// PurgeCrawlRefreshPredecessor makes one explicitly permitted attempt against
-// one named predecessor. Ordinary sweeps skip this queue row. No scheduler
-// invokes this method until a scoped maintenance permit is available.
+// RetireDueContact spends at most one original reservation. The caller
+// supplies independent, expiring maintenance authority. A lost, oversized or
+// previously spent attempt always requires separate recovery and fresh WAL.
+func (s *Retention) RetireDueContact(ctx context.Context, age, grace, until time.Time, generation uint64, digest string, allowed func() bool) (CrawlRetirementResult, error) {
+	var result CrawlRetirementResult
+	if s == nil || s.pool == nil || generation == 0 || len(digest) != 64 || allowed == nil || !allowed() || !until.After(time.Now()) {
+		return result, ErrCrawlRetirementDeferred
+	}
+	pick, stop := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer stop()
+	var id string
+	err := s.pool.QueryRow(pick, `SELECT p.event_id FROM replaceable_event_purge p
+ JOIN events e ON e.id=p.event_id
+ JOIN contact_lists_latest l ON l.pubkey=e.pubkey AND l.event_id<>e.id
+ WHERE p.crawl_retire_wal_bytes BETWEEN 1 AND 33554432
+ AND p.crawl_retire_spent_at IS NULL AND p.crawl_retire_attempts=0 AND NOT p.crawl_retire_oversized
+ AND e.kind=3 AND e.first_seen_at<$1
+ AND NOT EXISTS(SELECT FROM jobs WHERE idempotency_key='derive_event_bundle:' || e.id
+ AND (status IN ('pending','running') OR (status='dead' AND updated_at>$2)))
+ ORDER BY p.crawl_retire_reserved_at,p.event_id LIMIT 1`, age, grace).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	check := func(ctx context.Context, tx pgx.Tx) error {
+		var pinned bool
+		if err := tx.QueryRow(ctx, `SELECT generation=$1 AND digest IS NOT DISTINCT FROM $2 FROM lifecycle_claim_canonical_write()`, generation, digest).Scan(&pinned); err != nil {
+			return err
+		}
+		if !pinned || !allowed() {
+			return ErrCrawlRetirementDeferred
+		}
+		return nil
+	}
+	return s.purgeCrawlRefreshPredecessor(ctx, age, grace, CrawlRetirementPermit{EventID: id, ValidUntil: until, PressureHealthyUntil: until, PressureSafe: true, MaxWALBytes: 32 << 20}, check)
+}
+
+// PurgeCrawlRefreshPredecessor is the explicitly authorized recovery path.
 func (s *Retention) PurgeCrawlRefreshPredecessor(
 	ctx context.Context,
 	supersededBefore, deadGraceBefore time.Time,
 	permit CrawlRetirementPermit,
+) (result CrawlRetirementResult, err error) {
+	return s.purgeCrawlRefreshPredecessor(ctx, supersededBefore, deadGraceBefore, permit, nil)
+}
+
+func (s *Retention) purgeCrawlRefreshPredecessor(
+	ctx context.Context,
+	supersededBefore, deadGraceBefore time.Time,
+	permit CrawlRetirementPermit, check func(context.Context, pgx.Tx) error,
 ) (result CrawlRetirementResult, err error) {
 	if s == nil || s.pool == nil || s.reverser == nil || supersededBefore.IsZero() || deadGraceBefore.IsZero() {
 		return result, fmt.Errorf("invalid crawl retirement target or retention grace")
@@ -103,6 +148,11 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	err = pgx.BeginFunc(claimCtx, s.pool, func(tx pgx.Tx) error {
 		if err := lifecycle.BindServingTransaction(claimCtx, tx); err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(claimCtx, tx); err != nil {
+				return err
+			}
 		}
 		return tx.QueryRow(claimCtx, `
 		UPDATE replaceable_event_purge p
@@ -165,6 +215,11 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
 		return result, err
 	}
+	if check != nil {
+		if err := check(ctx, tx); err != nil {
+			return result, err
+		}
+	}
 	// Use the same lock order as ordinary superseded-event retention.
 	var locked bool
 	if err := tx.QueryRow(ctx, authorRecentDeleteLockSQL).Scan(&locked); err != nil {
@@ -200,6 +255,11 @@ func (s *Retention) PurgeCrawlRefreshPredecessor(
 	}
 	if err := checkCrawlRetirementWAL(ctx, tx, start, walCap); err != nil {
 		return result, err
+	}
+	if check != nil {
+		if err := check(ctx, tx); err != nil {
+			return result, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return result, err
