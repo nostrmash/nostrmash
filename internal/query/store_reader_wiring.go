@@ -95,6 +95,7 @@ func wireReplaceableGroup(g ReplaceableReads, caps *serviceCapabilities) {
 		return
 	}
 	caps.replaceable.event = g
+	caps.replaceable.contact = g
 	caps.replaceable.list = g
 	caps.replaceable.listByIdentifier = g
 	caps.replaceable.events = g

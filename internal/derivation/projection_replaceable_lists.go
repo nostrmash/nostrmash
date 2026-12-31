@@ -94,31 +94,36 @@ func (h *Handlers) projectContactListsLatestWithVersion(ctx context.Context, eve
 			if err != nil {
 				return err
 			}
-			// The certificate triggers run once per statement. Acquire the
-			// enrolled target locks for both statements before either edit.
+			// Prelock the union before any statement fires certificate triggers.
+			// Retained edges need fresh provenance but must not invalidate their
+			// audience totals or look like a removal followed by a new follow.
 			if _, err := tx.Exec(ctx, "SELECT lock_observed_follower_certificates($1, $2)", previousFollowed, contacts); err != nil {
 				return fmt.Errorf("lock observed follower certificates: %w", err)
 			}
-			if _, err := tx.Exec(ctx, `
-				DELETE FROM follower_edges
-				WHERE follower_pubkey = $1
-			`, pubkey); err != nil {
-				return fmt.Errorf("delete follower edges for author: %w", err)
-			}
-
-			if len(contacts) > 0 {
-				// Replace the set in one INSERT. Using a row loop here would
-				// hold the coordinate and follower stripes over one PG round
-				// trip per target.
+			if len(previousFollowed) > 0 {
 				if _, err := tx.Exec(ctx, `
-					INSERT INTO follower_edges (
-						followed_pubkey, follower_pubkey, source_event_id,
-						contact_list_created_at, derivation_version
-					)
-					SELECT followed_pubkey, $2, $3, $4, $5
-					FROM unnest($1::text[]) AS targets(followed_pubkey)
-				`, contacts, pubkey, winnerID, winnerCreatedAt, followerWriteVersion); err != nil {
-					return fmt.Errorf("replace follower edges for author: %w", err)
+     DELETE FROM follower_edges e WHERE e.follower_pubkey=$1
+      AND NOT EXISTS (SELECT FROM unnest($2::text[]) k WHERE k=e.followed_pubkey)
+    `, pubkey, contacts); err != nil {
+					return fmt.Errorf("remove obsolete follows: %w", err)
+				}
+				if len(contacts) > 0 {
+					if _, err := tx.Exec(ctx, `
+      UPDATE follower_edges SET source_event_id=$2,contact_list_created_at=$3,derivation_version=$4,updated_at=now()
+      WHERE follower_pubkey=$1 AND (source_event_id,contact_list_created_at,derivation_version)
+       IS DISTINCT FROM ($2,$3,$4)
+     `, pubkey, winnerID, winnerCreatedAt, followerWriteVersion); err != nil {
+						return fmt.Errorf("refresh follow provenance: %w", err)
+					}
+				}
+			}
+			if len(contacts) > 0 {
+				if _, err := tx.Exec(ctx, `
+     INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+     SELECT k,$2,$3,$4,$5 FROM unnest($1::text[]) k
+     WHERE NOT EXISTS (SELECT FROM follower_edges e WHERE e.follower_pubkey=$2 AND e.followed_pubkey=k)
+    `, contacts, pubkey, winnerID, winnerCreatedAt, followerWriteVersion); err != nil {
+					return fmt.Errorf("insert new follows: %w", err)
 				}
 			}
 			// A coordinate lock plus atomic projection and deltas make a
