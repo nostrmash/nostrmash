@@ -16,7 +16,7 @@ func TestCrawlRetirementParentLockAndRollback(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "scoped retirement"), "crawl_retirement_lock")
 	if err := dbmigrate.MigrateMatching(ctx, pool, "crawl-retirement-prior", func(name string) bool {
-		return !strings.HasPrefix(name, "000174_")
+		return !strings.HasPrefix(name, "000174_") && !strings.HasPrefix(name, "000186_")
 	}); err != nil {
 		t.Fatal(err)
 	}
