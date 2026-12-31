@@ -184,7 +184,7 @@ func workerGraphWindow(dir string, now time.Time) (contactlist.GraphPressure, bo
 }
 
 // Maintenance is opt-in even when acquisition is active. The original
-// window bounds a single attempt after a completed normal retention drain.
+// window bounds the entire serial batch after a completed normal retention drain.
 func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir string, cfg config.WorkerConfig, age, grace time.Time) (retention.CrawlRetirementResult, error) {
 	start := time.Now()
 	pin := cfg.Shared.LifecyclePin
@@ -201,5 +201,32 @@ func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir s
 	if err != nil || !admitted {
 		return retention.CrawlRetirementResult{}, err
 	}
-	return st.RetireDueContact(ctx, age, grace, until, grant.Generation, pin, allowed)
+	return retireContactBatch(until, allowed, func() (retention.CrawlRetirementResult, error) {
+		return st.RetireDueContact(ctx, age, grace, until, grant.Generation, pin, allowed)
+	})
+}
+
+// At most 4 separate prepaid 32 MiB reservations per completed hourly drain.
+// Never renew the original lease mid-batch, pool unused credit, or continue
+// past an uncertain settlement. Each claim and delete rechecks authority.
+func retireContactBatch(until time.Time, allowed func() bool, next func() (retention.CrawlRetirementResult, error)) (retention.CrawlRetirementResult, error) {
+	var total retention.CrawlRetirementResult
+	for range 4 {
+		if time.Until(until) < 5*time.Second || !allowed() {
+			break
+		}
+		r, err := next()
+		if r.Deleted {
+			total.Deleted = true
+			total.Settled++
+		}
+		total.WALBytes += r.WALBytes
+		total.ChildBytes += r.ChildBytes
+		total.ChildRows += r.ChildRows
+		total.Trimmed += r.Trimmed
+		if err != nil || !r.Deleted {
+			return total, err
+		}
+	}
+	return total, nil
 }

@@ -442,9 +442,67 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 						t.Fatal("mismatched worker binding")
 					}
 					cfg.DatasetEpoch = "trial"
+					if fixture.name == "balanced" {
+						until := time.Now().Add(10 * time.Second)
+						// No matching aggregate authority may spend a reservation.
+						for _, tc := range []struct {
+							ok  bool
+							pin string
+						}{{false, authority.Digest}, {true, strings.Repeat("f", 64)}} {
+							if _, err := st.RetireDueContact(ctx, due, now, until, authority.Generation, tc.pin, func() bool { return tc.ok }); !errors.Is(err, retention.ErrCrawlRetirementDeferred) {
+								t.Fatalf("invalid aggregate grant %v", err)
+							}
+						}
+						// Model six additional historical reservations behind the signed winner.
+						if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+							if err := lifecycle.BindServingTransaction(ctx, tx); err != nil {
+								return err
+							}
+							for j := range 6 {
+								old := signedCrawlEvent(t, 7001, now.Unix()-100-int64(j), previousTags)
+								if _, e := tx.Exec(ctx, `INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json,first_seen_at)
+                            VALUES($1,$2,3,$3,$4,$5,$6,$7)`, old.ID, old.Pubkey, old.CreatedAt, old.Sig, old.Content, old.RawJSON, now); e != nil {
+									return e
+								}
+								if _, e := tx.Exec(ctx, `INSERT INTO replaceable_event_purge(event_id,created_at,crawl_retire_wal_bytes,crawl_retire_reserved_at)
+                            VALUES($1,$2,33554432,statement_timestamp())`, old.ID, old.CreatedAt); e != nil {
+									return e
+								}
+							}
+							return nil
+						}); err != nil {
+							t.Fatal(err)
+						}
+
+					}
 					result, err := attempt()
 					if again, e := store.NewPostgresStore(pool).ReserveContactRetirementWindow(ctx, authority); e != nil || again {
 						t.Fatalf("restart reused retirement window %v %v", again, e)
+					}
+					if fixture.name == "balanced" {
+						check := func(left int) {
+							t.Helper()
+							var n int
+							if e := pool.QueryRow(ctx, `SELECT count(*) FROM replaceable_event_purge WHERE crawl_retire_wal_bytes IS NOT NULL`).Scan(&n); e != nil || n != left {
+								t.Fatalf("expected %d outstanding, got %d: %v", left, n, e)
+							}
+						}
+						if err != nil || result.Settled != 4 {
+							t.Fatalf("first window %+v %v", result, err)
+						}
+						check(3)
+						// Advance only the fixture clock gate, reopen the store and drain again.
+						if _, e := pool.Exec(ctx, `UPDATE contact_list_crawl_cursor SET retirement_after=now()-interval '1 second' WHERE id=1`); e != nil {
+							t.Fatal(e)
+						}
+						reopened := store.NewPostgresStore(pool)
+						reopened.Retention.SetIncrementalStatsReverser(handlers)
+						second, e := retireContactAfterDrain(ctx, reopened, controlDir, cfg, due, now)
+						if e != nil || second.Settled != 3 {
+							t.Fatalf("restart %+v %v", second, e)
+						}
+						check(0)
+						t.Logf("two grants settled 4+3, cluster WAL %d + %d", result.WALBytes, second.WALBytes)
 					}
 					t.Logf("balanced targets=%d bytes=%d refresh and retirement=%v cluster_wal=%d retired=%+v", len(currentTags), len(previous.RawJSON), time.Since(refreshStart), walSince(refreshWAL), result)
 					if err != nil || !result.Deleted {
@@ -661,5 +719,37 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			t.Logf("scoped predecessor with %d relay sightings and %d legacy tags; refresh=%s, %d cluster WAL bytes; retirement=%s, %+v",
 				relays, tags, refreshElapsed, refreshBytes, retireElapsed, retired)
 		})
+	}
+}
+
+func TestRetireContactDrainBudget(t *testing.T) {
+	due := 7
+	drain := func(remaining time.Duration, allowed func() bool, fail bool) (retention.CrawlRetirementResult, error) {
+		return retireContactBatch(time.Now().Add(remaining), allowed, func() (retention.CrawlRetirementResult, error) {
+			if fail {
+				return retention.CrawlRetirementResult{WALBytes: 99}, retention.ErrCrawlRetirementWAL
+			}
+			if due == 0 {
+				return retention.CrawlRetirementResult{}, nil
+			}
+			due--
+			return retention.CrawlRetirementResult{Deleted: true, WALBytes: 32 << 20, ChildRows: 1}, nil
+		})
+	}
+	yes := func() bool { return true }
+	if r, e := drain(time.Second, yes, false); e != nil || r.Deleted || due != 7 {
+		t.Fatalf("short grant %+v %v", r, e)
+	}
+	if r, e := drain(time.Minute, yes, false); e != nil || !r.Deleted || r.WALBytes != 128<<20 || r.ChildRows != 4 || due != 3 {
+		t.Fatalf("bound %+v %v", r, e)
+	}
+	if r, e := drain(time.Minute, func() bool { return due == 3 }, false); e != nil || r.ChildRows != 1 || due != 2 {
+		t.Fatalf("revocation %+v %v", r, e)
+	}
+	if r, e := drain(time.Minute, yes, true); !errors.Is(e, retention.ErrCrawlRetirementWAL) || r.WALBytes != 99 || due != 2 {
+		t.Fatalf("ambiguous settlement %+v %v", r, e)
+	}
+	if r, e := drain(time.Minute, yes, false); e != nil || r.ChildRows != 2 || due != 0 {
+		t.Fatalf("resume %+v %v", r, e)
 	}
 }
