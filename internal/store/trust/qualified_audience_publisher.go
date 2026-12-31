@@ -395,22 +395,30 @@ func (p *qualificationPublisher) pin(ctx context.Context, snapshot time.Time) (i
 		if !valid || latest == nil || latest.Before(snapshot) {
 			return fmt.Errorf("qualification requires a complete genuine seed snapshot")
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM qualified_audience_voters`); err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO qualified_audience_voters(pubkey)
-			SELECT g.pubkey
-			FROM trust_graph_snapshot g
-			WHERE g.refreshed_at=$1 AND g.genuine_min_hops BETWEEN 0 AND 3
-			  AND g.pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
-			  AND NOT EXISTS (SELECT 1 FROM spam_accounts sa WHERE sa.pubkey=g.pubkey)
-			LIMIT $2
-		`, *latest, qualificationVoterLimit+1)
+		// Pin one electorate under the existing repeatable-read snapshot.
+		// Membership changes are disjoint. Retaining unchanged rows avoids
+		// rewriting the entire logged voter set on every generation.
+		err := tx.QueryRow(ctx, `
+			WITH eligible AS MATERIALIZED (
+				SELECT g.pubkey
+				FROM trust_graph_snapshot g
+				WHERE g.refreshed_at=$1 AND g.genuine_min_hops BETWEEN 0 AND 3
+				  AND g.pubkey COLLATE "C" ~ '^[0-9a-f]{64}$'
+				  AND NOT EXISTS (SELECT 1 FROM spam_accounts sa WHERE sa.pubkey=g.pubkey)
+				LIMIT $2
+			), removed AS (
+				DELETE FROM qualified_audience_voters v
+				WHERE NOT EXISTS (SELECT FROM eligible e WHERE e.pubkey=v.pubkey)
+			), added AS (
+				INSERT INTO qualified_audience_voters(pubkey)
+				SELECT e.pubkey FROM eligible e
+				WHERE NOT EXISTS (SELECT FROM qualified_audience_voters v WHERE v.pubkey=e.pubkey)
+			)
+			SELECT count(*) FROM eligible
+		`, *latest, qualificationVoterLimit+1).Scan(&voters)
 		if err != nil {
 			return err
 		}
-		voters = tag.RowsAffected()
 		if voters > qualificationVoterLimit {
 			return fmt.Errorf("qualification voter ceiling exceeded: %d", qualificationVoterLimit)
 		}
