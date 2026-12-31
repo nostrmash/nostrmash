@@ -78,7 +78,7 @@ jobs:
           added = sorted(set(current)-set(base))
           expected = {179, 180, 181, 182, 184}
           if Path('migrations/000185_lifecycle_canonical_write_authority.sql').is_file():
-              expected.update({183, 185, 186})
+              expected.update({183, 185, 186, 187})
           if Path('migrations/000176_historical_effects_shadow.sql').is_file():
               expected.add(176)
           assert {int(name.split('/')[1].split('_')[0]) for name in added} == expected, added
@@ -87,6 +87,7 @@ jobs:
               assert sha256(Path(name).read_bytes()).hexdigest() == current[name]
               print(name, current[name])
           PY
+          "${psql[@]}" -c "SELECT EXISTS(SELECT FROM pg_trigger WHERE tgrelid='replaceable_event_purge'::regclass AND tgname='preserve_crawl_reservation' AND tgenabled='O')" | grep -Fx t
           barriers=0
           if [[ -f migrations/000185_lifecycle_canonical_write_authority.sql ]]; then barriers=10; fi
           "${psql[@]}" -c "SELECT s.active_generation=0, s.proposed_generation IS NULL,

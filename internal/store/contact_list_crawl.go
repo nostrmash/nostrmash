@@ -203,7 +203,7 @@ func seedCrawlKeyWindow(ctx context.Context, tx pgx.Tx, limit int) (int, error) 
 			SET `+cursor+` = COALESCE((SELECT max(pubkey) FROM key_window), '') WHERE id = 1
 		)
 		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at)
-		SELECT pubkey, 0, now() FROM key_window
+		SELECT pubkey, 4, now() FROM key_window
 		ON CONFLICT (pubkey) DO NOTHING
 	`, limit)
 	if err != nil {
@@ -606,7 +606,7 @@ func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limi
 		WITH picked AS (
 			SELECT pubkey, next_eligible_at
 			FROM contact_list_crawl
-			WHERE next_eligible_at <= now() AND (lease_until IS NULL OR lease_until <= now()) AND `+predicate+`
+			WHERE next_eligible_at <= now() AND (lease_until IS NULL OR lease_until <= now()) AND (`+predicate+`)
 			ORDER BY next_eligible_at, hop, pubkey LIMIT $1 FOR UPDATE SKIP LOCKED
 		), claimed AS (
 			UPDATE contact_list_crawl q
@@ -702,9 +702,9 @@ func (a *LiveLifecycle) MarkContactListCrawlFetched(ctx context.Context, entry C
 }
 
 func MarkContactListFirstImportFetchedTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry, winner string, cooldown time.Duration) error {
-	// No new neighbors are processed in this mode. A later separately
-	// authorized normal cycle can reopen expansion at its approved hop cap.
-	return markContactListCrawlFetched(ctx, tx, entry, winner, 0, cooldown)
+	// Expansion is consumed only by the funded scheduler, which rechecks
+	// both the active reachability and effective depth before each page.
+	return markContactListCrawlFetched(ctx, tx, entry, winner, 2, cooldown)
 }
 
 func markContactListCrawlFetched(ctx context.Context, q interface {
@@ -721,14 +721,14 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 		    updated_at = now(),
 		    lease_token = NULL, lease_until = NULL,
 		    expansion_after = CASE
-		        WHEN NOT $2 OR (expansion_event_id = $5 AND expansion_max_hops = $6) THEN expansion_after
+		        WHEN NOT $2 OR (expansion_event_id = $5) THEN expansion_after
 		        ELSE '' END,
 		    expansion_done = CASE WHEN NOT $2 THEN expansion_done
 		                          WHEN hop >= $6 THEN TRUE
-		                          WHEN expansion_event_id = $5 AND expansion_max_hops = $6 THEN expansion_done
+		                          WHEN expansion_event_id = $5 THEN expansion_done
 		                          ELSE FALSE END,
 		    expansion_event_id = CASE WHEN $2 THEN $5 ELSE expansion_event_id END,
-		    expansion_max_hops = CASE WHEN $2 THEN $6 ELSE expansion_max_hops END
+		    expansion_max_hops = CASE WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $6 ELSE expansion_max_hops END
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
 	`, entry.Pubkey, found, max(0, cooldown.Seconds()), entry.Token, winner, maxHops)
 	if err != nil {

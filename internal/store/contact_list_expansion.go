@@ -24,7 +24,7 @@ func (s *PostgresStore) AdvanceContactListExpansion(ctx context.Context, maxHops
 	if err != nil {
 		return 0, err
 	}
-	source, err := selectExpansionCandidate(ctx, tx, maxHops)
+	source, err := selectExpansionCandidate(ctx, tx, maxHops, false)
 	if err != nil {
 		return 0, err
 	}
@@ -42,10 +42,11 @@ func (s *PostgresStore) AdvanceContactListExpansion(ctx context.Context, maxHops
 }
 
 type crawlExpansionSource struct {
-	pubkey string
+	foundational bool
+	pubkey       string
 }
 
-func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int) (crawlExpansionSource, error) {
+func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int, adopt bool) (crawlExpansionSource, error) {
 	var source crawlExpansionSource
 	err := tx.QueryRow(ctx, `
 		WITH candidate_window AS MATERIALIZED (
@@ -56,8 +57,14 @@ func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int) (craw
 				FROM contact_list_crawl WHERE pubkey > c.expansion_scan_after
 				ORDER BY pubkey LIMIT 256
 			) q ON true WHERE c.id = 1
-		), picked AS (
-			SELECT * FROM candidate_window WHERE expansion_event_id IS NOT NULL AND hop < $1
+		) , adopted AS (
+            UPDATE contact_list_crawl q SET expansion_event_id=l.event_id,expansion_after='',expansion_done=false,expansion_max_hops=$1
+            FROM candidate_window w JOIN contact_lists_latest l USING(pubkey)
+            JOIN replaceable_state r ON r.pubkey=l.pubkey AND r.kind=3 AND r.d_tag='' AND r.event_id=l.event_id
+            WHERE $2 AND q.pubkey=w.pubkey AND w.hop<$1 AND w.expansion_event_id IS DISTINCT FROM l.event_id
+              AND NOT relay_intel_deleted(w.pubkey,3,'',l.event_id,l.created_at)
+        ), picked AS (
+            SELECT * FROM candidate_window WHERE expansion_event_id IS NOT NULL AND hop < $1
 			  AND (NOT expansion_done OR expansion_max_hops IS DISTINCT FROM $1)
 			ORDER BY pubkey LIMIT 1
 		), advanced AS (
@@ -66,7 +73,7 @@ func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int) (craw
 			WHERE id = 1 RETURNING id
 		)
 		SELECT pubkey FROM picked, advanced
-	`, maxHops).Scan(&source.pubkey)
+	`, maxHops, adopt).Scan(&source.pubkey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return crawlExpansionSource{}, nil
 	}
@@ -92,6 +99,27 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 	}
 	if err != nil || maxHops <= hop {
 		return 0, 0, err
+	}
+	if source.foundational {
+		// Never grant reachability from historical discovery depth. A stale
+		// source may remain enrolled for exploration but cannot expand.
+		var depth int
+		if err := tx.QueryRow(ctx, `SELECT CASE
+ WHEN EXISTS(SELECT FROM trust_seeds WHERE pubkey=$1 AND is_active) THEN 0
+ WHEN EXISTS(SELECT FROM trust_seeds s JOIN follower_edges e ON e.follower_pubkey=s.pubkey
+ JOIN contact_lists_latest c ON c.pubkey=s.pubkey AND c.event_id=e.source_event_id
+ JOIN replaceable_state r ON r.pubkey=s.pubkey AND r.kind=3 AND r.d_tag='' AND r.event_id=c.event_id
+ WHERE s.is_active AND e.followed_pubkey=$1 AND NOT relay_intel_deleted(s.pubkey,3,'',c.event_id,c.created_at)) THEN 1 ELSE 2 END`, source.pubkey).Scan(&depth); err != nil {
+			return 0, 0, err
+		}
+		if depth >= maxHops {
+			_, err := tx.Exec(ctx, `UPDATE contact_list_crawl SET expansion_done=true,expansion_max_hops=$2,hop=$3,expansion_after='' WHERE pubkey=$1`, source.pubkey, maxHops, depth)
+			return 0, 0, err
+		}
+		if depth != hop {
+			after = ""
+			hop = depth
+		}
 	}
 	if policy != maxHops {
 		after = ""
@@ -152,9 +180,9 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 	}
 	_, err = tx.Exec(ctx, `
 		UPDATE contact_list_crawl
-		SET expansion_after = $3, expansion_done = $4, expansion_max_hops = $5
+		SET expansion_after = $3, expansion_done = $4, expansion_max_hops = $5, hop=$6
 		WHERE pubkey = $1 AND expansion_event_id = $2
-	`, source.pubkey, expected, after, !hasMore && considered == len(keys), maxHops)
+	`, source.pubkey, expected, after, !hasMore && considered == len(keys), maxHops, hop)
 	return inserted, removed, err
 }
 

@@ -1,0 +1,186 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ContactDispatch is one leased scheduling decision. Predecessor is an
+// expectation, never authority to overwrite a newer local or deleted list.
+type ContactDispatch struct {
+	ContactListCrawlEntry
+	Predecessor string
+	Tier        int
+	Attempts    int
+}
+
+// ClaimContactDispatch serializes frontier work on the existing singleton.
+// Charge the full 512 MiB even on cancellation or a relay miss. At least
+// 230 seconds between starts allows at most 16 starts (48 relay requests)
+// in any trailing hour. Retirement is separately charged at commit.
+func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hops int, maintenance bool) (ContactDispatch, error) {
+	var work ContactDispatch
+	if tier < 0 || tier > 4 || cap <= 0 || cap > 100000 || hops < 0 || hops > 2 {
+		return work, errors.New("invalid contact crawl envelope")
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='350ms'; SET LOCAL lock_timeout='125ms'`); err != nil {
+			return err
+		}
+		if err := FenceContactCrawl(ctx, tx, a.expected); err != nil {
+			return err
+		}
+		resident, err := lockCrawlCapacity(ctx, tx)
+		if err != nil {
+			return err
+		}
+		var turn int
+		var funded bool
+		if err := tx.QueryRow(ctx, `SELECT next_lane,coalesce(dispatch_after<=clock_timestamp(),true) FROM contact_list_crawl_cursor WHERE id=1`).Scan(&turn, &funded); err != nil || !funded {
+			return err
+		}
+		// Give new seeds room even on a full frontier. Evict only unleased
+		// scheduling metadata, never a source with unfinished expansion.
+		var missing int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM (SELECT FROM trust_seeds s WHERE is_active AND NOT EXISTS(SELECT FROM contact_list_crawl WHERE pubkey=s.pubkey) LIMIT 200) seeds`).Scan(&missing); err != nil {
+			return err
+		}
+		if need := missing + resident - cap; missing > 0 && need > 0 {
+			tag, err := tx.Exec(ctx, `WITH recycle AS (
+     SELECT pubkey FROM contact_list_crawl q WHERE (lease_until IS NULL OR lease_until<=now()) AND expansion_done
+      AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.pubkey=q.pubkey AND s.is_active)
+     ORDER BY hop DESC,next_eligible_at DESC,pubkey LIMIT $1 FOR UPDATE SKIP LOCKED)
+    DELETE FROM contact_list_crawl q USING recycle r WHERE r.pubkey=q.pubkey`, min(need, missing))
+			if err != nil {
+				return err
+			}
+			resident -= int(tag.RowsAffected())
+		}
+		n, err := insertContactListCrawlSeeds(ctx, tx, max(0, min(missing, cap-resident)))
+		if err != nil {
+			return err
+		}
+		resident += n
+		if _, err := tx.Exec(ctx, `UPDATE contact_list_crawl q SET hop=0,expansion_after='',expansion_done=(expansion_event_id IS NULL)
+    FROM trust_seeds s WHERE s.is_active AND s.pubkey=q.pubkey AND q.hop<>0 AND (q.lease_until IS NULL OR q.lease_until<=now())`); err != nil {
+			return err
+		}
+		// Adopt new local projection versions on the bounded scan, including
+		// live ingestion and pre-existing seeds. This never certifies a relay
+		// observation or treats a stale row as authority for expansion.
+		if !maintenance && tier > 0 && hops > 0 {
+			depth := min(hops, tier)
+			source, err := selectExpansionCandidate(ctx, tx, depth, true)
+			if err != nil {
+				return err
+			}
+			if source.pubkey != "" {
+				source.foundational = true
+				inserted, removed, err := expandCrawlSource(ctx, tx, source, depth, max(0, cap-resident))
+				if err != nil {
+					return err
+				}
+				resident += inserted - removed
+			}
+			if resident < cap && tier >= 2 {
+				n, err := seedGraphWindow(ctx, tx, cap-resident, tier)
+				if err != nil {
+					return err
+				}
+				resident += n
+			}
+			if tier == 4 && resident < cap {
+				n, err := seedCrawlKeyWindow(ctx, tx, min(8, cap-resident))
+				if err != nil {
+					return err
+				}
+				resident += n
+			}
+		}
+		if err := setCrawlResidentCount(ctx, tx, resident); err != nil {
+			return err
+		}
+		// The graph snapshot is a scheduling hint only. Check active seeds
+		// independently of snapshot age. Every sixth opportunity is oldest due.
+		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.Tier, &work.Attempts)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("select contact dispatch: %w", err)
+		}
+		work.Lane = "first_import"
+		if work.Predecessor != "" {
+			work.Lane = "bounded_refresh"
+		}
+		_, err = tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET next_lane=(next_lane+1)%6, dispatch_after=clock_timestamp()+interval '230 seconds',updated_at=now() WHERE id=1`)
+		return err
+	})
+	if err != nil {
+		return ContactDispatch{}, err
+	}
+	return work, nil
+}
+
+const contactDispatchSQL = `
+WITH critical AS MATERIALIZED (
+ SELECT q.pubkey,0 AS tier FROM trust_seeds s JOIN contact_list_crawl q USING(pubkey)
+ WHERE s.is_active AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
+ AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
+ AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
+ ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
+), due AS MATERIALIZED (
+ SELECT q.pubkey,q.next_eligible_at,q.last_error IS NOT NULL retry,l.event_id IS NOT NULL refresh,
+   CASE WHEN g.genuine_min_hops>0 THEN least(g.genuine_min_hops,4)
+        WHEN q.hop BETWEEN 1 AND 2 THEN q.hop ELSE 4 END AS tier
+ FROM contact_list_crawl q LEFT JOIN trust_graph_snapshot g USING(pubkey)
+ LEFT JOIN contact_lists_latest l USING(pubkey)
+ WHERE $1::int>0 AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
+ AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.is_active AND s.pubkey=q.pubkey)
+ AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
+ AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
+ AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
+ AND (NOT $2::boolean OR l.event_id IS NOT NULL)
+), candidates AS MATERIALIZED (
+ SELECT * FROM critical
+ UNION ALL
+ (SELECT pubkey,tier FROM due WHERE tier<=$1
+  ORDER BY CASE WHEN $3=5 THEN false WHEN $3=4 THEN NOT retry
+    WHEN $3 IN(1,3) THEN NOT refresh ELSE refresh END,
+    CASE WHEN $3<>5 THEN tier END,next_eligible_at,pubkey LIMIT 256)
+), picked AS (
+ SELECT q.pubkey,c.tier,coalesce(l.event_id,'') predecessor FROM candidates c JOIN contact_list_crawl q USING(pubkey)
+ LEFT JOIN contact_lists_latest l USING(pubkey) LEFT JOIN trust_pubkeys_latest t USING(pubkey)
+ WHERE q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
+ ORDER BY CASE WHEN $3=5 THEN c.tier=0 ELSE c.tier<>0 END,
+  CASE WHEN $3=5 THEN false WHEN $3=4 THEN q.last_error IS NULL
+    WHEN $3 IN(1,3) THEN l.event_id IS NULL ELSE l.event_id IS NOT NULL END,
+  CASE WHEN $3<>5 THEN c.tier END,
+  CASE WHEN $3<>5 AND c.tier>=2 THEN t.rank END NULLS LAST,
+  q.next_eligible_at,q.pubkey LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+)
+UPDATE contact_list_crawl q SET lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '1 minute',
+ attempts=attempts+1,updated_at=now() FROM picked p WHERE p.pubkey=q.pubkey
+ RETURNING q.pubkey,q.hop,q.lease_token::text,p.predecessor,p.tier,q.attempts`
+
+func seedGraphWindow(ctx context.Context, tx pgx.Tx, room, tier int) (int, error) {
+	var inserted int
+	err := tx.QueryRow(ctx, `WITH page AS MATERIALIZED (
+  SELECT g.pubkey,g.genuine_min_hops AS depth FROM trust_graph_snapshot g
+  WHERE g.pubkey>(SELECT graph_after FROM contact_list_crawl_cursor WHERE id=1)
+  ORDER BY g.pubkey LIMIT $1
+ ), advanced AS (
+  UPDATE contact_list_crawl_cursor SET graph_after=coalesce((SELECT max(pubkey) FROM page),'') WHERE id=1
+ ), enrolled AS (
+  INSERT INTO contact_list_crawl(pubkey,hop)
+  SELECT pubkey,depth FROM page WHERE depth BETWEEN 1 AND $2
+  ON CONFLICT(pubkey) DO NOTHING RETURNING pubkey
+ ) SELECT count(*) FROM enrolled`, min(128, room), tier).Scan(&inserted)
+	return inserted, err
+}
