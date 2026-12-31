@@ -25,7 +25,10 @@ func TestSignedContactGateway(t *testing.T) {
 	mux.HandleFunc("GET /primal/ws/v1", gateway.Handle)
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/primal/ws/v1", nil)
+	c, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/primal/ws/v1", nil)
+	if response != nil {
+		_ = response.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
