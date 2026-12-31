@@ -1,0 +1,13 @@
+services:
+  probe:
+    build:
+      context: .
+      dockerfile: Dockerfile.probe
+    command: ["sh", "-ec", "printf baseline > /tmp/nm-release; exec sleep 600"]
+    healthcheck:
+      test: ["CMD", "test", "-s", "/tmp/nm-release"]
+      interval: 1s
+      timeout: 1s
+      retries: 5
+    environment:
+      - QUALIFICATION_REVISION=baseline

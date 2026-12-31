@@ -1,0 +1,15 @@
+name: Coolify isolated reversal
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Rehearse forward, reverse and subsequent Coolify deployment
+        run: bash scripts/release/rehearse-coolify.sh "$(git rev-parse HEAD~2)" "$(git rev-parse HEAD~1)"

@@ -45,30 +45,62 @@ class Coolify:
         return json.loads(payload)
 
 
+def check_application(client, uuid, repository, branch, *, production):
+    app = client.request("GET", "/applications/" + uuid)
+    if (app["uuid"], app["git_repository"], app["git_branch"], app["build_pack"]) != (uuid, repository, branch, "dockercompose"):
+        raise ValueError("Coolify application, source or build pack differs from the configured target")
+    if app["settings"]["is_auto_deploy_enabled"] is not False:
+        raise ValueError("a separate Coolify webhook still owns deployment")
+    if production and app["settings"]["is_preview_deployments_enabled"] is not False:
+        raise ValueError("production application still accepts preview deployments")
+    return app
+
+
+def set_pin(client, uuid, repository, branch, target, *, production):
+    result = client.request("PATCH", "/applications/" + uuid, {"git_commit_sha": target})
+    if result["uuid"] != uuid or check_application(client, uuid, repository, branch, production=production)["git_commit_sha"] != target:
+        raise ValueError("Coolify did not confirm the requested release pin")
+
+
+def reconcile_restored_pin(client, uuid, repository, branch, failed, restored, deployment):
+    """Fix the next deploy's source pin under the operator's recovery lock.
+
+    The caller must fence other controllers, verify archive/runtime identity
+    and check the full Coolify queue before calling. The deployment record is
+    historical evidence and remains intact.
+    """
+    if (not ID.fullmatch(uuid) or not ID.fullmatch(deployment)
+            or not all(SHA.fullmatch(sha) for sha in (failed, restored)) or failed == restored):
+        raise ValueError("require the exact failed deployment and restored source")
+    jobs_path = "/deployments/applications/" + uuid + "?take=1"
+
+    def check_receipt():
+        jobs = client.request("GET", jobs_path)["deployments"]
+        if (len(jobs) != 1 or jobs[0]["deployment_uuid"] != deployment
+                or jobs[0]["commit"] != failed or jobs[0]["status"] != "finished"):
+            raise ValueError("Coolify deployment record changed during recovery")
+
+    app = check_application(client, uuid, repository, branch, production=True)
+    if app["git_commit_sha"] not in (failed, restored):
+        raise ValueError("the configured release pin needs reconciliation")
+    check_receipt()
+    if app["git_commit_sha"] == failed:
+        set_pin(client, uuid, repository, branch, restored, production=True)
+    check_receipt()
+
+
 def deploy(client, uuid, repository, branch, before, target, reason, *, production=False,
            sleep=time.sleep, clock=time.monotonic):
     if not ID.fullmatch(uuid) or not all(SHA.fullmatch(sha) for sha in (before, target)):
         raise ValueError("require one application ID and exact releases")
     app_path = "/applications/" + uuid
 
-    def checked_application():
-        app = client.request("GET", app_path)
-        if (app["uuid"], app["git_repository"], app["git_branch"], app["build_pack"]) != (uuid, repository, branch, "dockercompose"):
-            raise ValueError("Coolify application, source or build pack differs from the configured target")
-        if app["settings"]["is_auto_deploy_enabled"] is not False:
-            raise ValueError("a separate Coolify webhook still owns deployment")
-        if production and app["settings"]["is_preview_deployments_enabled"] is not False:
-            raise ValueError("production application still accepts preview deployments")
-        return app
-
-    application = checked_application()
+    application = check_application(client, uuid, repository, branch, production=production)
     expected_pins = (before,) if production else (before, "HEAD")
     if application["git_commit_sha"] not in expected_pins:
         raise ValueError("the configured release pin needs reconciliation")
     if application["git_commit_sha"] != target:
-        result = client.request("PATCH", app_path, {"git_commit_sha": target})
-        if result["uuid"] != uuid or checked_application()["git_commit_sha"] != target:
-            raise ValueError("Coolify did not confirm the requested release pin")
+        set_pin(client, uuid, repository, branch, target, production=production)
 
     # The outer dispatcher already persisted its durable receipt. Ambiguity
     # after this request requires operator reconciliation, never a second POST.
@@ -88,7 +120,7 @@ def deploy(client, uuid, repository, branch, before, target, reason, *, producti
         job = jobs[0]
         status = job["status"]
         if status == "finished":
-            if checked_application()["git_commit_sha"] != target:
+            if check_application(client, uuid, repository, branch, production=production)["git_commit_sha"] != target:
                 raise ValueError("the confirmed deployment pin changed")
             return {"deployment_uuid": receipt, "source": target, "status": status}
         if status not in WAITING:
