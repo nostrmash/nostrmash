@@ -75,19 +75,30 @@ class GraphOutput:
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
         self.pending = self.previous = self.quiet_since = None
 
+    def revoke(self):
+        self.quiet_since = None
+        self.publish(self.output, self.gid, {"allow": False})
+
     def observe(self, sample, warnings):
+        try:
+            self._observe(sample, warnings)
+        except Exception:
+            self.revoke()
+            raise
+
+    def _observe(self, sample, warnings):
         # At most one probe. Never wait for Docker or Prometheus in the
         # shared observer. A hold discards the prior result even after recovery.
         prior, self.previous = self.previous, sample
         if not sample or not prior:
-            self.quiet_since = None
+            self.revoke()
             return
         now = sample["monotonic"]
         elapsed = now - prior["monotonic"]
         wal = sample["wal_position"] - prior["wal_position"]
         if (not 0 < elapsed <= 12 or not 0 <= wal < 24_000_000 * elapsed
                 or sample["free"] < 120_000_000_000 or sample["retained_wal"] >= 8_000_000_000):
-            self.quiet_since = None
+            self.revoke()
             return
         if self.quiet_since is None:
             self.quiet_since = now
@@ -103,10 +114,11 @@ class GraphOutput:
             ratios.append((used + family["outstanding_and_peak_bytes"]) / family["advisory_bytes"])
         limits = stage(cfg["max_tier"], ratios, warnings)
         if limits is None:
-            self.quiet_since = None
+            self.revoke()
             return
         if self.pending is not None:
             if not self.pending.done():
+                self.publish(self.output, self.gid, {"allow": False})
                 return
             completed, self.pending = self.pending, None
             if (self.started >= self.quiet_since and 0 <= time.monotonic() - self.started < 9
@@ -115,5 +127,7 @@ class GraphOutput:
                     epoch=budget["epoch"], mount_id=budget["mount_id"], postgres_system_id=budget["postgres_system_id"],
                     generation=cfg["generation"], digest=cfg["digest"], observed_at=self.at.isoformat(),
                     allow=True, max_tier=limits[0], maintenance=limits[1]))
+            else:
+                self.publish(self.output, self.gid, {"allow": False})
         self.started, self.at = now, sample["observed_at"]
         self.pending = self.pool.submit(external_checks, cfg, budget["postgres_container"])

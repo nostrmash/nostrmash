@@ -53,9 +53,10 @@ class GraphPressureTest(unittest.TestCase):
             with patch.object(g.pool, "submit", return_value=done), patch("time.monotonic", return_value=45):
                 for i in range(0, 45, 4):
                     g.observe(dict(sample, monotonic=i), [])
-                self.assertEqual(len(out), 1)
-                self.assertEqual(out[0]["max_tier"], 4)
+                self.assertEqual(sum(r["allow"] for r in out), 1)
+                self.assertEqual(out[-1]["max_tier"], 4)
                 g.observe(None, [])
+                self.assertFalse(out[-1]["allow"])
                 for i in range(48, 85, 4):
                     g.observe(dict(sample, monotonic=i), [])
-                self.assertEqual(len(out), 1)
+                self.assertEqual(sum(r["allow"] for r in out), 1)
