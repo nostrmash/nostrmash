@@ -25,9 +25,9 @@ func (s *Read) LocalSignedContactList(ctx context.Context, author string) (json.
      AND (winner.id IS NULL OR r.created_at>winner.created_at OR (r.created_at=winner.created_at AND r.event_id<winner.id))
      AND NOT relay_intel_deleted(r.pubkey,3,'',r.event_id,r.created_at)
  ),
- CASE WHEN octet_length(e.raw_json::text)<=524288 THEN e.raw_json END
+ CASE WHEN octet_length(e.raw_json::text)<=$2 THEN e.raw_json END
  FROM (VALUES($1::text)) source(pubkey)`+nostr.NewestAcceptedContactListSQL+`
- LEFT JOIN events e ON e.id=winner.id AND e.kind=3 AND e.pubkey=source.pubkey`, author).Scan(&id, &created, &unresolved, &raw)
+ LEFT JOIN events e ON e.id=winner.id AND e.kind=3 AND e.pubkey=source.pubkey`, author, 2*nostr.ContactListWireBytes).Scan(&id, &created, &unresolved, &raw)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (s *Read) LocalSignedContactList(ctx context.Context, author string) (json.
 	if json.Compact(&compact, raw) != nil {
 		return nil, errors.New("contact list payload unavailable")
 	}
-	checked := nostr.ParseAndValidate(compact.Bytes(), nostr.Options{})
+	checked := nostr.ValidateContactList(compact.Bytes(), nostr.Options{})
 	if !checked.Valid() || checked.Event.Kind != 3 || checked.Event.Pubkey != author || checked.Event.ID != id || checked.Event.CreatedAt != created {
 		return nil, errors.New("contact list source mismatch")
 	}

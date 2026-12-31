@@ -77,14 +77,14 @@ func TestContinuousLeaseFailsClosed(t *testing.T) {
 		lease continuousLease
 		allow bool
 	}{
-		{"fresh", continuousLease{"fresh", "8:1", "42", now, &yes}, true},
-		{"wrong epoch", continuousLease{"old", "8:1", "42", now, &yes}, false},
-		{"wrong mount", continuousLease{"fresh", "8:2", "42", now, &yes}, false},
-		{"wrong cluster", continuousLease{"fresh", "8:1", "1", now, &yes}, false},
-		{"expired", continuousLease{"fresh", "8:1", "42", now.Add(-continuousObservationLifetime), &yes}, false},
-		{"future", continuousLease{"fresh", "8:1", "42", now.Add(time.Second), &yes}, false},
-		{"denied", continuousLease{"fresh", "8:1", "42", now, &no}, false},
-		{"unknown", continuousLease{"fresh", "8:1", "42", now, nil}, false},
+		{"fresh", continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now, Allow: &yes}, true},
+		{"wrong epoch", continuousLease{Epoch: "old", MountID: "8:1", PGSystemID: "42", ObservedAt: now, Allow: &yes}, false},
+		{"wrong mount", continuousLease{Epoch: "fresh", MountID: "8:2", PGSystemID: "42", ObservedAt: now, Allow: &yes}, false},
+		{"wrong cluster", continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "1", ObservedAt: now, Allow: &yes}, false},
+		{"expired", continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now.Add(-continuousObservationLifetime), Allow: &yes}, false},
+		{"future", continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now.Add(time.Second), Allow: &yes}, false},
+		{"denied", continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now, Allow: &no}, false},
+		{"unknown", continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now, Allow: nil}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeContinuousLease(t, path, tc.lease)
@@ -93,7 +93,7 @@ func TestContinuousLeaseFailsClosed(t *testing.T) {
 			}
 		})
 	}
-	writeContinuousLease(t, path, continuousLease{"fresh", "8:1", "42", now, &yes})
+	writeContinuousLease(t, path, continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: now, Allow: &yes})
 	guard.available = func() (uint64, error) { return continuousMinimumFree - 1, nil }
 	if err := guard.check(now); !errors.Is(err, errContinuousHold) {
 		t.Fatalf("low filesystem headroom admitted: %v", err)
@@ -111,7 +111,7 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 		available: func() (uint64, error) { return continuousMinimumFree, nil },
 		attempts:  attempts, slot: make(chan struct{}, 1),
 	}
-	lease := continuousLease{"fresh", "8:1", "42", time.Now(), &yes}
+	lease := continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &yes}
 	writeContinuousLease(t, path, lease)
 	entered, release := make(chan struct{}), make(chan struct{})
 	first := guard.wrap(func(context.Context, string, []byte) error {

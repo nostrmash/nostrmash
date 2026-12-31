@@ -17,6 +17,11 @@ import time
 
 GB = 1_000_000_000
 WORK_BYTES = GB
+# One in-flight graph mutation across both live and graph decisions. Keep
+# this working reserve through observer restart, revocation and drain.
+# It is not a debit per request. WAL is separate from allocated relations.
+GRAPH_WORK = 128 << 20
+GRAPH_WAL = (512 + 1024) << 20
 RESERVE = 100 * GB
 DURABLE_CEILING = 330 * GB
 MAX_MEILI_ALLOWANCE = 250_000_000
@@ -148,8 +153,8 @@ def validate_operating_budget(budget):
             or type(budget["version"]) is not int or budget["version"] != 1):
         raise ValueError("unknown or incomplete operating policy")
     validate_resource_identity(budget)
-    byte_value(budget, "physical_reserve_bytes", minimum=1)
-    ceiling = byte_value(budget, "durable_ceiling_bytes", minimum=1)
+    byte_value(budget, "physical_reserve_bytes", minimum=RESERVE)
+    ceiling = byte_value(budget, "durable_ceiling_bytes", minimum=1, maximum=DURABLE_CEILING)
     byte_value(budget, "meili_drain_bytes", minimum=1, maximum=ceiling)
     if set(budget["families"]) != FAMILIES.keys():
         raise ValueError("the operating policy must account for every storage family")
@@ -159,7 +164,7 @@ def validate_operating_budget(budget):
         byte_value(family, "outstanding_and_peak_bytes", maximum=ceiling)
         if "advisory_bytes" in family:
             byte_value(family, "advisory_bytes", minimum=1, maximum=ceiling)
-    if max(WORK_BYTES, durable_commitment(budget)) >= ceiling:
+    if operating_work(budget) >= ceiling:
         raise ValueError("outstanding work consumes the operating ceiling")
     limits = budget["queue_budgets"]
     validate_queues(limits, allow_cooldown=True)
@@ -200,6 +205,30 @@ def apply_transition(budget, transition):
 def durable_commitment(budget):
     return (budget["meili_drain_bytes"]
             + sum(family["outstanding_and_peak_bytes"] for family in budget["families"].values()))
+
+
+def operating_work(budget):
+    return max(WORK_BYTES, durable_commitment(budget)) + GRAPH_WORK
+
+
+def operating_capacity(budget, sample):
+    """Stock includes all indexes. Never add family totals to pg_database_size.
+
+    Use the active Balanced engine boundaries. A work reservation is a
+    future increment, not a second copy of already allocated disk blocks.
+    WAL and rollback stock are already absent from filesystem free space.
+    """
+    pg = byte_value(sample, "pg_bytes", minimum=1)
+    search = byte_value(sample, "meili_bytes", minimum=1)
+    drain = byte_value(budget, "meili_drain_bytes", minimum=1)
+    work = operating_work(budget)
+    return dict(
+        durable=budget["durable_ceiling_bytes"] - pg - search - work,
+        postgres=320 * GB - pg - (work - drain),
+        search=10 * GB - search - drain,
+        physical=byte_value(sample, "free") - budget["physical_reserve_bytes"]
+                 - budget["other_reserved_bytes"] - work - GRAPH_WAL,
+    )
 
 
 def near_limit(allocated, ceiling, previous, elapsed):
@@ -252,15 +281,23 @@ def evaluate(budget, sample, previous, trend=None):
     operating = budget.get("operating", False)
     transition_ceiling = budget.get("transition_durable_ceiling_bytes")
     commitment = durable_commitment(budget) if operating or transition_ceiling is not None else WORK_BYTES
-    work = max(WORK_BYTES, commitment)
+    work = operating_work(budget) if operating else max(WORK_BYTES, commitment)
     physical_reserve = budget["physical_reserve_bytes"] if operating else RESERVE
     durable_ceiling = budget["durable_ceiling_bytes"] if operating else DURABLE_CEILING
-    physical_floor = physical_reserve + budget["other_reserved_bytes"] + work
-    if sample["free"] < physical_floor:
-        holds.append("physical-reserve")
+    physical_floor = physical_reserve + budget["other_reserved_bytes"] + work + (GRAPH_WAL if operating else 0)
     durable = sample["pg_bytes"] + sample["meili_bytes"]
-    if durable + work >= durable_ceiling:
-        holds.append("durable-ceiling")
+    if operating:
+        room = operating_capacity(budget, sample)
+        if room["physical"] < 0:
+            holds.append("physical-reserve")
+        if min(room["durable"], room["postgres"], room["search"]) <= 0:
+            holds.append("durable-ceiling")
+            holds.extend(k + "-ceiling" for k in ("postgres", "search") if room[k] <= 0)
+    else:
+        if sample["free"] < physical_floor:
+            holds.append("physical-reserve")
+        if durable + work >= durable_ceiling:
+            holds.append("durable-ceiling")
     elapsed = sample["monotonic"] - trend["monotonic"] if trend is not None else 0
     if operating:
         prev_durable = trend["pg_bytes"] + trend["meili_bytes"] + work if trend else None
@@ -450,9 +487,11 @@ def resource_report(budget, sample):
                 retained_wal_bytes=sample["retained_wal"], wal_position_bytes=sample["wal_position"],
                 temporary_bytes=sample["temporary_bytes"], families=families)
     if budget.get("operating"):
-        report.update(policy="operating-v1", physical_reserve_bytes=budget["physical_reserve_bytes"],
+        report.update(policy="operating-v1", headroom_bytes=operating_capacity(budget, sample),
+                      physical_reserve_bytes=budget["physical_reserve_bytes"],
                       durable_ceiling_bytes=budget["durable_ceiling_bytes"],
-                      durable_commitment_bytes=durable_commitment(budget),
+                      durable_commitment_bytes=operating_work(budget),
+                      included_graph_work_bytes=GRAPH_WORK, additional_physical_wal_bytes=GRAPH_WAL,
                       other_reserved_bytes=budget["other_reserved_bytes"],
                       outstanding_queues=sample["outstanding_queues"], oldest_queue_seconds=sample["oldest_queue_seconds"])
         if "resume_depths" in sample:
@@ -462,10 +501,12 @@ def resource_report(budget, sample):
     return report
 
 
-def run(budget, output, reader_gid):
+def run(budget, output, reader_gid, graph=None):
     previous = None
     trend = None
     recovery = AdmissionRecovery()
+    maintenance_recovery = AdmissionRecovery()
+    last_maintenance_status = None
     workload_queues = WorkloadQueues(budget["queue_budgets"]) if "queue_budgets" in budget else None
     last_status = None
     last_resource_report = None
@@ -487,8 +528,28 @@ def run(budget, output, reader_gid):
             trend = None
             holds, warnings = ["measurement-unavailable"], []
         allow = recovery.observe(holds, below_low)
-        PUBLISH(output, reader_gid, dict(epoch=budget["epoch"], mount_id=budget["mount_id"],
-                postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat(), allow=allow))
+        evidence = dict(epoch=budget["epoch"], mount_id=budget["mount_id"],
+                        postgres_system_id=budget["postgres_system_id"], observed_at=at.isoformat())
+        PUBLISH(output, reader_gid, dict(evidence, allow=allow))
+        if budget.get("operating") and output.name == "admission.json":
+            maintenance_holds = [hold for hold in holds if hold != "qualification-fence"]
+            maintenance_allow = maintenance_recovery.observe(maintenance_holds, below_low)
+            maintenance_status = (maintenance_allow, maintenance_holds)
+            if maintenance_status != last_maintenance_status:
+                print(json.dumps(dict(event="maintenance_admission", allow=maintenance_allow,
+                                      holds=maintenance_holds, observed_at=at.isoformat())), flush=True)
+                last_maintenance_status = maintenance_status
+            PUBLISH(output.with_name("maintenance-admission.json"), None,
+                    dict(evidence, allow=maintenance_allow))
+        if graph is not None:
+            try:
+                # Queue demand revokes work immediately. It is not a WAL spike.
+                physical = previous if all(is_queue_hold(h) for h in holds) else None
+                graph.observe(physical, warnings, eligible=allow and below_low)
+            except Exception as error:
+                # A failed optional observation cannot interrupt the live lease.
+                graph.quiet_since = None
+                print("graph held", type(error).__name__, file=sys.stderr, flush=True)
         status = (allow, holds, warnings)
         if status != last_status:
             report = dict(allow=allow, holds=holds, warnings=warnings)
@@ -542,6 +603,7 @@ def main():
     policy.add_argument("--transition", type=Path, help="reviewed continuous-only ceiling overrides")
     policy.add_argument("--operating-policy", action="store_true", help="use a versioned ordinary operating budget")
     parser.add_argument("--shadow", action="store_true", help="compare with legacy without publishing")
+    parser.add_argument("--graph-policy", type=Path)
     args = parser.parse_args()
     try:
         budget = load_budget(args.budget, args.queue_policy, operating=args.operating_policy)
@@ -555,7 +617,18 @@ def main():
             raise ValueError("shadow requires a transition")
         with args.output.with_name(args.output.name + ".lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(budget, args.output, args.reader_gid)
+            graph = None
+            if args.graph_policy is not None and args.output.name != "graph.json":
+                try:
+                    path = args.output.with_name("graph.json")
+                    PUBLISH(path, args.reader_gid, {"allow": False})
+                    if not args.operating_policy:
+                        raise ValueError("graph observation requires an operating lease")
+                    create = runpy.run_path(str(Path(__file__).with_name("graph-pressure.py")))["GraphOutput"]
+                    graph = create(args.graph_policy, path, budget, operating_capacity, PUBLISH, args.reader_gid)
+                except Exception as error:
+                    print("graph disabled", type(error).__name__, file=sys.stderr, flush=True)
+            run(budget, args.output, args.reader_gid, graph)
     except (OSError, KeyError, TypeError, ValueError) as error:
         print(f"Continuous admission observer could not start: {type(error).__name__}", file=sys.stderr)
         return 1

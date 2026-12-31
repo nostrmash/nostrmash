@@ -8,23 +8,24 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/lifecycle"
 	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/model"
+	"github.com/nostrmash/nostrmash/internal/qualification"
+	"github.com/nostrmash/nostrmash/internal/store/trust"
 )
 
-// These are implementation ceilings for the offline first-import mode.
-// Actual production permit limits must be set using measured database cost.
-const (
-	ContactCrawlFirstImportMaxTargets   = 64
-	ContactCrawlFirstImportMaxTagValues = 256
-)
+var ErrContactExecutionTimeout = errors.New("contact transaction rolled back before commit")
 
 var ErrContactCrawlWALBudget = errors.New("contact crawl WAL brake tripped")
 
 type ContactCrawlImportWork struct {
+	CriticalRecovery     bool
+	MutationToken        string
+	Control              func() bool
 	Authority            LifecycleProposalRef
 	MaxWALBytes          int64
 	WALStartLSN          string
@@ -81,7 +82,7 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if event.Kind != 3 || !contactlist.ValidPubkey(event.Pubkey) || !contactlist.ValidPubkey(event.ID) || strings.TrimSpace(relayURL) == "" {
 		return false, fmt.Errorf("crawl first import requires a validated kind-3 event and relay")
 	}
-	if !CrawlFirstImportFits(event.Pubkey, event.RawJSON, tags) {
+	if len(event.RawJSON) > jobs.ContactCrawlImportMaxBytes {
 		return false, nil
 	}
 
@@ -94,19 +95,61 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if err != nil {
 		return false, fmt.Errorf("begin crawl admission: %w", err)
 	}
-	committed := false
+	backend := tx.Conn().PgConn().PID()
+	committed, commitStarted := false, false
 	defer func() {
 		// Record attempted work after rollback or commit, even if the
 		// permit canceled SQL. Aborted transactions also generated WAL.
 		observeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 350*time.Millisecond)
 		defer stop()
-		_ = tx.Rollback(observeCtx)
+		rollbackErr := tx.Rollback(observeCtx)
+		// Never infer settlement from a timeout during COMMIT. Before
+		// COMMIT, prove rollback or termination before measuring final WAL.
+		var pgErr *pgconn.PgError
+		serverTimeout := errors.As(err, &pgErr) && pgErr.Code == "25P04"
+		if !commitStarted && (errors.Is(err, context.DeadlineExceeded) || serverTimeout) {
+			stopped := rollbackErr == nil
+			if !stopped {
+				var gone bool
+				// The driver can discard a connection when cancellation wins
+				// the race with PostgreSQL's transaction timeout.
+				for probe := 0; probe < 4; probe++ {
+					if e := s.pool.QueryRow(observeCtx, `SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1)`, backend).Scan(&gone); e != nil {
+						break
+					}
+					if gone {
+						stopped = true
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if stopped {
+				err = errors.Join(err, ErrContactExecutionTimeout)
+			}
+		}
 		wal, readErr := contactCrawlWALSince(observeCtx, s.pool, work.WALStartLSN)
 		if readErr != nil {
 			err = errors.Join(err, fmt.Errorf("%w: cannot observe first-import settlement: %v", ErrContactCrawlWALBudget, readErr))
 			return
 		}
 		metrics.ObserveContactCrawlWAL(wal, committed)
+		if committed && err == nil && !work.CriticalRecovery && work.MutationToken != "" && wal >= 0 && wal <= work.MaxWALBytes && work.Control != nil && work.Control() {
+			// The original reservation is already durable. Failure of this
+			// optional reduction leaves the longer interval intact.
+			_ = pgx.BeginFunc(observeCtx, s.pool, func(tx pgx.Tx) error {
+				if e := FenceContactCrawl(observeCtx, tx, work.Authority); e != nil {
+					return e
+				}
+				if e := jobs.LockContactCrawlImportTx(observeCtx, tx, claim); e != nil {
+					return e
+				}
+				_, e := tx.Exec(observeCtx, `UPDATE contact_list_crawl_cursor
+ SET mutation_after=least(mutation_after,clock_timestamp()+make_interval(secs=>$2)),mutation_token=NULL
+ WHERE id=1 AND mutation_token=$1::uuid AND mutation_after IS NOT NULL`, work.MutationToken, contactMutationDelay(wal).Seconds())
+				return e
+			})
+		}
 		if wal > work.MaxWALBytes && !errors.Is(err, ErrContactCrawlWALBudget) {
 			err = errors.Join(err, fmt.Errorf("%w after settlement: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes))
 		}
@@ -116,6 +159,12 @@ func (s *PostgresStore) InsertCrawledContactList(
 	}
 	if err := FenceContactCrawl(ctx, tx, work.Authority); err != nil {
 		return false, err
+	}
+	if work.CriticalRecovery {
+		var active bool
+		if err := tx.QueryRow(ctx, `SELECT is_active FROM trust_seeds WHERE pubkey=$1 FOR SHARE`, event.Pubkey).Scan(&active); err != nil || !active {
+			return false, ErrContactMutationHeld
+		}
 	}
 	if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
 		return false, err
@@ -151,6 +200,14 @@ func (s *PostgresStore) InsertCrawledContactList(
 		}
 	}
 	if !unchanged {
+		if work.Control != nil {
+			if !work.Control() {
+				return false, ErrContactMutationHeld
+			}
+			if err := contactPublicationWindow(ctx, tx); err != nil {
+				return false, err
+			}
+		}
 		if err := work.Preflight(ctx, tx, previous); err != nil {
 			return false, err
 		}
@@ -190,6 +247,24 @@ func (s *PostgresStore) InsertCrawledContactList(
 			}
 		}
 	}
+	if work.Control != nil && !unchanged {
+		var burst bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 15360 LIMIT 1)").Scan(&burst); err != nil {
+			return false, err
+		}
+		if burst {
+			if !work.Control() {
+				return false, ErrContactMutationHeld
+			}
+			ok, err := trust.RepairContactBurstTx(ctx, tx, event.Pubkey, previous, contactlist.Targets(event.Pubkey, tags))
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, ErrContactMutationHeld
+			}
+		}
+	}
 	wal, err = contactCrawlWALSince(ctx, tx, work.WALStartLSN)
 	if err != nil {
 		return false, err
@@ -197,6 +272,15 @@ func (s *PostgresStore) InsertCrawledContactList(
 	if wal > work.MaxWALBytes {
 		return false, fmt.Errorf("%w before commit: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes)
 	}
+	if work.Control != nil {
+		if err := contactPublicationWindow(ctx, tx); err != nil {
+			return false, err
+		}
+		if !work.Control() {
+			return false, ErrContactMutationHeld
+		}
+	}
+	commitStarted = true
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit crawl first import: %w", err)
 	}
@@ -236,18 +320,25 @@ func contactCrawlWALSince(ctx context.Context, db crawlWinnerReader, startLSN st
 	return bytes, nil
 }
 
-// CrawlFirstImportFits bounds payload, expanded tag rows and relationship
-// writes independently. Even ignored tags count against the tag-value budget.
-func CrawlFirstImportFits(author string, raw []byte, tags [][]string) bool {
-	if len(raw) > jobs.ContactCrawlImportMaxBytes {
-		return false
+// The publisher owns the exclusive session lock. Never block its work
+// behind a queued graph job. Count a bounded prefix including our writes.
+func contactPublicationWindow(ctx context.Context, tx pgx.Tx) error {
+	var granted bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(15704,1)`).Scan(&granted); err != nil {
+		return err
 	}
-	values := 0
-	for _, tag := range tags {
-		values += len(tag)
-		if values > ContactCrawlFirstImportMaxTagValues {
-			return false
-		}
+	if !granted {
+		return ErrContactMutationHeld
 	}
-	return len(contactlist.Targets(author, tags)) <= ContactCrawlFirstImportMaxTargets
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM qualified_audience_publication p
+ CROSS JOIN read_qualified_follower_count(NULL::text,true) r
+ WHERE p.singleton AND p.policy=`+qualification.ScopeSQL+` AND p.phase='ready' AND NOT p.invalidated AND p.expires_at>clock_timestamp()+interval '20 minutes'
+ AND r.status='ready' AND r.generation=p.generation)
+ AND NOT EXISTS(SELECT FROM qualified_audience_dirty_targets OFFSET 15360 LIMIT 1)`).Scan(&granted); err != nil {
+		return err
+	}
+	if !granted {
+		return ErrContactMutationHeld
+	}
+	return nil
 }

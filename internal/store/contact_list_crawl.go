@@ -203,7 +203,7 @@ func seedCrawlKeyWindow(ctx context.Context, tx pgx.Tx, limit int) (int, error) 
 			SET `+cursor+` = COALESCE((SELECT max(pubkey) FROM key_window), '') WHERE id = 1
 		)
 		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at)
-		SELECT pubkey, 0, now() FROM key_window
+		SELECT pubkey, 4, now() FROM key_window
 		ON CONFLICT (pubkey) DO NOTHING
 	`, limit)
 	if err != nil {
@@ -606,7 +606,7 @@ func claimCrawlLane(ctx context.Context, tx pgx.Tx, predicate, lane string, limi
 		WITH picked AS (
 			SELECT pubkey, next_eligible_at
 			FROM contact_list_crawl
-			WHERE next_eligible_at <= now() AND (lease_until IS NULL OR lease_until <= now()) AND `+predicate+`
+			WHERE next_eligible_at <= now() AND (lease_until IS NULL OR lease_until <= now()) AND (`+predicate+`)
 			ORDER BY next_eligible_at, hop, pubkey LIMIT $1 FOR UPDATE SKIP LOCKED
 		), claimed AS (
 			UPDATE contact_list_crawl q
@@ -666,7 +666,7 @@ func (a *LiveLifecycle) ReleaseUnqueuedContactListFirstImport(ctx context.Contex
 // SettleUnusedContactCrawlImport releases a worker's exact lease on an unused
 // terminal attempt. The original lease time remains a retry floor and the
 // process grant remains charged for the attempt.
-func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, claim jobs.Job, input jobs.ContactCrawlImportPayload) error {
+func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, claim jobs.Job, input jobs.ContactCrawlImportPayload, reason string, repair string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -679,7 +679,23 @@ func (s *PostgresStore) SettleUnusedContactCrawlImport(ctx context.Context, clai
 		if err := jobs.LockContactCrawlImportTx(ctx, tx, claim); err != nil {
 			return err
 		}
-		return releaseContactListFirstImportTx(ctx, tx, ContactListCrawlEntry{Pubkey: input.Author, Token: input.ClaimToken})
+		// Do not lose a later owner's lease when an old job expires.
+		tag, err := tx.Exec(ctx, `UPDATE contact_list_crawl SET last_error=$3,
+         next_eligible_at=now()+ interval '30 minutes'*(1<<least(consecutive_failures,4)),
+         consecutive_failures=least(consecutive_failures+1,4),
+         lease_token=NULL,lease_until=NULL,updated_at=now()
+         WHERE pubkey=$1 AND lease_token=$2::uuid`, input.Author, input.ClaimToken, reason)
+		if err != nil || tag.RowsAffected() == 0 || !contactlist.ValidPubkey(repair) || !input.ValidUntil.After(time.Now()) {
+			return err
+		}
+		// One repair per funded attempt. The ordinary guarded worker owns
+		// rebuilds, including high-history hubs. Preserve outstanding claims.
+		_, err = tx.Exec(ctx, `INSERT INTO pending_profile_stats_recomputes(pubkey,requires_public_stats)
+        SELECT $1,true WHERE NOT EXISTS(SELECT FROM pending_profile_stats_recomputes OFFSET 199 LIMIT 1)
+        ON CONFLICT(pubkey) DO UPDATE SET requires_public_stats=true,
+        marked_at=greatest(clock_timestamp(),pending_profile_stats_recomputes.marked_at+interval '1 microsecond')
+        WHERE NOT pending_profile_stats_recomputes.requires_public_stats`, repair)
+		return err
 	})
 }
 
@@ -702,9 +718,9 @@ func (a *LiveLifecycle) MarkContactListCrawlFetched(ctx context.Context, entry C
 }
 
 func MarkContactListFirstImportFetchedTx(ctx context.Context, tx pgx.Tx, entry ContactListCrawlEntry, winner string, cooldown time.Duration) error {
-	// No new neighbors are processed in this mode. A later separately
-	// authorized normal cycle can reopen expansion at its approved hop cap.
-	return markContactListCrawlFetched(ctx, tx, entry, winner, 0, cooldown)
+	// Expansion is consumed only by the funded scheduler, which rechecks
+	// both the active reachability and effective depth before each page.
+	return markContactListCrawlFetched(ctx, tx, entry, winner, 2, cooldown)
 }
 
 func markContactListCrawlFetched(ctx context.Context, q interface {
@@ -714,6 +730,7 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 	tag, err := q.Exec(ctx, `
 		UPDATE contact_list_crawl
 		SET last_fetched_at = now(), last_complete_at = now(), found_list = $2, last_error = NULL,
+ deferred_id=NULL, deferred_created_at=NULL, deferred_expires_at=NULL,
 		    consecutive_failures = 0,
 		    next_eligible_at = now() + make_interval(secs => CASE
 		        WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $3 * 0.75
@@ -721,15 +738,18 @@ func markContactListCrawlFetched(ctx context.Context, q interface {
 		    updated_at = now(),
 		    lease_token = NULL, lease_until = NULL,
 		    expansion_after = CASE
-		        WHEN NOT $2 OR (expansion_event_id = $5 AND expansion_max_hops = $6) THEN expansion_after
+		        WHEN NOT $2 OR (expansion_event_id = $5) THEN expansion_after
 		        ELSE '' END,
 		    expansion_done = CASE WHEN NOT $2 THEN expansion_done
 		                          WHEN hop >= $6 THEN TRUE
-		                          WHEN expansion_event_id = $5 AND expansion_max_hops = $6 THEN expansion_done
+		                          WHEN expansion_event_id = $5 THEN expansion_done
 		                          ELSE FALSE END,
 		    expansion_event_id = CASE WHEN $2 THEN $5 ELSE expansion_event_id END,
-		    expansion_max_hops = CASE WHEN $2 THEN $6 ELSE expansion_max_hops END
+		    expansion_max_hops = CASE WHEN $2 AND expansion_event_id IS DISTINCT FROM $5 THEN $6 ELSE expansion_max_hops END
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
+ AND (deferred_id IS NULL OR deferred_id=$5 OR EXISTS (
+ SELECT FROM contact_lists_latest l WHERE l.pubkey=$1 AND l.event_id=$5 AND
+ (l.created_at>deferred_created_at OR (l.created_at=deferred_created_at AND l.event_id<=deferred_id))))
 	`, entry.Pubkey, found, max(0, cooldown.Seconds()), entry.Token, winner, maxHops)
 	if err != nil {
 		return err
@@ -774,8 +794,8 @@ func markContactListCrawlFailed(ctx context.Context, q interface {
 		UPDATE contact_list_crawl
 		SET last_error = $3,
 		    next_eligible_at = now() + make_interval(secs =>
-		        LEAST(GREATEST($2, 3600), $2 * (1 << LEAST(consecutive_failures, 3)))),
-		    consecutive_failures = LEAST(consecutive_failures + 1, 4),
+                CASE WHEN $3='resource_deferred' THEN 60 ELSE LEAST(GREATEST($2, CASE WHEN $3='no_candidate' AND $2>21600 THEN 7776000 ELSE 86400 END), $2 * (1 << LEAST(consecutive_failures, 4))) END),
+            consecutive_failures = CASE WHEN $3='resource_deferred' THEN consecutive_failures ELSE LEAST(consecutive_failures + 1, 4) END,
 		    updated_at = now(), lease_token = NULL, lease_until = NULL
 		WHERE pubkey = $1 AND lease_token = $4::uuid AND lease_until > statement_timestamp()
 	`, entry.Pubkey, max(0, retryAfter.Seconds()), trimContactCrawlError(cause), entry.Token)
@@ -907,7 +927,7 @@ func (s *PostgresStore) latestAuthorKindRaw(ctx context.Context, pubkey string, 
 	err := s.pool.QueryRow(ctx, `
 		SELECT raw_json::text
 		FROM events
-		WHERE pubkey = $1 AND kind = $2
+		WHERE pubkey = $1 AND kind = $2 AND NOT relay_intel_deleted(pubkey,kind,'',id,created_at)
 		ORDER BY created_at DESC, id ASC
 		LIMIT 1
 	`, pubkey, kind).Scan(&raw)

@@ -23,6 +23,7 @@ var ErrContactCrawlHistoryBudget = errors.New("profile history exceeds the conta
 // transaction. Rebuilds consume the strict shared history allowance.
 // Incremental profiles reuse an existing public counter baseline.
 type ContactCrawlProfileStatsPlan struct {
+	Repair      string
 	rebuild     []string
 	incremental []string
 }
@@ -92,13 +93,27 @@ func (h *Handlers) CheckContactCrawlRefreshTx(ctx context.Context, tx pgx.Tx, ev
 
 func planCrawlProfileStats(ctx context.Context, tx pgx.Tx, event model.Event, impacted []string, oldFollowing, newFollowing int) (ContactCrawlProfileStatsPlan, error) {
 	var plan ContactCrawlProfileStatsPlan
-	remaining := crawlImportMaxTotalInputRows - newFollowing*2 - 1
+	// A brand-new profile has no history to rebuild. Under the graph
+	// stripe locks use the same indexed input predicates as the full
+	// preflight to establish a zero baseline. Don't overwrite a competing
+	// writer, a legacy profile or a pending repair. These rows roll back
+	// with the event if any subsequent guard refuses the transaction.
+	if _, err := tx.Exec(ctx, `
+       INSERT INTO profile_public_stats(pubkey,derivation_version)
+       SELECT k,$2 FROM unnest($1::text[]) k
+       WHERE NOT EXISTS(SELECT FROM profile_public_stats WHERE pubkey=k)
+         AND NOT EXISTS(SELECT FROM pending_profile_stats_recomputes WHERE pubkey=k)
+         AND NOT EXISTS(`+crawlProfileHistorySQL+`)
+       ORDER BY k COLLATE "C" ON CONFLICT(pubkey) DO NOTHING`, impacted, ProfilePublicStatsVersion); err != nil {
+		return plan, fmt.Errorf("initialize empty counter baselines: %w", err)
+	}
+	missing, err := missingCrawlBaselines(ctx, tx, impacted, event.Pubkey, oldFollowing)
+	if err != nil {
+		return plan, err
+	}
+	remaining := crawlImportMaxTotalInputRows
 	for _, pubkey := range impacted {
-		ready, err := contactCrawlIncrementalBaseline(ctx, tx, pubkey, event.Pubkey, oldFollowing)
-		if err != nil {
-			return plan, err
-		}
-		if ready {
+		if !missing[pubkey] {
 			plan.incremental = append(plan.incremental, pubkey)
 			continue
 		}
@@ -108,6 +123,9 @@ func planCrawlProfileStats(ctx context.Context, tx pgx.Tx, event model.Event, im
 		}
 		total, err := checkContactCrawlProfileInput(ctx, tx, pubkey, event.ID, allowance)
 		if err != nil {
+			if errors.Is(err, ErrContactCrawlHistoryBudget) {
+				plan.Repair = pubkey
+			}
 			return plan, err
 		}
 		remaining -= total
@@ -119,28 +137,30 @@ func planCrawlProfileStats(ctx context.Context, tx pgx.Tx, event model.Event, im
 // A large profile's existing counters are an incremental starting point,
 // not a new verification of its full follower set. Refuse known invalid or
 // pending baselines. Only the signing author's following count is affected.
-func contactCrawlIncrementalBaseline(ctx context.Context, tx pgx.Tx, pubkey, author string, authorFollowing int) (bool, error) {
-	var ready bool
-	err := tx.QueryRow(ctx, `
-		SELECT EXISTS (
+func missingCrawlBaselines(ctx context.Context, tx pgx.Tx, keys []string, author string, following int) (map[string]bool, error) {
+	rows, err := queryStringColumnTx(ctx, tx, `SELECT k FROM unnest($1::text[]) k WHERE NOT EXISTS (
 		    SELECT FROM profile_public_stats s
-		    WHERE s.pubkey = $1 AND s.derivation_version = $4
+		    WHERE s.pubkey = k AND s.derivation_version = $4
 		      AND s.follower_count >= 0 AND s.following_count >= 0
 		      AND s.trusted_follower_count BETWEEN 0 AND s.follower_count
 		      AND (s.follower_count > 0) = EXISTS (
-		          SELECT FROM follower_edges WHERE followed_pubkey = $1
+		          SELECT FROM follower_edges WHERE followed_pubkey = k
 		      )
-		      AND ($1 <> $2 OR s.following_count = $3)
+		      AND (k <> $2 OR s.following_count = $3)
 		      AND NOT EXISTS (
-		          SELECT FROM pending_profile_stats_recomputes WHERE pubkey = $1
+		          SELECT FROM pending_profile_stats_recomputes WHERE pubkey = k
 		            AND (requires_public_stats OR claim_token IS NOT NULL)
 		      )
 		)
-	`, pubkey, author, authorFollowing, ProfilePublicStatsVersion).Scan(&ready)
+	`, keys, author, following, ProfilePublicStatsVersion)
 	if err != nil {
-		return false, fmt.Errorf("check contact-crawl incremental profile baseline: %w", err)
+		return nil, fmt.Errorf("check crawl counter baselines: %w", err)
 	}
-	return ready, nil
+	missing := make(map[string]bool, len(rows))
+	for _, key := range rows {
+		missing[key] = true
+	}
+	return missing, nil
 }
 
 func checkContactCrawlProfileInput(ctx context.Context, tx pgx.Tx, pubkey, stagedID string, allowance int) (int, error) {
@@ -169,25 +189,27 @@ func checkContactCrawlProfileInput(ctx context.Context, tx pgx.Tx, pubkey, stage
 // bad/old rows away before the sentinel.
 const crawlProfileInputBudgetSQL = `
 	WITH bounded AS MATERIALIZED (
+        SELECT * FROM (SELECT $1::text k) key_input CROSS JOIN LATERAL (
 	    SELECT 1 FROM (
-	        SELECT 1 FROM events WHERE pubkey = $1
-	        UNION ALL SELECT 1 FROM follower_edges WHERE followed_pubkey = $1
-	        UNION ALL SELECT 1 FROM follower_edges WHERE follower_pubkey = $1
-	        UNION ALL SELECT 1 FROM follower_gain_events WHERE followed_pubkey = $1
-	        UNION ALL SELECT 1 FROM reply_count_contributions WHERE target_pubkey = $1
-	        UNION ALL SELECT 1 FROM reply_count_contributions WHERE source_pubkey = $1
-	        UNION ALL SELECT 1 FROM reaction_events WHERE target_pubkey = $1
-	        UNION ALL SELECT 1 FROM reaction_events WHERE reactor_pubkey = $1
-	        UNION ALL SELECT 1 FROM repost_events WHERE target_pubkey = $1
-	        UNION ALL SELECT 1 FROM repost_events WHERE reposter_pubkey = $1
-	        UNION ALL SELECT 1 FROM zap_receipts WHERE receiver_pubkey = $1
-	        UNION ALL SELECT 1 FROM zap_receipts WHERE sender_pubkey = $1
-	        UNION ALL SELECT 1 FROM note_discovery_stats WHERE author_pubkey = $1
-	        UNION ALL SELECT 1 FROM author_hourly_activity WHERE pubkey = $1
-	    ) inputs LIMIT $2
+	        ` + crawlProfileHistorySQL + `) inputs LIMIT $2) probe
 	)
 	SELECT (SELECT count(*)::int FROM bounded),
 	       EXISTS (SELECT 1 FROM events WHERE pubkey = $1 AND id <> $3)
 	           AND NOT EXISTS (SELECT 1 FROM profile_public_stats WHERE pubkey = $1),
 	       EXISTS (SELECT 1 FROM pending_profile_stats_recomputes WHERE pubkey = $1 AND claim_token IS NOT NULL)
 `
+
+const crawlProfileHistorySQL = `SELECT 1 FROM events WHERE pubkey = k
+	        UNION ALL SELECT 1 FROM follower_edges WHERE followed_pubkey = k
+	        UNION ALL SELECT 1 FROM follower_edges WHERE follower_pubkey = k
+	        UNION ALL SELECT 1 FROM follower_gain_events WHERE followed_pubkey = k
+	        UNION ALL SELECT 1 FROM reply_count_contributions WHERE target_pubkey = k
+	        UNION ALL SELECT 1 FROM reply_count_contributions WHERE source_pubkey = k
+	        UNION ALL SELECT 1 FROM reaction_events WHERE target_pubkey = k
+	        UNION ALL SELECT 1 FROM reaction_events WHERE reactor_pubkey = k
+	        UNION ALL SELECT 1 FROM repost_events WHERE target_pubkey = k
+	        UNION ALL SELECT 1 FROM repost_events WHERE reposter_pubkey = k
+	        UNION ALL SELECT 1 FROM zap_receipts WHERE receiver_pubkey = k
+	        UNION ALL SELECT 1 FROM zap_receipts WHERE sender_pubkey = k
+	        UNION ALL SELECT 1 FROM note_discovery_stats WHERE author_pubkey = k
+	        UNION ALL SELECT 1 FROM author_hourly_activity WHERE pubkey = k`

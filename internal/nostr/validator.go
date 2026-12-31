@@ -352,3 +352,31 @@ func isLowerHex(s string, expectedLen int) bool {
 	}
 	return true
 }
+
+// ContactListWireBytes is for the bounded exact-author contact transport
+// only. It fits within the 2 MiB page and leaves room for relay framing.
+// It does not change general ingress or content limits.
+const ContactListWireBytes = 1152 << 10
+
+// ValidateContactList rejects unrelated kinds before granting the larger
+// parser budget. Always verify the parsed kind as well as the header.
+func ValidateContactList(raw []byte, opts Options) ValidationResult {
+	if len(raw) > 256<<10 && len(raw) <= ContactListWireBytes {
+		var head struct {
+			Kind int `json:"kind"`
+		}
+		if json.Unmarshal(raw, &head) != nil || head.Kind != 3 {
+			return wrongContactKind()
+		}
+	}
+	opts.MaxRawJSONBytes = ContactListWireBytes
+	r := ParseAndValidate(raw, opts)
+	if r.Valid() && r.Event.Kind != 3 {
+		return wrongContactKind()
+	}
+	return r
+}
+
+func wrongContactKind() ValidationResult {
+	return ValidationResult{Err: &ValidationError{Code: ErrKindInvalid, Message: "expected kind 3", Stage: StageStructural}}
+}

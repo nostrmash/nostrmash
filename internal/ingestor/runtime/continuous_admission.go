@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/hydration"
 	"github.com/nostrmash/nostrmash/internal/ingestor/live"
@@ -29,13 +31,7 @@ const (
 
 var errContinuousHold = errors.New("continuous live admission held")
 
-type continuousLease struct {
-	Epoch      string    `json:"epoch"`
-	MountID    string    `json:"mount_id"`
-	PGSystemID string    `json:"postgres_system_id"`
-	ObservedAt time.Time `json:"observed_at"`
-	Allow      *bool     `json:"allow"`
-}
+type continuousLease = contactlist.Lease
 
 type continuousAdmission struct {
 	config    config.IngestorRuntimeConfig
@@ -70,8 +66,8 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 		}
 	}
 	if crawl := cfg.ContactCrawl; crawl.Enabled && (cfg.Shared.LifecyclePin == "" ||
-		crawl.BatchSize != 1 || len(crawl.RelayAllowlist) == 0 || !filepath.IsAbs(crawl.PilotFile)) {
-		return nil, nil, errors.New("continuous admission permits only a pinned, separately authorized first-import crawler")
+		crawl.BatchSize != 1 || len(crawl.RelayAllowlist) == 0 || !filepath.IsAbs(crawl.PressureFile) || crawl.MaxHops > 2 || crawl.MaxRelaysPerPubkey > 3 || crawl.MaxPending > 100000) {
+		return nil, nil, errors.New("continuous admission permits only a pinned crawler with bounded work and aggregate pressure checks")
 	}
 	mount := bootstrapPlan{MountPath: p.AdmissionMount, MountID: p.AdmissionMountID}
 	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))

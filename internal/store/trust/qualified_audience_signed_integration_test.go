@@ -333,3 +333,28 @@ func BenchmarkQualifiedAudienceSignedWriters(b *testing.B) {
 		})
 	}
 }
+
+func TestRetainedMembershipRefreshKeepsCertificatesAndLimitsDirtyTargets(t *testing.T) {
+	f := newSignedAudienceFixture(t)
+	first := makeSignedAudienceList(t, 0, 1300, 0, true)
+	f.exec(`INSERT INTO profile_public_stats(pubkey,derivation_version)
+  SELECT lpad(to_hex(n),64,'0'),1 FROM generate_series(10000,11199) n`)
+	f.write(first)
+	f.enroll(first.source)
+	f.drain()
+	f.assertCounts(1, "ready", 1)
+	second := makeSignedAudienceList(t, 0, 1300, 1, true)
+	f.write(second)
+	f.assertCounts(1, "ready", 1)
+	var aligned, dirty, correct int
+	err := f.pool.QueryRow(f.ctx, `SELECT
+  (SELECT count(*) FROM follower_edges WHERE follower_pubkey=$1 AND source_event_id=$2),
+  (SELECT count(*) FROM qualified_audience_dirty_targets),
+  (SELECT count(*) FROM profile_public_stats p JOIN generate_series(10000,11199) n ON p.pubkey=lpad(to_hex(n),64,'0')
+   WHERE follower_count=CASE WHEN n<10128 THEN 0 ELSE 1 END)`, first.source, second.id).Scan(&aligned, &dirty, &correct)
+	if err != nil || aligned != 1301 || dirty != 256 || correct != 1200 {
+		t.Fatalf("aligned=%d dirty=%d counters=%d err=%v", aligned, dirty, correct, err)
+	}
+	f.drain()
+	f.assertCounts(1, "ready", 1)
+}

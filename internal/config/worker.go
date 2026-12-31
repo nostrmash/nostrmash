@@ -8,6 +8,9 @@ import (
 )
 
 type WorkerConfig struct {
+	DatasetEpoch               string
+	AdmissionMountID           string
+	AdmissionPGSystemID        string
 	Shared                     SharedConfig
 	HistoricalMaintenanceURL   string
 	DurableReportCustody       bool
@@ -482,6 +485,9 @@ func LoadWorker() (WorkerConfig, error) {
 		return WorkerConfig{}, err
 	}
 	cfg := WorkerConfig{
+		DatasetEpoch:               getEnv("NOSTRMASH_DATASET_EPOCH", ""),
+		AdmissionMountID:           getEnv("NOSTRMASH_DATA_MOUNT_ID", ""),
+		AdmissionPGSystemID:        getEnv("NOSTRMASH_PG_SYSTEM_ID", ""),
 		Shared:                     shared,
 		HistoricalMaintenanceURL:   strings.TrimSpace(getEnv("WORKER_HISTORICAL_MAINTENANCE_DATABASE_URL", "")),
 		DurableReportCustody:       getEnvBool("WORKER_DURABLE_REPORT_CUSTODY", false),

@@ -81,14 +81,12 @@ func (h *Handlers) deriveBoundedCrawlContactListTx(
 	}
 	// The ordinary projection applied the deltas. Confirm a baseline is
 	// still usable in this transaction, preserving existing dirty work.
-	for _, pubkey := range plan.incremental {
-		ready, err := contactCrawlIncrementalBaseline(ctx, tx, pubkey, event.Pubkey, len(targets))
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return ErrContactCrawlHistoryBudget
-		}
+	missing, err := missingCrawlBaselines(ctx, tx, plan.incremental, event.Pubkey, len(targets))
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return ErrContactCrawlHistoryBudget
 	}
 	// A covered event or incompatible projector version cannot silently
 	// commit an accepted raw list without its graph projection.

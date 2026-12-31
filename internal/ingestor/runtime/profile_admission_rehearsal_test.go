@@ -55,7 +55,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	free.Store(continuousMinimumFree)
 	r.admission = &continuousAdmission{config: cfg.Runtime, attempts: attempts,
 		slot: make(chan struct{}, 1), baseline: []string{"wss://one.example", "wss://two.example"}, available: func() (uint64, error) { return free.Load(), nil }}
-	lease := continuousLease{"fresh", "8:1", "42", time.Now(), &hold}
+	lease := continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &hold}
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
 	path := filepath.Join(dir, "p.sock")
 	listener, release, err := hydration.ListenForProfileAdmission(path)
@@ -375,7 +375,7 @@ func TestLifecycleProfileLookupUsesGuardedSocketAndCurrentProof(t *testing.T) {
 	processor.SetLifecycleRehearsal(trial, nil)
 	r := runner{eventStore: s, processor: processor, kinds: []int{0, 1}, admission: admission}
 	allow := true
-	writeContinuousLease(t, cfg.ContinuousAdmission, continuousLease{"trial", "8:1", "42", time.Now(), &allow})
+	writeContinuousLease(t, cfg.ContinuousAdmission, continuousLease{Epoch: "trial", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &allow})
 	path := filepath.Join(dir, "p.sock")
 	listener, release, err := hydration.ListenForProfileAdmission(path)
 	if err != nil {

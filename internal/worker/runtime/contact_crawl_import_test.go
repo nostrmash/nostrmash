@@ -178,17 +178,29 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		finish(t, work)
 	})
 	t.Run("accepts bounded large and empty first lists", func(t *testing.T) {
-		for _, size := range []int{store.ContactCrawlFirstImportMaxTargets, 0} {
+		for _, size := range []int{64, 65, 166, 547, 1000, 3500, 5000, 15000, 0} {
 			tags := make([][]string, 0, size)
 			for i := range size {
 				tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+1000)})
 			}
 			event := signedCrawlEvent(t, uint64(size+2), 110, tags)
-			_, work := stage(t, event)
+			if size >= 5000 {
+				receiveContactFixture(t, st, event)
+			}
+			started := time.Now()
+			_, work := stageWithBudget(t, event, 512<<20, false)
 			if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
 				t.Fatal(err)
 			}
 			checkCanonical(t, event, true, size)
+			var wal int64
+			if err := pool.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),(payload->>'wal_start_lsn')::pg_lsn)::bigint FROM jobs WHERE id=$1`, work.ID).Scan(&wal); err != nil {
+				t.Fatal(err)
+			}
+			if size >= 5000 {
+				checkContactResponse(t, st, event)
+			}
+			t.Logf("first targets=%d bytes=%d elapsed=%v cluster_wal=%d", size, len(event.RawJSON), time.Since(started), wal)
 			finish(t, work)
 		}
 	})
@@ -353,6 +365,52 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		}
 		finish(t, work)
 	})
+	t.Run("defers a hub without a usable baseline", func(t *testing.T) {
+		target := strings.Repeat("f", 64)
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
+			SELECT $1, format('seed-%s', n), 10 FROM generate_series(1, 257) n
+		`, target); err != nil {
+			t.Fatal(err)
+		}
+		for _, fixture := range []struct {
+			name  string
+			setup string
+		}{
+			{name: "missing"},
+			{name: "inconsistent", setup: `
+				INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version) VALUES ($1, 1, $2)
+			`},
+			{name: "pending repair", setup: `
+				WITH fixed AS (
+					UPDATE profile_public_stats SET follower_count = 0, derivation_version = $2 WHERE pubkey = $1
+				)
+				INSERT INTO pending_profile_stats_recomputes (pubkey, requires_public_stats) VALUES ($1, true) ON CONFLICT(pubkey) DO NOTHING
+			`},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				if fixture.setup != "" {
+					if _, err := pool.Exec(ctx, fixture.setup, target, derivation.ProfilePublicStatsVersion); err != nil {
+						t.Fatal(err)
+					}
+				}
+				event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
+				_, work := stage(t, event)
+				if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+					t.Fatal(err)
+				}
+				var deferred bool
+				if err := pool.QueryRow(ctx, `SELECT last_error='history_budget' AND next_eligible_at>now()+interval '20 minutes'
+                AND EXISTS(SELECT FROM pending_profile_stats_recomputes WHERE pubkey=$2 AND requires_public_stats)
+                FROM contact_list_crawl WHERE pubkey=$1`, event.Pubkey, target).Scan(&deferred); err != nil || !deferred {
+					t.Fatalf("missing repair or deferral %v", err)
+				}
+				checkCanonical(t, event, false, 0)
+				finish(t, work)
+			})
+		}
+	})
+
 	t.Run("prior canonical event wins the admission race", func(t *testing.T) {
 		event := signedCrawlEvent(t, 3, 150, [][]string{{"p", strings.Repeat("c", 64)}})
 		_, work := stage(t, event)
@@ -423,6 +481,52 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		checkCanonical(t, deleted, false, 0)
 		finish(t, work)
 	})
+	for _, tc := range []struct {
+		name, setup, cleanup string
+		seed                 uint64
+	}{
+		{"statement_timeout", "SELECT 1;", "SELECT 1;", 6201},
+		{"transaction_timeout", `CREATE TRIGGER hold_event BEFORE INSERT ON events FOR EACH ROW EXECUTE FUNCTION hold_projection();
+ CREATE TRIGGER hold_head BEFORE INSERT ON contact_lists_latest FOR EACH ROW EXECUTE FUNCTION hold_projection();
+ CREATE OR REPLACE FUNCTION hold_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.5); RETURN NEW; END $$;`,
+			"DROP TRIGGER hold_event ON events; DROP TRIGGER hold_head ON contact_lists_latest;", 6203},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := pool.Exec(ctx, `CREATE FUNCTION hold_projection() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$;
+ CREATE TRIGGER hold_projection BEFORE INSERT ON follower_edges FOR EACH ROW EXECUTE FUNCTION hold_projection();`+tc.setup); err != nil {
+				t.Fatal(err)
+			}
+			event := signedCrawlEvent(t, tc.seed, 161, [][]string{{"p", strings.Repeat("e", 64)}})
+			input, work := stage(t, event)
+			if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+				t.Fatal(err)
+			}
+			checkCanonical(t, event, false, 0)
+			var released bool
+			if err := pool.QueryRow(ctx, `SELECT lease_token IS NULL AND last_error IN ('database_pressure','execution_timeout') AND next_eligible_at>now() FROM contact_list_crawl WHERE pubkey=$1`, input.Author).Scan(&released); err != nil || !released {
+				t.Fatalf("timeout still owns work %t %v", released, err)
+			}
+			if err := queue.CompleteJob(ctx, work.ID, "crawl-worker"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, tc.cleanup+"DROP TRIGGER hold_projection ON follower_edges; DROP FUNCTION hold_projection()"); err != nil {
+				t.Fatal(err)
+			}
+			if err := queue.CheckContactCrawlImportSlot(ctx, input.PermitProcess); err != nil {
+				t.Fatal(err)
+			}
+			next := signedCrawlEvent(t, tc.seed+1, 162, [][]string{{"p", strings.Repeat("e", 64)}})
+			_, retry := stage(t, next)
+			if err := processContactCrawlImport(ctx, st, handlers, retry); err != nil {
+				t.Fatal(err)
+			}
+			checkCanonical(t, next, true, 1)
+			if err := queue.CompleteJob(ctx, retry.ID, "crawl-worker"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 	t.Run("rollback burns the attempt before a new permit", func(t *testing.T) {
 		tags := [][]string{{"p", strings.Repeat("e", 64)}}
 		event := signedCrawlEvent(t, 8, 159, tags)
@@ -480,46 +584,6 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		checkCanonical(t, event, true, 1)
 		if err := queue.CompleteJob(ctx, work[0].ID, "restarted-worker"); err != nil {
 			t.Fatal(err)
-		}
-	})
-
-	t.Run("defers a hub without a usable baseline", func(t *testing.T) {
-		target := strings.Repeat("f", 64)
-		if _, err := pool.Exec(ctx, `
-			INSERT INTO follower_gain_events (followed_pubkey, follower_pubkey, gained_at)
-			SELECT $1, format('seed-%s', n), 10 FROM generate_series(1, 257) n
-		`, target); err != nil {
-			t.Fatal(err)
-		}
-		for _, fixture := range []struct {
-			name  string
-			setup string
-		}{
-			{name: "missing"},
-			{name: "inconsistent", setup: `
-				INSERT INTO profile_public_stats (pubkey, follower_count, derivation_version) VALUES ($1, 1, $2)
-			`},
-			{name: "pending repair", setup: `
-				WITH fixed AS (
-					UPDATE profile_public_stats SET follower_count = 0, derivation_version = $2 WHERE pubkey = $1
-				)
-				INSERT INTO pending_profile_stats_recomputes (pubkey, requires_public_stats) VALUES ($1, true)
-			`},
-		} {
-			t.Run(fixture.name, func(t *testing.T) {
-				if fixture.setup != "" {
-					if _, err := pool.Exec(ctx, fixture.setup, target, derivation.ProfilePublicStatsVersion); err != nil {
-						t.Fatal(err)
-					}
-				}
-				event := signedCrawlEvent(t, 9, 161, [][]string{{"p", target}})
-				_, work := stage(t, event)
-				if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
-					t.Fatal(err)
-				}
-				checkCanonical(t, event, false, 0)
-				finish(t, work)
-			})
 		}
 	})
 
@@ -627,16 +691,34 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 		finish(t, work)
 	})
 
-	t.Run("over-budget and expired attempts leave no accepted work", func(t *testing.T) {
-		tags := make([][]string, 0, store.ContactCrawlFirstImportMaxTargets+1)
-		for i := range store.ContactCrawlFirstImportMaxTargets + 1 {
+	t.Run("near envelope refresh removes only the changed edge", func(t *testing.T) {
+		tags := make([][]string, 14999)
+		for i := range tags {
+			tags[i] = []string{"p", fmt.Sprintf("%064x", i+1000)}
+		}
+		event := signedCrawlEvent(t, 15002, 111, tags)
+		started := time.Now()
+		_, work := stageWithBudget(t, event, 512<<20, true)
+		if err := processContactCrawlImport(ctx, st, handlers, work); err != nil {
+			t.Fatal(err)
+		}
+		checkCanonical(t, event, true, len(tags))
+		t.Logf("refresh targets=%d bytes=%d elapsed=%v", len(tags), len(event.RawJSON), time.Since(started))
+		finish(t, work)
+		if _, err := pool.Exec(ctx, `UPDATE jobs SET payload=jsonb_set(payload,'{refresh_grant,expires_at}',to_jsonb(now()-interval '1 second')) WHERE id=$1 AND status='succeeded'`, work.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("expired attempts leave no accepted work", func(t *testing.T) {
+		tags := make([][]string, 0, 65)
+		for i := range 65 {
 			tags = append(tags, []string{"p", fmt.Sprintf("%064x", i+3000)})
 		}
 		for _, spec := range []struct {
 			key     uint64
 			tags    [][]string
 			expired bool
-		}{{6, tags, false}, {7, nil, true}} {
+		}{{6, tags, true}, {7, nil, true}} {
 			event := signedCrawlEvent(t, spec.key, 160, spec.tags)
 			input, work := stage(t, event)
 			if spec.expired {
@@ -697,7 +779,7 @@ func signedCrawlEvent(t testing.TB, keySeed uint64, timestamp int64, tags [][]st
 // BenchmarkContactCrawlFirstImport measures the signed first-import path on
 // PostgreSQL. Run on an otherwise idle disposable server to attribute WAL.
 func BenchmarkContactCrawlFirstImport(b *testing.B) {
-	for _, size := range []int{1, store.ContactCrawlFirstImportMaxTargets} {
+	for _, size := range []int{1, 64, 547, 1000} {
 		b.Run(fmt.Sprint(size), func(b *testing.B) {
 			ctx := b.Context()
 			pool := dbtest.SetupSchemaPool(b, ctx, dbtest.DatabaseURL(b, "contact crawl benchmark"), "crawl_bench")
@@ -758,4 +840,8 @@ func BenchmarkContactCrawlFirstImport(b *testing.B) {
 			b.ReportMetric(float64(walBytes)/float64(b.N), "wal_bytes/op")
 		})
 	}
+}
+
+func processContactCrawlImport(ctx context.Context, events *store.PostgresStore, handlers *derivation.Handlers, claim jobs.Job) error {
+	return processCrawlWithControl(ctx, events, handlers, claim, "")
 }
