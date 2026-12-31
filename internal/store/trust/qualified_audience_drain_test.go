@@ -411,3 +411,34 @@ func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicQualificationDrainingRepairRechecksBoundary(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO trust_seeds(pubkey) VALUES (repeat('a',64));
+	          INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops,refreshed_at)
+	          VALUES (repeat('a',64),0,true,0,now()-interval '25 minutes')`)
+	if p, err := s.AdvancePublicQualification(ctx, ""); err != nil || p.Generation != 1 || p.Phase != "ready" {
+		t.Fatalf("initial publication %+v %v", p, err)
+	}
+	exec(`UPDATE qualified_audience_publication SET phase='draining', published_at=NULL;
+	          INSERT INTO qualified_audience_dirty_targets(pubkey)
+	          SELECT lpad(to_hex(i),64,'0') FROM generate_series(1,16385) i`)
+	if p, err := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairDraining); err == nil || p.Reconciled != 0 {
+		t.Fatalf("ordinary draining grant crossed the recovery boundary %+v %v", p, err)
+	}
+	if p, err := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairDrainingOver); err != nil || p.Reconciled != 64 || p.Phase != "draining" {
+		t.Fatalf("over-boundary grant did not stop after crossing the boundary %+v %v", p, err)
+	}
+	if p, err := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairDrainingOver); err == nil || p.Reconciled != 0 {
+		t.Fatalf("over-boundary authority continued below the boundary %+v %v", p, err)
+	}
+	if p, err := s.RepairPublicQualification(ctx, "", 1, trust.QualificationRepairDraining); err != nil || p.Reconciled != 512 || p.Phase != "draining" {
+		t.Fatalf("ordinary grant failed below the boundary %+v %v", p, err)
+	}
+}

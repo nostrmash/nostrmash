@@ -482,10 +482,11 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 type QualificationRepairMode string
 
 const (
-	QualificationRepairFresh    QualificationRepairMode = "fresh"
-	QualificationRepairDraining QualificationRepairMode = "draining"
-	QualificationRepairExpired  QualificationRepairMode = "expired"
-	QualificationRepairBuilding QualificationRepairMode = "building"
+	QualificationRepairFresh        QualificationRepairMode = "fresh"
+	QualificationRepairDraining     QualificationRepairMode = "draining"
+	QualificationRepairDrainingOver QualificationRepairMode = "draining-over"
+	QualificationRepairExpired      QualificationRepairMode = "expired"
+	QualificationRepairBuilding     QualificationRepairMode = "building"
 )
 
 // RepairPublicQualification only repairs the specified scoped generation.
@@ -497,7 +498,7 @@ const (
 // publisher owns electorate pinning, aggregation and publication.
 // DirtyBefore saturates at 16,385.
 func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, mode QualificationRepairMode) (QualifiedAudienceProgress, error) {
-	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairExpired && mode != QualificationRepairBuilding {
+	if mode != QualificationRepairFresh && mode != QualificationRepairDraining && mode != QualificationRepairDrainingOver && mode != QualificationRepairExpired && mode != QualificationRepairBuilding {
 		return QualifiedAudienceProgress{}, fmt.Errorf("invalid public repair mode")
 	}
 	if generation <= 0 {
@@ -590,10 +591,15 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 		if repairGeneration > 0 {
 			var needsDrain bool
 			err := tx.QueryRow(ctx, `
-				SELECT $3 NOT IN ('expired','building') OR
-				       EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
+				SELECT CASE
+				    WHEN $3 IN ('expired','building','draining-over') THEN backlog.over_boundary
+				    WHEN $3='draining' THEN NOT backlog.over_boundary
+				    ELSE true END
 				FROM qualified_audience_publication p
 				JOIN qualified_audience_moderation m USING(singleton)
+				CROSS JOIN (SELECT EXISTS (
+				    SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1
+				) AS over_boundary) backlog
 				WHERE p.singleton AND p.generation=$1 AND p.policy=$2
 				  AND CASE
 				    WHEN $3='expired' THEN p.expires_at <= clock_timestamp()
@@ -602,7 +608,7 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 				      AND p.phase IN ('preparing','building') AND NOT p.invalidated AND p.published_at IS NULL
 				      AND NOT EXISTS (SELECT FROM qualified_audience_count_seal c WHERE c.generation=p.generation)
 				    ELSE p.expires_at > clock_timestamp()+interval '4 seconds'
-				      AND p.phase IN ('ready','draining') AND ($3<>'draining' OR p.phase='draining')
+				      AND p.phase IN ('ready','draining') AND ($3 NOT IN ('draining','draining-over') OR p.phase='draining')
 				      AND p.moderation_revision=m.revision AND NOT p.invalidated
 				      AND EXISTS (SELECT FROM qualified_audience_count_seal c
 				                  WHERE c.generation=p.generation FOR SHARE)
