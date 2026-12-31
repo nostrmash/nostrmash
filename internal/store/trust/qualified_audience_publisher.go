@@ -242,17 +242,8 @@ func (p *qualificationPublisher) advance(ctx context.Context) (QualifiedAudience
 			return progress, fmt.Errorf("qualification shadow dirty-target ceiling exceeded")
 		}
 	}
-	for i := 0; i < qualificationBatchLimit; i++ {
-		started := time.Now()
-		reconciled, err := p.reconcile(ctx)
-		progress.Repair += time.Since(started)
-		if err != nil {
-			return progress, err
-		}
-		progress.Reconciled += reconciled
-		if reconciled < qualificationBatchSize {
-			break
-		}
+	if err := p.drain(ctx, &progress, 0, false); err != nil {
+		return progress, err
 	}
 	if progress.Phase == "draining" {
 		ready, err := p.publish(ctx, progress.Generation)
@@ -485,9 +476,75 @@ func (p *qualificationPublisher) aggregate(ctx context.Context, generation int64
 	return targets, err
 }
 
-func (p *qualificationPublisher) reconcile(ctx context.Context) (int, error) {
+// RepairPublicQualification can only repair the specified sealed generation.
+// It never elects, rebuilds, extends or publishes. Every slice requires fresh
+// supervision. Expired repair stops once ordinary full renewal can proceed.
+// DirtyBefore saturates at 16,385.
+func (s *Trust) RepairPublicQualification(ctx context.Context, pin string, generation int64, expired bool) (QualifiedAudienceProgress, error) {
+	if generation <= 0 {
+		return QualifiedAudienceProgress{}, fmt.Errorf("positive publication generation required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	result, err := s.withQualificationPublisher(ctx, func(p *qualificationPublisher) (QualifiedAudienceProgress, error) {
+		p.lifecyclePin = pin
+		progress := QualifiedAudienceProgress{Generation: generation}
+		err := p.conn.QueryRow(ctx, `SELECT `+qualification.ScopeSQL+`,phase,(SELECT count(*) FROM (SELECT FROM qualified_audience_dirty_targets LIMIT 16385) d)
+ FROM qualified_audience_publication WHERE singleton AND generation=$1`, generation).Scan(&p.publicScope, &progress.Phase, &progress.DirtyBefore)
+		if err != nil {
+			return progress, err
+		}
+		if p.publicScope == "" || progress.DirtyBefore == 0 {
+			return progress, fmt.Errorf("no scoped repair work")
+		}
+		err = p.drain(ctx, &progress, generation, expired)
+		return progress, err
+	})
+	if err == nil && (result.Generation != generation || result.Reconciled == 0) {
+		return result, fmt.Errorf("qualification repair made no progress")
+	}
+	return result, err
+}
+
+func (p *qualificationPublisher) drain(ctx context.Context, progress *QualifiedAudienceProgress, repairGeneration int64, expired bool) error {
+	for i := 0; i < qualificationBatchLimit; i++ {
+		started := time.Now()
+		reconciled, err := p.reconcile(ctx, repairGeneration, expired)
+		progress.Repair += time.Since(started)
+		if err != nil {
+			return err
+		}
+		progress.Reconciled += reconciled
+		if reconciled < qualificationBatchSize {
+			break
+		}
+	}
+	return nil
+}
+
+func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration int64, expired bool) (int, error) {
 	var reconciled int
 	err := p.transaction(ctx, pgx.ReadCommitted, func(tx pgx.Tx) error {
+		if repairGeneration > 0 {
+			var needsDrain bool
+			err := tx.QueryRow(ctx, `
+				SELECT NOT $3::boolean OR EXISTS (SELECT FROM qualified_audience_dirty_targets OFFSET 16384 LIMIT 1)
+				FROM qualified_audience_publication p
+				JOIN qualified_audience_moderation m USING(singleton)
+				JOIN qualified_audience_count_seal c ON c.generation=p.generation
+				WHERE p.singleton AND p.generation=$1 AND p.phase IN ('ready','draining')
+				  AND p.policy=$2 AND p.moderation_revision=m.revision AND NOT p.invalidated
+				  AND CASE WHEN $3::boolean THEN p.expires_at <= clock_timestamp()
+				           ELSE p.expires_at > clock_timestamp()+interval '4 seconds' END
+				FOR SHARE OF p,m,c
+			`, repairGeneration, p.publicScope, expired).Scan(&needsDrain)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("qualified audience repair fence changed")
+			}
+			if err != nil || !needsDrain {
+				return err
+			}
+		}
 		// The claimed revisions and edge counts use the same statement
 		// snapshot. Clearing by revision makes committed concurrent mutations
 		// remain pending, including an update waiting on a dirty row lock.

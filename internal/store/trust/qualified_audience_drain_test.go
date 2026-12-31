@@ -238,3 +238,139 @@ func TestPublicQualificationPinsOnlyChangedVoters(t *testing.T) {
 		t.Fatalf("wrong pinned voters %v", err)
 	}
 }
+
+func TestPublicQualificationDrainsBurstWithOngoingChurn(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := strings.Repeat("a", 64)
+	late := strings.Repeat("f", 64)
+	exec("INSERT INTO trust_seeds(pubkey) VALUES ($1)", seed)
+	exec("INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops,refreshed_at) VALUES ($1,0,true,0,now()-interval '25 minutes')", seed)
+	p, err := s.AdvancePublicQualification(ctx, "")
+	if err != nil || p.Generation != 1 || p.Phase != "ready" {
+		t.Fatalf("first publication %+v %v", p, err)
+	}
+	exec("UPDATE trust_graph_snapshot SET refreshed_at=now()")
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(1,29999) i")
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) VALUES($1)", late)
+	// Repeat the one-shot entrypoint. No private resume state between slices.
+	for _, step := range []struct {
+		change, restore, pin string
+		gen                  int64
+	}{
+		{"", "", "wrong", 1}, {"", "", "", 2},
+		{"UPDATE qualified_audience_publication SET invalidated=true", "UPDATE qualified_audience_publication SET invalidated=false", "", 1},
+		{"DELETE FROM qualified_audience_count_seal", "INSERT INTO qualified_audience_count_seal(generation) VALUES(1)", "", 1},
+		{"UPDATE qualified_audience_publication SET expires_at=now()", "UPDATE qualified_audience_publication SET expires_at=snapshot_at+interval '2 hours'", "", 1},
+	} {
+		if step.change != "" {
+			exec(step.change)
+		}
+		if r, err := s.RepairPublicQualification(ctx, step.pin, step.gen, false); err == nil || r.Reconciled != 0 {
+			t.Fatalf("unfenced repair %+v %v", r, err)
+		}
+		if step.restore != "" {
+			exec(step.restore)
+		}
+	}
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(15704,1)"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.RepairPublicQualification(ctx, "", 1, false); err == nil || r.Reconciled != 0 {
+		t.Fatalf("reported success under lock %+v %v", r, err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pending := 30000
+	for slice := 0; slice < 70; slice++ {
+		exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series($1::int,$1::int+63) i", 40000+slice*64)
+		pending += 64
+		if pending > 512 {
+			p, err = s.RepairPublicQualification(ctx, "", 1, false)
+		} else {
+			p, err = s.AdvancePublicQualification(ctx, "")
+		}
+		if err != nil || p.DirtyBefore != min(16385, pending) || p.Reconciled != min(512, pending) || p.Phase != "ready" {
+			t.Fatalf("slice %d, outstanding %d: %+v %v", slice, pending, p, err)
+		}
+		pending -= p.Reconciled
+		var status string
+		if err := pool.QueryRow(ctx, "SELECT status FROM read_qualified_follower_count($1,true)", late).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			if p.Generation != 2 || status != "ready" {
+				t.Fatalf("renewal %+v %s", p, status)
+			}
+			t.Logf("renewed after %d slices", slice+1)
+			return
+		}
+		if p.Generation != 1 || status != "pending" {
+			t.Fatalf("premature readiness %+v %s", p, status)
+		}
+	}
+	t.Fatal("no renewal")
+}
+
+func TestExpiredPublicRepairReconcilesOversizedBacklog(t *testing.T) {
+	ctx, pool, s := setupTrustStore(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed, pending, missed := strings.Repeat("a", 64), strings.Repeat("0", 64), strings.Repeat("c", 64)
+	exec("INSERT INTO trust_seeds(pubkey) VALUES($1)", seed)
+	exec("INSERT INTO trust_graph_snapshot(pubkey,min_hops,is_seed,genuine_min_hops,refreshed_at) VALUES($1,0,true,0,now()-interval '25 minutes')", seed)
+	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 1 || p.Phase != "ready" {
+		t.Fatalf("initial %+v %v", p, e)
+	}
+	exec("UPDATE qualified_audience_publication SET expires_at=now()-interval '1 second'")
+	exec("INSERT INTO qualified_audience_dirty_targets(pubkey) SELECT lpad(to_hex(i),64,'0') FROM generate_series(0,17000)i")
+	exec("INSERT INTO events(id,pubkey,created_at,kind,sig,content,raw_json) VALUES('source',$1,10,3,'sig','','{}'::jsonb)", seed)
+	edge := `INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+ VALUES ($1,$2,'source',10,1)`
+	exec(edge, pending, seed)
+	exec(edge, missed, seed)
+	exec("UPDATE trust_graph_snapshot SET refreshed_at=now()")
+	if p, e := s.AdvancePublicQualification(ctx, ""); e == nil || p.Generation != 1 {
+		t.Fatalf("regular publication crossed ceiling %+v %v", p, e)
+	}
+	if p, e := s.RepairPublicQualification(ctx, "", 2, true); e == nil || p.Reconciled != 0 {
+		t.Fatalf("wrong generation repaired %+v %v", p, e)
+	}
+	for i, want := range []int{512, 128} {
+		if p, e := s.RepairPublicQualification(ctx, "", 1, true); e != nil || p.Reconciled != want || p.Generation != 1 || p.Phase != "ready" {
+			t.Fatalf("repair %d %+v %v", i, p, e)
+		}
+	}
+	var safe bool
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM qualified_audience_dirty_targets)=16361
+  AND (SELECT follower_count=1 FROM qualified_audience_counts WHERE pubkey=$1)
+  AND (SELECT status='stale' AND follower_count IS NULL FROM read_qualified_follower_count($1,true))`, pending).Scan(&safe); err != nil || !safe {
+		t.Fatalf("repair changed the public boundary %t %v", safe, err)
+	}
+	if p, e := s.RepairPublicQualification(ctx, "", 1, true); e == nil || p.Reconciled != 0 {
+		t.Fatalf("obsolete grant repaired below boundary %+v %v", p, e)
+	}
+	if p, e := s.AdvancePublicQualification(ctx, ""); e != nil || p.Generation != 2 || p.Phase != "ready" {
+		t.Fatalf("renewal %+v %v", p, e)
+	}
+	for _, key := range []string{pending, missed} {
+		if err := pool.QueryRow(ctx, `SELECT status='ready' AND follower_count=1 FROM read_qualified_follower_count($1,true)`, key).Scan(&safe); err != nil || !safe {
+			t.Fatalf("missing rebuilt count %t %v", safe, err)
+		}
+	}
+}

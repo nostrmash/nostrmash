@@ -20,16 +20,24 @@ const shadowHeartbeatTimeout = 10 * time.Second
 // RunQualifiedAudienceShadow is the operator entry point. The caller must
 // stream fresh pressure observations on stdin for the entire invocation.
 func RunQualifiedAudienceShadow(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
-	return runQualification(ctx, log, pressure, false)
+	return runQualification(ctx, log, pressure, false, 0, false)
 }
 
 // RunPublicQualification advances a single supervised slice. The usual worker
 // startup and the one-shot shadow never opt in to public publication.
 func RunPublicQualification(ctx context.Context, log *slog.Logger, pressure io.Reader) error {
-	return runQualification(ctx, log, pressure, true)
+	return runQualification(ctx, log, pressure, true, 0, false)
 }
 
-func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader, publish bool) error {
+// RunPublicRepair requires the same pressure and lifecycle checks as publication.
+func RunPublicRepair(ctx context.Context, log *slog.Logger, pressure io.Reader, generation int64, expired bool) error {
+	if generation <= 0 {
+		return fmt.Errorf("invalid generation")
+	}
+	return runQualification(ctx, log, pressure, true, generation, expired)
+}
+
+func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader, publish bool, repair int64, expired bool) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	ready := make(chan struct{})
@@ -61,6 +69,14 @@ func runQualification(ctx context.Context, log *slog.Logger, pressure io.Reader,
 		}
 		if _, err := store.EnsureServingSchemaReady(ctx, pool, "qualification", false, cfg.Shared.Lifecycle, cfg.Shared.LifecyclePin); err != nil {
 			return err
+		}
+		if repair > 0 {
+			p, err := trust.New(pool).RepairPublicQualification(ctx, cfg.Shared.LifecyclePin, repair, expired)
+			if err != nil {
+				return err
+			}
+			log.Info("qualified_audience_repair", "generation", p.Generation, "dirty_before", p.DirtyBefore, "reconciled", p.Reconciled)
+			return context.Cause(ctx)
 		}
 		p, err := trust.New(pool).AdvancePublicQualification(ctx, cfg.Shared.LifecyclePin)
 		if err != nil {

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 
 	apptrustworker "github.com/nostrmash/nostrmash/internal/app/trustworker"
@@ -37,8 +38,14 @@ func main() {
 		err = apptrustworker.RunQualifiedAudienceShadow(ctx, log, os.Stdin)
 	case len(os.Args) == 2 && os.Args[1] == "qualification-publish-once":
 		err = apptrustworker.RunPublicQualification(ctx, log, os.Stdin)
+	case len(os.Args) == 3 && (os.Args[1] == "qualification-repair-once" || os.Args[1] == "qualification-repair-expired-once"):
+		var gen int64
+		gen, err = strconv.ParseInt(os.Args[2], 10, 64)
+		if err == nil {
+			err = apptrustworker.RunPublicRepair(ctx, log, os.Stdin, gen, os.Args[1] == "qualification-repair-expired-once")
+		}
 	default:
-		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once]")
+		err = fmt.Errorf("usage: trust_worker [qualification-shadow-once|qualification-publish-once|qualification-repair-once GENERATION|qualification-repair-expired-once GENERATION]")
 	}
 	if err != nil {
 		log.Error("trust_worker_run", "error", err)

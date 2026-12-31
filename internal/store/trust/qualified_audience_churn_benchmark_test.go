@@ -152,14 +152,17 @@ func setupWideQualificationFixture(b *testing.B, voters, ordinaryDegree int) (co
 	`); err != nil {
 		b.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
+	// Keep fixture construction under the production per-backend temp limit.
+	for start := 1; start <= voters; start += 256 {
+		if _, err := pool.Exec(ctx, `
 		INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
 		SELECT CASE WHEN j=0 THEN lpad('0',64,'b') ELSE lpad((i*10000+j)::text,64,'b') END,
 			lpad(i::text,64,'a'),lpad(i::text,64,'a'),100,1
-		FROM generate_series(1,$1::integer) i
+		FROM generate_series($4::integer,$1::integer) i
 		CROSS JOIN LATERAL generate_series(0,CASE WHEN i=1 THEN $2::integer ELSE $3::integer END) j
-	`, voters, qualificationHotList, ordinaryDegree); err != nil {
-		b.Fatal(err)
+	`, min(voters, start+255), qualificationHotList, ordinaryDegree, start); err != nil {
+			b.Fatal(err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `ANALYZE follower_edges; ANALYZE trust_graph_snapshot`); err != nil {
 		b.Fatal(err)
