@@ -338,3 +338,11 @@ func TestFetchBoundedPageCapsUpgradeBytes(t *testing.T) {
 		t.Fatalf("upgrade result: %+v, %v", got, err)
 	}
 }
+
+func TestRejectMalformedCompletion(t *testing.T) {
+	for _, frame := range []string{`["EOSE","id",false]`, `["EVENT","id",{},{}]`} {
+		if _, _, _, ok := parseNostrEnvelope([]byte(frame)); ok {
+			t.Fatal(frame)
+		}
+	}
+}

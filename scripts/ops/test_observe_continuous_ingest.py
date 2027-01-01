@@ -96,7 +96,7 @@ class ContinuousIngestObservationTest(unittest.TestCase):
     def test_operating_policy_restarts_without_transition_or_family_ceilings(self):
         budget = self.load_operating()
         self.assertEqual(self.load_operating(), budget)
-        self.sample.update(pg_bytes=65_000_000_000, meili_bytes=12_000_000_000)
+        self.sample.update(pg_bytes=65_000_000_000, meili_bytes=8_000_000_000)
         self.sample["tables"]["events"] = 20_000_000_000
         holds, warnings = evaluate(budget, self.sample, self.previous)
         self.assertEqual(holds, [])
@@ -119,7 +119,7 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         sample = dict(self.sample, free=available - 1, pg_bytes=committed, retained_wal=8_000_000_000,
                       temporary_bytes=1 << 30, qualification_held=False, wal_position=10**9)
         holds, _ = evaluate(budget, sample, self.previous)
-        self.assertEqual(set(holds), {"physical-reserve", "durable-ceiling", "retained-wal-or-temp",
+        self.assertEqual(set(holds), {"physical-reserve", "durable-ceiling", "postgres-ceiling", "retained-wal-or-temp",
                                       "qualification-fence", "generated-wal"})
         self.assertIn("no-comparable-wal-sample", evaluate(budget, self.sample, None)[0])
         self.assertEqual(evaluate(budget, dict(self.sample, mount_id="8:2"), self.previous)[0], ["resource-identity"])
@@ -128,6 +128,51 @@ class ContinuousIngestObservationTest(unittest.TestCase):
             search=1, derivation=0, author_analytics=0, profile_statistics=0),
             oldest_queue_seconds=dict(search=20., derivation=0., author_analytics=0., profile_statistics=0.)))
         self.assertEqual(holds, ["queue-search-age"])
+
+    def test_revoke_and_restart_do_not_reissue_graph_headroom(self):
+        budget = self.load_operating()
+        initial = observer["operating_capacity"](budget, self.sample)
+        # Simulate live writes consuming all but the last byte while a
+        # previously issued worker is outstanding and graph grants stop.
+        sample = dict(self.sample, pg_bytes=self.sample["pg_bytes"]+initial["postgres"]-1,
+                      free=self.sample["free"]-initial["physical"]+1)
+        self.assertEqual(evaluate(budget, sample, self.previous)[0], [])
+        restarted = self.load_operating()
+        self.assertEqual(observer["operating_capacity"](restarted, sample)["postgres"], 1)
+        self.assertIn("no-comparable-wal-sample", evaluate(restarted, sample, None)[0])
+        sample["pg_bytes"] += 45_965_312
+        sample["free"] -= 45_965_312 + 66_637_240
+        holds, _ = evaluate(restarted, sample, self.previous)
+        self.assertIn("postgres-ceiling", holds)
+        self.assertIn("physical-reserve", holds)
+        self.assertGreater(sample["pg_bytes"], 0)
+        self.assertLess(sample["pg_bytes"] + 350_000_000*len(FAMILIES),320_000_000_000)
+        self.assertGreater(sample["free"],100_000_000_000)
+
+    def test_shared_headroom_counts_competing_commitments_once(self):
+        budget = self.load_operating()
+        gb = 10**9
+        budget["families"]["graph_edges"]["advisory_bytes"] = 5_250_000_000
+        # The 16.83 GB central case would stop discovery under the old graph fence.
+        sample = dict(self.sample, pg_bytes=42*gb, meili_bytes=7*gb)
+        sample["tables"]["follower_edges"] = 16_480_000_000
+        holds, warnings = evaluate(budget, sample, self.previous)
+        self.assertEqual(holds, [])
+        self.assertIn("graph_edges", warnings)
+        capacity = observer["operating_capacity"]
+        work = 350_000_000 * len(FAMILIES) + (128 << 20)
+        headroom = capacity(budget, sample)
+        self.assertEqual(headroom, dict(postgres=278*gb-work, search=2_970_000_000,
+            durable=281*gb-work-30_000_000, physical=455*gb-work-30_000_000-(1536 << 20)))
+        for key, field in (("postgres","pg_bytes"), ("search","meili_bytes")):
+            full = dict(sample)
+            full[field] += headroom[key]
+            self.assertIn(key+"-ceiling", evaluate(budget, full, self.previous)[0])
+            full[field] -= 1
+            self.assertNotIn(key+"-ceiling", evaluate(budget, full, self.previous)[0])
+        for change in (dict(physical_reserve_bytes=99*gb), dict(durable_ceiling_bytes=331*gb)):
+            with self.assertRaises(ValueError):
+                self.load_operating(dict(self.operating_policy(), **change))
 
     def test_operating_policy_refuses_legacy_fallback_and_malformed_commitments(self):
         with self.assertRaises((KeyError, ValueError)):
@@ -294,10 +339,10 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             state.observe(sample)
 
-    def test_author_resume_discounts_only_verified_cooldown(self):
+    def test_author_admission_discounts_only_verified_cooldown(self):
         limits = deepcopy(REVIEWED_QUEUES)
         limit = limits["author-analytics"]
-        limit.update(high=20, low=10, cooldown_aware_resume=True)
+        limit.update(high=20, low=10, cooldown_aware_admission=True)
         with self.assertRaisesRegex(ValueError, "ordinary author queue"):
             validate_budget(dict(self.budget, queue_budgets=limits))
         observer["validate_queues"](limits, allow_cooldown=True)
@@ -306,20 +351,38 @@ class ContinuousIngestObservationTest(unittest.TestCase):
         ages = dict(derivation=0, search=0, author_analytics=185, profile_statistics=0)
         resume = dict(author_analytics=2)
         sample = dict(outstanding_queues=counts, oldest_queue_seconds=ages, resume_depths=resume)
-        self.assertEqual(state.observe(sample), (["queue-author-analytics-depth"], True))
-        counts["author_analytics"] = 16
+        counts["author_analytics"] = 24
+        self.assertEqual(state.observe(sample), ([], True))
+        resume["author_analytics"] = 20
+        self.assertEqual(state.observe(sample), (["queue-author-analytics-depth"], False))
         resume["author_analytics"] = 12
         self.assertEqual(state.observe(sample), (["queue-author-analytics-drain"], False))
         resume["author_analytics"] = 3
         self.assertEqual(state.observe(sample), ([], True))
+        counts["derivation"] = limits["foreground"]["high"]
+        self.assertEqual(state.observe(sample)[0], ["queue-foreground-depth"])
+        counts["derivation"] = 0
+        counts["author_analytics"] = 40
+        self.assertEqual(state.observe(sample)[0], ["queue-author-analytics-backlog"])
+        counts["author_analytics"] = 24
         ages["author_analytics"] = limit["max_age_seconds"]
-        self.assertEqual(state.observe(sample), (["queue-author-analytics-age"], True))
-        resume["author_analytics"] = 17
+        self.assertEqual(state.observe(sample)[0], ["queue-author-analytics-age"])
+        resume["author_analytics"] = 25
         with self.assertRaises(ValueError):
             state.observe(sample)
         query = observer["queue_query"](dict(self.budget, queue_budgets=limits))
-        self.assertIn("FROM pending_author_analytics_recomputes ORDER BY marked_at,pubkey LIMIT 20", query)
-        self.assertIn("q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS NULL", query)
+        self.assertIn("FROM pending_author_analytics_recomputes ORDER BY marked_at,pubkey LIMIT 40", query)
+        self.assertIn("q.claimed_at >= now()-interval '5 minutes' OR fresh.present IS DISTINCT FROM true", query)
+        limit["cooldown_aware_resume"] = True
+        with self.assertRaises(ValueError):
+            observer["validate_queues"](limits, allow_cooldown=True)
+        del limit["cooldown_aware_admission"]
+        observer["validate_queues"](limits, allow_cooldown=True)
+        sample["outstanding_queues"]["author_analytics"] = 20
+        sample["oldest_queue_seconds"]["author_analytics"] = 30
+        sample["resume_depths"]["author_analytics"] = 0
+        self.assertEqual(WorkloadQueues(limits).observe(sample), (["queue-author-analytics-depth"], True))
+
 
 
     def test_explicit_search_budget_keeps_search_and_derivation_independent(self):

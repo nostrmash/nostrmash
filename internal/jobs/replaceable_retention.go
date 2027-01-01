@@ -26,6 +26,7 @@ type ReplaceableRetentionConfig struct {
 	DeadGrace        time.Duration
 	RunInterval      time.Duration
 	DeleteBatchLimit int
+	AfterDrain       func(context.Context, time.Time, time.Time)
 }
 
 // RunReplaceableRetentionLoop periodically purges raw replaceable events
@@ -79,6 +80,9 @@ func replaceableRetentionDrain(log RetentionLogger, purger ReplaceableRetentionP
 			deleted, err := purger.PurgeSupersededReplaceableEvents(ctx, supersededBefore, deadGraceBefore, cfg.DeleteBatchLimit)
 			if err != nil {
 				return 0, nil, err
+			}
+			if cfg.AfterDrain != nil && deleted < int64(cfg.DeleteBatchLimit) && ctx.Err() == nil {
+				cfg.AfterDrain(ctx, supersededBefore, deadGraceBefore)
 			}
 			return deleted, []any{
 				"superseded_before", supersededBefore.Format(time.RFC3339),

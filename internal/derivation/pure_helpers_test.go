@@ -1,9 +1,44 @@
 package derivation
 
 import (
+	"context"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
+
+func TestLoadEventTagsReusesOnlyMatchingEvent(t *testing.T) {
+	cached := [][]string{{"p", "cached"}}
+	ctx := context.WithValue(t.Context(), projectedEventTagsKey{}, projectedEventTags{eventID: "current", tags: cached})
+	if got, err := loadEventTags(ctx, nil, "current"); err != nil || !reflect.DeepEqual(got, cached) {
+		t.Fatalf("cached tags = %v, %v", got, err)
+	}
+
+	db := eventTagsQuery(func(_ context.Context, _ string, args ...any) pgx.Row {
+		if len(args) != 1 || args[0] != "other" {
+			t.Fatalf("unexpected event lookup %v", args)
+		}
+		return rawEventTagsRow(`{"tags":[["p","stored"]]}`)
+	})
+	if got, err := loadEventTags(ctx, db, "other"); err != nil || !reflect.DeepEqual(got, [][]string{{"p", "stored"}}) {
+		t.Fatalf("stored tags = %v, %v", got, err)
+	}
+}
+
+type eventTagsQuery func(context.Context, string, ...any) pgx.Row
+
+func (q eventTagsQuery) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return q(ctx, sql, args...)
+}
+
+type rawEventTagsRow string
+
+func (row rawEventTagsRow) Scan(dest ...any) error {
+	*dest[0].(*string) = string(row)
+	return nil
+}
 
 func TestComputeTrendingScore(t *testing.T) {
 	const window = 24 * time.Hour

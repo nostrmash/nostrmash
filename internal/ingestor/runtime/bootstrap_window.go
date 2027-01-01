@@ -1,14 +1,15 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+
+	"github.com/nostrmash/nostrmash/internal/contactlist"
+
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -57,32 +58,7 @@ type bootstrapPlan struct {
 }
 
 func readBootstrapJSON(path string, value any) ([]byte, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
-		return nil, errors.New("invalid bootstrap file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > 4096 {
-		return nil, errors.New("invalid bootstrap file")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
-		return nil, err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return nil, errors.New("unexpected bootstrap file contents")
-	}
-	return raw, nil
+	return contactlist.ReadControl(path, value)
 }
 
 func (p bootstrapPlan) validate(cfg config.IngestorConfig, now time.Time) error {

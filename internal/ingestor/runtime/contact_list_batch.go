@@ -3,10 +3,10 @@ package runtime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
@@ -37,6 +37,7 @@ type crawlAuthorResult struct {
 	best     crawlCandidate
 	complete bool
 	rejected bool
+	capped   bool
 }
 
 type crawlRelayPage struct {
@@ -73,12 +74,16 @@ func fetchCrawlAuthors(ctx context.Context, fetcher crawlPageFetcher, routes map
 				if ctx.Err() != nil {
 					page.err = ctx.Err()
 				} else {
+					frameBytes := int64(257 << 10)
+					if kind == 3 {
+						frameBytes = nostr.ContactListWireBytes + 1024
+					}
 					filters := make([]backfill.PageRequest, 0, len(chunk))
 					for _, author := range chunk {
 						filters = append(filters, backfill.PageRequest{Kinds: []int{kind}, Authors: []string{author}, Limit: 1})
 					}
 					page.data, page.err = fetcher.FetchBoundedPage(ctx, relay, filters, backfill.PageLimits{
-						Timeout: 8 * time.Second, FrameBytes: 257 << 10, TotalBytes: 2 << 20, Frames: 32,
+						Timeout: 8 * time.Second, FrameBytes: frameBytes, TotalBytes: 2 << 20, Frames: 32,
 						WireReadBytes: crawlWireReadBytes, WireWriteBytes: crawlWireWriteBytes,
 					})
 				}
@@ -100,6 +105,7 @@ func fetchCrawlAuthors(ctx context.Context, fetcher crawlPageFetcher, routes map
 
 func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPage, kind int) {
 	complete := page.err == nil && page.data.EOSESeen
+	capped := errors.Is(page.err, backfill.ErrRelayPageCapped) || errors.Is(page.err, websocket.ErrReadLimit)
 	state := "complete"
 	if !complete {
 		switch {
@@ -107,14 +113,12 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 			state = "throttled"
 		case errors.Is(page.err, backfill.ErrRelayPageClosed):
 			state = "closed"
-		case errors.Is(page.err, backfill.ErrRelayPageCapped):
+		case capped:
 			state = "capped"
 		case errors.Is(page.err, errCrawlRelayCoolingDown):
 			state = "cooldown"
 		case errors.Is(page.err, errCrawlRelayBusy):
 			state = "concurrency"
-		case errors.Is(page.err, errCrawlRelayBudget):
-			state = "budget"
 		case len(page.data.Events) == 0 && page.err != nil:
 			state = "failed"
 		default:
@@ -127,7 +131,16 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 		allowed[author] = crawlAuthorResult{complete: complete}
 	}
 	for _, payload := range page.data.Events {
-		event := nostr.ParseAndValidate(payload, nostr.Options{})
+		if kind == 3 && len(payload) > nostr.ContactListWireBytes {
+			capped = true
+			complete = false
+			continue
+		}
+		validate := nostr.ParseAndValidate
+		if kind == 3 {
+			validate = nostr.ValidateContactList
+		}
+		event := validate(payload, nostr.Options{})
 		if !event.Valid() {
 			complete = false
 			metrics.IncContactListCrawlPubkey("invalid_event")
@@ -151,6 +164,7 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 	}
 	for _, key := range page.authors {
 		merged := result[key]
+		merged.capped = merged.capped || capped
 		sample := allowed[key]
 		merged.complete = merged.complete && sample.complete && complete
 		merged.rejected = merged.rejected || !complete && page.err == nil && page.data.EOSESeen
@@ -164,34 +178,4 @@ func mergeCrawlRelayPage(result map[string]crawlAuthorResult, page crawlRelayPag
 func crawlEventWins(candidate, current *nostr.Event) bool {
 	return current == nil || candidate.CreatedAt > current.CreatedAt ||
 		candidate.CreatedAt == current.CreatedAt && candidate.ID < current.ID
-}
-
-func reconcileCrawlAuthor(ctx context.Context, st contactListCrawlStore, handler backfill.MessageHandler, author string, outcome crawlAuthorResult) (storeState string, err error) {
-	best := outcome.best
-	if best.event != nil {
-		if err := handler(ctx, best.relay, best.payload); err != nil {
-			return "ingest_failed", err
-		}
-	}
-	if !outcome.complete {
-		if outcome.rejected {
-			return "rejected_page", fmt.Errorf("unusable or ambiguous signed page")
-		}
-		return "partial", fmt.Errorf("incomplete relay check")
-	}
-
-	id := ""
-	if best.event != nil {
-		id = best.event.ID
-	}
-	check, err := st.CheckContactListCrawl(ctx, author, id)
-	if err != nil {
-		return "local_error", err
-	}
-	switch check {
-	case "current", "missing":
-		return check, nil
-	default:
-		return check, fmt.Errorf("local crawl check: %s", check)
-	}
 }

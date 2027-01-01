@@ -9,7 +9,7 @@ import (
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
 )
 
-func TestContactCrawlBackoffHonorsThrottleAndIndependentRelayCaps(t *testing.T) {
+func TestContactCrawlBackoffHonorsIndependentThrottle(t *testing.T) {
 	calls := 0
 	fetcher := fakeCrawlFetcher(func(_ context.Context, relay string, _ []backfill.PageRequest, _ backfill.PageLimits) (backfill.PageResult, error) {
 		calls++
@@ -18,7 +18,7 @@ func TestContactCrawlBackoffHonorsThrottleAndIndependentRelayCaps(t *testing.T) 
 		}
 		return backfill.PageResult{EOSESeen: true}, nil
 	})
-	guard := &crawlBackoff{fetcher: fetcher, relays: make(map[string]crawlRelayState), perRelayCap: 1}
+	guard := &crawlBackoff{fetcher: fetcher, relays: make(map[string]crawlRelayState)}
 	request := func(relay string) error {
 		_, err := guard.FetchBoundedPage(t.Context(), relay, nil, backfill.PageLimits{})
 		return err
@@ -29,10 +29,6 @@ func TestContactCrawlBackoffHonorsThrottleAndIndependentRelayCaps(t *testing.T) 
 	if err := request("healthy"); err != nil {
 		t.Fatal(err)
 	}
-	if err := request("healthy"); !errors.Is(err, errCrawlRelayBudget) {
-		t.Fatalf("relay budget leaked: %v", err)
-	}
-	guard.perRelayCap = 2
 	if err := request("busy"); !errors.Is(err, errCrawlRelayCoolingDown) ||
 		time.Until(guard.relays["busy"].retryAfter) < 59*time.Minute {
 		t.Fatalf("Retry-After not respected: %v", err)
@@ -58,7 +54,7 @@ func TestContactCrawlBackoffRejectsConcurrentRequestsToOneRelay(t *testing.T) {
 		}
 		return backfill.PageResult{EOSESeen: true}, nil
 	})
-	guard := &crawlBackoff{fetcher: fetcher, relays: make(map[string]crawlRelayState), perRelayCap: 1}
+	guard := &crawlBackoff{fetcher: fetcher, relays: make(map[string]crawlRelayState)}
 	result := make(chan error, 1)
 	go func() {
 		_, err := guard.FetchBoundedPage(ctx, "wss://one.example", nil, backfill.PageLimits{})

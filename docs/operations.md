@@ -961,110 +961,21 @@ Trust fetch and suggestion metrics:
 
 ### Contact list crawl
 
-Follower counts reflect locally stored kind-3 contact lists. The finite recovery writer in this candidate handles first local imports from the existing queue. It requires a coordinated ingestor and backfill-worker upgrade, schema 170 or later with observation-integrity migration 168 applied, an explicit allowlist, a process-bound permit and healthy pressure telemetry. Use the same reviewed build for both services. The application and Coolify Compose defaults are disabled. Keep the explicit production override disabled pending pilot approval. A runtime without an admission handler reports `durable_admission_unavailable` before claiming work or contacting relays.
+Keep the receiver disabled until the schema-187 recovery pair and graph authority are verified. The historical per-author permit format is incompatible with this receiver.
 
-Inspect `nostrmash_contact_list_crawl_config{job="nostrmash-ingestor",setting="enabled"}` and the ingestor loop's `nostrmash_contact_list_crawl_running`. The latter is 1 once a valid pilot has dispatched a cycle with a live lease and current pressure telemetry. The last-cycle gauge is a loop heartbeat. Last-recorded-check measures a persisted result. Combine ingestor and backfill-worker samples for completed misses and committed first imports. The zero startup timestamp means no observation since the process started.
+The epoch overlay defaults `NOSTRMASH_EPOCH_GRAPH_ENABLED` to false. Only the ingestor schedules. The existing backfill pool owns the single durable job. No independent host process selects authors. Migrations 186 and 187 preserve predecessor debt across winner changes and add a cursor for graph paging and dispatch funding. Keep the receiver disabled through migration, verify both versions can read the preserved state and drain the slot before rollback. Never drop reservation data or re-enable the historical controller as a rollback step.
 
-The operator owns the expected state in [monitoring inventory](../observability/recording_rules/contact_crawl_expectation.yml), independently of the ingestor's current effective state. Keep expectation off until the activation gate is approved. For an intentional pause leave expectation on, record the owner, reason and expiry in the deployment change record, and set the approved Unix expiry in the inventory. Clear the pause timestamp after resuming. Scrape loss, absent loop telemetry and disabled crawling alert after five minutes when enabled operation is expected. An expired pause alerts separately. Review the current resource envelope and failure before authorizing a restart. The alert never enables crawling.
+In a disposable environment, supply a pinned positive lifecycle generation, a TLS allowlist shared by live and crawl settings and a distinct operating lease. The continuous observer accepts optional `--graph-policy` JSON with project, revision, generation, digest, max_tier, prometheus and the nine reviewed aggregate checks. The output is `graph.json` next to `admission.json` on the existing read-only mount. Check the installed qualification fence separately. The repository observer by itself requires disabled publication. The deployed SGI-aware rendered observer must be requalified with the new option before simultaneous use. Never overwrite the deployed observer with the unrendered repository file.
 
-For a bounded local evidence snapshot, use `psql -X -v ON_ERROR_STOP=1 -v target=PUBLIC_HEX_KEY -f scripts/ops/social-graph-diagnostics.sql` in the authorized DB session. The queue result is the oldest 1,000 due rows across hops. The target read checks up to 1,001 indexed edges including the over-budget sentinel. The script emits aggregate counts and provenance mismatches and has short read-only transaction timeouts. Record the deployment SHA with results. For an over-budget target, use the bounded comparison method in the [execution plan](design/social-graph-integrity.md#reproducing-the-diagnostics).
+Both leases must match the pinned epoch, filesystem and cluster and be under 15 seconds old. The graph path additionally checks the active lifecycle identity. Stale telemetry, an unavailable required role, a held live lease, unsafe space, locks or WAL prevent processing. After 30 seconds of physical stability the observer can admit network checks for seeds and existing foundational lists while publication precludes graph writes, provided live and graph resource checks permit. Observation grants do not authorize changed imports. A valid API error ratio is recorded as telemetry and has no separate availability threshold. Retirement requires ordinary pressure authority. Mutations require the public seed scope, a ready generation with over 20 minutes remaining, at most 8,192 dirty targets at observation and fresh pressure approval through commit. Shared engine headroom and aggregate forecasts govern discovery. Historical family advisories remain visible without controlling admission. The graph-capable observer keeps one 128 MiB relation growth margin above ordinary commitments for its serial mutation, including when a grant is withdrawn. The measured disjoint 15,000-target fixture grew by 45,965,312 bytes. This margin needs confirmation on the receiving dataset. Physical headroom separately covers the 512 MiB mutation WAL brake and the full 1 GiB retirement queue once. The existing reservations are inside that queue. Do not remove the observer or its working reserves until jobs have drained and outstanding retirement commitments are covered by the successor policy. At the hard boundary discovery waits.
 
-The first-import pilot claims already queued authors and fetches only kind 3. It skips resident-queue seeding, refresh, frontier expansion and metadata fetches. The generic scheduler retains its rotating lanes, bounded expansion checkpoints and capacity controls for separately approved work.
+Each dispatch reserves up to three routes against 240 per trailing hour, with at least 15 seconds between starts. A changed import separately reserves a single durable job and a 512 MiB WAL brake. Reserve five minutes of pacing before dispatch. After a confirmed commit the owning worker can reduce this interval using twice the measured cluster WAL with a 32 MiB minimum charge. An unresolved attempt retains the full charge. These ceilings are independent of due times. Live and general validation retain 256 KiB. The exact contact path admits a complete original kind-3 event up to 1,152 KiB within the existing page and wire budgets. Never split the signed event. The worker allows up to eight seconds for events above the general 256 KiB envelope and four seconds for smaller events. The original grant deadline, short statement and lock limits, final authority and WAL checks still apply. A verified empty list can remove old edges. A miss cannot. High-history counter repairs consume the existing profile queue. The worker rechecks deadline, canonical winner, projection, job, lease, lifecycle and WAL. A voter burst that would leave more than 15,360 dirty markers requires transactional repair of the changed targets under publisher exclusion. An unknown commit or WAL brake requires investigation before resuming.
 
-- Prefer allowlisted write relays, then allowlisted fallback ingestion relays. Ignore disabled routes. Group up to 32 claimed authors by relay, with up to eight independent author filters per subscription, four routes per author, three concurrent relay groups and one request per relay at a time. A connection is capped at 3 MiB read and 64 KiB written, including TLS, HTTP upgrade and WebSocket control traffic.
-- Require complete usable EOSE on all selected routes before staging a new first import. Check signatures and reconcile by newest timestamp then lowest event ID. A bounded miss preserves locally accepted data. Jittered retry preserves prior certified coverage evidence.
-- Stage one signed event at a time through the ordinary backfill job queue. The transactional unique slot survives ingestor and worker restarts. One attempt is reserved up front. A dead reservation stops further work under that process grant. After reviewing the failure, an operator can authorize a replacement process with a fresh grant. Releasing a terminal slot discards the duplicate signed payload and preserves the job result for standard retention. A second process may have a separate finite grant only with explicit operator authorization. Concurrent processes still share the database's single admission slot.
-- The worker fences its exact job claim and the crawl author's claim. It takes the author-coordinate lock and rechecks accepted kind-3 history, projections, outgoing edges, relay-role projections, spam and tombstones. A known predecessor, including an unprojected live event, defers the crawl candidate. Canonical event, relay provenance, standard projections, any needed counter/discovery rebuilds and freshness update commit together. There is no separate accepted-but-underived crawl bundle.
-- The import envelope permits at most 24 KiB of signed event JSON, 256 total tag elements, 64 distinct valid follow targets and zero unresolved-reference repair jobs per attempt. Existing graph writer locks cover up to 65 profile targets for the whole transaction. Sentinel probes cap synchronous profile rebuild inputs at 256 rows per target and 2,048 in total, including the staged graph rows. Recheck around each rebuild. Prefer an existing current-version public counter baseline when the known graph invariants hold and no repair or active claim is pending. Apply the history limits only to profiles requiring a rebuild. The ordinary incremental delta path updates its counters without rebuilding history. The import leaves independently queued work and last-computed discovery and analytics snapshots intact. Existing event-driven updates and periodic discovery rescoring retain their normal thresholds. The import does not schedule an unbudgeted historical rebuild. Defer an over-limit profile with a missing or inconsistent baseline, and defer a missing baseline with prior authored history to ordinary ingestion. Concurrent live history can change between READ COMMITTED statements. Statement, lock and transaction deadlines remain part of the envelope. Ordinary live admission and derivation retain their existing rules.
-- A staged job may drain for at most 15 seconds from staging, bounded earlier by the reservation deadline. The ingestor stops new work on a pressure event. A canceled or stale worker cannot leave a partial canonical write. An expired stage becomes a terminal no-op on claim if the backfill worker was unavailable. The durable slot holds new stages while an older job is outstanding.
+The separate retire_unspent boolean defaults to false. Only enable under independent maintenance authority with the worker deployment pins set. One completed ordinary replacement drain can spend at most one original due reservation, with a durable one-hour interval across starts. A previously spent or oversized attempt requires separate recovery. On policy drift revoke, restart the observer with the reviewed configuration and verify both control outputs before resuming. Never downgrade large signed data to a reader or disposal worker that cannot validate it. Require a matching schema and envelope rollback build, drain all claims and account for every reservation first.
 
-A first local observation updates the contact graph without creating follower growth or notifications. A forward replacement of a previously known undeleted list records observed additions and removals, including changes from a valid empty list. The list timestamps bound the observation interval. The event does not encode the instant each relationship changed. Gains carry the winning event ID for notification deduplication, and notifications for new-format gains have a seven-day publication-age limit. Existing history retains its original semantics.
+Use the existing crawl metrics and the queue's last_error, last_complete_at, next_eligible_at and lease fields. The queue's hop is historical discovery metadata. For coverage, use a bounded host-only export from `scripts/ops/contact-readiness/cohort.sql`. Check psql success and protect files with umask 077. Pass baseline and latest filenames to `cohort.py`. Never log the input rows. Compare the seed snapshot from `seed.sql` with actual signed Primal responses using the readiness command. Discovery, current projected heads, signed responses and public relay availability are distinct.
 
-For follower-counter integrity, run `scripts/ops/follower-stats-repair.sql`
-in psql with `-v after=<last-returned-key>`. It takes one read-only page of
-up to 25 targets from the existing edge and stats indexes. It caps incoming
-and outgoing count probes separately at 10,001 rows and reports exhausted
-probes without returning a count. The check compares observed totals and
-the invariant that trusted totals cannot exceed observed totals. The query
-covers incoming-only targets without a stats header and does not depend on
-authored-note volume.
-
-Resume at `next_after` only after a successful transaction. A blank cursor
-means the window is exhausted. For an approved bounded repair, supply
-`-v enqueue=true` to queue only the confirmed mismatches in that page under
-the same timeouts. The existing sweeper recomputes absolute counts from
-current inputs. Monitor pending age, actionable mismatch count and worker
-errors between pages. Stop dispatching pages on a resource gate breach.
-Treat large-degree `budget_exceeded` targets separately using a bounded
-offline or operator-approved plan. This tool performs no edge rebuild and
-does not reconstruct historical transitions.
-
-A finite permit and an explicit `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` are mandatory whenever crawling is enabled. Both relay hints and fallback routes must be in that allowlist. Provide a regular JSON file as `INGESTOR_CONTACT_CRAWL_PILOT_FILE`. Mount the operator-managed directory read-only into the ingestor and update the file via atomic replacement. Production activation requires measured resource limits and a successful release preflight under the gates in the [execution plan](design/social-graph-integrity.md#execution-ledger-and-dependency-gates). Set `mode` to `first_import_v2`. Set the grant's `lease.process` to the process logged as waiting for a pilot lease. Set `author` to the explicitly selected due queue key as 64 lowercase hex characters. For the initial proof, verify that the author has never been attempted. The claim cannot select a substitute or retry automatically. A separately authorized future grant may explicitly select a previously deferred author once due. Set batch size and maximum relays per author both to one. Set `lease.expires_at` within five minutes and `lease.maximum` with integer `authors`, `requests`, `bytes`, `edges`, `first_import_attempts` and `wal_bytes` for the whole grant. The proof reserves exactly one author, one relay request, one import attempt and the existing worst-case wire and edge ceilings. Set the approved `max_wal_bytes_per_attempt` equal to the total WAL allowance. Charge that envelope, one import attempt and 64 potential edge inserts for each author dispatched. Failed and rolled-back attempts retain their full charge. Include `relays` with the exact canonicalized relay URLs from the effective allowlist in sorted order and `max_requests_per_relay` equal to one. A changed permit or relay list stops the active lease. Cooldown honors relay throttling and the bounded Retry-After response. Use `scripts/ops/crawl-pilot-observer.py` with these same fields and the approved pressure checks. Its heartbeat carries the permit mode, author, relay and budgets and expires within 45 seconds. Use `--once` for the one-request proof. Use UTC RFC 3339 timestamps. The ingestor reserves at the start of each cycle and debits worst-case work even after partial completion or cancellation. From the first reservation, the ingestor polls every five seconds, including between cycles. A missing, stale or unsafe heartbeat or a depleted lease stops further work and cancels in-flight requests. It does not roll back events already committed. Reauthorize only after operator review and a new process-bound grant. This setting does not enable crawling by itself.
-
-Use `docker-compose.crawl-pilot.yml` as an explicit override of an isolated or otherwise approved deployment. The ingestor reads `/run/nostrmash/contact-crawl/permit.json` through a read-only directory bind. Give `NOSTRMASH_CRAWL_PILOT_CONTROL_DIR` a pre-created, dedicated host directory owned by the observer, with group traversal for `NOSTRMASH_CRAWL_PILOT_READER_GID`. The latter adds a supplemental reader group to the unprivileged ingestor. Run the observer with `--reader-gid "$NOSTRMASH_CRAWL_PILOT_READER_GID"`, using a host account allowed to set that group. The observer publishes 0640 files by replacing the inode in the mounted directory. The base Compose and overlay do not activate the crawler. The hosted operator fixture checks that the same running unprivileged container sees the replacement and cannot write through the bind.
-
-The worker checks the cluster WAL insert position from the start of staging, before canonical writes and again before commit. It also measures the interval after a commit or abort. A failed stage or observed overrun stops further work under the process grant. These deltas count other writers. The brake runs between SQL operations, so an individual statement can exceed the remaining allowance before the worker can detect it. Production rollout requires separate measured database headroom and the pressure observer. Use isolated PostgreSQL runs to size per-attempt WAL, lock time, profile rebuild cost and drain across observed hub distributions. Confirm the operator-managed observer and permit together at the intended pace before approval. The limits above are implementation bounds. Approved disk, WAL and load limits require measured values. Report `admission_projected`, `admission_deferred`, `admission_failed`, `admission_expired`, `admission_queued` and `admission_not_queued` separately. Use completed imports rather than queued jobs or reserved authors to estimate useful throughput.
-
-With `TEST_DATABASE_URL` pointed at an idle disposable PostgreSQL 18 instance, measure the signed-event lifecycle with:
-
-```sh
-go test ./internal/worker/runtime -run '^$' -bench '^BenchmarkContactCrawlFirstImport$' -benchtime=4x
-```
-
-The benchmark uses a disposable schema and reports elapsed time and total WAL interval bytes per attempt for 1 and 64 targets. Other connections can generate WAL in the same interval. Keep the instance idle for attribution. Repeat with representative high-degree and mixed workloads before sizing a production permit.
-
-The established-profile fixture includes 10,000 authored events, targets with 10,000 and 42,000 incoming edges, and a new target. It measures transaction abort and terminal settlement, checks that the original grant stays stopped, then measures a successful retry under a fresh grant. Run it on an idle disposable PostgreSQL cluster using:
-
-```sh
-go test ./internal/worker/runtime -run 'TestContactCrawlImportCommitsOnlyBoundedFirstLists/large_histories' -count=5 -v
-```
-
-On local PostgreSQL 18.7, median abort and failure settlement took 35.27 ms and generated 27,032 bytes of cluster WAL. Median retry and successful settlement took 19.72 ms and generated 22,976 bytes. The abort trials ranged from 26,912 to 758,416 cluster WAL bytes. These measurements are isolated fixture observations. The upper observation shows why a figure for successful writes alone cannot set a production budget.
-
-Start isolated verification with `INGESTOR_CONTACT_CRAWL_BATCH_SIZE=1` to validate the single-slot admission path. Broader relay traffic, general replacements, neighbor expansion and automated steady state require distinct authorization. Roll back by removing the healthy heartbeat or disabling the ingestor crawler, allow reserved work to expire or finish, then verify the slot is terminal and no freshness update was recorded for rolled-back jobs. Preserve accepted canonical events.
-
-Metrics:
-
-- `nostrmash_contact_list_crawl_due_sample{hop}` (oldest 1,024 due rows)
-- `nostrmash_contact_list_crawl_cycles_total{outcome}`
-- `nostrmash_contact_list_crawl_pubkeys_total{outcome}`
-- `nostrmash_contact_list_crawl_tags_enqueued_total`
-- `nostrmash_ingestor_background_loop_panics_total{loop}` counts a recovered panic in the crawl or any other ingestor background loop. Live relay subscriptions stay up; the named loop stops until the process restarts.
-
-#### Crawl pilot disk and WAL estimate
-
-Run `python3 scripts/ops/crawl-pilot-budget.py reviewed-baseline.json` with
-current measurements from the shared mount and matched workload windows. Use
-decimal bytes for all byte fields. The calculator reports the disk deductions
-in `disk_holds_bytes`, remaining space for permanent growth in
-`available_growth_bytes`, and any shortfall in `disk_shortfall_bytes`.
-
-- Reserve the greater of 100 GB and the measured recovery and rollback floor.
-  Project unrelated shared growth over at least seven days.
-- Enter peak additional WAL that remains on the mount in
-  `additional_retained_wal_peak_bytes`. Also account for generated WAL in the
-  hourly and daily throughput limits. Include concurrent maintenance WAL in
-  their background deductions when the measurements omit that maintenance.
-- Enter the maximum simultaneous extra filesystem occupancy of planned
-  reindexing, rewrites, shadow objects, and sort scratch in
-  `additional_temporary_maintenance_peak_bytes`. Include copies that coexist
-  through the swap and any space needed until abort or rollback completes.
-  Existing baseline files are already reflected in available disk. Reserve
-  space for overlapping maintenance together and use the largest peak among
-  operations whose schedules enforce separation. Older input files default
-  to zero and represent a pilot with no concurrent maintenance reservation.
-- Reserve the remaining cost of draining in-flight work in
-  `inflight_drain_bytes`. Assign each increment to one disk deduction.
-  Allocate drain-related retained WAL to the retained-WAL estimate.
-
-An audited snapshot with 141.53 GB available on the mount and a 100 GB floor
-leaves 41.53 GB before the other deductions. A second copy the size of the
-approximately 27 GB ordered follower lookup index would leave 14.53 GB before
-retained WAL, sort scratch, unrelated growth, and drain. For example, adding
-3 GB of sort scratch, 2 GB of retained WAL, 7 GB of unrelated growth, and 1 GB
-of drain leaves 1.53 GB for permanent growth. These are illustrative inputs.
-The production rebuild size, achievable reclamation, rollback space, and
-maximum concurrent usage require separate measurements and operator approval.
+Release remains blocked on the mixed-history gate, integrated pressure and retirement qualification, full-service workload and rollback exercises, and independent approval. The previous release's pinned helpers still serve the installed audience supervisor. Do not remove them from the host until that dependency is migrated.
 
 ### Invalid events
 
@@ -1494,20 +1405,6 @@ by capability in the current role pools, and hourly budget claims by family
 using `scripts/observability/relay-probe-overlap.sql`. A controlled relay can
 accept the baseline and signed round trip with one handshake. Production
 results depend on due-time overlap and the relay's authentication behavior.
-
-### One-shot crawler disk and WAL guard
-
-Use the existing observer with `--once --local-guard <postgres-container> <shared-filesystem-path>` for the one-author proof. Provide `local_limits` with integer `min_free_bytes`, `max_retained_wal_bytes` and `max_generated_wal_bytes_per_second`. Choose these bounds after a matching quiet-window sample and include the operating reserve, additional WAL, rollback, maintenance and in-flight work. The observer uses the existing local Docker PostgreSQL connection for read-only WAL samples. It checks accessible filesystem bytes from the same host and writes a single safe permit only after Prometheus and local pressure pass. It revokes that permit on lost data, disk or WAL breaches, or expiry. Its heartbeat is never renewed and expires within 45 seconds. Recheck the crawler's stopped state and durable drain after the observer exits.
-
-### One scoped current-source refresh
-
-Stage the approved refresh image with the same Balanced generation and digest across the four roles and confirm the installed migration 174 receipt. Keep the crawler disabled until the single-author permit is granted. Before granting it, confirm the local signed current winner and the independently verified signed candidate for that author, their winner ordering, the approved live allowlisted relay, and an empty durable import slot. Leave public graph certification and audience eligibility held.
-
-Use the same Compose pilot overlay and local guard as first import. Issue a process-bound `bounded_refresh_v1` permit with one author, `candidate_event_id`, `predecessor_event_id`, one relay, one request and one import attempt. Allow at most 64 total touched follower edges. The total WAL reservation includes both `max_wal_bytes_per_attempt` and `retirement_wal_bytes`. The latter prices a possible later operation. Set an expiry within the observer's reviewed 45-second heartbeat with a five-minute maximum including cleanup. The signed winner, actual request debit, pending slot, directed edge changes and exact lease settlement must all agree. An unchanged or unrelated winner, a crash with unreconciled work, an unexpected transition or a lost resource lease ends the canary. Revoke the grant, wait for terminal work and restore the held configuration. Keep a successfully installed signed winner and its durable graph state.
-
-Use [the read-only retirement inventory](../scripts/ops/crawl-retirement-observe.sql) to reconcile the exact predecessor obligation. The queue holds at most 32 obligations and prevents further refresh admission when full. A predecessor remains protected by ordinary retention until a separate reviewed retirement permit is executed. Any later `scoped_retirement_v1` permit names the exact event, a positive WAL cap, an expiry at most 15 seconds away and, on retry, the recorded `expected_spent_at`. Use `worker crawl-retirement <operator-permit.json>` with the same generation-pinned deployment environment. Reserve a new operation after a rolled-back spend and report its actual WAL. The current-source grant cannot authorize a predecessor deletion.
-
-The first-import observer can resume an existing adaptive grant after a generated-WAL rate brake using `--resume-after-wal-brake`. It cancels the current request context immediately and continues sampling the original cluster WAL reservation. Recovery requires 30 consecutive seconds at or below 75 percent of the existing rate cap, timely aggregate and local telemetry, and a still-current grant. The readiness check reconciles the durable slot before dispatch. The observer stops on any other pressure failure, grant exhaustion, expired heartbeat, changed scope or lost telemetry. An observer restart requires a fresh ingestor nonce after the outstanding work has settled. Recovery within the grant never refills spent requests or extends work already dispatched.
 
 ### Sparse observed follower certificates
 

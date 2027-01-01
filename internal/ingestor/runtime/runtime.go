@@ -549,12 +549,14 @@ func runLifecycle(
 
 	if cfg.ContactCrawl.Enabled {
 		binding := runner.liveAuthority.ContactCrawlBinding()
-		if runner.admission != nil && binding.Generation == 0 {
+		if runner.admission == nil || binding.Generation == 0 {
 			return errors.New("guarded contact-list crawl requires a positive serving generation")
 		}
 		crawlAdmission := newCrawlRecoveryAdmission(runner.processor, jobs.NewQueue(pool), binding)
 		if runner.admission != nil {
-			crawlAdmission.checkPressure = runner.admission.check
+			crawlAdmission.window = func(now time.Time) (graphPressure, error) {
+				return runner.admission.graphWindow(cfg.ContactCrawl.PressureFile, binding, now)
+			}
 		}
 		spawn("contact_list_crawl", func(c context.Context) {
 			runContactListCrawlLoop(

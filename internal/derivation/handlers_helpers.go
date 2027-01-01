@@ -16,7 +16,18 @@ func (h *Handlers) loadEventTags(ctx context.Context, eventID string) ([][]strin
 	return loadEventTags(ctx, h.pool, eventID)
 }
 
+type projectedEventTagsKey struct{}
+
+// Tags are read-only for the duration of a single projection bundle.
+type projectedEventTags struct {
+	eventID string
+	tags    [][]string
+}
+
 func loadEventTags(ctx context.Context, q queryRower, eventID string) ([][]string, error) {
+	if cached, ok := ctx.Value(projectedEventTagsKey{}).(projectedEventTags); ok && cached.eventID == eventID {
+		return cached.tags, nil
+	}
 	var rawEvent string
 	if err := q.QueryRow(ctx, `SELECT raw_json::text FROM events WHERE id = $1`, eventID).Scan(&rawEvent); err != nil {
 		return nil, fmt.Errorf("load raw event for derivation: %w", err)

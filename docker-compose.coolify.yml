@@ -198,7 +198,7 @@ services:
       # Live ingest only receives follow lists newer than its relay checkpoint.
       # This crawl imports the current kind-3 for authors already stored here,
       # which is what moves follower counts. Set the flag to false to pause it.
-      INGESTOR_CONTACT_CRAWL_ENABLED: "false"
+      INGESTOR_CONTACT_CRAWL_ENABLED: ${INGESTOR_CONTACT_CRAWL_ENABLED:-false}
       INGESTOR_CONTACT_CRAWL_INTERVAL: ${INGESTOR_CONTACT_CRAWL_INTERVAL:-15s}
       INGESTOR_CONTACT_CRAWL_BATCH_SIZE: ${INGESTOR_CONTACT_CRAWL_BATCH_SIZE:-1}
       INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY: ${INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY:-3}

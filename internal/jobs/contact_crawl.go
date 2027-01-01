@@ -12,13 +12,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 const (
 	JobTypeContactCrawlImport  = "contact_crawl_first_import"
 	contactCrawlSlot           = JobTypeContactCrawlImport + ":slot"
 	ContactCrawlImportAttempts = 1
-	ContactCrawlImportMaxBytes = 24 << 10
+	// Use the bounded signed contact envelope. JSONB spacing in the queue
+	// and predecessor proof is removed before re-validating this limit.
+	ContactCrawlImportMaxBytes = nostr.ContactListWireBytes
 	ContactCrawlImportDrain    = 15 * time.Second
 	ContactCrawlMaxRetirements = 32
 	ContactCrawlRetirementWAL  = 32 << 20
@@ -32,6 +35,11 @@ var (
 )
 
 type ContactCrawlImportPayload struct {
+	CriticalRecovery    bool                      `json:"critical_recovery,omitempty"`
+	GraphEpoch          string                    `json:"graph_epoch,omitempty"`
+	GraphMount          string                    `json:"graph_mount,omitempty"`
+	GraphPG             string                    `json:"graph_pg,omitempty"`
+	GraphTier           *int                      `json:"graph_tier,omitempty"`
 	LifecycleGeneration uint64                    `json:"lifecycle_generation,omitempty"`
 	LifecycleDigest     string                    `json:"lifecycle_digest,omitempty"`
 	Event               json.RawMessage           `json:"event"`
@@ -189,7 +197,7 @@ func (q *Queue) enqueueContactCrawl(ctx context.Context, payload ContactCrawlImp
 	if !locked {
 		return ErrContactCrawlImportOccupied
 	}
-	if payload.Refresh {
+	if payload.Refresh && payload.RefreshGrant.CandidateEventID != payload.RefreshGrant.PredecessorEventID {
 		if err := CheckContactCrawlRetirementCapacity(ctx, tx); err != nil {
 			return err
 		}

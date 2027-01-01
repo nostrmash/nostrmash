@@ -189,7 +189,7 @@ func BootstrapRuntime(ctx context.Context, log Logger, cfg config.WorkerConfig, 
 		TrustRetention:         postgresStore,
 		ProcessJob: func(jobCtx context.Context, job jobs.Job) error {
 			if job.JobType == jobs.JobTypeContactCrawlImport {
-				return processContactCrawlImport(jobCtx, postgresStore, handlers, job)
+				return processCrawlWithControl(jobCtx, postgresStore, handlers, job, "/run/nostrmash/continuous")
 			}
 			if job.JobType == jobs.JobTypeHydrateAccount {
 				return processHydrateAccountJob(jobCtx, hydrationService, job)

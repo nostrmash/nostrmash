@@ -49,7 +49,18 @@ func (h *Handlers) deriveBoundedCrawlContactListTx(
 	importer.pool, importer.crawlAdmission, importer.firstImport, importer.crawlRebuild = tx, true, firstImport, plan.rebuild
 	targets := contactlist.Targets(event.Pubkey, tags)
 
-	if err := importer.DeriveEventBundle(ctx, event.ID); err != nil {
+	// Reuse the canonical tags across the existing projections. This bundle
+	// runs entirely inside the transaction that inserted the signed event.
+	// References to other events still load their tags normally.
+	canonicalTags, err := loadEventTags(ctx, tx, event.ID)
+	if err != nil {
+		return err
+	}
+	projectCtx := context.WithValue(ctx, projectedEventTagsKey{}, projectedEventTags{
+		eventID: event.ID,
+		tags:    canonicalTags,
+	})
+	if err := importer.DeriveEventBundle(projectCtx, event.ID); err != nil {
 		return err
 	}
 	// Recheck immediately about each bounded rebuild. Standard graph writers
@@ -81,14 +92,12 @@ func (h *Handlers) deriveBoundedCrawlContactListTx(
 	}
 	// The ordinary projection applied the deltas. Confirm a baseline is
 	// still usable in this transaction, preserving existing dirty work.
-	for _, pubkey := range plan.incremental {
-		ready, err := contactCrawlIncrementalBaseline(ctx, tx, pubkey, event.Pubkey, len(targets))
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return ErrContactCrawlHistoryBudget
-		}
+	missing, err := missingCrawlBaselines(ctx, tx, plan.incremental, event.Pubkey, len(targets))
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return ErrContactCrawlHistoryBudget
 	}
 	// A covered event or incompatible projector version cannot silently
 	// commit an accepted raw list without its graph projection.

@@ -84,6 +84,17 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 			DeadGrace:        cfg.ReplaceableRetention.DeadGrace,
 			RunInterval:      cfg.ReplaceableRetention.RunInterval,
 			DeleteBatchLimit: cfg.ReplaceableRetention.DeleteBatchLimit,
+			AfterDrain: func(ctx context.Context, age, grace time.Time) {
+				if bootstrap.Store == nil {
+					return
+				}
+				result, err := retireContactAfterDrain(ctx, bootstrap.Store, "/run/nostrmash/continuous", cfg, age, grace)
+				if err != nil {
+					log.Error("contact_retirement_stopped", "error", err, "wal_bytes", result.WALBytes)
+				} else if result.Deleted {
+					log.Info("contact_retirement_complete", "wal_bytes", result.WALBytes)
+				}
+			},
 		})
 	})
 	spawn(func(c context.Context) {

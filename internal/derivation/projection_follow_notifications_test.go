@@ -74,3 +74,37 @@ func TestFollowNotificationsCompactReplayAndSeen(t *testing.T) {
 		t.Fatalf("follow history: %v, %v", history, err)
 	}
 }
+
+func TestFollowNotificationsLargeGainBurst(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	derivationbootstrap.MustMigrate(t, ctx, pool, "test-v1")
+	s := store.NewPostgresStore(pool)
+	h := derivation.NewHandlers(pool)
+	e := newEventForTest("burst", "alice", 100, 3, nil, "", time.Now())
+	if err := s.InsertCanonicalEvent(ctx, e, nil, "wss://relay.one", e.FirstSeenAt); err != nil {
+		t.Fatal(err)
+	}
+	// Start with no statistics for this author and a mix of old and new receipts.
+	if _, err := pool.Exec(ctx, `
+ INSERT INTO follower_gain_events(followed_pubkey,follower_pubkey,gained_at)
+ SELECT lpad(to_hex(i),64,'0'),'alice',100 FROM generate_series(1,15000) i;
+ INSERT INTO follow_notification_receipts
+ SELECT sha256(convert_to('1:'||lpad(to_hex(i),64,'0')||':burst','UTF8')) FROM generate_series(1,3000) i;
+ `); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		start := time.Now()
+		if err := h.ProjectPrimalNotification(ctx, e.ID); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("15000 gains pass %d took %v", i, time.Since(start))
+		var receipts, unread, bad int
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM follow_notification_receipts),count(*),
+ count(*) FILTER(WHERE cnt<>1 OR pubkey<=lpad(to_hex(3000),64,'0'))
+ FROM primal_notification_counts WHERE type=1`).Scan(&receipts, &unread, &bad); err != nil || receipts != 15000 || unread != 12000 || bad != 0 {
+			t.Fatalf("receipts=%d unread=%d wrong=%d err=%v", receipts, unread, bad, err)
+		}
+	}
+}

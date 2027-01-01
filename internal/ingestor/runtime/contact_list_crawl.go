@@ -2,425 +2,252 @@ package runtime
 
 import (
 	"context"
-	cryptorand "crypto/rand"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log/slog"
-	"math/rand/v2"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/config"
 	"github.com/nostrmash/nostrmash/internal/contactlist"
-	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
 	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/metrics"
+	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
-type contactListCrawlStore interface {
-	SeedContactListCrawl(ctx context.Context, batch int, rescanInterval time.Duration, cap int) (int, error)
-	ClaimContactListFirstImport(ctx context.Context, author string, lease time.Duration) ([]store.ContactListCrawlEntry, error)
-	ClaimContactListRefresh(ctx context.Context, author, predecessor string, lease time.Duration) ([]store.ContactListCrawlEntry, error)
-	ClaimContactListCrawl(ctx context.Context, limit int, lease time.Duration) ([]store.ContactListCrawlEntry, error)
-	MarkContactListCrawlFetched(ctx context.Context, entry store.ContactListCrawlEntry, winner string, maxHops int, cooldown time.Duration) error
-	MarkContactListCrawlFailed(ctx context.Context, entry store.ContactListCrawlEntry, retryAfter time.Duration, cause error) error
-	AdvanceContactListExpansion(ctx context.Context, maxHops, cap int) (int, error)
-	ContactListCrawlDueByHop(ctx context.Context) (map[int]int, error)
-	LatestKind10002Raw(ctx context.Context, pubkey string) ([]byte, error)
-	CheckContactListCrawl(ctx context.Context, author, eventID string) (string, error)
+// The existing host admission mount communicates aggregate headroom only.
+// A heartbeat cannot nominate authors, relays, events or individual jobs.
+type graphPressure = contactlist.GraphPressure
+
+func (g *continuousAdmission) graphWindow(path string, ref store.LifecycleProposalRef, now time.Time) (graphPressure, error) {
+	var p graphPressure
+	if _, err := readBootstrapJSON(path, &p); err != nil || p.Allow == nil || !*p.Allow ||
+		p.Tier == nil || *p.Tier < 0 || *p.Tier > 4 || p.Maintenance == nil ||
+		p.Epoch != g.config.DatasetEpoch || p.MountID != g.config.AdmissionMountID || p.PGSystemID != g.config.AdmissionPGSystemID ||
+		p.Generation == 0 || p.Generation != ref.Generation || p.Digest == "" || p.Digest != ref.Digest ||
+		p.ObservedAt.After(now) || now.Sub(p.ObservedAt) >= continuousObservationLifetime || g.check(now) != nil {
+		return graphPressure{}, errContinuousHold
+	}
+	return p, nil
 }
 
-var _ contactListCrawlStore = (*store.PostgresStore)(nil)
-
-// crawlRecoveryAdmission must enforce the writer bound through canonical
-// persistence and asynchronous derivation, including predecessor edge writes.
 type crawlRecoveryAdmission struct {
-	statusPath             string
-	checkPressure          func(time.Time) error
-	checkSlot              func(context.Context, crawlPermitGrant) error
-	handle                 func(context.Context, store.ContactListCrawlEntry, crawlCandidate, time.Duration) error
-	maxEdgeWritesPerAuthor int64
+	window    func(time.Time) (graphPressure, error)
+	checkSlot func(context.Context, string) error
+	handle    func(context.Context, string, store.ContactDispatch, crawlCandidate, time.Duration, graphPressure) error
 }
 
-func runContactListCrawlLoop(
-	ctx context.Context,
-	log *slog.Logger,
-	st contactListCrawlStore,
-	cfg config.IngestorContactCrawlConfig,
-	fallbackRelays []string,
-	relayAllowlist []string,
-	disabledRelays []string,
-	requireTLS bool,
-	fetcher crawlPageFetcher,
-	admission *crawlRecoveryAdmission,
-) {
-	if st == nil || fetcher == nil || !cfg.Enabled {
+func runContactListCrawlLoop(ctx context.Context, log *slog.Logger, st *store.LiveLifecycle, cfg config.IngestorContactCrawlConfig,
+	fallback, allow, disabled []string, tls bool, fetcher crawlPageFetcher, admission *crawlRecoveryAdmission) {
+	if !cfg.Enabled || st == nil || fetcher == nil || admission == nil || admission.window == nil || cfg.Interval <= 0 || !tls || len(cfg.RelayAllowlist) == 0 || len(allow) == 0 {
 		return
 	}
-	if log == nil {
-		log = slog.Default()
-	}
-	if admission == nil || admission.handle == nil || admission.checkSlot == nil || admission.maxEdgeWritesPerAuthor <= 0 {
-		metrics.IncContactListCrawlCycle("durable_admission_unavailable")
-		log.Warn("contact_list_crawl_pilot_durable_admission_unavailable")
-		return
-	}
-	pilot, err := newCrawlPilot(cfg.PilotFile, log, cryptorand.Reader)
-	if err != nil {
-		metrics.IncContactListCrawlCycle("pilot_hold")
-		log.Warn("contact_list_crawl_pilot_held", "error", err)
-		return
-	}
-	pilot.continuousPressure = admission.checkPressure
-	if len(cfg.RelayAllowlist) == 0 {
-		metrics.IncContactListCrawlCycle("pilot_hold")
-		log.Warn("contact_list_crawl_pilot_requires_relay_allowlist")
-		return
-	}
-	status := crawlStatus{Ready: pilot.process}
-	publish := func() {
-		if admission.statusPath == "" {
-			return
-		}
-		if err := status.publish(admission.statusPath); err != nil {
-			log.Warn("contact_crawl_status_unavailable")
-		}
-	}
-	publish()
+	var boot [16]byte
+	_, _ = rand.Read(boot[:])
+	process := hex.EncodeToString(boot[:])
+	guard := &crawlBackoff{fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState)}
+	// Wait after the claim. A fixed ticker races the database dispatch deadline.
 	defer metrics.SetContactListCrawlRunning(false)
-	relayBackoff := &crawlBackoff{
-		fetcher: fetcher, failureDelay: cfg.RetryDelay, relays: make(map[string]crawlRelayState),
-	}
-	var stopMonitor context.CancelFunc
-	closeGrant := func() {
-		if stopMonitor != nil {
-			stopMonitor()
-			stopMonitor = nil
-		}
-		if pilot != nil && pilot.guard != nil {
-			pilot.guard.Close()
-		}
-		metrics.SetContactListCrawlRunning(false)
-	}
-	defer closeGrant()
-	run := func() {
-		cycleCtx, cancel, err := pilot.reserveAfterSlotCheck(ctx, cfg, admission.maxEdgeWritesPerAuthor, func(check context.Context, grant crawlPermitGrant) error {
-			err := admission.checkSlot(check, grant)
-			if err != nil && !errors.Is(err, jobs.ErrContactCrawlImportOccupied) && !errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
-				pilot.guard.Close()
-			}
-			return err
-		})
-		var receipt crawlReceipt
-		if pilot.singleUse {
-			receipt.Process = pilot.process
-			defer func() {
-				closeGrant()
-				relayBackoff.finishGrant(&receipt)
-				next, nextErr := newCrawlPilot(cfg.PilotFile, log, cryptorand.Reader)
-				if nextErr != nil {
-					pilot = nil
-					return
-				}
-				pilot = next
-				pilot.continuousPressure = admission.checkPressure
-				status = crawlStatus{Ready: pilot.process, Last: receipt}
-				publish()
-			}()
-		}
-		if err != nil {
-			metrics.SetContactListCrawlRunning(false)
-			if errors.Is(err, jobs.ErrContactCrawlImportOccupied) {
-				metrics.IncContactListCrawlCycle("pilot_admission_busy")
-				return
-			}
-			if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
-				metrics.IncContactListCrawlCycle("pilot_retirement_capacity")
-				return
-			}
-			metrics.IncContactListCrawlCycle("pilot_hold")
-			log.Info("contact_list_crawl_pilot_held", "error", err)
-			return
-		}
-		defer cancel()
-		metrics.SetContactListCrawlRunning(true)
-		if stopMonitor == nil {
-			relayBackoff.perRelayCap = pilot.perRelayCap
-			monitorCtx, stop := context.WithCancel(ctx)
-			stopMonitor = stop
-			go pilot.monitor(monitorCtx)
-		}
-		if pilot.singleUse {
-			grant, _ := cycleCtx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
-			grant.receipt = &receipt
-			relayBackoff.receipt = &receipt
-			cycleCtx = context.WithValue(cycleCtx, crawlPermitGrantKey{}, grant)
-		}
-		runContactListCrawlCycle(cycleCtx, log, st, cfg, fallbackRelays, relayAllowlist, disabledRelays, requireTLS, relayBackoff, nil, admission)
+	for ctx.Err() == nil {
+		outcome := dispatchContact(ctx, process, st, cfg, fallback, allow, disabled, tls, guard, admission)
+		metrics.IncContactListCrawlCycle(outcome)
 		metrics.RecordContactListCrawlCycle()
-	}
-	run()
-	if cfg.Interval <= 0 || pilot == nil {
-		return
-	}
-	ticker := time.NewTicker(cfg.Interval)
-	defer ticker.Stop()
-	for {
+		if outcome != "idle" && outcome != "pressure" {
+			log.Info("contact_list_crawl_cycle", "outcome", outcome)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			run()
-			if pilot == nil {
-				return
-			}
+		case <-time.After(cfg.Interval):
 		}
 	}
 }
 
-func runContactListCrawlCycle(
-	ctx context.Context,
-	log *slog.Logger,
-	st contactListCrawlStore,
-	cfg config.IngestorContactCrawlConfig,
-	fallbackRelays []string,
-	relayAllowlist []string,
-	disabledRelays []string,
-	requireTLS bool,
-	fetcher crawlPageFetcher,
-	onMessage backfill.MessageHandler,
-	admission *crawlRecoveryAdmission,
-) {
-	if log == nil {
-		log = slog.Default()
+func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycle, cfg config.IngestorContactCrawlConfig,
+	fallback, allow, disabled []string, tls bool, guard *crawlBackoff, a *crawlRecoveryAdmission) string {
+	p, err := a.window(time.Now())
+	if err != nil {
+		return "pressure"
 	}
-	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
+	if err := a.checkSlot(ctx, process); err != nil {
+		if errors.Is(err, jobs.ErrContactCrawlImportHalted) {
+			return "admission_halted"
+		}
+		return "admission_busy"
+	}
+	work, err := st.ClaimContactDispatch(ctx, *p.Tier, cfg.MaxPending, cfg.MaxHops, *p.Maintenance, p.Mutate)
+	if err != nil {
+		return "claim_error"
+	}
+	if work.Pubkey == "" {
+		return "idle"
+	}
+	metrics.SetContactListCrawlRunning(true)
+	defer metrics.SetContactListCrawlRunning(false)
+	fail := func(reason string) string {
+		metrics.IncContactListCrawlPubkey(reason)
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		delay := max(cfg.RetryDelay, 30*time.Minute)
+		if reason == "transport_limit" {
+			delay = max(delay, 6*time.Hour)
+		}
+		if reason == "no_candidate" {
+			delay = max(delay, [...]time.Duration{6, 48, 120, 168, 168}[work.Tier]*time.Hour)
+		}
+		if st.MarkContactListCrawlFailed(release, work.ContactListCrawlEntry, delay, errors.New(reason)) != nil {
+			return "settlement_failed"
+		}
+		return reason
+	}
+	if !contactlist.ValidPubkey(work.Pubkey) {
+		return fail("invalid_author")
+	}
+	finite, cancel := context.WithDeadline(ctx, p.ObservedAt.Add(continuousObservationLifetime))
 	defer cancel()
-	if err := ctx.Err(); err != nil {
-		return
-	}
-	var enqueued, seeded int
-	var claimed []store.ContactListCrawlEntry
-	var grant crawlPermitGrant
-	claimLease := max(cfg.RetryDelay, time.Minute)
-	var err error
-	if admission != nil {
-		var ok bool
-		grant, ok = ctx.Value(crawlPermitGrantKey{}).(crawlPermitGrant)
-		if !ok || (!grant.adaptive && !contactlist.ValidPubkey(grant.author)) {
-			return
-		}
-		if grant.predecessor != "" {
-			if frontier, supported := st.(interface {
-				ClaimOrEnrollContactListRefresh(context.Context, string, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
-			}); supported {
-				claimed, err = frontier.ClaimOrEnrollContactListRefresh(ctx, grant.author, grant.predecessor, claimLease, cfg.MaxPending)
-			} else {
-				claimed, err = st.ClaimContactListRefresh(ctx, grant.author, grant.predecessor, claimLease)
-			}
-		} else if frontier, supported := st.(interface {
-			ClaimOrEnrollContactListFirstImport(context.Context, string, time.Duration, int) ([]store.ContactListCrawlEntry, error)
-		}); supported {
-			claimed, err = frontier.ClaimOrEnrollContactListFirstImport(ctx, grant.author, claimLease, cfg.MaxPending)
-		} else if grant.adaptive {
-			picker, supported := st.(interface {
-				ClaimNextContactListFirstImport(context.Context, time.Duration) ([]store.ContactListCrawlEntry, error)
-			})
-			if !supported {
-				return
-			}
-			claimed, err = picker.ClaimNextContactListFirstImport(ctx, claimLease)
-		} else {
-			claimed, err = st.ClaimContactListFirstImport(ctx, grant.author, claimLease)
-		}
-	} else {
-		enqueued, err = st.AdvanceContactListExpansion(ctx, cfg.MaxHops, cfg.MaxPending)
-		if err != nil {
-			log.Warn("contact_list_crawl_expansion_failed", "error", err)
-		}
-		metrics.AddContactListCrawlTagsEnqueued(float64(enqueued))
-		seeded, err = st.SeedContactListCrawl(ctx, min(200, cfg.SeedBatch), cfg.SeedRescanInterval, cfg.MaxPending)
-		if err != nil {
-			log.Warn("contact_list_crawl_seed_failed", "error", err)
-		}
-		claimed, err = st.ClaimContactListCrawl(ctx, min(cfg.BatchSize, crawlMaxBatch), claimLease)
-	}
+	raw, err := st.LatestKind10002Raw(finite, work.Pubkey)
 	if err != nil {
-		metrics.IncContactListCrawlCycle("claim_error")
-		log.Warn("contact_list_crawl_claim_failed", "error", err)
-		return
+		return fail("metadata_error")
 	}
-	if admission == nil {
-		defer publishContactListCrawlDepth(ctx, log, st, cfg.MaxHops)
+	var preferred []string
+	if hint := nostr.ParseAndValidate(raw, nostr.Options{}); hint.Valid() && hint.Event.Kind == 10002 && hint.Event.Pubkey == work.Pubkey && !nostr.ParseEventAttributes(hint.Event.ID, hint.Event.Tags).Expired(time.Now().Unix()) {
+		preferred = writeRelaysFromKind10002(raw)
 	}
-
-	if len(claimed) == 0 {
-		metrics.IncContactListCrawlCycle("empty")
-		if seeded > 0 {
-			log.Info("contact_list_crawl_cycle", "seeded", seeded, "claimed", 0)
-		} else {
-			log.Debug("contact_list_crawl_cycle", "seeded", 0, "claimed", 0)
-		}
-		return
+	approved := selectContactCrawlRelays(nil, cfg.RelayAllowlist, allow, disabled, tls, len(cfg.RelayAllowlist))
+	guard.mu.Lock()
+	approved = slices.DeleteFunc(approved, func(url string) bool { return time.Now().Before(guard.relays[url].retryAfter) })
+	guard.mu.Unlock()
+	limit := min(work.Routes, cfg.MaxRelaysPerPubkey)
+	if limit < 1 || len(approved) == 0 {
+		return fail("no_route")
 	}
-	var claimSettled bool
-	if renew, ok := st.(interface {
-		ReleaseUnqueuedContactListFirstImport(context.Context, store.ContactListCrawlEntry) error
-	}); admission != nil && ok {
-		defer func() {
-			if claimSettled {
-				return
-			}
-			release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-			defer cancel()
-			if err := renew.ReleaseUnqueuedContactListFirstImport(release, claimed[0]); err != nil {
-				log.Warn("contact_list_crawl_claim_release_failed", "error", err)
-			}
-		}()
+	routes := crawlRoutes(preferred, fallback, approved, tls, limit, work.Attempts, work.Tier == 0)
+	if len(routes) == 0 {
+		return fail("no_route")
 	}
-	allow := relayAllowlist
-	if len(cfg.RelayAllowlist) > 0 {
-		allow = cfg.RelayAllowlist
+	result := fetchCrawlAuthors(finite, guard, map[string][]string{work.Pubkey: routes}, 3)[work.Pubkey]
+	if result.capped {
+		return fail("transport_limit")
 	}
-	routes := make(map[string][]string, len(claimed))
-	metadataRoutes := make(map[string][]string)
-	for _, entry := range claimed {
-		if !contactlist.ValidPubkey(entry.Pubkey) {
-			continue
-		}
-		raw, err := st.LatestKind10002Raw(ctx, entry.Pubkey)
-		if err != nil {
-			log.Warn("contact_list_crawl_relay_list_failed", "error", err)
-		}
-		relays := selectContactCrawlRelays(writeRelaysFromKind10002(raw), fallbackRelays, allow, disabledRelays, requireTLS, min(cfg.MaxRelaysPerPubkey, crawlMaxRoutes))
-		routes[entry.Pubkey] = relays
-		if admission == nil && len(raw) == 0 && len(relays) > 0 && len(metadataRoutes) < crawlFilterAuthors {
-			metadataRoutes[entry.Pubkey] = relays[:1]
-		}
+	if result.rejected {
+		return fail("invalid_page")
 	}
-	if grant.charge != nil && len(routes[claimed[0].Pubkey]) == 0 {
-		return
+	if !result.complete {
+		return fail("partial")
 	}
-	lists := fetchCrawlAuthors(ctx, fetcher, routes, 3)
-	found, missing, failures, queued := 0, 0, 0, 0
-	for _, entry := range claimed {
-		if ctx.Err() != nil {
-			return
+	metrics.RecordContactListCrawlCheck()
+	if result.best.event == nil {
+		return fail("no_candidate")
+	}
+	now := time.Now()
+	candidate := result.best.event
+	attrs := nostr.ParseEventAttributes(candidate.ID, candidate.Tags)
+	if attrs.Expired(now.Unix()) {
+		return fail("expired")
+	}
+	if work.Predecessor != "" && crawlEventWins(&nostr.Event{ID: work.Predecessor, CreatedAt: work.PredecessorAt}, candidate) ||
+		work.DeferredID != "" && crawlEventWins(&nostr.Event{ID: work.DeferredID, CreatedAt: work.DeferredAt}, candidate) {
+		return fail("older_candidate")
+	}
+	deferObservation := func() string {
+		if candidate.ID == work.Predecessor {
+			return fail("resource_deferred")
 		}
-		result := lists[entry.Pubkey]
-		if r := grant.receipt; r != nil {
-			r.Complete = result.complete
-			if e := result.best.event; e != nil {
-				r.SignedBytes = len(result.best.payload)
-				r.Targets = len(contactlist.Targets(e.Pubkey, e.Tags))
-			}
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if err := st.DeferContactChange(release, work, candidate.ID, candidate.CreatedAt, attrs.ExpiresAt); err != nil {
+			return fail("recheck_deferred")
 		}
-		handler := onMessage
-		if admission != nil {
-			if result.complete && result.best.event != nil {
-				err = admission.handle(ctx, entry, result.best, cfg.RefetchInterval)
-				if err == nil {
-					claimSettled = true
-					queued++
-					metrics.IncContactListCrawlPubkey("admission_queued")
-					continue
-				}
-				if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
-					log.Warn("contact_list_crawl_mark_failed", "error", markErr)
-				} else {
-					claimSettled = true
-				}
-				failures++
-				metrics.IncContactListCrawlPubkey("admission_not_queued")
-				continue
-			}
-			// A partial relay result cannot authorize scoped admission.
-			handler = func(context.Context, string, []byte) error { return nil }
+		metrics.IncContactListCrawlPubkey("available_deferred")
+		return "available_deferred"
+	}
+	current, err := a.window(now)
+	if err != nil || *current.Tier < work.Tier {
+		return deferObservation()
+	}
+	if *current.Maintenance && work.Tier > 0 && work.Predecessor == "" {
+		return deferObservation()
+	}
+	end := current.ObservedAt.Add(continuousObservationLifetime)
+	if finite.Err() != nil || end.Sub(now) < 5*time.Second {
+		return deferObservation()
+	}
+	queueCtx, stop := context.WithDeadline(ctx, end)
+	defer stop()
+	cooldown := contactRefreshDelay(work.Tier, work.Resident, result.best.event.ID == work.Predecessor)
+	if result.best.event.ID == work.Predecessor {
+		if err := st.ConfirmContactObservation(queueCtx, work, result.best.event.ID, cooldown); err != nil {
+			return fail("recheck_deferred")
 		}
-		outcome, err := reconcileCrawlAuthor(ctx, st, handler, entry.Pubkey, result)
-		if err == nil {
-			winner := ""
-			cooldown := min(cfg.RefetchInterval, 24*time.Hour)
-			if outcome == "current" {
-				winner = result.best.event.ID
-				cooldown = cfg.RefetchInterval
-			}
-			err = st.MarkContactListCrawlFetched(ctx, entry, winner, cfg.MaxHops, cooldown)
+		metrics.IncContactListCrawlPubkey("admission_unchanged")
+		return "confirmed"
+	}
+	if !current.Mutate || !p.Mutate || current.Recovery != p.Recovery || current.Recovery && work.Tier != 0 {
+		return deferObservation()
+	}
+	if err := a.handle(queueCtx, process, work, result.best, cooldown, current); err != nil {
+		if errors.Is(err, store.ErrContactMutationHeld) {
+			return deferObservation()
 		}
-		if err != nil {
-			if markErr := st.MarkContactListCrawlFailed(ctx, entry, crawlRetryDelay(cfg.RetryDelay), err); markErr != nil {
-				log.Warn("contact_list_crawl_mark_failed", "error", markErr)
-			} else {
-				claimSettled = true
-			}
-			failures++
-			metrics.IncContactListCrawlPubkey("error")
-			if outcome != "current" && outcome != "missing" {
-				metrics.IncContactListCrawlPubkey(outcome)
-			}
-			continue
+		if errors.Is(err, jobs.ErrContactCrawlRetirementFull) {
+			return fail("retirement_full")
 		}
-		claimSettled = true
-		metrics.RecordContactListCrawlCheck()
-		if outcome == "current" {
-			found++
-			metrics.IncContactListCrawlPubkey("found")
-		} else {
-			missing++
-			metrics.IncContactListCrawlPubkey("missing")
+		return fail("admission_deferred")
+	}
+	metrics.IncContactListCrawlPubkey("queued")
+	if depths, err := st.ContactListCrawlDueByHop(ctx); err == nil {
+		for i := 0; i <= 4; i++ {
+			metrics.SetContactListCrawlQueueDepth(strconv.Itoa(i), float64(depths[i]))
 		}
 	}
-
-	// Optional metadata discovery has a smaller, distinct request budget.
-	// It cannot make a missing or failed kind-3 request look successful.
-	for _, metadata := range fetchCrawlAuthors(ctx, fetcher, metadataRoutes, 10002) {
-		if candidate := metadata.best; candidate.event != nil && ctx.Err() == nil {
-			if err := onMessage(ctx, candidate.relay, candidate.payload); err != nil {
-				log.Warn("contact_list_crawl_relay_metadata_failed", "error", err)
-			}
-		}
-	}
-	switch {
-	case failures == 0:
-		metrics.IncContactListCrawlCycle("success")
-	case found+missing+queued > 0:
-		metrics.IncContactListCrawlCycle("partial")
-	default:
-		metrics.IncContactListCrawlCycle("error")
-	}
-	log.Info(
-		"contact_list_crawl_cycle",
-		"seeded", seeded,
-		"claimed", len(claimed),
-		"queued", queued,
-		"found", found,
-		"missing", missing,
-		"failures", failures,
-		"enqueued", enqueued,
-	)
+	return "queued"
 }
 
-func publishContactListCrawlDepth(ctx context.Context, log *slog.Logger, st contactListCrawlStore, maxHops int) {
-	depths, err := st.ContactListCrawlDueByHop(ctx)
-	if err != nil {
-		log.Warn("contact_list_crawl_depth_failed", "error", err)
-		return
+// A failing preferred route must not veto an alternative indefinitely.
+// The first pass reserves fallback space. Subsequent passes interleave
+// complete fan-out with rotating single-route checks.
+func crawlRoutes(preferred, fallback, approved []string, tls bool, limit, attempt int, critical bool) []string {
+	all := selectContactCrawlRelays(preferred, fallback, approved, nil, tls, len(approved))
+	if len(all) == 0 || limit < 1 {
+		return nil
 	}
-	if depths == nil {
-		depths = map[int]int{}
+	if attempt > 0 && critical && attempt%2 == 0 {
+		return []string{all[(attempt/2-1)%len(all)]}
 	}
-	if maxHops < 0 {
-		maxHops = 0
+	if attempt > 0 && limit == 1 {
+		return []string{all[(attempt-1)%len(all)]}
 	}
-	for hop := 0; hop <= maxHops; hop++ {
-		metrics.SetContactListCrawlQueueDepth(strconv.Itoa(hop), float64(depths[hop]))
+	routes := all[:min(len(all), limit)]
+	if len(routes) == limit && limit > 1 {
+		for _, url := range selectContactCrawlRelays(nil, fallback, approved, nil, tls, len(approved)) {
+			if !slices.Contains(routes[:limit-1], url) {
+				routes[limit-1] = url
+				break
+			}
+		}
 	}
+	return routes
 }
 
-// Jitter spreads retries without increasing the configured maximum delay.
-func crawlRetryDelay(base time.Duration) time.Duration {
-	if base <= 0 {
-		return 0
+// Bound maintenance demand as the frontier fills. Fifteen seconds separate
+// starts. Budget four turns per resident for a full stable refresh cycle
+// beyond the first hop, prioritizing direct links eight to one. These are
+// due times. The independent durable/network gates still own execution.
+func contactRefreshDelay(tier, resident int, stable bool) time.Duration {
+	if tier == 0 {
+		return 12 * time.Hour
 	}
-	return base/2 + time.Duration(rand.Int64N(int64(base-base/2))) //nolint:gosec // G404: retry jitter only spreads load.
+	base := [...]time.Duration{0, 48, 120, 336, 720}[tier] * time.Hour
+	floor := time.Duration(resident) * 30 * time.Second
+	if tier == 1 {
+		floor /= 8
+	}
+	delay := max(base, floor)
+	if stable {
+		delay *= 2
+	}
+	return delay
 }

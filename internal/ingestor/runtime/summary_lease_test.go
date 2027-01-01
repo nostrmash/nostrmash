@@ -33,7 +33,7 @@ func TestHeldLeaseSummaryOverPrivateSocket(t *testing.T) {
 		attempts:  make(chan time.Time), slot: make(chan struct{}, 1),
 	}
 	no := false
-	writeContinuousLease(t, guard.config.ContinuousAdmission, continuousLease{"fresh", "8:1", "42", time.Now(), &no})
+	writeContinuousLease(t, guard.config.ContinuousAdmission, continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &no})
 	guard.baseline = []string{"wss://one.example"}
 	r := runner{kinds: []int{1}, admission: &guard}
 	ctx, stop := context.WithCancel(t.Context())
@@ -78,7 +78,7 @@ func TestSummaryLeaseStillChecksPermission(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				path := filepath.Join(dir, "lease")
 				yes := true
-				writeContinuousLease(t, path, continuousLease{"fresh", "8:1", "42", time.Now(), &yes})
+				writeContinuousLease(t, path, continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &yes})
 				checks := 0
 				ticks := make(chan time.Time, 1)
 				ticks <- time.Now()

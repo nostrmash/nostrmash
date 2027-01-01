@@ -725,27 +725,46 @@ func (h *Handlers) applyFollowerCountDeltasTx(
 		pubkeys = append(pubkeys, pubkey)
 	}
 	sort.Strings(pubkeys)
+	// Keep the same lock order across batches. Lock before UPDATE rather
+	// than relying on an UPDATE FROM join plan for ordering. Return missing
+	// baselines for the existing absolute repair queue.
+	// A crawler already holds its graph stripes for the whole swap.
+	// Use a larger bounded batch to reduce repeated joins without changing
+	// the ordinary ingestion statement size or the profile lock order.
+	batchSize := 1024
+	if h.crawlAdmission {
+		batchSize = 4096
+	}
 	missing := make([]string, 0)
-	for _, pubkey := range pubkeys {
-		d := deltas[pubkey]
-		if d.followerDelta == 0 && d.followingDelta == 0 && d.trustedFollowerDelta == 0 {
-			continue
+	for len(pubkeys) > 0 {
+		keys := pubkeys[:min(batchSize, len(pubkeys))]
+		pubkeys = pubkeys[len(keys):]
+		followers, following, trusted := make([]int64, len(keys)), make([]int64, len(keys)), make([]int64, len(keys))
+		for i, key := range keys {
+			d := deltas[key]
+			followers[i], following[i], trusted[i] = d.followerDelta, d.followingDelta, d.trustedFollowerDelta
 		}
-		tag, err := tx.Exec(ctx, `
-			UPDATE profile_public_stats
-			SET follower_count = GREATEST(follower_count + $2, 0),
-			    following_count = GREATEST(following_count + $3, 0),
-			    trusted_follower_count = GREATEST(trusted_follower_count + $4, 0),
-			    derivation_version = $5,
-			    updated_at = now()
-			WHERE pubkey = $1
-		`, pubkey, d.followerDelta, d.followingDelta, d.trustedFollowerDelta, writeVersion)
+		absent, err := queryStringColumnTx(ctx, tx, `
+   WITH changes AS MATERIALIZED (
+    SELECT * FROM unnest($1::text[], $2::bigint[], $3::bigint[], $4::bigint[]) AS d(pubkey,followers,following,trusted)
+    WHERE followers<>0 OR following<>0 OR trusted<>0
+   ), locked AS MATERIALIZED (
+    SELECT d.* FROM changes d JOIN profile_public_stats s USING(pubkey)
+    ORDER BY s.pubkey COLLATE "C" FOR NO KEY UPDATE OF s
+   ), applied AS (
+    UPDATE profile_public_stats s SET
+     follower_count=greatest(s.follower_count+d.followers,0),
+     following_count=greatest(s.following_count+d.following,0),
+     trusted_follower_count=greatest(s.trusted_follower_count+d.trusted,0),
+     derivation_version=$5, updated_at=now()
+    FROM locked d WHERE s.pubkey=d.pubkey RETURNING s.pubkey
+   )
+   SELECT pubkey FROM changes EXCEPT SELECT pubkey FROM applied
+  `, keys, followers, following, trusted, writeVersion)
 		if err != nil {
-			return fmt.Errorf("apply follower count delta for %s: %w", pubkey, err)
+			return fmt.Errorf("apply follower count deltas: %w", err)
 		}
-		if tag.RowsAffected() == 0 {
-			missing = append(missing, pubkey)
-		}
+		missing = append(missing, absent...)
 	}
 	return markFollowerStatsForRepair(ctx, tx, missing)
 }
