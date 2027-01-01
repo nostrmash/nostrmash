@@ -24,12 +24,15 @@ func (f contactDeletionFixture) ContactVersionDeleted(_ context.Context, _, id s
 }
 
 func TestSignedContactVersionRecheckAfterDeletion(t *testing.T) {
-	lookup := &signedContactLookup{versions: make(map[string]signedContactVersion)}
+	lookup := &signedContactLookup{versions: make(map[string][]signedContactVersion)}
 	latest := signedContactVersion{id: "latest", createdAt: 3}
 	replacement := signedContactVersion{id: "replacement", createdAt: 2}
 	older := signedContactVersion{id: "older", createdAt: 1}
 	const author = "author"
 	if err := lookup.retainVersionLocked(author, latest, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if err := lookup.retainVersionLocked(author, replacement, time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	guard := contactDeletionFixture{}
@@ -55,9 +58,47 @@ func TestSignedContactVersionBudgetAdmission(t *testing.T) {
 		return nil, nil
 	})
 	for i := range maxSignedContactVersions {
-		lookup.versions[strconv.Itoa(i)] = signedContactVersion{id: "observed", createdAt: 1}
+		if err := lookup.retainVersionLocked("same-author", signedContactVersion{id: strconv.Itoa(i), createdAt: int64(i)}, time.Now().Unix()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := lookup.observe(t.Context(), "untracked", nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
-		t.Fatalf("unexpected full version budget outcome: %v", err)
+	for _, author := range []string{"same-author", "untracked"} {
+		if _, err := lookup.observe(t.Context(), author, nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+			t.Fatalf("unexpected full version budget outcome: %v", err)
+		}
+	}
+}
+
+func TestSignedContactRetainsDisplacedVersionAfterDeletionOrExpiry(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		lookup := &signedContactLookup{versions: make(map[string][]signedContactVersion)}
+		middle := signedContactVersion{id: "aa", createdAt: 2}
+		later := signedContactVersion{id: "latest", createdAt: 3}
+		older := signedContactVersion{id: "bb", createdAt: 2}
+		if expired {
+			later.expiresAt = time.Now().Unix()
+		}
+		const author = "author"
+		initialTime := time.Now().Unix() - 1
+		for _, version := range []signedContactVersion{middle, later} {
+			if err := lookup.retainVersionLocked(author, version, initialTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		guard := contactDeletionFixture{}
+		if !expired {
+			guard.deleted = later.id
+		}
+		for _, candidate := range []signedContactVersion{older, {}} {
+			if err := lookup.checkVersion(t.Context(), guard, author, candidate, true); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+				t.Fatalf("known lower version was lost after latest retirement: expired %v, candidate %q, err %v", expired, candidate.id, err)
+			}
+		}
+		if err := lookup.checkVersion(t.Context(), guard, author, middle, true); err != nil {
+			t.Fatalf("matching canonical version unavailable: %v", err)
+		}
+		if lookup.versionCount != 0 {
+			t.Fatalf("confirmed versions still occupy %d slots", lookup.versionCount)
+		}
 	}
 }

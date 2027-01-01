@@ -14,10 +14,11 @@ import (
 const maxSignedContactWaiters = 16
 
 type signedContactLookup struct {
-	fetch    func(context.Context, string) (json.RawMessage, error)
-	mu       sync.Mutex
-	active   *signedContactObservation
-	versions map[string]signedContactVersion
+	fetch        func(context.Context, string) (json.RawMessage, error)
+	mu           sync.Mutex
+	active       *signedContactObservation
+	versions     map[string][]signedContactVersion
+	versionCount int
 }
 
 type signedContactObservation struct {
@@ -33,7 +34,7 @@ func newSignedContactLookup(fetch func(context.Context, string) (json.RawMessage
 	if fetch == nil {
 		return nil
 	}
-	return &signedContactLookup{fetch: fetch, versions: make(map[string]signedContactVersion)}
+	return &signedContactLookup{fetch: fetch, versions: make(map[string][]signedContactVersion)}
 }
 
 func (l *signedContactLookup) observe(ctx context.Context, author string, guard remoteContactCandidateGuard) (json.RawMessage, error) {
@@ -43,7 +44,7 @@ func (l *signedContactLookup) observe(ctx context.Context, author string, guard 
 	l.mu.Lock()
 	active := l.active
 	if active == nil {
-		if !l.roomForVersionLocked(author, time.Now().Unix()) {
+		if !l.roomForVersionLocked(time.Now().Unix()) {
 			l.mu.Unlock()
 			return nil, readmodel.ErrFallbackLookupBusy
 		}
@@ -80,23 +81,26 @@ func (l *signedContactLookup) finish(ctx context.Context, active *signedContactO
 		evidence := validateObservedContact(active.raw, active.author)
 		if evidence.Valid() {
 			version := contactVersion(evidence.Event)
-			deleted, err := guard.ContactVersionDeleted(ctx, active.author, version.id, version.createdAt)
-			switch {
-			case err != nil:
-				// The signed version is newer evidence even when its deletion
-				// status is unknown. A concurrent local read must not regress.
-				l.mu.Lock()
-				retained := l.retainVersionLocked(active.author, version, time.Now().Unix())
-				l.mu.Unlock()
-				active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
-				if retained != nil {
-					active.err = retained
-				}
-			case deleted || version.expired(time.Now().Unix()):
-				active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
-			default:
-				if err := l.checkVersion(ctx, guard, active.author, version, false); err != nil {
-					active.raw, active.err = nil, err
+			l.mu.Lock()
+			retained := l.retainVersionLocked(active.author, version, time.Now().Unix())
+			l.mu.Unlock()
+			if retained != nil {
+				active.raw, active.err = nil, retained
+			} else {
+				deleted, err := guard.ContactVersionDeleted(ctx, active.author, version.id, version.createdAt)
+				switch {
+				case err != nil:
+					// The observation remains a fence while its deletion is unverified.
+					active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
+				case deleted || version.expired(time.Now().Unix()):
+					l.mu.Lock()
+					l.forgetVersionLocked(active.author, version)
+					l.mu.Unlock()
+					active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
+				default:
+					if err := l.checkVersion(ctx, guard, active.author, version, false); err != nil {
+						active.raw, active.err = nil, err
+					}
 				}
 			}
 		}

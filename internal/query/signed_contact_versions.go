@@ -34,56 +34,86 @@ func (v signedContactVersion) expired(now int64) bool {
 	return v.expiresAt != 0 && v.expiresAt <= now
 }
 
-func (l *signedContactLookup) roomForVersionLocked(author string, now int64) bool {
-	if l.versions[author].id != "" || len(l.versions) < maxSignedContactVersions {
+// A previously observed lower version can still be current if a newer
+// version is later deleted. Track distinct observations under one shared bound.
+func (l *signedContactLookup) roomForVersionLocked(now int64) bool {
+	if l.versionCount < maxSignedContactVersions {
 		return true
 	}
-	for key, saved := range l.versions {
-		if saved.expired(now) {
-			delete(l.versions, key)
-		}
+	for author := range l.versions {
+		l.pruneVersionsLocked(author, signedContactVersion{}, now)
 	}
-	return len(l.versions) < maxSignedContactVersions
+	return l.versionCount < maxSignedContactVersions
 }
 
 func (l *signedContactLookup) retainVersionLocked(author string, version signedContactVersion, now int64) error {
 	if version.expired(now) {
 		return readmodel.ErrFallbackLookupIncomplete
 	}
-	current := l.versions[author]
-	if !(current.expired(now) || version.newerThan(current)) {
-		return nil
+	for _, current := range l.versions[author] {
+		if current == version {
+			return nil
+		}
 	}
-	if !l.roomForVersionLocked(author, now) {
+	if !l.roomForVersionLocked(now) {
 		return readmodel.ErrFallbackLookupBusy
 	}
-	l.versions[author] = version
+	l.versions[author] = append(l.versions[author], version)
+	l.versionCount++
 	return nil
+}
+
+func (l *signedContactLookup) pruneVersionsLocked(author string, removed signedContactVersion, now int64) {
+	prior := l.versions[author]
+	retained := prior[:0]
+	for _, current := range prior {
+		if current != removed && !current.expired(now) {
+			retained = append(retained, current)
+		}
+	}
+	l.versionCount -= len(prior) - len(retained)
+	clear(prior[len(retained):])
+	if len(retained) == 0 {
+		delete(l.versions, author)
+	} else {
+		l.versions[author] = retained
+	}
+}
+
+func (l *signedContactLookup) forgetVersionLocked(author string, removed signedContactVersion) {
+	l.pruneVersionsLocked(author, removed, time.Now().Unix())
 }
 
 func (l *signedContactLookup) checkVersion(ctx context.Context, guard remoteContactCandidateGuard, author string, version signedContactVersion, local bool) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		l.mu.Lock()
 		now := time.Now().Unix()
 		if version.expired(now) {
 			l.mu.Unlock()
 			return readmodel.ErrFallbackLookupIncomplete
 		}
-		known := l.versions[author]
-		if known.expired(now) || (local && (version.id == known.id || version.newerThan(known))) {
-			delete(l.versions, author)
-			known = signedContactVersion{}
+		var canonical signedContactVersion
+		if local {
+			// The database now owns this exact observation. Keep any other
+			// observed version until its own expiry or deletion is established.
+			canonical = version
 		}
-		if known.id == "" || !known.newerThan(version) {
-			var err error
-			if !local && version.id != "" {
-				err = l.retainVersionLocked(author, version, now)
+		l.pruneVersionsLocked(author, canonical, now)
+		var newest signedContactVersion
+		for _, known := range l.versions[author] {
+			if known.newerThan(newest) {
+				newest = known
 			}
+		}
+		if newest.id == "" || !newest.newerThan(version) {
 			l.mu.Unlock()
-			return err
+			return nil
 		}
 		l.mu.Unlock()
-		deleted, err := guard.ContactVersionDeleted(ctx, author, known.id, known.createdAt)
+		deleted, err := guard.ContactVersionDeleted(ctx, author, newest.id, newest.createdAt)
 		if err != nil {
 			return err
 		}
@@ -91,9 +121,7 @@ func (l *signedContactLookup) checkVersion(ctx context.Context, guard remoteCont
 			return readmodel.ErrFallbackLookupIncomplete
 		}
 		l.mu.Lock()
-		if l.versions[author] == known {
-			delete(l.versions, author)
-		}
+		l.forgetVersionLocked(author, newest)
 		l.mu.Unlock()
 	}
 }
