@@ -15,7 +15,7 @@ import (
 type contactFallbackFixture struct {
 	local     func() (json.RawMessage, error)
 	candidate func(author, id string, createdAt int64) (bool, error)
-	deleted   func(id string) bool
+	deleted   func(id string) (bool, error)
 }
 
 func (f contactFallbackFixture) LocalSignedContactList(context.Context, string) (json.RawMessage, error) {
@@ -27,7 +27,10 @@ func (f contactFallbackFixture) RemoteContactCandidateAllowed(_ context.Context,
 }
 
 func (f contactFallbackFixture) ContactVersionDeleted(_ context.Context, _, id string, _ int64) (bool, error) {
-	return f.deleted != nil && f.deleted(id), nil
+	if f.deleted == nil {
+		return false, nil
+	}
+	return f.deleted(id)
 }
 
 func TestSignedContactListFallback(t *testing.T) {
@@ -132,7 +135,7 @@ func TestSignedContactFallbackRetainsPartialVersionAfterDeletion(t *testing.T) {
 	service.capabilities.replaceable.contact = contactFallbackFixture{
 		local:     func() (json.RawMessage, error) { return local, nil },
 		candidate: func(string, string, int64) (bool, error) { return true, nil },
-		deleted:   func(id string) bool { return deleted && id == latest.Event.ID },
+		deleted:   func(id string) (bool, error) { return deleted && id == latest.Event.ID, nil },
 	}
 	service.contactListFallback = newSignedContactLookup(func(context.Context, string) (json.RawMessage, error) {
 		return remote, remoteErr
@@ -153,4 +156,58 @@ func TestSignedContactFallbackRetainsPartialVersionAfterDeletion(t *testing.T) {
 	check(nil, readmodel.ErrFallbackLookupIncomplete)
 	local = older.RawJSON
 	check(nil, readmodel.ErrFallbackLookupIncomplete)
+}
+
+func TestSignedContactFallbackRetainsVersionWhenDeletionCheckFails(t *testing.T) {
+	raw, err := os.ReadFile("../ingestor/runtime/testdata/contact-crawl-events.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct{ Synthetic map[string]json.RawMessage }
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	latest := nostr.ValidateContactList(fixture.Synthetic["later"], nostr.Options{})
+	older := nostr.ValidateContactList(fixture.Synthetic["prior"], nostr.Options{})
+	if !latest.Valid() || !older.Valid() {
+		t.Fatal("invalid contact fixtures")
+	}
+	var reads, deletionChecks int
+	var deleted bool
+	var service Service
+	service.capabilities.replaceable.contact = contactFallbackFixture{
+		local: func() (json.RawMessage, error) {
+			reads++
+			if reads == 1 {
+				return nil, nil
+			}
+			return older.RawJSON, nil
+		},
+		candidate: func(string, string, int64) (bool, error) { return true, nil },
+		deleted: func(id string) (bool, error) {
+			deletionChecks++
+			if id != latest.Event.ID {
+				t.Errorf("checked deletion of %q, want %q", id, latest.Event.ID)
+			}
+			if deletionChecks == 1 {
+				return false, errors.New("temporary database failure")
+			}
+			return deleted, nil
+		},
+	}
+	service.contactListFallback = newSignedContactLookup(func(context.Context, string) (json.RawMessage, error) {
+		return latest.RawJSON, nil
+	})
+
+	for range 2 {
+		out, remote, err := service.SignedContactList(t.Context(), latest.Event.Pubkey)
+		if len(out) != 0 || remote || !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+			t.Fatalf("returned an older list despite unresolved evidence: len %d, remote %v, error %v", len(out), remote, err)
+		}
+	}
+	deleted = true
+	out, remote, err := service.SignedContactList(t.Context(), latest.Event.Pubkey)
+	if len(out) != 1 || !bytes.Equal(out[0], older.RawJSON) || remote || err != nil {
+		t.Fatalf("did not release floor after confirmed deletion: len %d, remote %v, error %v", len(out), remote, err)
+	}
 }

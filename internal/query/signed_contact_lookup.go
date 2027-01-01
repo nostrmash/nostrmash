@@ -83,7 +83,15 @@ func (l *signedContactLookup) finish(ctx context.Context, active *signedContactO
 			deleted, err := guard.ContactVersionDeleted(ctx, active.author, version.id, version.createdAt)
 			switch {
 			case err != nil:
-				active.raw, active.err = nil, err
+				// The signed version is newer evidence even when its deletion
+				// status is unknown. A concurrent local read must not regress.
+				l.mu.Lock()
+				retained := l.retainVersionLocked(active.author, version, time.Now().Unix())
+				l.mu.Unlock()
+				active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
+				if retained != nil {
+					active.err = retained
+				}
 			case deleted || version.expired(time.Now().Unix()):
 				active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
 			default:
