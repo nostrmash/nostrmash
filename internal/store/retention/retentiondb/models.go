@@ -303,6 +303,9 @@ type ContactListCrawl struct {
 	ExpansionMaxHops    pgtype.Int4
 	LastCompleteAt      pgtype.Timestamptz
 	ConsecutiveFailures int16
+	DeferredID          pgtype.Text
+	DeferredCreatedAt   pgtype.Int8
+	DeferredExpiresAt   pgtype.Int8
 }
 
 type ContactListCrawlCursor struct {
@@ -318,6 +321,12 @@ type ContactListCrawlCursor struct {
 	PassiveSeedAfter   string
 	RefreshSeedAfter   string
 	NextKeySeedLane    int16
+	DispatchAfter      pgtype.Timestamptz
+	MutationAfter      pgtype.Timestamptz
+	MutationToken      pgtype.UUID
+	RetirementAfter    pgtype.Timestamptz
+	RelayStarts        []pgtype.Timestamptz
+	GraphAfter         string
 }
 
 type ContactListsLatest struct {
