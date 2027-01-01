@@ -728,9 +728,16 @@ func (h *Handlers) applyFollowerCountDeltasTx(
 	// Keep the same lock order across batches. Lock before UPDATE rather
 	// than relying on an UPDATE FROM join plan for ordering. Return missing
 	// baselines for the existing absolute repair queue.
+	// A crawler already holds its graph stripes for the whole swap.
+	// Use a larger bounded batch to reduce repeated joins without changing
+	// the ordinary ingestion statement size or the profile lock order.
+	batchSize := 1024
+	if h.crawlAdmission {
+		batchSize = 4096
+	}
 	missing := make([]string, 0)
 	for len(pubkeys) > 0 {
-		keys := pubkeys[:min(1024, len(pubkeys))]
+		keys := pubkeys[:min(batchSize, len(pubkeys))]
 		pubkeys = pubkeys[len(keys):]
 		followers, following, trusted := make([]int64, len(keys)), make([]int64, len(keys)), make([]int64, len(keys))
 		for i, key := range keys {
