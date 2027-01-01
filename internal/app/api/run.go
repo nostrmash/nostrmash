@@ -254,7 +254,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 			go evidence.returns.sweep(ctx)
 			observeNoteLocalLookup = evidence.localRead
 			recovery := &noteRecovery{
-				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote, checkBridge: client.CheckNoteBridge,
+				ctx: ctx, reader: queryStore, write: client.AdmitFallbackNote, checkBridge: client.CheckNoteBridge, markers: &bridgeMarkers{},
 				evidence: evidence, approved: canonicalPublicHints(cfg.Relay.URLs),
 			}
 			if cfg.DeferredNoteRecovery {
@@ -289,6 +289,7 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 				}
 				return recovery.admitGuardedEvent(ctx, queryStore, note, event.Tags, observation)
 			}
+			guardedEventLookup = recovery.withBridgeRecheck(guardedEventLookup)
 		}
 	} else if !cfg.RelayFallback.ReadOnly {
 		profilePersister = queryStore

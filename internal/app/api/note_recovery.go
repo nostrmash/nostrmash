@@ -33,6 +33,7 @@ type noteRecoveryReader interface {
 }
 
 type noteRecovery struct {
+	markers     *bridgeMarkers
 	checkBridge func(context.Context) error
 	ctx         context.Context
 	reader      noteRecoveryReader

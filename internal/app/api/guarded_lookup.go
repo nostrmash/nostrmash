@@ -80,6 +80,7 @@ func (r *noteRecovery) admitPrimary(
 	if attrs.Bridged() {
 		if err := r.bridgeDecision(ctx, "summary_bridge"); err != nil {
 			if errors.Is(err, readmodel.ErrEventWithheld) {
+				r.markers.remember(ctx, note.ID, observation.RawJSON)
 				r.evidence.record(note.ID, noteWithheld)
 				metrics.IncNoteSummaryAdmission("withheld")
 			}
