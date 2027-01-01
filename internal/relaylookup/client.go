@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -40,6 +41,10 @@ type Client struct {
 	profileHedge        bool
 	publicOnly          bool
 	preferEvent         func(context.Context, readmodel.EventLookupHint, []string) string
+
+	// One optional permit serializes these increments. Odd only while an
+	// admitted optional execution owns a shared slot. Telemetry only.
+	optionalEpoch atomic.Uint64
 
 	events   exactEventLookups
 	profiles profileLookups
@@ -569,9 +574,15 @@ func (c *Client) reserveLookup(ctx context.Context, entity string) (func(), erro
 		}
 	}
 	heldSince := time.Now()
+	if optional {
+		c.optionalEpoch.Add(1)
+	}
 	lane := lookupLane(optional, direct)
 	metrics.AddLookupFallbackSlots(lane, 1)
 	return func() {
+		if optional {
+			c.optionalEpoch.Add(1)
+		}
 		metrics.AddLookupFallbackSlots(lane, -1)
 		<-c.lookupSlots
 		elapsed := time.Since(heldSince)
@@ -595,7 +606,19 @@ func lookupLane(optional, direct bool) string {
 func (c *Client) waitForDirectLookupSlot(ctx context.Context, entity string) error {
 	started := time.Now()
 	result := "queue_full"
-	defer func() { metrics.ObserveLookupFallbackSlotWait(entity, result, time.Since(started)) }()
+	before := c.optionalEpoch.Load()
+	defer func() {
+		elapsed := time.Since(started)
+		after := c.optionalEpoch.Load()
+		overlap := "none"
+		switch {
+		case before != after:
+			overlap = "changed"
+		case before%2 == 1:
+			overlap = "held"
+		}
+		metrics.ObserveLookupFallbackSlotWait(entity, result, elapsed, overlap)
+	}()
 	select {
 	case c.directWaiters <- struct{}{}:
 		defer func() { <-c.directWaiters }()

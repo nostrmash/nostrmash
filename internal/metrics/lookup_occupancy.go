@@ -7,6 +7,10 @@ import (
 )
 
 var (
+	lookupSlotWaitOverlap = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "nostrmash_lookup_fallback_direct_wait_overlap_total",
+		Help: "Direct slot waits by optional execution observed throughout (held), across a transition (changed), or absent between observations (none).",
+	}, []string{"entity", "result", "optional"})
 	lookupSlotSeconds = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "nostrmash_lookup_fallback_slot_seconds_total",
 		Help: "Occupied shared lookup slot seconds charged at release. Excludes waiting for a slot.",
