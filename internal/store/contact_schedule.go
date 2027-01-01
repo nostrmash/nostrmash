@@ -171,7 +171,7 @@ WITH critical AS MATERIALIZED (
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
  AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
  ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
-), due AS MATERIALIZED (
+), due AS NOT MATERIALIZED (
  SELECT q.pubkey,q.next_eligible_at,q.last_error IS NOT NULL retry,l.event_id IS NOT NULL refresh,
    least(CASE WHEN g.genuine_min_hops>0 THEN g.genuine_min_hops ELSE 4 END,
         CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier

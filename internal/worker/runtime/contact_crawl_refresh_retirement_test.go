@@ -212,6 +212,31 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			if err != nil || len(authors) != 1 {
 				t.Fatalf("claim refresh author: %+v, %v", authors, err)
 			}
+			// Start the short-lived grant after preparing the fixture. The
+			// execution window covers enqueue, claim and worker processing.
+			if strings.HasPrefix(fixture.name, "balanced") {
+				if _, err := pool.Exec(ctx, `INSERT INTO qualified_audience_count_seal(generation) VALUES(1);
+                UPDATE qualified_audience_publication SET generation=1,phase='ready',snapshot_at=now(),published_at=now(),electorate_at=now(),expires_at=now()+interval '2 hours',moderation_revision=(SELECT revision FROM qualified_audience_moderation),invalidated=false`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES($1)", current.Pubkey); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET policy="+qualification.ScopeSQL); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, "INSERT INTO qualified_audience_voters(pubkey) VALUES($1)", current.Pubkey); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if disjoint {
+				// Pre-existing work outside this voter must remain pending, including
+				// when the swap needs synchronous repair of all affected targets.
+				if _, err := pool.Exec(ctx, `INSERT INTO qualified_audience_dirty_targets(pubkey) VALUES(repeat('f',64));
+ INSERT INTO qualified_audience_counts(pubkey,follower_count) SELECT followed_pubkey,1 FROM follower_edges`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// The separate retirement operation below exercises the enforced
 			// WAL budget. Here the import grant isolates the refresh behavior.
 			observedAt := time.Now().UTC()
@@ -244,19 +269,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if _, err := pool.Exec(ctx, `INSERT INTO qualified_audience_count_seal(generation) VALUES(1);
-                UPDATE qualified_audience_publication SET generation=1,phase='ready',snapshot_at=now(),published_at=now(),electorate_at=now(),expires_at=now()+interval '2 hours',moderation_revision=(SELECT revision FROM qualified_audience_moderation),invalidated=false`); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(ctx, "INSERT INTO trust_seeds(pubkey) VALUES($1)", current.Pubkey); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET policy="+qualification.ScopeSQL); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(ctx, "INSERT INTO qualified_audience_voters(pubkey) VALUES($1)", current.Pubkey); err != nil {
-					t.Fatal(err)
-				}
+
 			}
 			firstImport := payload
 			firstImport.PermitProcess, firstImport.MaxWALBytes = grant.Process, grant.MaxWALBytes
@@ -354,14 +367,6 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 			}
 			if fixture.name == "balanced_expired_publication" {
 				if _, err := pool.Exec(ctx, "UPDATE qualified_audience_publication SET expires_at=now()"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if disjoint {
-				// Pre-existing work outside this voter must remain pending, including
-				// when the swap needs synchronous repair of all affected targets.
-				if _, err := pool.Exec(ctx, `INSERT INTO qualified_audience_dirty_targets(pubkey) VALUES(repeat('f',64));
- INSERT INTO qualified_audience_counts(pubkey,follower_count) SELECT followed_pubkey,1 FROM follower_edges`); err != nil {
 					t.Fatal(err)
 				}
 			}
