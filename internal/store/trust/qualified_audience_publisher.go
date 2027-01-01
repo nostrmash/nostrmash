@@ -645,10 +645,10 @@ func (p *qualificationPublisher) reconcile(ctx context.Context, repairGeneration
 	return reconciled, err
 }
 
-// RepairContactBurstTx is only for the existing graph writer holding the
-// publication guard. Never leave a sealed generation above the host ceiling.
-// Repair only this voter's changed targets and keep all other markers intact.
-func RepairContactBurstTx(ctx context.Context, tx pgx.Tx, author string, previous, next []string) (bool, error) {
+// RepairContactBurstTx restores the graph writer's backlog limit under the
+// publication guard. The normal publisher drains the remaining markers, and
+// per-author reads withhold their counts until that reconciliation commits.
+func RepairContactBurstTx(ctx context.Context, tx pgx.Tx, author string, previous, next []string, dirtyLimit int) (bool, error) {
 	if err := restrictQualificationResources(ctx, tx); err != nil {
 		return false, err
 	}
@@ -675,9 +675,24 @@ func RepairContactBurstTx(ctx context.Context, tx pgx.Tx, author string, previou
 			previous, next = previous[1:], next[1:]
 		}
 	}
+	// Bound the count by the most work this swap can lawfully repair. Leave
+	// unrelated dirt intact, including marks committed during the swap.
+	var dirty int
+	if err := tx.QueryRow(ctx, `
+        SELECT count(*) FROM (SELECT FROM qualified_audience_dirty_targets LIMIT $1) d
+        `, dirtyLimit+len(changed)+1).Scan(&dirty); err != nil {
+		return false, err
+	}
+	excess := dirty - dirtyLimit
+	if excess <= 0 {
+		return true, nil
+	}
+	if excess > len(changed) {
+		return false, nil
+	}
 	var repaired int
-	err := tx.QueryRow(ctx, claimAudienceSQL+`WHERE pubkey=ANY($2::text[])`+reconcileAudienceSQL, len(changed), changed).Scan(&repaired)
-	return repaired == len(changed), err
+	err := tx.QueryRow(ctx, claimAudienceSQL+`WHERE pubkey=ANY($2::text[])`+reconcileAudienceSQL, excess, changed).Scan(&repaired)
+	return repaired == excess, err
 }
 
 // Keep each caller's authority in the claim. Counts and revision-fenced
