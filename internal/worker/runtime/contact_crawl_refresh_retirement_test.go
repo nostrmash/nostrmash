@@ -473,6 +473,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					due := time.Now().Add(time.Hour)
 					cfg := config.WorkerConfig{DatasetEpoch: "trial", AdmissionMountID: "1:2", AdmissionPGSystemID: "34"}
 					cfg.Shared.LifecyclePin = authority.Digest
+					cfg.ReplaceableRetention.RunInterval = time.Minute
 					attempt := func() (retention.CrawlRetirementResult, error) {
 						return retireContactAfterDrain(ctx, st, controlDir, cfg, due, now)
 					}
@@ -529,7 +530,32 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 						}
 
 					}
+					allowWrites := make(chan error, 1)
+					if fixture.name == "balanced" {
+						// Reproduce a denial at the ordinary drain boundary and a
+						// new authority sample before the same callback expires.
+						if err := os.WriteFile(controlDir+"/graph.json", []byte(`{"allow":false}`), 0600); err != nil {
+							t.Fatal(err)
+						}
+						go func() {
+							time.Sleep(100 * time.Millisecond)
+							grant.ObservedAt = time.Now().UTC()
+							raw, err := json.Marshal(grant)
+							if err == nil {
+								err = os.WriteFile(controlDir+"/next-graph.json", raw, 0600)
+							}
+							if err == nil {
+								err = os.Rename(controlDir+"/next-graph.json", controlDir+"/graph.json")
+							}
+							allowWrites <- err
+						}()
+					}
 					result, err := attempt()
+					if fixture.name == "balanced" {
+						if e := <-allowWrites; e != nil {
+							t.Fatal(e)
+						}
+					}
 					if again, e := store.NewPostgresStore(pool).ReserveContactRetirementWindow(ctx, authority); e != nil || again {
 						t.Fatalf("restart reused retirement window %v %v", again, e)
 					}
@@ -837,4 +863,63 @@ func TestRetireContactDrainBudget(t *testing.T) {
 	if r, e := drain(time.Minute, yes, false); e != nil || r.ChildRows != 2 || due != 0 {
 		t.Fatalf("resume %+v %v", r, e)
 	}
+}
+
+func TestWaitForContactRetirement(t *testing.T) {
+	t.Run("a denial until cutoff never offers a grant", func(t *testing.T) {
+		now := time.Now()
+		read := func(time.Time) (contactlist.GraphPressure, bool, bool) {
+			return contactlist.GraphPressure{}, false, false
+		}
+		if _, ok := waitForContactRetirement(context.Background(), now, now.Add(5*time.Millisecond), time.Millisecond, read); ok {
+			t.Fatal("an unavailable lease admitted retirement")
+		}
+	})
+	t.Run("past cutoff does not sample a newly ready lease", func(t *testing.T) {
+		now := time.Now()
+		read := func(time.Time) (contactlist.GraphPressure, bool, bool) {
+			t.Fatal("retirement probed authority after its cutoff")
+			return contactlist.GraphPressure{}, true, false
+		}
+		if _, ok := waitForContactRetirement(context.Background(), now, now, time.Millisecond, read); ok {
+			t.Fatal("retirement accepted a sample after the cutoff")
+		}
+	})
+	t.Run("cancellation prevents probing", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		now := time.Now()
+		read := func(time.Time) (contactlist.GraphPressure, bool, bool) {
+			t.Fatal("canceled retirement probed authority")
+			return contactlist.GraphPressure{}, false, false
+		}
+		if _, ok := waitForContactRetirement(ctx, now, now.Add(time.Second), time.Millisecond, read); ok {
+			t.Fatal("canceled retirement acquired authority")
+		}
+	})
+	t.Run("rechecks cooldown and returns the exact fresh grant", func(t *testing.T) {
+		now := time.Now()
+		next := now.Add(3 * time.Millisecond)
+		read := func(sample time.Time) (contactlist.GraphPressure, bool, bool) {
+			if sample.Before(next) {
+				return contactlist.GraphPressure{}, false, false
+			}
+			return contactlist.GraphPressure{Lease: contactlist.Lease{ObservedAt: sample}}, true, false
+		}
+		grant, ok := waitForContactRetirement(context.Background(), next, now.Add(time.Second), time.Millisecond, read)
+		if !ok || grant.ObservedAt.Before(next) {
+			t.Fatalf("admission returned before cooldown or discarded the fresh sample: %+v", grant)
+		}
+	})
+	t.Run("definitive opt-out ends the wait", func(t *testing.T) {
+		now := time.Now()
+		calls := 0
+		read := func(time.Time) (contactlist.GraphPressure, bool, bool) {
+			calls++
+			return contactlist.GraphPressure{}, false, true
+		}
+		if _, ok := waitForContactRetirement(context.Background(), now, now.Add(time.Second), time.Millisecond, read); ok || calls != 1 {
+			t.Fatalf("opt-out must stop after one check, checks=%d", calls)
+		}
+	})
 }
