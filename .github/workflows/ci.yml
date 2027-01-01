@@ -238,6 +238,10 @@ jobs:
           docker compose -f docker-compose.coolify.yml config --format json > "$RUNNER_TEMP/compose-base.json"
           docker compose -f docker-compose.coolify.yml -f docker-compose.continuous.yml config --format json > "$RUNNER_TEMP/compose-guarded.json"
           docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-epoch.json"
+          NOSTRMASH_EPOCH_GRAPH_ENABLED=false \
+            docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-crawl-disabled.json"
+          INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST=wss://approved-override.invalid \
+            docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-crawl-override.json"
           NOSTRMASH_EPOCH_OBSERVED_AUDIENCE_ENABLED=true \
             docker compose -f docker-compose.epoch.yml config --format json > "$RUNNER_TEMP/compose-observed.json"
           NOSTRMASH_EPOCH_OBSERVED_AUDIENCE_ENABLED=true NOSTRMASH_EPOCH_QUALIFIED_AUDIENCE_ENABLED=true \
@@ -275,6 +279,25 @@ jobs:
           assert observed_api['API_VERSIONED_AUDIENCE_ENABLED'] == 'true'
           observed_api['API_VERSIONED_AUDIENCE_ENABLED'] = 'false'
           assert observed == included
+          production_ingest = included['services']['ingestor']['environment']
+          portable_ingest = services['ingestor']['environment']
+          assert portable_ingest['INGESTOR_CONTACT_CRAWL_ENABLED'] == 'false'
+          assert portable_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'] == ''
+          assert production_ingest['INGESTOR_CONTACT_CRAWL_ENABLED'] == 'true'
+          assert production_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'].split(',') == [
+              'wss://relay.primal.net', 'wss://nos.lol', 'wss://nostr.mom']
+          disabled = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-crawl-disabled.json').read_text())
+          disabled_ingest = disabled['services']['ingestor']['environment']
+          assert disabled_ingest['INGESTOR_CONTACT_CRAWL_ENABLED'] == 'false'
+          disabled_ingest['INGESTOR_CONTACT_CRAWL_ENABLED'] = 'true'
+          assert disabled == included
+          override = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-crawl-override.json').read_text())
+          override_ingest = override['services']['ingestor']['environment']
+          assert override_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'] == 'wss://approved-override.invalid'
+          override_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'] = production_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST']
+          assert override == included
+          for key in ('INGESTOR_CONTACT_CRAWL_ENABLED', 'INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'):
+              production_ingest[key] = portable_ingest[key]
           observer_target = '/run/nostrmash/continuous'
           observer_source = '/data/nostrmash-cutover-eca49f6/continuous-live/control'
           for role in ('ingestor', 'worker'):
@@ -367,7 +390,7 @@ jobs:
           git fetch --no-tags --depth=1 origin cfd1bd8041a9e5f9f0057b6d74d5411211ea567c
           python3 -B scripts/ops/probe-v2-projection-work.py
 
-      - name: Qualify the 15000-target disjoint refresh and ordinary publication drain
+      - name: Qualify the 15000-target disjoint refresh and publication drain with production build settings
         env:
           FIXTURE_POSTGRES: ${{ job.services.crawl-retirement-postgres.id }}
         run: |
@@ -390,7 +413,8 @@ jobs:
           }
           trap report_fixture EXIT
           log="$RUNNER_TEMP/crawl-large-disjoint.log"
-          go test -race -p 1 ./internal/worker/runtime -run '^TestContactCrawlRefreshRetirement$/^balanced_disjoint$' -count=1 -v -timeout=90s | tee "$log"
+          # The full coverage and race suites below exercise the 8000-target disjoint case.
+          CGO_ENABLED=0 go test -trimpath -p 1 ./internal/worker/runtime -run '^TestContactCrawlRefreshRetirement$/^balanced_disjoint$' -count=1 -v -timeout=90s | tee "$log"
           grep -Fq 'balanced targets=15000 ' "$log"
           grep -Fq 'normal publisher reconciled=15360 ' "$log"
 

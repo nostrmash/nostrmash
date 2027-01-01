@@ -88,6 +88,16 @@ func TestContactDispatchBackgroundTurnUnderSeedStorm(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	if _, err := pool.Exec(ctx, `UPDATE trust_seeds SET is_active=false;
+ UPDATE contact_list_crawl SET next_eligible_at=now() WHERE pubkey=repeat('e',64);
+ UPDATE contact_list_crawl_cursor SET next_lane=3;`); err != nil {
+		t.Fatal(err)
+	}
+	work, err := a.ClaimContactDispatch(ctx, 1, 100, 1, false, true)
+	if err != nil || work.Pubkey != strings.Repeat("e", 64) || work.Predecessor != "" {
+		t.Fatalf("refresh turn did not fall back to eligible missing author: %+v %v", work, err)
+	}
 }
 
 func TestContactDispatchFullFrontier(t *testing.T) {
