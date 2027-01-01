@@ -39,8 +39,8 @@ type continuousAdmission struct {
 	baseline  []string
 	// A single ticker and slot bound attempts and in-flight writes across all
 	// relay connections. Waiting holds the connection's current message in place.
-	attempts <-chan time.Time
-	slot     chan struct{}
+	grants <-chan struct{}
+	slot   chan struct{}
 }
 
 func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, func(), error) {
@@ -79,9 +79,39 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))
 	guard := &continuousAdmission{
 		config: p, available: mount.available, baseline: slices.Clone(cfg.Relay.URLs),
-		attempts: ticker.C, slot: make(chan struct{}, p.ContinuousWrites),
+		slot: make(chan struct{}, p.ContinuousWrites),
 	}
-	return guard, ticker.Stop, nil
+	ctx, cancel := context.WithCancel(context.Background())
+	grants := make(chan struct{})
+	guard.grants = grants
+	go guard.dispatch(ctx, ticker.C, grants)
+	return guard, func() { cancel(); ticker.Stop() }, nil
+}
+
+// dispatch owns the tick. The unbuffered handoff keeps the current
+// payload on its bounded source connection, and canceled receivers leave
+// the wait queue immediately. Neither idle nor occupied ticks are banked.
+func (g *continuousAdmission) dispatch(ctx context.Context, ticks <-chan time.Time, grants chan<- struct{}) {
+	defer close(grants)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-ticks:
+			if !ok || ctx.Err() != nil {
+				return
+			}
+		}
+		select {
+		case g.slot <- struct{}{}:
+			select {
+			case grants <- struct{}{}:
+			default:
+				<-g.slot
+			}
+		default:
+		}
+	}
 }
 
 func (g *continuousAdmission) check(now time.Time) error {
@@ -182,23 +212,17 @@ func (g *continuousAdmission) wrapLane(handler relay.MessageHandler, laneFor fun
 			started = time.Now()
 			select {
 			case <-ctx.Done():
-				observe("slot_wait", started)
-				interrupted("slot_wait")
+				observe("dispatch_wait", started)
+				interrupted("dispatch_wait")
 				return ctx.Err()
-			case g.slot <- struct{}{}:
+			case _, open := <-g.grants:
+				observe("dispatch_wait", started)
+				if !open {
+					interrupted("dispatch_wait")
+					return context.Canceled
+				}
 			}
-			observe("slot_wait", started)
-			started = time.Now()
-			select {
-			case <-ctx.Done():
-				<-g.slot
-				observe("rate_wait", started)
-				interrupted("rate_wait")
-				return ctx.Err()
-			case <-g.attempts:
-			}
-			observe("rate_wait", started)
-			if ctx.Err() != nil || g.check(time.Now()) != nil {
+			if g.check(time.Now()) != nil || ctx.Err() != nil {
 				<-g.slot
 				interrupted("lease_recheck")
 				continue

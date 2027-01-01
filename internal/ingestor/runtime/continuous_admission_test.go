@@ -155,8 +155,9 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 	guard := continuousAdmission{
 		config:    config.IngestorRuntimeConfig{ContinuousAdmission: path, DatasetEpoch: "fresh", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"},
 		available: func() (uint64, error) { return continuousMinimumFree, nil },
-		attempts:  attempts, slot: make(chan struct{}, 1),
+		slot:      make(chan struct{}, 1),
 	}
+	manualGrants(t, &guard, attempts)
 	lease := continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &yes}
 	writeContinuousLease(t, path, lease)
 	entered, release := make(chan struct{}), make(chan struct{})
@@ -192,4 +193,32 @@ func TestContinuousAdmissionDrainsOnChangedLease(t *testing.T) {
 	if err := <-secondResult; err != nil {
 		t.Fatalf("intake did not resume: %v", err)
 	}
+}
+
+// Existing lease/socket fixtures script grants, including grants before a
+// request starts. The actual lossy ticker is exercised separately.
+func manualGrants(t *testing.T, g *continuousAdmission, attempts <-chan time.Time) {
+	t.Helper()
+	grants := make(chan struct{})
+	g.grants = grants
+	go func() {
+		for {
+			select {
+			case <-t.Context().Done():
+				return
+			case <-attempts:
+			}
+			select {
+			case <-t.Context().Done():
+				return
+			case g.slot <- struct{}{}:
+			}
+			select {
+			case <-t.Context().Done():
+				<-g.slot
+				return
+			case grants <- struct{}{}:
+			}
+		}
+	}()
 }

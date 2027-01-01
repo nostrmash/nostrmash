@@ -50,11 +50,15 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	hold, allow := false, true
 	cfg.Runtime.ContinuousAdmission = filepath.Join(dir, "lease.json")
 	cfg.Runtime.DatasetEpoch, cfg.Runtime.AdmissionMountID, cfg.Runtime.AdmissionPGSystemID = "fresh", "8:1", "42"
-	attempts := make(chan time.Time, 3)
 	var free atomic.Uint64
 	free.Store(continuousMinimumFree)
-	r.admission = &continuousAdmission{config: cfg.Runtime, attempts: attempts,
+	r.admission = &continuousAdmission{config: cfg.Runtime,
 		slot: make(chan struct{}, 1), baseline: []string{"wss://one.example", "wss://two.example"}, available: func() (uint64, error) { return free.Load(), nil }}
+	grants := make(chan struct{})
+	r.admission.grants = grants
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	go r.admission.dispatch(ctx, ticker.C, grants)
 	lease := continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &hold}
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
 	path := filepath.Join(dir, "p.sock")
@@ -127,9 +131,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 
 	lease.Allow, lease.ObservedAt = &allow, time.Now()
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
-	for range 3 {
-		attempts <- time.Now()
-	}
+
 	if err := client.PersistFallbackProfile(ctx, profile); err != nil {
 		t.Fatal(err)
 	}
@@ -207,9 +209,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	}
 	lease.Allow, lease.ObservedAt = &allow, time.Now()
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
-	for range 3 {
-		attempts <- time.Now()
-	}
+
 	if err := client.PersistFallbackEventObservations(ctx, id, noteReceipts[:1]); err == nil {
 		t.Fatal("event lookup accepted a different signed event")
 	}
@@ -258,7 +258,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	deletedReceipt.RelayURL = "wss://one.example"
 	lease.ObservedAt = time.Now()
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
-	attempts <- time.Now()
+
 	if err := client.PersistFallbackEventObservations(ctx, deletedID, []readmodel.RelayEventObservation{deletedReceipt}); !errors.Is(err, readmodel.ErrEventWithheld) {
 		t.Fatalf("deleted event receipt was not withheld: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 	now = time.Now().UTC()
 	_, untrustedID, untrustedRaw := rehearsalSignedEvent(t, 12, now.Unix(), 1, "trust-excluded root note")
 	untrusted := readmodel.RelayEventObservation{RawJSON: untrustedRaw, RelayURL: "wss://one.example", ObservedAt: now}
-	attempts <- time.Now()
+
 	err = client.PersistFallbackEventObservations(ctx, untrustedID, []readmodel.RelayEventObservation{untrusted})
 	reason, retryable := hydration.LookupAdmissionFailure(err)
 	if !errors.Is(err, readmodel.ErrLookupTrustExcluded) || reason != "trust_excluded" || retryable {
@@ -280,7 +280,7 @@ func TestGuardedSignedProfileReachesCanonicalDerivation(t *testing.T) {
 
 	lease.ObservedAt = time.Now()
 	writeContinuousLease(t, cfg.Runtime.ContinuousAdmission, lease)
-	attempts <- time.Now()
+
 	receiptAfterCommit := []readmodel.RelayEventObservation{
 		{RawJSON: commitRaw, RelayURL: "wss://one.example", ObservedAt: time.Now()},
 	}
@@ -365,9 +365,13 @@ func TestLifecycleProfileLookupUsesGuardedSocketAndCurrentProof(t *testing.T) {
 	defer func() { _ = os.RemoveAll(dir) }()
 	cfg := config.IngestorRuntimeConfig{Mode: "live", ContinuousAdmission: filepath.Join(dir, "lease.json"),
 		DatasetEpoch: "trial", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"}
-	attempts := make(chan time.Time, 8)
-	admission := &continuousAdmission{config: cfg, attempts: attempts,
+	admission := &continuousAdmission{config: cfg,
 		slot: make(chan struct{}, 1), available: func() (uint64, error) { return continuousMinimumFree, nil }}
+	grants := make(chan struct{})
+	admission.grants = grants
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	go admission.dispatch(ctx, ticker.C, grants)
 	processor, err := live.NewProcessor(nil, s, nostr.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +413,7 @@ func TestLifecycleProfileLookupUsesGuardedSocketAndCurrentProof(t *testing.T) {
 	old := profile(time.Minute, `{"name":"earlier observed profile"}`, "wss://one.example")
 	newer := profile(30*time.Second, `{"name":"new signed profile"}`, "wss://one.example")
 	submit := func(input readmodel.ObservedProfile) error {
-		attempts <- time.Now()
+
 		return client.PersistFallbackProfile(ctx, input)
 	}
 	for _, input := range []readmodel.ObservedProfile{old, newer} {
