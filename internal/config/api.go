@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/relaylookup"
 	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
@@ -467,7 +468,7 @@ func validateAPIConfig(cfg APIConfig) error {
 		for _, route := range fallback.ContactListURLs {
 			public, err := relayurl.NormalizePublic(route)
 			if err != nil || public != route || !strings.HasPrefix(route, "wss://") ||
-				!slices.Contains(fallback.URLs, route) || slices.Contains(disabled, route) {
+				!slices.Contains(fallback.URLs, route) || slices.Contains(disabled, route) || relaylookup.IsDirectoryRelay(route) {
 				return fmt.Errorf("API_RELAY_FALLBACK_CONTACT_LIST_URLS must use active public TLS routes from the configured fallback pool")
 			}
 		}

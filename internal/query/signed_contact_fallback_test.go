@@ -42,14 +42,17 @@ func TestSignedContactListFallback(t *testing.T) {
 	tests := []struct {
 		name      string
 		localAt   int
+		localRaw  json.RawMessage
 		remote    json.RawMessage
 		allow     bool
 		want      []byte
 		wantFetch bool
 		wantErr   error
 	}{
-		{name: "local first", localAt: 1, want: local.RawJSON},
-		{name: "new local winner during fetch", localAt: 2, remote: remote.RawJSON, want: local.RawJSON, wantFetch: true},
+		{name: "local first", localAt: 1, allow: true, want: local.RawJSON},
+		{name: "local blocked by known version", localAt: 1, wantErr: readmodel.ErrFallbackLookupIncomplete},
+		{name: "older local during fetch", localAt: 2, remote: remote.RawJSON, allow: true, want: remote.RawJSON, wantFetch: true},
+		{name: "newer local during fetch", localAt: 2, localRaw: remote.RawJSON, remote: local.RawJSON, allow: true, want: remote.RawJSON, wantFetch: true},
 		{name: "signed empty delivered", remote: remote.RawJSON, allow: true, want: remote.RawJSON, wantFetch: true},
 		{name: "complete missing stays missing", allow: true, wantFetch: true},
 		{name: "locally rejected candidate", remote: remote.RawJSON, wantFetch: true, wantErr: readmodel.ErrFallbackLookupIncomplete},
@@ -63,12 +66,16 @@ func TestSignedContactListFallback(t *testing.T) {
 				local: func() (json.RawMessage, error) {
 					calls++
 					if calls == tt.localAt {
+						if tt.localRaw != nil {
+							return tt.localRaw, nil
+						}
 						return local.RawJSON, nil
 					}
 					return nil, nil
 				},
 				candidate: func(author, id string, createdAt int64) (bool, error) {
-					if author != remote.Event.Pubkey || id != remote.Event.ID || createdAt != remote.Event.CreatedAt {
+					expected := nostr.ValidateContactList(tt.want, nostr.Options{})
+					if author != remote.Event.Pubkey || (expected.Valid() && (id != expected.Event.ID || createdAt != expected.Event.CreatedAt)) {
 						t.Fatal("winner guard did not receive the exact signed candidate")
 					}
 					return tt.allow, nil
@@ -78,7 +85,7 @@ func TestSignedContactListFallback(t *testing.T) {
 				fetches++
 				return tt.remote, nil
 			}
-			ret, err := service.SignedContactList(t.Context(), remote.Event.Pubkey)
+			ret, _, err := service.SignedContactList(t.Context(), remote.Event.Pubkey)
 			if !errors.Is(err, tt.wantErr) || (fetches == 1) != tt.wantFetch {
 				t.Fatalf("unexpected lookup outcome: fetches %d, error %v", fetches, err)
 			}
