@@ -54,6 +54,32 @@ type CrawlRetirementResult struct {
 	WALBytes   int64
 }
 
+// contactRetirementCandidate selects one unspent predecessor using the same
+// eligibility criteria for both scheduling and execution.
+const contactRetirementCandidate = `SELECT p.event_id FROM replaceable_event_purge p
+ JOIN events e ON e.id=p.event_id
+ JOIN contact_lists_latest l ON l.pubkey=e.pubkey AND l.event_id<>e.id
+ WHERE p.crawl_retire_wal_bytes BETWEEN 1 AND 33554432
+ AND p.crawl_retire_spent_at IS NULL AND p.crawl_retire_attempts=0 AND NOT p.crawl_retire_oversized
+ AND e.kind=3 AND e.first_seen_at<$1
+ AND NOT EXISTS(SELECT FROM jobs WHERE idempotency_key='derive_event_bundle:' || e.id
+ AND (status IN ('pending','running') OR (status='dead' AND updated_at>$2)))
+ ORDER BY p.crawl_retire_reserved_at,p.event_id LIMIT 1`
+
+// NextContactRetirementWindow is a bounded read. It never claims a cursor or
+// holds a database connection while the worker waits for fresh authority.
+func (s *Retention) NextContactRetirementWindow(ctx context.Context, age, grace time.Time) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	var next time.Time
+	err := s.pool.QueryRow(ctx, `SELECT greatest(statement_timestamp(),retirement_after)
+ FROM contact_list_crawl_cursor WHERE id=1 AND EXISTS (`+contactRetirementCandidate+`)`, age, grace).Scan(&next)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	return next, err
+}
+
 // RetireDueContact spends at most one original reservation. The caller
 // supplies independent, expiring maintenance authority. A lost, oversized or
 // previously spent attempt always requires separate recovery and fresh WAL.
@@ -65,15 +91,7 @@ func (s *Retention) RetireDueContact(ctx context.Context, age, grace, until time
 	pick, stop := context.WithTimeout(ctx, 350*time.Millisecond)
 	defer stop()
 	var id string
-	err := s.pool.QueryRow(pick, `SELECT p.event_id FROM replaceable_event_purge p
- JOIN events e ON e.id=p.event_id
- JOIN contact_lists_latest l ON l.pubkey=e.pubkey AND l.event_id<>e.id
- WHERE p.crawl_retire_wal_bytes BETWEEN 1 AND 33554432
- AND p.crawl_retire_spent_at IS NULL AND p.crawl_retire_attempts=0 AND NOT p.crawl_retire_oversized
- AND e.kind=3 AND e.first_seen_at<$1
- AND NOT EXISTS(SELECT FROM jobs WHERE idempotency_key='derive_event_bundle:' || e.id
- AND (status IN ('pending','running') OR (status='dead' AND updated_at>$2)))
- ORDER BY p.crawl_retire_reserved_at,p.event_id LIMIT 1`, age, grace).Scan(&id)
+	err := s.pool.QueryRow(pick, contactRetirementCandidate, age, grace).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, nil
 	}

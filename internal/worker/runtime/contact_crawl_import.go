@@ -186,13 +186,34 @@ func workerGraphWindow(dir string, now time.Time) (contactlist.GraphPressure, bo
 // Maintenance is opt-in even when acquisition is active. The original
 // window bounds the entire serial batch after a completed normal retention drain.
 func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir string, cfg config.WorkerConfig, age, grace time.Time) (retention.CrawlRetirementResult, error) {
-	start := time.Now()
 	pin := cfg.Shared.LifecyclePin
-	grant, ok := workerGraphWindow(dir, start)
-	until := grant.ObservedAt.Add(15 * time.Second)
-	if !ok || grant.Recovery || grant.Epoch != cfg.DatasetEpoch || grant.MountID != cfg.AdmissionMountID || grant.PGSystemID != cfg.AdmissionPGSystemID || !grant.RetireUnspent || pin != grant.Digest || until.Sub(start) < 5*time.Second {
+	read := func(now time.Time) (contactlist.GraphPressure, bool, bool) {
+		grant, ok := workerGraphWindow(dir, now)
+		if !ok {
+			return grant, false, false
+		}
+		if grant.Recovery || !grant.RetireUnspent || grant.Epoch != cfg.DatasetEpoch ||
+			grant.MountID != cfg.AdmissionMountID || grant.PGSystemID != cfg.AdmissionPGSystemID || grant.Digest != pin {
+			return grant, false, true
+		}
+		return grant, grant.ObservedAt.Add(15*time.Second).Sub(now) >= 5*time.Second, false
+	}
+	start := time.Now()
+	if _, _, disabled := read(start); disabled {
 		return retention.CrawlRetirementResult{}, nil
 	}
+	// A temporary hold at drain completion need not waste the whole hourly
+	// opportunity. Wait here only before reserving any durable resources.
+	deadline := start.Add(min(90*time.Second, cfg.ReplaceableRetention.RunInterval/10))
+	next, err := st.NextContactRetirementWindow(ctx, age, grace)
+	if err != nil || next.IsZero() {
+		return retention.CrawlRetirementResult{}, err
+	}
+	grant, ok := waitForContactRetirement(ctx, next, deadline, 2*time.Second, read)
+	if !ok {
+		return retention.CrawlRetirementResult{}, nil
+	}
+	until := grant.ObservedAt.Add(15 * time.Second)
 	allowed := func() bool {
 		g, ok := workerGraphWindow(dir, time.Now())
 		return ok && !g.Recovery && g.RetireUnspent && g.Generation == grant.Generation && g.Digest == pin && g.Epoch == grant.Epoch && g.PGSystemID == grant.PGSystemID && g.MountID == grant.MountID
@@ -204,6 +225,30 @@ func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir s
 	return retireContactBatch(until, allowed, func() (retention.CrawlRetirementResult, error) {
 		return st.RetireDueContact(ctx, age, grace, until, grant.Generation, pin, allowed)
 	})
+}
+
+// waitForContactRetirement uses each sample only to decide whether to start.
+// Once it returns a grant, the caller keeps that grant's original expiry.
+func waitForContactRetirement(ctx context.Context, next, deadline time.Time, interval time.Duration,
+	read func(time.Time) (grant contactlist.GraphPressure, ready, disabled bool)) (contactlist.GraphPressure, bool) {
+	for now := time.Now(); ctx.Err() == nil && now.Before(deadline); now = time.Now() {
+		grant, ready, disabled := read(now)
+		if ready && !now.Before(next) && ctx.Err() == nil && time.Now().Before(deadline) {
+			return grant, true
+		}
+		delay := min(interval, time.Until(deadline))
+		if disabled || delay <= 0 || !next.Before(deadline) {
+			break
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return contactlist.GraphPressure{}, false
+		case <-timer.C:
+		}
+	}
+	return contactlist.GraphPressure{}, false
 }
 
 // At most 4 separate prepaid 32 MiB reservations per completed hourly drain.
