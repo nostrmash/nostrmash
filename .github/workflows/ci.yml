@@ -390,6 +390,16 @@ jobs:
           git fetch --no-tags --depth=1 origin cfd1bd8041a9e5f9f0057b6d74d5411211ea567c
           python3 -B scripts/ops/probe-v2-projection-work.py
 
+      - name: Qualify full crawler frontier on dedicated PostgreSQL
+        env:
+          TEST_DATABASE_URL: ${{ env.TEST_CRAWL_RETIREMENT_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/crawl-full-frontier.log"
+          go test -race -p 1 ./internal/store -run '^TestContactDispatchFullFrontier$' -count=1 -v -timeout=90s | tee "$log"
+          grep -q '^--- PASS: TestContactDispatchFullFrontier ' "$log"
+          for turn in 1 5 0; do grep -Fq "turn=$turn elapsed=" "$log"; done
+
       - name: Qualify the 15000-target disjoint refresh and publication drain with production build settings
         env:
           FIXTURE_POSTGRES: ${{ job.services.crawl-retirement-postgres.id }}
@@ -421,6 +431,8 @@ jobs:
       - name: Run tests with coverage profile
         env:
           TEST_CRAWL_RETIREMENT_CONCURRENT_SUITE: "1"
+          # The fixed-deadline 100k case runs separately on the dedicated instance above.
+          GOFLAGS: '-skip=^TestContactDispatchFullFrontier$'
         run: |
           mkdir -p .tmp/ci
           COVERAGE_PROFILE=.tmp/ci/coverage.out make cover
@@ -439,6 +451,8 @@ jobs:
       - name: Run full race suite
         env:
           TEST_CRAWL_RETIREMENT_CONCURRENT_SUITE: "1"
+          # The fixed-deadline 100k case runs separately on the dedicated instance above.
+          GOFLAGS: '-skip=^TestContactDispatchFullFrontier$'
         run: make test-race-policy
 
       - name: Verify route contract drift
