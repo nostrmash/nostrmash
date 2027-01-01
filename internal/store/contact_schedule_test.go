@@ -124,6 +124,84 @@ func TestContactDispatchFullFrontier(t *testing.T) {
 	}
 }
 
+func TestContactDispatchRotatesFullFrontierWhenResidentsAreWaiting(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trust_seeds(pubkey,is_active) VALUES(repeat('a',64),true);
+		INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at,last_complete_at)
+		SELECT repeat(k,64),hop,now()+make_interval(days=>delay),now()-interval '2 days'
+		FROM (VALUES ('a',0,5),('b',3,2),('c',3,4),('d',3,3)) AS r(k,hop,delay);
+		UPDATE contact_list_crawl SET deferred_id=repeat('f',64),deferred_created_at=2,
+		  deferred_expires_at=extract(epoch FROM now()+interval '1 day')::bigint WHERE pubkey=repeat('c',64);
+		UPDATE contact_list_crawl SET lease_token=gen_random_uuid(),lease_until=now()+interval '1 minute'
+		  WHERE pubkey=repeat('d',64);
+		INSERT INTO trust_graph_snapshot(pubkey,min_hops,genuine_min_hops)
+		VALUES(repeat('e',64),3,3);
+		UPDATE contact_list_crawl_cursor SET next_lane=4;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func(tier int) ContactDispatch {
+		t.Helper()
+		lifecycle, err := NewPostgresStore(pool).OpenLiveLifecycle(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		work, err := lifecycle.ClaimContactDispatch(ctx, tier, 4, 2, false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+	if work := dispatch(3); work.Pubkey != "" {
+		t.Fatalf("idle residents unexpectedly dispatched: %+v", work)
+	}
+	var lane, funded int
+	if err := pool.QueryRow(ctx, "SELECT next_lane,cardinality(relay_starts) FROM contact_list_crawl_cursor").
+		Scan(&lane, &funded); err != nil || lane != 5 || funded != 0 {
+		t.Fatalf("idle scan didn't advance without a relay charge: lane=%d funded=%d err=%v", lane, funded, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE contact_list_crawl_cursor SET dispatch_after=NULL"); err != nil {
+		t.Fatal(err)
+	}
+	if work := dispatch(3); work.Pubkey != strings.Repeat("e", 64) || work.Resident != 4 || work.Tier != 3 {
+		t.Fatalf("new deeper author didn't enter the full frontier: %+v", work)
+	}
+	for _, preserved := range []string{"a", "c", "d", "e"} {
+		if !crawlExists(t, ctx, pool, strings.Repeat(preserved, 64)) {
+			t.Fatalf("missing protected or new resident %s", preserved)
+		}
+	}
+	if crawlExists(t, ctx, pool, strings.Repeat("b", 64)) {
+		t.Fatal("cold completed resident did not yield a place")
+	}
+
+	// A repeated complete miss can yield after cooling. A newer failure
+	// on an author with an old success must retain its retry schedule.
+	if _, err := pool.Exec(ctx, `
+		UPDATE contact_list_crawl SET last_complete_at=NULL,last_error='no_candidate',
+		  consecutive_failures=2,updated_at=now()-interval '2 days',lease_token=NULL,lease_until=NULL
+		  WHERE pubkey=repeat('d',64);
+		UPDATE contact_list_crawl SET last_error='partial',updated_at=now()
+		  WHERE pubkey=repeat('c',64);
+		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json,first_seen_at)
+		SELECT 'profile-'||k,repeat(k,64),0,1,'fixture','','{}',now() FROM (VALUES ('a'),('b')) AS keys(k);
+		INSERT INTO profiles_latest(pubkey,metadata_event_id,metadata_created_at,derivation_version)
+		SELECT pubkey,id,1,1 FROM events WHERE id IN ('profile-a','profile-b');
+		UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,next_lane=5,next_key_seed_lane=1;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if work := dispatch(4); work.Pubkey != strings.Repeat("b", 64) || work.Resident != 4 || work.Tier != 4 {
+		t.Fatalf("passive author behind occupied prefix did not enter: %+v", work)
+	}
+	if crawlExists(t, ctx, pool, strings.Repeat("d", 64)) || !crawlExists(t, ctx, pool, strings.Repeat("c", 64)) {
+		t.Fatal("rotation retained a cold miss or displaced a recent retry")
+	}
+}
+
 func TestContactDispatchAdoptsLiveWinnerAndExpandsTwoHops(t *testing.T) {
 	ctx := context.Background()
 	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))

@@ -103,6 +103,12 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 				}
 				resident += inserted - removed
 			}
+			if resident == cap && mutate && mutationReady && tier >= 2 &&
+				(turn == 5 || tier == 4 && turn == 4) {
+				if err := rotateContactDiscovery(ctx, tx, tier, tier == 4 && turn == 5); err != nil {
+					return err
+				}
+			}
 			if resident < cap && tier >= 2 {
 				n, err := seedGraphWindow(ctx, tx, cap-resident, tier)
 				if err != nil {
@@ -125,6 +131,13 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		// independently of snapshot age. Every sixth opportunity is oldest due.
 		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth, mutate && mutationReady).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.PredecessorAt, &work.DeferredID, &work.DeferredAt, &work.Tier, &work.Attempts)
 		if errors.Is(err, pgx.ErrNoRows) {
+			if resident == cap && !maintenance && mutate && mutationReady && tier >= 2 && hops > 0 {
+				// Advance the discovery cycle even if every resident is waiting
+				// for a future refresh. No relay budget is charged for this scan.
+				_, err = tx.Exec(ctx, `UPDATE contact_list_crawl_cursor SET next_lane=(next_lane+1)%6,
+ dispatch_after=clock_timestamp()+interval '15 seconds' WHERE id=1`)
+				return err
+			}
 			return nil
 		}
 		if err != nil {
@@ -172,7 +185,7 @@ WITH critical AS MATERIALIZED (
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
  AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
  ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
-), due AS MATERIALIZED (
+), due AS NOT MATERIALIZED (
  SELECT q.pubkey,q.next_eligible_at,q.last_error IS NOT NULL retry,l.event_id IS NOT NULL refresh,
    least(CASE WHEN g.genuine_min_hops>0 THEN g.genuine_min_hops ELSE 4 END,
         CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier
@@ -207,19 +220,59 @@ UPDATE contact_list_crawl q SET lease_token=gen_random_uuid(),lease_until=clock_
  RETURNING q.pubkey,q.hop,q.lease_token::text,p.predecessor,p.predecessor_at,
  coalesce(q.deferred_id,''),coalesce(q.deferred_created_at,0),p.tier,q.attempts`
 
+// A funded turn can exchange one cold deeper resident for a new
+// discovery. The cursor lock serializes the exchange and protects the cap.
+// Keep due work, active claims, unfinished expansion and deferred versions.
+func rotateContactDiscovery(ctx context.Context, tx pgx.Tx, tier int, passive bool) error {
+	var replaced string
+	err := tx.QueryRow(ctx, `
+		SELECT q.pubkey FROM contact_list_crawl q
+		WHERE q.hop>=2 AND q.next_eligible_at>now() AND `+coldContactResident+`
+		  AND q.expansion_done
+		  AND (q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp()))
+		  AND (q.lease_until IS NULL OR q.lease_until<=now())
+		  AND NOT EXISTS (SELECT FROM trust_seeds ts WHERE ts.pubkey=q.pubkey AND ts.is_active)
+		  AND NOT EXISTS (SELECT FROM trust_graph_snapshot g WHERE g.pubkey=q.pubkey AND g.genuine_min_hops=1)
+		ORDER BY q.next_eligible_at DESC,q.hop DESC,q.pubkey DESC LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+	`).Scan(&replaced)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	var enrolled int
+	if passive {
+		enrolled, err = seedCrawlKeyWindow(ctx, tx, 1)
+	} else {
+		enrolled, err = seedGraphWindow(ctx, tx, 1, tier)
+	}
+	if err != nil || enrolled == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM contact_list_crawl WHERE pubkey=$1`, replaced)
+	return err
+}
+
 func seedGraphWindow(ctx context.Context, tx pgx.Tx, room, tier int) (int, error) {
 	var inserted int
 	err := tx.QueryRow(ctx, `WITH page AS MATERIALIZED (
   SELECT g.pubkey,g.genuine_min_hops AS depth FROM trust_graph_snapshot g
   WHERE g.pubkey>(SELECT graph_after FROM contact_list_crawl_cursor WHERE id=1)
-  ORDER BY g.pubkey LIMIT $1
- ), advanced AS (
-  UPDATE contact_list_crawl_cursor SET graph_after=coalesce((SELECT max(pubkey) FROM page),'') WHERE id=1
+  ORDER BY g.pubkey LIMIT 128
  ), enrolled AS (
   INSERT INTO contact_list_crawl(pubkey,hop)
-  SELECT pubkey,depth FROM page WHERE depth BETWEEN 1 AND $2
+  SELECT p.pubkey,p.depth FROM page p WHERE p.depth BETWEEN 1 AND $2
+    AND NOT EXISTS (SELECT FROM contact_list_crawl q WHERE q.pubkey=p.pubkey)
+    AND NOT EXISTS (SELECT FROM spam_accounts b WHERE b.pubkey=p.pubkey)
+    AND NOT EXISTS (SELECT FROM account_states a WHERE a.pubkey=p.pubkey AND state='blocked')
+  ORDER BY p.pubkey LIMIT $1
   ON CONFLICT(pubkey) DO NOTHING RETURNING pubkey
- ) SELECT count(*) FROM enrolled`, min(128, room), tier).Scan(&inserted)
+ ), advanced AS (
+  UPDATE contact_list_crawl_cursor
+   SET graph_after=coalesce((SELECT max(pubkey) FROM enrolled),(SELECT max(pubkey) FROM page),'') WHERE id=1
+ ) SELECT count(*) FROM enrolled`, room, tier).Scan(&inserted)
 	return inserted, err
 }
 
