@@ -89,7 +89,14 @@ func (s *PostgresStore) InsertCrawledContactList(
 	// Recheck the latest accepted author after taking the coordinate lock
 	// at READ COMMITTED. Observed-counter enrollment uses the same graph
 	// locking protocol and requires fresh statement snapshots.
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	transactionBudget := 4 * time.Second
+	if len(event.RawJSON) > 256<<10 {
+		// Near-envelope work can exhaust four seconds even when each
+		// statement is bounded. Keep the grant's earlier deadline, the
+		// short lock timeout, the WAL brake and the final authority check.
+		transactionBudget = 8 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, transactionBudget)
 	defer cancel()
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -154,7 +161,9 @@ func (s *PostgresStore) InsertCrawledContactList(
 			err = errors.Join(err, fmt.Errorf("%w after settlement: %d bytes exceeds %d", ErrContactCrawlWALBudget, wal, work.MaxWALBytes))
 		}
 	}()
-	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = '2s'; SET LOCAL lock_timeout = '125ms'; SET LOCAL transaction_timeout = '4s'`); err != nil {
+	timeouts := fmt.Sprintf(`SET LOCAL statement_timeout = '2s'; SET LOCAL lock_timeout = '125ms'; SET LOCAL transaction_timeout = '%dms'`,
+		transactionBudget.Milliseconds())
+	if _, err := tx.Exec(ctx, timeouts); err != nil {
 		return false, fmt.Errorf("set crawl admission timeouts: %w", err)
 	}
 	if err := FenceContactCrawl(ctx, tx, work.Authority); err != nil {

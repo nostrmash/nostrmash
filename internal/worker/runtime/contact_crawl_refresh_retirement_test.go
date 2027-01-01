@@ -384,6 +384,11 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					}
 					return
 				}
+				if !accepted {
+					var reason string
+					err := pool.QueryRow(ctx, `SELECT coalesce(last_error,'') FROM contact_list_crawl WHERE pubkey=$1`, current.Pubkey).Scan(&reason)
+					t.Logf("refresh settlement=%q settlement_read_error=%v", reason, err)
+				}
 				if disjoint {
 					if !accepted || dirty != 1 {
 						t.Fatalf("expected atomic repair %t %d", accepted, dirty)
