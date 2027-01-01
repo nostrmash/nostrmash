@@ -365,8 +365,27 @@ jobs:
           python3 -B scripts/ops/probe-v2-projection-work.py
 
       - name: Qualify the 15000-target disjoint refresh and ordinary publication drain
+        env:
+          FIXTURE_POSTGRES: ${{ job.services.crawl-retirement-postgres.id }}
         run: |
           set -euo pipefail
+          timing_sql() {
+            docker exec "$FIXTURE_POSTGRES" psql -v ON_ERROR_STOP=1 -U nostrmash -d nostrmash -c "$1"
+          }
+          timing_sql "ALTER SYSTEM SET log_parameter_max_length = 0"
+          timing_sql "ALTER SYSTEM SET log_parameter_max_length_on_error = 0"
+          timing_sql "ALTER SYSTEM SET log_min_duration_statement = '100ms'"
+          timing_sql "SELECT pg_reload_conf()"
+          report_fixture() {
+            local result=$?
+            if (( result != 0 )); then
+              docker logs --tail 800 "$FIXTURE_POSTGRES" 2>&1 || true
+            fi
+            timing_sql "ALTER SYSTEM RESET log_min_duration_statement" || true
+            timing_sql "SELECT pg_reload_conf()" || true
+            return "$result"
+          }
+          trap report_fixture EXIT
           log="$RUNNER_TEMP/crawl-large-disjoint.log"
           go test -race -p 1 ./internal/worker/runtime -run '^TestContactCrawlRefreshRetirement$/^balanced_disjoint$' -count=1 -v -timeout=90s | tee "$log"
           grep -Fq 'balanced targets=15000 ' "$log"
