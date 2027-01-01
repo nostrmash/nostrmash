@@ -63,13 +63,22 @@ func (s *Read) RemoteContactCandidateAllowed(ctx context.Context, author, id str
    SELECT FROM replaceable_state r
    WHERE r.pubkey=source.pubkey AND r.kind=3 AND r.d_tag=''
      AND (r.created_at>$3 OR (r.created_at=$3 AND r.event_id<$2))
+     AND NOT relay_intel_deleted(r.pubkey,3,'',r.event_id,r.created_at)
  )
  AND NOT EXISTS (
    SELECT FROM contact_list_crawl q
    WHERE q.pubkey=source.pubkey AND q.deferred_id IS NOT NULL
      AND (q.deferred_expires_at IS NULL OR q.deferred_expires_at>extract(epoch FROM statement_timestamp()))
      AND (q.deferred_created_at>$3 OR (q.deferred_created_at=$3 AND q.deferred_id<$2))
+     AND NOT relay_intel_deleted(q.pubkey,3,'',q.deferred_id,q.deferred_created_at)
  )
  FROM (VALUES($1::text)) source(pubkey)`+nostr.NewestAcceptedContactListSQL, author, id, createdAt).Scan(&allowed)
 	return allowed, err
+}
+
+// ContactVersionDeleted checks applicable local evidence for a remote version.
+func (s *Read) ContactVersionDeleted(ctx context.Context, author, id string, createdAt int64) (bool, error) {
+	var deleted bool
+	err := s.pool.QueryRow(ctx, "SELECT relay_intel_deleted($1,3,'',$2,$3)", author, id, createdAt).Scan(&deleted)
+	return deleted, err
 }

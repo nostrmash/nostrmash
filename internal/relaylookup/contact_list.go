@@ -99,21 +99,19 @@ func readContactListPages(ctx context.Context, author string, relays []string, f
 				TotalBytes: 2 << 20, Frames: 16, WireReadBytes: 3 << 20, WireWriteBytes: 64 << 10,
 			}
 			page, err := fetch(ctx, relay, requests, limits)
+			pages[i] = page
 			if err != nil {
 				return errors.Join(readmodel.ErrFallbackLookupIncomplete, err)
 			}
 			if !page.EOSESeen || len(page.Events) >= contactPageLimit {
 				return readmodel.ErrFallbackLookupIncomplete
 			}
-			pages[i] = page
 			return nil
 		})
 	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
+	observationErr := group.Wait()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		observationErr = errors.Join(readmodel.ErrFallbackLookupIncomplete, err)
 	}
 	var winner *nostr.Event
 	var raw json.RawMessage
@@ -121,7 +119,8 @@ func readContactListPages(ctx context.Context, author string, relays []string, f
 		for _, payload := range page.Events {
 			candidate := nostr.ValidateContactList(payload, nostr.Options{})
 			if !candidate.Valid() || candidate.Event.Pubkey != author {
-				return nil, readmodel.ErrFallbackLookupIncomplete
+				observationErr = errors.Join(observationErr, readmodel.ErrFallbackLookupIncomplete)
+				continue
 			}
 			evt := candidate.Event
 			if winner == nil || evt.CreatedAt > winner.CreatedAt || evt.CreatedAt == winner.CreatedAt && evt.ID < winner.ID {
@@ -129,5 +128,7 @@ func readContactListPages(ctx context.Context, author string, relays []string, f
 			}
 		}
 	}
-	return raw, nil
+	// A signed candidate from a partial observation is only version evidence.
+	// Callers must never serve it when observationErr is non-nil.
+	return raw, observationErr
 }

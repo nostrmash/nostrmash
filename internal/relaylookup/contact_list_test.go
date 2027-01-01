@@ -96,7 +96,7 @@ func TestBoundedSignedContactListRelayPages(t *testing.T) {
 		{name: "complete large signed list", routes: []string{relay(largeRaw, true)}, want: largeRaw},
 		{name: "newer signed empty wins", routes: []string{relay(largeRaw, true), relay(emptyRaw, true)}, want: emptyRaw},
 		{name: "completed misses stay empty", routes: []string{relay(nil, true), relay(nil, true)}},
-		{name: "any partial relay is unresolved", routes: []string{relay(largeRaw, true), relay(emptyRaw, false)}, err: readmodel.ErrFallbackLookupIncomplete},
+		{name: "partial relays return only version evidence", routes: []string{relay(largeRaw, true), relay(emptyRaw, false)}, want: emptyRaw, err: readmodel.ErrFallbackLookupIncomplete},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw, err := readContactListPages(t.Context(), author, test.routes, fetch)

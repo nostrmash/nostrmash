@@ -27,7 +27,7 @@ Do not hand-edit this file.
 | `API_RANKED_FOLLOWERS_ENABLED` | `api` | optional | `false` | Enable native exact ranked follower first pages. Uses the same published-score age budget as Open Ranking. |
 | `API_RELATIONSHIP_WITNESS_TOKEN` | `api` | optional | `-` | Dedicated service token for bounded relationship witness revalidation and mutual candidate pagination. Unset keeps both routes unavailable. |
 | `API_RELAY_FALLBACK_ADAPTIVE_RANKING` | `api` | optional | `false` | Enable the lookup-ranking canary. Bounded samples compare the last relay for exact events and profiles. Configured-only mode uses recent registry health inside the configured pool. |
-| `API_RELAY_FALLBACK_CONTACT_LIST_URLS` | `api` | optional | `-` | CSV approved TLS routes for read-only exact-author contact-list fallback. Routes must be in the configured fallback pool. Empty disables remote contact-list lookup. |
+| `API_RELAY_FALLBACK_CONTACT_LIST_URLS` | `api` | optional | `-` | CSV approved TLS routes for read-only exact-author contact-list fallback. Routes must be in the configured fallback pool. Empty disables remote contact-list lookup. Relay-only version evidence is bounded to the current process until local intake records it. |
 | `API_RELAY_FALLBACK_ENABLED` | `api` | optional | `false` | Enable best-effort relay fallback for local event/profile misses. |
 | `API_RELAY_FALLBACK_LOOKUP_SLOTS` | `api` | optional | `2` | Total concurrent bounded fallback lookups. Accepts 2 or 3. Optional lookups may use at most one slot in either configuration. |
 | `API_RELAY_FALLBACK_MAX_FANOUT` | `api` | optional | `3` | Maximum number of fallback relays queried per lookup. |

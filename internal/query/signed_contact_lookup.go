@@ -14,9 +14,10 @@ import (
 const maxSignedContactWaiters = 16
 
 type signedContactLookup struct {
-	fetch  func(context.Context, string) (json.RawMessage, error)
-	mu     sync.Mutex
-	active *signedContactObservation
+	fetch    func(context.Context, string) (json.RawMessage, error)
+	mu       sync.Mutex
+	active   *signedContactObservation
+	versions map[string]signedContactVersion
 }
 
 type signedContactObservation struct {
@@ -32,7 +33,7 @@ func newSignedContactLookup(fetch func(context.Context, string) (json.RawMessage
 	if fetch == nil {
 		return nil
 	}
-	return &signedContactLookup{fetch: fetch}
+	return &signedContactLookup{fetch: fetch, versions: make(map[string]signedContactVersion)}
 }
 
 func (l *signedContactLookup) observe(ctx context.Context, author string) (json.RawMessage, error) {
@@ -71,6 +72,14 @@ func (l *signedContactLookup) observe(ctx context.Context, author string) (json.
 func (l *signedContactLookup) finish(ctx context.Context, active *signedContactObservation) {
 	defer active.cancel()
 	active.raw, active.err = l.fetch(ctx, active.author)
+	if len(active.raw) != 0 {
+		evidence := validateObservedContact(active.raw, active.author)
+		if evidence.Valid() {
+			if err := l.retainVersion(active.author, contactVersion(evidence.Event), time.Now().Unix()); err != nil {
+				active.raw, active.err = nil, err
+			}
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.active = nil

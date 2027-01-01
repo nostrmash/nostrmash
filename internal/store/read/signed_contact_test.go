@@ -70,11 +70,21 @@ func TestLocalSignedContactListBeforeProjection(t *testing.T) {
 	check(empty.ID)
 	guard(prior, false)
 	guard(empty, true)
+	exec(`INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+ VALUES($1,3,'',$2,$3,1)`, empty.Pubkey, empty.ID, empty.CreatedAt)
 	exec(`INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json) VALUES('deletion',$1,5,1700000005,'fixture','','{}')`, prior.Pubkey)
 	exec(`INSERT INTO deletion_events(event_id,deleter_pubkey,target_event_id,created_at,derivation_version)
  VALUES('deletion',$1,$2,1700000005,1)`, prior.Pubkey, empty.ID)
 	check(min(tie.ID, prior.ID))
 	guard(empty, false)
+	winner := tie
+	if prior.ID < tie.ID {
+		winner = prior
+	}
+	guard(winner, true)
+	if deleted, err := s.ContactVersionDeleted(ctx, empty.Pubkey, empty.ID, empty.CreatedAt); err != nil || !deleted {
+		t.Fatalf("known deletion = %t, %v", deleted, err)
+	}
 	exec(`UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb($1::text)) WHERE id=$2`, strings.Repeat("0", 128), min(tie.ID, prior.ID))
 	if raw, err := s.LocalSignedContactList(ctx, prior.Pubkey); err == nil || raw != nil {
 		t.Fatal("invalid winner downgraded")

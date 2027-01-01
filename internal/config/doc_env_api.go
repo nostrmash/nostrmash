@@ -185,7 +185,7 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Runtimes:     []string{"api"},
 			Required:     false,
 			DefaultValue: "",
-			Description:  "CSV approved TLS routes for read-only exact-author contact-list fallback. Routes must be in the configured fallback pool. Empty disables remote contact-list lookup.",
+			Description:  "CSV approved TLS routes for read-only exact-author contact-list fallback. Routes must be in the configured fallback pool. Empty disables remote contact-list lookup. Relay-only version evidence is bounded to the current process until local intake records it.",
 		},
 		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_URLS",

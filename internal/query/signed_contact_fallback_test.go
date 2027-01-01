@@ -25,6 +25,10 @@ func (f contactFallbackFixture) RemoteContactCandidateAllowed(_ context.Context,
 	return f.candidate(author, id, createdAt)
 }
 
+func (f contactFallbackFixture) ContactVersionDeleted(context.Context, string, string, int64) (bool, error) {
+	return false, nil
+}
+
 func TestSignedContactListFallback(t *testing.T) {
 	raw, err := os.ReadFile("../ingestor/runtime/testdata/contact-crawl-events.json")
 	if err != nil {

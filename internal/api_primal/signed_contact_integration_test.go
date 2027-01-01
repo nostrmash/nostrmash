@@ -29,13 +29,14 @@ func TestSignedContactGateway(t *testing.T) {
 	gateway := mustNewWSGateway(t, store.NewPostgresStore(pool), WSGatewayOptions{
 		Dialect: WSDialectPrimalV1,
 		QueryOptions: query.ServiceOptions{ContactListFallback: func(context.Context, string) (json.RawMessage, error) {
+			var raw json.RawMessage
+			if observed := remote.Load(); observed != nil {
+				raw = *observed
+			}
 			if incomplete.Load() {
-				return nil, readmodel.ErrFallbackLookupIncomplete
+				return raw, readmodel.ErrFallbackLookupIncomplete
 			}
-			if raw := remote.Load(); raw != nil {
-				return *raw, nil
-			}
-			return nil, nil
+			return raw, nil
 		}},
 	})
 	mux := http.NewServeMux()
@@ -125,15 +126,18 @@ func TestSignedContactGateway(t *testing.T) {
 		t.Fatal("invalid signed empty fixture")
 	}
 	remote.Store(&signedEmpty)
-	check("remote-signed-empty", emptyResult.Event.ID, false)
 	incomplete.Store(true)
 	check("remote-partial", "", true)
 	remote.Store(nil)
 	incomplete.Store(false)
+	check("known-newer-withholds-negative", "", true)
+	remote.Store(&signedEmpty)
+	check("remote-signed-empty", emptyResult.Event.ID, false)
+	remote.Store(nil)
 	add("prior")
-	check("unprojected", prior.ID, false)
+	check("known-newer-withholds-prior", "", true)
 	tie := add("tie")
-	check("tie", min(tie.ID, prior.ID), false)
+	check("known-newer-withholds-tie", "", true)
 	empty := add("later")
 	check("empty", empty.ID, false)
 	exec(`UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb($1::text)) WHERE id=$2`, strings.Repeat("0", 128), empty.ID)

@@ -11,6 +11,7 @@ import (
 
 type remoteContactCandidateGuard interface {
 	RemoteContactCandidateAllowed(ctx context.Context, author, id string, createdAt int64) (bool, error)
+	ContactVersionDeleted(ctx context.Context, author, id string, createdAt int64) (bool, error)
 }
 
 // SignedContactList returns at most one original signed list. A configured
@@ -26,7 +27,7 @@ func (s Service) SignedContactList(ctx context.Context, author string) ([]json.R
 		return nil, false, unsupportedCapabilityError("remote contact winner checks")
 	}
 	if len(local) != 0 {
-		checked, err := checkObservedContact(ctx, guard, author, validateObservedContact(local[0], author))
+		checked, err := s.contactListFallback.checkObservedContact(ctx, guard, author, validateObservedContact(local[0], author), true)
 		return checked, false, err
 	}
 	raw, fetchErr := s.contactListFallback.observe(ctx, author)
@@ -37,7 +38,7 @@ func (s Service) SignedContactList(ctx context.Context, author string) ([]json.R
 		return nil, false, err
 	}
 	var remote nostr.ValidationResult
-	if fetchErr == nil && len(raw) != 0 {
+	if len(raw) != 0 {
 		remote = validateObservedContact(raw, author)
 		if !remote.Valid() {
 			fetchErr = readmodel.ErrFallbackLookupIncomplete
@@ -45,17 +46,20 @@ func (s Service) SignedContactList(ctx context.Context, author string) ([]json.R
 	}
 	if len(local) != 0 {
 		current := validateObservedContact(local[0], author)
-		if !current.Valid() || !remote.Valid() ||
+		if fetchErr != nil || !current.Valid() || !remote.Valid() ||
 			current.Event.CreatedAt > remote.Event.CreatedAt ||
 			(current.Event.CreatedAt == remote.Event.CreatedAt && current.Event.ID <= remote.Event.ID) {
-			checked, err := checkObservedContact(ctx, guard, author, current)
+			checked, err := s.contactListFallback.checkObservedContact(ctx, guard, author, current, true)
 			return checked, false, err
 		}
 	}
-	if fetchErr != nil || !remote.Valid() {
+	if fetchErr != nil {
 		return nil, false, fetchErr
 	}
-	checked, err := checkObservedContact(ctx, guard, author, remote)
+	if !remote.Valid() {
+		return nil, false, s.contactListFallback.checkVersion(ctx, guard, author, signedContactVersion{}, false)
+	}
+	checked, err := s.contactListFallback.checkObservedContact(ctx, guard, author, remote, false)
 	return checked, len(checked) != 0, err
 }
 
@@ -70,7 +74,7 @@ func validateObservedContact(raw json.RawMessage, author string) nostr.Validatio
 	return validated
 }
 
-func checkObservedContact(ctx context.Context, guard remoteContactCandidateGuard, author string, candidate nostr.ValidationResult) ([]json.RawMessage, error) {
+func (l *signedContactLookup) checkObservedContact(ctx context.Context, guard remoteContactCandidateGuard, author string, candidate nostr.ValidationResult, local bool) ([]json.RawMessage, error) {
 	if !candidate.Valid() {
 		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
@@ -81,6 +85,9 @@ func checkObservedContact(ctx context.Context, guard remoteContactCandidateGuard
 	}
 	if !allowed {
 		return nil, readmodel.ErrFallbackLookupIncomplete
+	}
+	if err := l.checkVersion(ctx, guard, author, contactVersion(event), local); err != nil {
+		return nil, err
 	}
 	return []json.RawMessage{candidate.RawJSON}, nil
 }
