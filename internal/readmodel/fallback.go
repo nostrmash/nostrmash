@@ -62,6 +62,7 @@ const (
 	FallbackNoteSummary     FallbackSurface = "note_summary"
 	FallbackNoteEnrichment  FallbackSurface = "note_summary_enrichment"
 	FallbackAuthorEvents    FallbackSurface = "author_events"
+	FallbackContactList     FallbackSurface = "contact_list"
 	FallbackSearch          FallbackSurface = "search"
 	FallbackSearchNotes     FallbackSurface = "search_notes"
 	FallbackSearchProfiles  FallbackSurface = "search_profiles"
@@ -92,7 +93,7 @@ func FallbackSurfaceFrom(ctx context.Context) FallbackSurface {
 // Optional identifies surfaces that can return useful results if fallback is shed.
 func (s FallbackSurface) Optional() bool {
 	switch s {
-	case FallbackAuthorEvents, FallbackSearch, FallbackSearchNotes, FallbackSearchProfiles,
+	case FallbackAuthorEvents, FallbackContactList, FallbackSearch, FallbackSearchNotes, FallbackSearchProfiles,
 		FallbackSuggestions, FallbackThreadAncestors, FallbackNoteEnrichment, FallbackProfileRefresh, FallbackRelayEvaluation:
 		return true
 	default:

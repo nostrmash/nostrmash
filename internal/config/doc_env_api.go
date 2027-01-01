@@ -181,6 +181,13 @@ func configEnvDocsAPI() []EnvVarDoc {
 			Description:  "CSV secondary relays for bounded background profile refreshes. Requires the guarded profile admission socket. These URLs are outside the foreground pool.",
 		},
 		{
+			Name:         "API_RELAY_FALLBACK_CONTACT_LIST_URLS",
+			Runtimes:     []string{"api"},
+			Required:     false,
+			DefaultValue: "",
+			Description:  "CSV approved TLS routes for read-only exact-author contact-list fallback. Routes must be in the configured fallback pool. Empty disables remote contact-list lookup.",
+		},
+		{
 			Name:         "API_RELAY_FALLBACK_PROFILE_URLS",
 			Runtimes:     []string{"api"},
 			Required:     false,

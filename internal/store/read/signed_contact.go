@@ -50,3 +50,26 @@ func (s *Read) LocalSignedContactList(ctx context.Context, author string) (json.
 	}
 	return compact.Bytes(), nil
 }
+
+// RemoteContactCandidateAllowed checks a validated observation against the
+// locally known deletion and version fences without writing or projecting it.
+func (s *Read) RemoteContactCandidateAllowed(ctx context.Context, author, id string, createdAt int64) (bool, error) {
+	var allowed bool
+	err := s.pool.QueryRow(ctx, `
+ SELECT NOT relay_intel_deleted(source.pubkey,3,'',$2,$3)
+ AND NOT winner.verification_over_budget
+ AND (winner.id IS NULL OR winner.created_at<$3 OR (winner.created_at=$3 AND winner.id>=$2))
+ AND NOT EXISTS (
+   SELECT FROM replaceable_state r
+   WHERE r.pubkey=source.pubkey AND r.kind=3 AND r.d_tag=''
+     AND (r.created_at>$3 OR (r.created_at=$3 AND r.event_id<$2))
+ )
+ AND NOT EXISTS (
+   SELECT FROM contact_list_crawl q
+   WHERE q.pubkey=source.pubkey AND q.deferred_id IS NOT NULL
+     AND (q.deferred_expires_at IS NULL OR q.deferred_expires_at>extract(epoch FROM statement_timestamp()))
+     AND (q.deferred_created_at>$3 OR (q.deferred_created_at=$3 AND q.deferred_id<$2))
+ )
+ FROM (VALUES($1::text)) source(pubkey)`+nostr.NewestAcceptedContactListSQL, author, id, createdAt).Scan(&allowed)
+	return allowed, err
+}

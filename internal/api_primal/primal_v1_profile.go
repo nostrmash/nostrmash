@@ -117,7 +117,7 @@ func (g WSGateway) primalV1ContactList(ctx context.Context, kwargs map[string]an
 	if err := validatePubkeyHex(pubkey); err != nil {
 		return nil, errors.New("error")
 	}
-	raws, err := g.query.LocalContactList(ctx, pubkey)
+	raws, err := g.query.SignedContactList(ctx, pubkey)
 	if err != nil {
 		return nil, errors.New("error")
 	}
