@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 // ContactDispatch is one leased scheduling decision. Predecessor is an
@@ -135,8 +137,15 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		// The graph snapshot is a scheduling hint only. Check active seeds
 		// independently of snapshot age. Every sixth opportunity is oldest due.
 		lane := turn % 6
+		discovery, refresh := contactDispatchSQL, contactRefreshDispatchSQL
+		args := []any{tier, maintenance, lane, mutate && mutationReady}
+		if tier == 1 {
+			discovery, refresh = contactDirectDispatchSQL, contactDirectRefreshDispatchSQL
+		} else {
+			args = append(args, page.keys, page.depth)
+		}
 		claim := func(query string) error {
-			return tx.QueryRow(ctx, query, tier, maintenance, lane, page.keys, page.depth, mutate && mutationReady).
+			return tx.QueryRow(ctx, query, args...).
 				Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.PredecessorAt,
 					&work.DeferredID, &work.DeferredAt, &work.Tier, &work.Attempts)
 		}
@@ -144,13 +153,13 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		// the frontier. Missing authors cannot win over an eligible refresh
 		// on those lanes, so only scan them when the narrower claim is empty.
 		preferRefresh := tier > 0 && (maintenance || lane == 1 || lane == 3)
-		query := contactDispatchSQL
+		query := discovery
 		if preferRefresh {
-			query = contactRefreshDispatchSQL
+			query = refresh
 		}
 		err = claim(query)
 		if preferRefresh && !maintenance && errors.Is(err, pgx.ErrNoRows) {
-			err = claim(contactDispatchSQL)
+			err = claim(discovery)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			if resident == cap && !maintenance && mutate && mutationReady && tier >= 2 && hops > 0 {
@@ -201,26 +210,54 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 }
 
 const (
-	contactDispatchSQL        = contactDispatchEligible + " LEFT JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
-	contactRefreshDispatchSQL = contactDispatchEligible + " JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
+	contactDispatchSQL              = contactDispatchCritical + contactDispatchEligible + " LEFT JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
+	contactRefreshDispatchSQL       = contactDispatchCritical + contactDispatchEligible + " JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
+	contactDirectDispatchSQL        = contactDispatchCritical + contactDirectEligible + " LEFT JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
+	contactDirectRefreshDispatchSQL = contactDispatchCritical + contactDirectEligible + " JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
 )
 
-const contactDispatchEligible = `
+const contactDispatchCritical = `
 WITH critical AS MATERIALIZED (
  SELECT q.pubkey,0 AS tier FROM trust_seeds s JOIN contact_list_crawl q USING(pubkey)
- WHERE s.is_active AND ($6::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
+ WHERE s.is_active AND ($4::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)
  AND NOT EXISTS(SELECT FROM account_states a WHERE a.pubkey=q.pubkey AND state='blocked')
  ORDER BY q.next_eligible_at,q.pubkey LIMIT 1
-), due AS NOT MATERIALIZED (
+), `
+
+const contactDispatchEligible = `due AS NOT MATERIALIZED (
  SELECT q.pubkey,q.next_eligible_at,q.last_error IS NOT NULL retry,l.event_id IS NOT NULL refresh,
    least(CASE WHEN g.genuine_min_hops>0 THEN g.genuine_min_hops ELSE 4 END,
-        CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier
+        CASE WHEN q.pubkey=ANY($5::text[]) THEN $6::integer ELSE 4 END) AS tier
  FROM contact_list_crawl q LEFT JOIN trust_graph_snapshot g USING(pubkey)
 `
 
+// A first-hop grant is restricted to current direct follows. The snapshot can
+// lag a seed replacement, and an author enrolled on an earlier page must remain
+// eligible before the next snapshot refresh.
+const contactDirectEligible = `
+ seed_heads AS MATERIALIZED (
+   SELECT source.pubkey,c.event_id,c.created_at FROM trust_seeds source
+   JOIN contact_lists_latest c ON c.pubkey=source.pubkey
+   JOIN replaceable_state r ON r.pubkey=source.pubkey AND r.kind=3 AND r.d_tag=''
+      AND r.event_id=c.event_id AND r.created_at=c.created_at
+` + nostr.NewestAcceptedContactListSQL + `
+   WHERE source.is_active AND NOT winner.verification_over_budget
+     AND winner.id=c.event_id AND winner.created_at=c.created_at
+     AND NOT EXISTS(SELECT FROM event_attributes x WHERE x.event_id=c.event_id
+           AND x.expires_at<=extract(epoch FROM statement_timestamp())::bigint)
+ ), direct AS MATERIALIZED (
+   SELECT DISTINCT e.followed_pubkey AS pubkey FROM seed_heads s
+   JOIN follower_edges e ON e.follower_pubkey=s.pubkey AND e.source_event_id=s.event_id
+     AND e.contact_list_created_at=s.created_at
+ ), due AS NOT MATERIALIZED (
+   SELECT q.pubkey,q.next_eligible_at,q.last_error IS NOT NULL retry,l.event_id IS NOT NULL refresh,
+     1 AS tier
+   FROM direct d JOIN contact_list_crawl q USING(pubkey)
+`
+
 const contactDispatchPick = `
- WHERE $1::int>0 AND ($6::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
+ WHERE $1::int>0 AND ($4::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
  AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.is_active AND s.pubkey=q.pubkey)
  AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
  AND NOT EXISTS(SELECT FROM spam_accounts b WHERE b.pubkey=q.pubkey)

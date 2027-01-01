@@ -68,9 +68,16 @@ func TestContactDispatchBackgroundTurnUnderSeedStorm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seed := strings.Repeat("0", 63) + "1"
+	insertCrawlEvent(t, ctx, pool, "seed-list", seed, 3, "{}")
 	if _, err := pool.Exec(ctx, `INSERT INTO trust_seeds(pubkey,is_active) SELECT lpad(to_hex(n),64,'0'),true FROM generate_series(1,20) n;
  INSERT INTO contact_list_crawl(pubkey,hop) VALUES(repeat('e',64),1);
- INSERT INTO trust_graph_snapshot(pubkey,min_hops,genuine_min_hops) VALUES(repeat('e',64),1,1)`); err != nil {
+ INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+ VALUES(lpad('1',64,'0'),3,'','seed-list',1,1);
+ INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+ VALUES(lpad('1',64,'0'),'seed-list',1,jsonb_build_array(repeat('e',64)),1);
+ INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+ VALUES(repeat('e',64),lpad('1',64,'0'),'seed-list',1,1)`); err != nil {
 		t.Fatal(err)
 	}
 	for turn := 0; turn < 6; turn++ {
@@ -89,7 +96,8 @@ func TestContactDispatchBackgroundTurnUnderSeedStorm(t *testing.T) {
 		}
 	}
 
-	if _, err := pool.Exec(ctx, `UPDATE trust_seeds SET is_active=false;
+	if _, err := pool.Exec(ctx, `UPDATE trust_seeds SET is_active=false WHERE pubkey<>lpad('1',64,'0');
+ UPDATE contact_list_crawl SET next_eligible_at=now()+interval '1 hour' WHERE pubkey=lpad('1',64,'0');
  UPDATE contact_list_crawl SET next_eligible_at=now() WHERE pubkey=repeat('e',64);
  UPDATE contact_list_crawl_cursor SET next_lane=3;`); err != nil {
 		t.Fatal(err)
@@ -285,6 +293,93 @@ func TestContactDispatchAdoptsLiveWinnerAndExpandsTwoHops(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT bool_or(last_complete_at IS NOT NULL) FROM contact_list_crawl`).Scan(&observed); err != nil || observed {
 		t.Fatal("local expansion fabricated a relay check", err)
 	}
+}
+
+func TestContactDispatchFirstHopUsesCurrentSeedWinners(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	seed, removed, retained := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	insertCrawlEvent(t, ctx, pool, "current-list", seed, 3, "{}")
+	statements := []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO trust_seeds(pubkey,is_active) VALUES($1,true)`, []any{seed}},
+		{`INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+		   VALUES($1,3,'','current-list',1,1)`, []any{seed}},
+		{`INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		   VALUES($1,'current-list',1,jsonb_build_array($2::text),1)`, []any{seed, retained}},
+		{`INSERT INTO follower_edges(followed_pubkey,follower_pubkey,source_event_id,contact_list_created_at,derivation_version)
+		   VALUES($2,$1,'current-list',1,1)`, []any{seed, retained}},
+		{`INSERT INTO contact_list_crawl(pubkey,hop,next_eligible_at,expansion_event_id,expansion_max_hops,expansion_done)
+		   VALUES($1,0,now()+interval '1 hour','current-list',1,true),
+		         ($2,1,now()-interval '2 hours',NULL,0,true),
+		         ($3,1,now()-interval '1 hour',NULL,0,true)`, []any{seed, removed, retained}},
+		{`INSERT INTO trust_graph_snapshot(pubkey,min_hops,genuine_min_hops) VALUES($1,1,1)`, []any{removed}},
+	}
+	for _, step := range statements {
+		if _, err := pool.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, err := NewPostgresStore(pool).OpenLiveLifecycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := a.ClaimContactDispatch(ctx, 1, 100, 1, false, true)
+	if err != nil || work.Pubkey != retained || work.Tier != 1 {
+		t.Fatalf("claim should use the current seed edge rather than the stale snapshot: %+v %v", work, err)
+	}
+	reset := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE contact_list_crawl SET lease_token=NULL,lease_until=NULL;
+		UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,next_lane=1`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expectNoWork := func(state string) {
+		t.Helper()
+		reset()
+		got, err := a.ClaimContactDispatch(ctx, 1, 100, 1, false, true)
+		if err != nil || got.Pubkey != "" {
+			t.Fatalf("%s seed should grant no first-hop work: %+v %v", state, got, err)
+		}
+	}
+	reset()
+	insertCrawlEvent(t, ctx, pool, "retained-list", retained, 3, "{}")
+	if _, err := pool.Exec(ctx, `INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		VALUES($1,'retained-list',1,'[]',1)`, retained); err != nil {
+		t.Fatal(err)
+	}
+	work, err = a.ClaimContactDispatch(ctx, 1, 100, 1, false, true)
+	if err != nil || work.Pubkey != retained || work.Lane != "bounded_refresh" || work.Predecessor != "retained-list" {
+		t.Fatalf("current first-hop author should remain eligible for refresh: %+v %v", work, err)
+	}
+	// At the same timestamp the smaller ID wins immediately, before projection.
+	insertCrawlEvent(t, ctx, pool, "accepted-list", seed, 3, "{}")
+	expectNoWork("accepted winner awaiting projection")
+	if _, err := pool.Exec(ctx, `DELETE FROM events WHERE id='accepted-list';
+		INSERT INTO event_attributes(event_id,expires_at,derivation_version) VALUES('current-list',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	expectNoWork("expired")
+	if _, err := pool.Exec(ctx, `DELETE FROM event_attributes WHERE event_id='current-list'`); err != nil {
+		t.Fatal(err)
+	}
+	insertCrawlEvent(t, ctx, pool, "delete-list", seed, 5, "{}")
+	if _, err := pool.Exec(ctx, `INSERT INTO deletion_events(event_id,deleter_pubkey,target_event_id,created_at,derivation_version)
+		VALUES('delete-list',$1,'current-list',1,1)`, seed); err != nil {
+		t.Fatal(err)
+	}
+	expectNoWork("deleted")
+	if _, err := pool.Exec(ctx, `DELETE FROM deletion_events WHERE event_id='delete-list'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE trust_seeds SET is_active=false WHERE pubkey=$1`, seed); err != nil {
+		t.Fatal(err)
+	}
+	expectNoWork("deactivated")
 }
 
 func TestContactFundingAndDetachedPriority(t *testing.T) {
