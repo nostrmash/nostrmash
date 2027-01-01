@@ -390,7 +390,7 @@ jobs:
           git fetch --no-tags --depth=1 origin cfd1bd8041a9e5f9f0057b6d74d5411211ea567c
           python3 -B scripts/ops/probe-v2-projection-work.py
 
-      - name: Qualify the 15000-target disjoint refresh and ordinary publication drain
+      - name: Qualify the 15000-target disjoint refresh and publication drain with production build settings
         env:
           FIXTURE_POSTGRES: ${{ job.services.crawl-retirement-postgres.id }}
         run: |
@@ -413,7 +413,8 @@ jobs:
           }
           trap report_fixture EXIT
           log="$RUNNER_TEMP/crawl-large-disjoint.log"
-          go test -race -p 1 ./internal/worker/runtime -run '^TestContactCrawlRefreshRetirement$/^balanced_disjoint$' -count=1 -v -timeout=90s | tee "$log"
+          # The full coverage and race suites below exercise the 8000-target disjoint case.
+          CGO_ENABLED=0 go test -trimpath -p 1 ./internal/worker/runtime -run '^TestContactCrawlRefreshRetirement$/^balanced_disjoint$' -count=1 -v -timeout=90s | tee "$log"
           grep -Fq 'balanced targets=15000 ' "$log"
           grep -Fq 'normal publisher reconciled=15360 ' "$log"
 
