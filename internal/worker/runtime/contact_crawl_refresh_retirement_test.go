@@ -395,18 +395,42 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					t.Logf("refresh settlement=%q settlement_read_error=%v", reason, err)
 				}
 				if disjoint {
-					if !accepted || dirty != 1 {
-						t.Fatalf("expected atomic repair %t %d", accepted, dirty)
+					if !accepted || dirty != 15360 {
+						t.Fatalf("expected bounded repair %t %d", accepted, dirty)
 					}
 					t.Logf("refresh elapsed=%v cluster_wal=%d", time.Since(refreshStart), walSince(refreshWAL))
-					var positive, negative, left int
-					if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE c.follower_count=1 AND e.source_event_id=$1),count(*) FILTER(WHERE e.source_event_id IS NULL),(SELECT count(*) FROM qualified_audience_dirty_targets WHERE pubkey<>repeat('f',64)) FROM qualified_audience_counts c LEFT JOIN follower_edges e ON c.pubkey=e.followed_pubkey`, current.ID).Scan(&positive, &negative, &left); err != nil || positive != len(currentTags) || negative != 0 || left != 0 {
-						t.Fatalf("repair %d %d %d %v", positive, negative, left, err)
+					var pendingCount, cleanMismatches int
+					var unrelated bool
+					err := pool.QueryRow(ctx, `
+						WITH expected AS (
+							SELECT p AS pubkey, 0 AS count FROM unnest($1::text[]) p
+							UNION ALL SELECT p,1 FROM unnest($2::text[]) p
+						)
+						SELECT count(*) FILTER(WHERE d.pubkey IS NOT NULL),
+						       count(*) FILTER(WHERE d.pubkey IS NULL AND coalesce(c.follower_count,0)<>e.count),
+						       EXISTS(SELECT FROM qualified_audience_dirty_targets WHERE pubkey=repeat('f',64))
+						FROM expected e
+						LEFT JOIN qualified_audience_dirty_targets d USING(pubkey)
+						LEFT JOIN qualified_audience_counts c USING(pubkey)
+						`, contactlist.Targets(previous.Pubkey, previousTags), contactlist.Targets(current.Pubkey, currentTags)).
+						Scan(&pendingCount, &cleanMismatches, &unrelated)
+					if err != nil || pendingCount != dirty-1 || cleanMismatches != 0 || !unrelated {
+						t.Fatalf("repair pending=%d wrong clean=%d unrelated=%t err=%v", pendingCount, cleanMismatches, unrelated, err)
+					}
+					var pending bool
+					err = pool.QueryRow(ctx, `
+						SELECT r.status='pending' AND r.follower_count IS NULL
+						FROM (SELECT pubkey FROM qualified_audience_dirty_targets
+						      WHERE pubkey<>repeat('f',64) ORDER BY pubkey LIMIT 1) d
+						CROSS JOIN LATERAL read_qualified_follower_count(d.pubkey,true) r
+						`).Scan(&pending)
+					if err != nil || !pending {
+						t.Fatalf("unreconciled count served without verification: %t %v", pending, err)
 					}
 					before := contactlist.Targets(previous.Pubkey, previousTags)
 					after := contactlist.Targets(current.Pubkey, currentTags)
 					var countersMatch bool
-					err := pool.QueryRow(ctx, `
+					err = pool.QueryRow(ctx, `
 						SELECT (SELECT count(*) FROM profile_public_stats WHERE pubkey=ANY($1) AND follower_count=0)=cardinality($1)
 						   AND (SELECT count(*) FROM profile_public_stats WHERE pubkey=ANY($2) AND follower_count=1)=cardinality($2)
 						   AND EXISTS (SELECT FROM profile_public_stats WHERE pubkey=$3 AND following_count=cardinality($2))
@@ -472,6 +496,37 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					t.Logf("balanced targets=%d bytes=%d refresh and retirement=%v cluster_wal=%d retired=%+v", len(currentTags), len(previous.RawJSON), time.Since(refreshStart), walSince(refreshWAL), result)
 					if err != nil || !result.Deleted {
 						t.Fatalf("balanced retirement: %+v %v", result, err)
+					}
+					if disjoint {
+						drainStart := time.Now()
+						reconciled := 0
+						for i := 0; i < 32; i++ {
+							progress, err := st.AdvancePublicQualification(ctx, authority.Digest)
+							if err != nil || progress.Generation != 1 || progress.Phase != "ready" {
+								t.Fatalf("normal qualified audience drain: %+v %v", progress, err)
+							}
+							reconciled += progress.Reconciled
+							if progress.Reconciled == 0 {
+								break
+							}
+						}
+						var final bool
+						err := pool.QueryRow(ctx, `
+							WITH expected AS (
+								SELECT followed_pubkey AS pubkey, count(*) AS follower_count
+								FROM follower_edges JOIN qualified_audience_voters v ON v.pubkey=follower_pubkey
+								GROUP BY followed_pubkey
+							)
+							SELECT NOT EXISTS(SELECT FROM qualified_audience_dirty_targets)
+							   AND NOT EXISTS (
+							       SELECT FROM expected FULL JOIN qualified_audience_counts USING(pubkey,follower_count)
+							       WHERE expected.pubkey IS NULL OR qualified_audience_counts.pubkey IS NULL
+							   )
+							`).Scan(&final)
+						if err != nil || !final || reconciled != 15360 {
+							t.Fatalf("publisher drain parity: reconciled=%d exact=%t %v", reconciled, final, err)
+						}
+						t.Logf("normal publisher reconciled=%d elapsed=%v combined cluster_wal=%d", reconciled, time.Since(drainStart), walSince(refreshWAL))
 					}
 				}
 				return
