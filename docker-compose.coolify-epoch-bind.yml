@@ -35,6 +35,15 @@ services:
         bind:
           create_host_path: false
 
+  worker:
+    volumes:
+      - type: bind
+        source: /data/nostrmash-cutover-eca49f6/continuous-live/control
+        target: /run/nostrmash/continuous
+        read_only: true
+        bind:
+          create_host_path: false
+
 volumes:
   meili_data_v2:
     # This production entrypoint must use the existing Coolify-managed volume.
