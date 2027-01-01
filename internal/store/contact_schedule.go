@@ -134,7 +134,24 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		}
 		// The graph snapshot is a scheduling hint only. Check active seeds
 		// independently of snapshot age. Every sixth opportunity is oldest due.
-		err = tx.QueryRow(ctx, contactDispatchSQL, tier, maintenance, turn%6, page.keys, page.depth, mutate && mutationReady).Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.PredecessorAt, &work.DeferredID, &work.DeferredAt, &work.Tier, &work.Attempts)
+		lane := turn % 6
+		claim := func(query string) error {
+			return tx.QueryRow(ctx, query, tier, maintenance, lane, page.keys, page.depth, mutate && mutationReady).
+				Scan(&work.Pubkey, &work.Hop, &work.Token, &work.Predecessor, &work.PredecessorAt,
+					&work.DeferredID, &work.DeferredAt, &work.Tier, &work.Attempts)
+		}
+		// Refresh and maintenance first read the known-list side of
+		// the frontier. Missing authors cannot win over an eligible refresh
+		// on those lanes, so only scan them when the narrower claim is empty.
+		preferRefresh := tier > 0 && (maintenance || lane == 1 || lane == 3)
+		query := contactDispatchSQL
+		if preferRefresh {
+			query = contactRefreshDispatchSQL
+		}
+		err = claim(query)
+		if preferRefresh && !maintenance && errors.Is(err, pgx.ErrNoRows) {
+			err = claim(contactDispatchSQL)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			if resident == cap && !maintenance && mutate && mutationReady && tier >= 2 && hops > 0 {
 				// Advance the discovery cycle even if every resident is waiting
@@ -183,7 +200,12 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 	return work, nil
 }
 
-const contactDispatchSQL = `
+const (
+	contactDispatchSQL        = contactDispatchEligible + " LEFT JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
+	contactRefreshDispatchSQL = contactDispatchEligible + " JOIN contact_lists_latest l USING(pubkey)" + contactDispatchPick
+)
+
+const contactDispatchEligible = `
 WITH critical AS MATERIALIZED (
  SELECT q.pubkey,0 AS tier FROM trust_seeds s JOIN contact_list_crawl q USING(pubkey)
  WHERE s.is_active AND ($6::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
@@ -195,7 +217,9 @@ WITH critical AS MATERIALIZED (
    least(CASE WHEN g.genuine_min_hops>0 THEN g.genuine_min_hops ELSE 4 END,
         CASE WHEN q.pubkey=ANY($4::text[]) THEN $5::integer ELSE 4 END) AS tier
  FROM contact_list_crawl q LEFT JOIN trust_graph_snapshot g USING(pubkey)
- LEFT JOIN contact_lists_latest l USING(pubkey)
+`
+
+const contactDispatchPick = `
  WHERE $1::int>0 AND ($6::boolean OR q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp())) AND ($3::int=5 OR NOT EXISTS(SELECT FROM critical))
  AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.is_active AND s.pubkey=q.pubkey)
  AND q.next_eligible_at<=now() AND (q.lease_until IS NULL OR q.lease_until<=now())
