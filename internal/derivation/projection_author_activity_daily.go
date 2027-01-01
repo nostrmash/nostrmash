@@ -233,13 +233,22 @@ func (h *Handlers) authorAnalyticsAffectedPubkeys(
 		}
 	case 9735:
 		pubkeys = append(pubkeys, firstTagValue(tags, "p"))
-		var priorReceiverPubkey *string
-		if err := h.pool.QueryRow(ctx, `
-			SELECT receiver_pubkey
+		// The receipt signer may be a service. Use the same projected
+		// sender and receiver as engagement_given in the daily rebuild.
+		var sender, receiver *string
+		err := h.pool.QueryRow(ctx, `
+			SELECT sender_pubkey, receiver_pubkey
 			FROM zap_receipts
 			WHERE zap_receipt_id = $1
-		`, sourceEventID).Scan(&priorReceiverPubkey); err == nil && priorReceiverPubkey != nil {
-			pubkeys = append(pubkeys, *priorReceiverPubkey)
+		`, sourceEventID).Scan(&sender, &receiver)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("load zap participants for author analytics: %w", err)
+		}
+		if receiver != nil && *receiver != "" {
+			pubkeys = append(pubkeys, *receiver)
+			if sender != nil && *sender != *receiver {
+				pubkeys = append(pubkeys, *sender)
+			}
 		}
 	}
 
