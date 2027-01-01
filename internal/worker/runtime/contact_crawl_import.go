@@ -169,49 +169,95 @@ func workerGraphAllowed(dir string, in jobs.ContactCrawlImportPayload, now time.
 }
 
 func workerGraphWindow(dir string, now time.Time) (contactlist.GraphPressure, bool) {
+	graph, withheld := workerGraphAdmission(dir, now)
+	return graph, withheld == ""
+}
+
+// workerGraphAdmission returns a stable, low-cardinality reason when authority
+// is unavailable. Graph mutations and retirement use the same lease checks.
+func workerGraphAdmission(dir string, now time.Time) (contactlist.GraphPressure, string) {
 	var graph contactlist.GraphPressure
 	var live contactlist.Lease
 	if _, err := contactlist.ReadControl(filepath.Join(dir, "admission.json"), &live); err != nil {
-		return graph, false
+		return graph, "live_lease_unavailable"
 	}
 	if _, err := contactlist.ReadControl(filepath.Join(dir, "graph.json"), &graph); err != nil {
-		return graph, false
+		return graph, "graph_lease_unavailable"
 	}
-	valid := func(l contactlist.Lease) bool {
-		return l.Allow != nil && *l.Allow && l.Epoch != "" && l.MountID != "" && l.PGSystemID != "" && !l.ObservedAt.After(now) && now.Sub(l.ObservedAt) < 15*time.Second
+	if live.Allow == nil || !*live.Allow {
+		return graph, "live_pressure_hold"
 	}
-	return graph, valid(live) && valid(graph.Lease) && graph.Mutate && graph.Epoch == live.Epoch && graph.PGSystemID == live.PGSystemID && graph.MountID == live.MountID && graph.Generation > 0 && len(graph.Digest) == 64 && graph.Tier != nil && *graph.Tier >= 0 && *graph.Tier <= 4 && graph.Maintenance != nil
+	if graph.Allow == nil || !*graph.Allow || !graph.Mutate {
+		return graph, "graph_mutation_hold"
+	}
+	fresh := func(l contactlist.Lease) bool {
+		return !l.ObservedAt.After(now) && now.Sub(l.ObservedAt) < 15*time.Second
+	}
+	if !fresh(live) || !fresh(graph.Lease) {
+		return graph, "lease_not_fresh"
+	}
+	if live.Epoch == "" || live.MountID == "" || live.PGSystemID == "" ||
+		graph.Epoch != live.Epoch || graph.PGSystemID != live.PGSystemID || graph.MountID != live.MountID ||
+		graph.Generation == 0 || len(graph.Digest) != 64 || graph.Tier == nil ||
+		*graph.Tier < 0 || *graph.Tier > 4 || graph.Maintenance == nil {
+		return graph, "lease_identity_mismatch"
+	}
+	return graph, ""
 }
 
 // Maintenance is opt-in even when acquisition is active. The original
 // window bounds the entire serial batch after a completed normal retention drain.
-func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir string, cfg config.WorkerConfig, age, grace time.Time) (retention.CrawlRetirementResult, error) {
+func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir string, cfg config.WorkerConfig, age, grace time.Time) (retention.CrawlRetirementResult, string, error) {
 	pin := cfg.Shared.LifecyclePin
+	var withheld string
 	read := func(now time.Time) (contactlist.GraphPressure, bool, bool) {
-		grant, ok := workerGraphWindow(dir, now)
-		if !ok {
+		grant, reason := workerGraphAdmission(dir, now)
+		withheld = reason
+		if reason != "" {
 			return grant, false, false
 		}
-		if grant.Recovery || !grant.RetireUnspent || grant.Epoch != cfg.DatasetEpoch ||
-			grant.MountID != cfg.AdmissionMountID || grant.PGSystemID != cfg.AdmissionPGSystemID || grant.Digest != pin {
+		if grant.Recovery || !grant.RetireUnspent {
+			withheld = "retirement_disabled"
 			return grant, false, true
 		}
-		return grant, grant.ObservedAt.Add(15*time.Second).Sub(now) >= 5*time.Second, false
+		if grant.Epoch != cfg.DatasetEpoch || grant.MountID != cfg.AdmissionMountID ||
+			grant.PGSystemID != cfg.AdmissionPGSystemID || grant.Digest != pin {
+			withheld = "retirement_identity_mismatch"
+			return grant, false, true
+		}
+		if grant.ObservedAt.Add(15*time.Second).Sub(now) < 5*time.Second {
+			withheld = "lease_too_short"
+			return grant, false, false
+		}
+		return grant, true, false
 	}
 	start := time.Now()
 	if _, _, disabled := read(start); disabled {
-		return retention.CrawlRetirementResult{}, nil
+		return retention.CrawlRetirementResult{}, withheld, nil
 	}
 	// A temporary hold at drain completion need not waste the whole hourly
 	// opportunity. Wait here only before reserving any durable resources.
 	deadline := start.Add(min(90*time.Second, cfg.ReplaceableRetention.RunInterval/10))
 	next, err := st.NextContactRetirementWindow(ctx, age, grace)
-	if err != nil || next.IsZero() {
-		return retention.CrawlRetirementResult{}, err
+	if err != nil {
+		return retention.CrawlRetirementResult{}, "candidate_read_failed", err
+	}
+	if next.IsZero() {
+		return retention.CrawlRetirementResult{}, "", nil
+	}
+	if !next.Before(deadline) {
+		return retention.CrawlRetirementResult{}, "hourly_cooldown", nil
 	}
 	grant, ok := waitForContactRetirement(ctx, next, deadline, 2*time.Second, read)
 	if !ok {
-		return retention.CrawlRetirementResult{}, nil
+		if ctx.Err() != nil {
+			withheld = "canceled"
+		} else if time.Now().Before(next) {
+			withheld = "hourly_cooldown"
+		} else if withheld == "" {
+			withheld = "window_elapsed"
+		}
+		return retention.CrawlRetirementResult{}, withheld, nil
 	}
 	until := grant.ObservedAt.Add(15 * time.Second)
 	allowed := func() bool {
@@ -220,11 +266,15 @@ func retireContactAfterDrain(ctx context.Context, st *store.PostgresStore, dir s
 	}
 	admitted, err := st.ReserveContactRetirementWindow(ctx, store.LifecycleProposalRef{Generation: grant.Generation, Digest: pin})
 	if err != nil || !admitted {
-		return retention.CrawlRetirementResult{}, err
+		return retention.CrawlRetirementResult{}, "hourly_reservation_withheld", err
 	}
-	return retireContactBatch(until, allowed, func() (retention.CrawlRetirementResult, error) {
+	result, err := retireContactBatch(until, allowed, func() (retention.CrawlRetirementResult, error) {
 		return st.RetireDueContact(ctx, age, grace, until, grant.Generation, pin, allowed)
 	})
+	if err != nil || result.Deleted {
+		return result, "", err
+	}
+	return result, "no_settlement_in_reserved_window", nil
 }
 
 // waitForContactRetirement uses each sample only to decide whether to start.
