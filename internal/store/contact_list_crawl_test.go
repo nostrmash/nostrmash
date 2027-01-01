@@ -359,7 +359,24 @@ func TestCrawlFrontierResumesAtCapacityAndFencesOldLease(t *testing.T) {
 	}
 	// The resident cap can stay fixed even when no old miss can be retired.
 	if _, err := pool.Exec(ctx, `
-		UPDATE contact_list_crawl SET found_list = TRUE, last_complete_at = now() - interval '2 days'
+		UPDATE contact_list_crawl SET found_list = TRUE, last_complete_at = now() - interval '2 days',
+		    deferred_id = repeat('d',64), deferred_created_at = 2,
+		    deferred_expires_at = extract(epoch FROM now() + interval '1 day')::bigint
+		WHERE pubkey = $1
+	`, first); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := s.AdvanceContactListExpansion(ctx, 2, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !crawlExists(t, ctx, pool, first) || crawlExists(t, ctx, pool, second) {
+		t.Fatal("expansion displaced an unexpired deferred candidate")
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE contact_list_crawl SET deferred_expires_at = extract(epoch FROM now())::bigint - 1
 		WHERE pubkey = $1
 	`, first); err != nil {
 		t.Fatal(err)

@@ -67,6 +67,7 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 		if need := missing + resident - cap; missing > 0 && need > 0 {
 			tag, err := tx.Exec(ctx, `WITH recycle AS (
      SELECT pubkey FROM contact_list_crawl q WHERE (lease_until IS NULL OR lease_until<=now()) AND expansion_done
+      AND deferred_id IS NULL
       AND NOT EXISTS(SELECT FROM trust_seeds s WHERE s.pubkey=q.pubkey AND s.is_active)
      ORDER BY hop DESC,next_eligible_at DESC,pubkey LIMIT $1 FOR UPDATE SKIP LOCKED)
     DELETE FROM contact_list_crawl q USING recycle r WHERE r.pubkey=q.pubkey`, min(need, missing))

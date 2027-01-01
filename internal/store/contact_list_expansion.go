@@ -214,6 +214,7 @@ func recycleCrawlResidents(ctx context.Context, tx pgx.Tx, source string, candid
 			SELECT pubkey FROM contact_list_crawl q
 			WHERE q.last_complete_at < now() - interval '1 day'
 			  AND q.expansion_done
+			  AND (q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp()))
 			  AND (q.lease_until IS NULL OR q.lease_until <= now())
 			  AND q.pubkey <> $1 AND q.pubkey <> ALL($2::text[])
 			  AND NOT EXISTS (SELECT 1 FROM trust_seeds ts WHERE ts.pubkey = q.pubkey AND ts.is_active)
