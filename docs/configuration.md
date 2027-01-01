@@ -97,7 +97,7 @@ Do not hand-edit this file.
 | `INGESTOR_CONTACT_CRAWL_MAX_RELAYS_PER_PUBKEY` | `ingestor` | optional | `3` | Maximum relays dialed for one pubkey during a contact-list crawl. |
 | `INGESTOR_CONTACT_CRAWL_PRESSURE_FILE` | `ingestor` | optional | `-` | Read-only aggregate graph pressure heartbeat. Missing, mismatched or expired observations prevent work. |
 | `INGESTOR_CONTACT_CRAWL_REFETCH_INTERVAL` | `ingestor` | optional | `168h` | Legacy configuration. Refresh now depends on tier and whether the list changed. |
-| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. An empty list prevents acquisition. |
+| `INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST` | `ingestor` | optional | `-` | Explicit CSV allowlist for all contact-list crawler requests, including fallback relays. The production Coolify overlay uses its approved baseline when this value is unset or empty. Use `NOSTRMASH_EPOCH_GRAPH_ENABLED=false` to disable the production receiver. An empty effective allowlist prevents acquisition. |
 | `INGESTOR_CONTACT_CRAWL_RETRY_DELAY` | `ingestor` | optional | `10m` | Relay cooldown and minimum retry delay. Failed author checks back off separately. |
 | `INGESTOR_CONTACT_CRAWL_SEED_BATCH` | `ingestor` | optional | `200` | Legacy configuration. Autonomous enrollment is limited to 200 active seeds per pass. |
 | `INGESTOR_CONTACT_CRAWL_SEED_RESCAN_INTERVAL` | `ingestor` | optional | `6h` | After one full pass of profile_public_stats, wait this long before scanning for new authors again. |

@@ -20,6 +20,8 @@ services:
           create_host_path: false
   ingestor:
     environment:
+      INGESTOR_CONTACT_CRAWL_ENABLED: "${NOSTRMASH_EPOCH_GRAPH_ENABLED:-true}"
+      INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST: "${INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST:-wss://relay.primal.net,wss://nos.lol,wss://nostr.mom}"
       NOSTRMASH_PROFILE_ADMISSION_SOCKET: ${NOSTRMASH_PROFILE_ADMISSION_SOCKET:-}
       NOSTRMASH_EVENT_ADMISSION_ENABLED: ${NOSTRMASH_EVENT_ADMISSION_ENABLED:-false}
     volumes:
