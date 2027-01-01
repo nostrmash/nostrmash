@@ -30,7 +30,7 @@ func (s Service) SignedContactList(ctx context.Context, author string) ([]json.R
 		checked, err := s.contactListFallback.checkObservedContact(ctx, guard, author, validateObservedContact(local[0], author), true)
 		return checked, false, err
 	}
-	raw, fetchErr := s.contactListFallback.observe(ctx, author)
+	raw, fetchErr := s.contactListFallback.observe(ctx, author, guard)
 	// Compare a canonical write that completed during the network lookup
 	// with the observed candidate before applying the current version fences.
 	local, err = s.LocalContactList(ctx, author)
@@ -86,8 +86,12 @@ func (l *signedContactLookup) checkObservedContact(ctx context.Context, guard re
 	if !allowed {
 		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
-	if err := l.checkVersion(ctx, guard, author, contactVersion(event), local); err != nil {
+	version := contactVersion(event)
+	if err := l.checkVersion(ctx, guard, author, version, local); err != nil {
 		return nil, err
+	}
+	if version.expired(time.Now().Unix()) {
+		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
 	return []json.RawMessage{candidate.RawJSON}, nil
 }

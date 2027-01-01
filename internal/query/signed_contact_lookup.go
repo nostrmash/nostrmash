@@ -36,17 +36,21 @@ func newSignedContactLookup(fetch func(context.Context, string) (json.RawMessage
 	return &signedContactLookup{fetch: fetch, versions: make(map[string]signedContactVersion)}
 }
 
-func (l *signedContactLookup) observe(ctx context.Context, author string) (json.RawMessage, error) {
+func (l *signedContactLookup) observe(ctx context.Context, author string, guard remoteContactCandidateGuard) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	l.mu.Lock()
 	active := l.active
 	if active == nil {
+		if !l.roomForVersionLocked(author, time.Now().Unix()) {
+			l.mu.Unlock()
+			return nil, readmodel.ErrFallbackLookupBusy
+		}
 		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		active = &signedContactObservation{author: author, cancel: cancel, done: make(chan struct{})}
 		l.active = active
-		go l.finish(work, active)
+		go l.finish(work, active, guard)
 	} else if active.author != author || active.waiters == 0 || active.waiters >= maxSignedContactWaiters {
 		l.mu.Unlock()
 		return nil, readmodel.ErrFallbackLookupBusy
@@ -69,14 +73,26 @@ func (l *signedContactLookup) observe(ctx context.Context, author string) (json.
 	}
 }
 
-func (l *signedContactLookup) finish(ctx context.Context, active *signedContactObservation) {
+func (l *signedContactLookup) finish(ctx context.Context, active *signedContactObservation, guard remoteContactCandidateGuard) {
 	defer active.cancel()
 	active.raw, active.err = l.fetch(ctx, active.author)
-	if len(active.raw) != 0 {
+	if guard != nil && len(active.raw) != 0 {
 		evidence := validateObservedContact(active.raw, active.author)
 		if evidence.Valid() {
-			if err := l.retainVersion(active.author, contactVersion(evidence.Event), time.Now().Unix()); err != nil {
+			version := contactVersion(evidence.Event)
+			deleted, err := guard.ContactVersionDeleted(ctx, active.author, version.id, version.createdAt)
+			switch {
+			case err != nil:
 				active.raw, active.err = nil, err
+			case deleted || version.expired(time.Now().Unix()):
+				active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
+			default:
+				l.mu.Lock()
+				err = l.retainVersionLocked(active.author, version, time.Now().Unix())
+				l.mu.Unlock()
+				if err != nil {
+					active.raw, active.err = nil, err
+				}
 			}
 		}
 	}

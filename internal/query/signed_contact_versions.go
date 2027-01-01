@@ -34,22 +34,28 @@ func (v signedContactVersion) expired(now int64) bool {
 	return v.expiresAt != 0 && v.expiresAt <= now
 }
 
-func (l *signedContactLookup) retainVersion(author string, version signedContactVersion, now int64) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *signedContactLookup) roomForVersionLocked(author string, now int64) bool {
+	if l.versions[author].id != "" || len(l.versions) < maxSignedContactVersions {
+		return true
+	}
+	for key, saved := range l.versions {
+		if saved.expired(now) {
+			delete(l.versions, key)
+		}
+	}
+	return len(l.versions) < maxSignedContactVersions
+}
+
+func (l *signedContactLookup) retainVersionLocked(author string, version signedContactVersion, now int64) error {
+	if version.expired(now) {
+		return readmodel.ErrFallbackLookupIncomplete
+	}
 	current := l.versions[author]
 	if !(current.expired(now) || version.newerThan(current)) {
 		return nil
 	}
-	if current.id == "" && len(l.versions) == maxSignedContactVersions {
-		for key, saved := range l.versions {
-			if saved.expired(now) {
-				delete(l.versions, key)
-			}
-		}
-		if len(l.versions) == maxSignedContactVersions {
-			return readmodel.ErrFallbackLookupBusy
-		}
+	if !l.roomForVersionLocked(author, now) {
+		return readmodel.ErrFallbackLookupBusy
 	}
 	l.versions[author] = version
 	return nil
@@ -58,15 +64,25 @@ func (l *signedContactLookup) retainVersion(author string, version signedContact
 func (l *signedContactLookup) checkVersion(ctx context.Context, guard remoteContactCandidateGuard, author string, version signedContactVersion, local bool) error {
 	for {
 		l.mu.Lock()
+		now := time.Now().Unix()
+		if version.expired(now) {
+			l.mu.Unlock()
+			return readmodel.ErrFallbackLookupIncomplete
+		}
 		known := l.versions[author]
-		if known.expired(time.Now().Unix()) || (local && (version.id == known.id || version.newerThan(known))) {
+		if known.expired(now) || (local && (version.id == known.id || version.newerThan(known))) {
 			delete(l.versions, author)
 			known = signedContactVersion{}
 		}
-		l.mu.Unlock()
 		if known.id == "" || !known.newerThan(version) {
-			return nil
+			var err error
+			if !local && version.id != "" {
+				err = l.retainVersionLocked(author, version, now)
+			}
+			l.mu.Unlock()
+			return err
 		}
+		l.mu.Unlock()
 		deleted, err := guard.ContactVersionDeleted(ctx, author, known.id, known.createdAt)
 		if err != nil {
 			return err

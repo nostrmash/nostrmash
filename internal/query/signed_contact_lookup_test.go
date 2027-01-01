@@ -28,7 +28,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	defer cancel()
 	leader := make(chan error, 1)
 	go func() {
-		_, err := lookup.observe(ctx, "true")
+		_, err := lookup.observe(ctx, "true", nil)
 		leader <- err
 	}()
 	select {
@@ -36,7 +36,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("relay observation did not start")
 	}
-	if _, err := lookup.observe(t.Context(), "false"); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+	if _, err := lookup.observe(t.Context(), "false", nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
 		t.Fatalf("different author admitted during the active observation: %v", err)
 	}
 	type result struct {
@@ -45,7 +45,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	}
 	follower := make(chan result, 1)
 	go func() {
-		raw, err := lookup.observe(t.Context(), "true")
+		raw, err := lookup.observe(t.Context(), "true", nil)
 		follower <- result{raw, err}
 	}()
 	deadline := time.Now().Add(time.Second)
@@ -91,7 +91,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		_, err := lookup.observe(ctx, "true")
+		_, err := lookup.observe(ctx, "true", nil)
 		leader <- err
 	}()
 	select {
@@ -105,7 +105,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("last caller did not cancel relay work")
 	}
-	if _, err := lookup.observe(t.Context(), "true"); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+	if _, err := lookup.observe(t.Context(), "true", nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
 		t.Fatalf("abandoned relay observation was shared: %v", err)
 	}
 }

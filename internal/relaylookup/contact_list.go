@@ -20,7 +20,8 @@ const contactPageLimit = 2
 
 // FetchBoundedContactList reads one author's current list from an explicit
 // subset of the configured event routes. A result represents the selected
-// relays' observations. This method has no persistence authority.
+// relays' observations. If an error accompanies a signed candidate, use it
+// only as version evidence. This method has no persistence authority.
 func (c *Client) FetchBoundedContactList(ctx context.Context, author string, approved []string) (json.RawMessage, error) {
 	if c == nil || c.lookupSlots == nil || !isLookupKey(author) ||
 		len(approved) == 0 || len(approved) > min(c.maxFanout, 3) {
