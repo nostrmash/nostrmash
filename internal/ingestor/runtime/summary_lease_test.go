@@ -30,7 +30,7 @@ func TestHeldLeaseSummaryOverPrivateSocket(t *testing.T) {
 	guard := continuousAdmission{
 		config:    config.IngestorRuntimeConfig{ContinuousAdmission: filepath.Join(dir, "lease"), DatasetEpoch: "fresh", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"},
 		available: func() (uint64, error) { return continuousMinimumFree, nil },
-		attempts:  make(chan time.Time), slot: make(chan struct{}, 1),
+		slot:      make(chan struct{}, 1),
 	}
 	no := false
 	writeContinuousLease(t, guard.config.ContinuousAdmission, continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &no})
@@ -80,8 +80,7 @@ func TestSummaryLeaseStillChecksPermission(t *testing.T) {
 				yes := true
 				writeContinuousLease(t, path, continuousLease{Epoch: "fresh", MountID: "8:1", PGSystemID: "42", ObservedAt: time.Now(), Allow: &yes})
 				checks := 0
-				ticks := make(chan time.Time, 1)
-				ticks <- time.Now()
+
 				g := continuousAdmission{
 					config: config.IngestorRuntimeConfig{ContinuousAdmission: path, DatasetEpoch: "fresh", AdmissionMountID: "8:1", AdmissionPGSystemID: "42"},
 					available: func() (uint64, error) {
@@ -91,8 +90,15 @@ func TestSummaryLeaseStillChecksPermission(t *testing.T) {
 						}
 						return continuousMinimumFree - 1, nil
 					},
-					attempts: ticks, slot: make(chan struct{}, 1),
+					slot: make(chan struct{}, 1),
 				}
+				ticker := time.NewTicker(100 * time.Millisecond)
+				defer ticker.Stop()
+				grants := make(chan struct{})
+				g.grants = grants
+				pace, stop := context.WithCancel(t.Context())
+				defer stop()
+				go g.dispatch(pace, ticker.C, grants)
 				calls := 0
 				work := g.wrapLane(func(context.Context, string, []byte) error { calls++; return nil }, func(string) string { return "hydration" })
 				ctx, cancel := context.WithTimeout(readmodel.WithAdmissionWorkload(readmodel.WithFallbackSurface(t.Context(), tc.surface), tc.workload), 1500*time.Millisecond)
@@ -102,11 +108,11 @@ func TestSummaryLeaseStillChecksPermission(t *testing.T) {
 					t.Fatalf("error %v, occupied %d", err, len(g.slot))
 				}
 				if tc.openAtPoll {
-					if calls != 1 || len(ticks) != 0 || checks != 3 {
-						t.Fatalf("writes=%d ticks=%d checks=%d", calls, len(ticks), checks)
+					if calls != 1 || checks != 3 {
+						t.Fatalf("writes=%d checks=%d", calls, checks)
 					}
-				} else if calls != 0 || len(ticks) != 1 || checks != 2 {
-					t.Fatalf("writes=%d ticks=%d checks=%d", calls, len(ticks), checks)
+				} else if calls != 0 || checks != 2 {
+					t.Fatalf("writes=%d checks=%d", calls, checks)
 				}
 			})
 		})
