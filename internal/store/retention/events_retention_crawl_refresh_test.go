@@ -115,9 +115,13 @@ func TestCrawlRetirementParentLockAndRollback(t *testing.T) {
 	}
 	_ = sighting.Rollback(ctx)
 
+	useRestrictedCrawlProbeRole(t, ctx, tx)
 	n, _, err := checkCrawlRetirementChildren(ctx, tx, old)
 	if err != nil || n != 1 {
 		t.Fatalf("scoped probe got %d children: %v", n, err)
+	}
+	if _, err := tx.Exec(ctx, "RESET ROLE"); err != nil {
+		t.Fatal(err)
 	}
 	r := New(pool)
 	checker := &minimumRefresh{}
@@ -163,7 +167,31 @@ func TestCrawlRetirementParentLockAndRollback(t *testing.T) {
 	if err := lockCrawlRetirementPredecessor(ctx, guarded, old, spentAt, age, age); err != nil {
 		t.Fatal(err)
 	}
+	useRestrictedCrawlProbeRole(t, ctx, guarded)
 	if _, _, err := checkCrawlRetirementChildren(ctx, guarded, old); !errors.Is(err, ErrCrawlRetirementDeferred) {
 		t.Fatalf("unexpected live graph child was allowed: %v", err)
+	}
+}
+
+func useRestrictedCrawlProbeRole(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	var schema string
+	if err := tx.QueryRow(ctx, "SELECT current_schema").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	role := pgx.Identifier{schema + "_probe"}.Sanitize()
+	namespace := pgx.Identifier{schema}.Sanitize()
+	// The production runtime can read protected references and lock the
+	// six supported leaves. The role and its grants roll back with the test.
+	for _, sql := range []string{
+		"CREATE ROLE " + role + " NOLOGIN",
+		"GRANT USAGE ON SCHEMA " + namespace + " TO " + role,
+		"GRANT SELECT ON ALL TABLES IN SCHEMA " + namespace + " TO " + role,
+		"GRANT UPDATE ON events, author_recent_events, event_relays, event_tags, event_references, event_urls, event_attributes TO " + role,
+		"SET LOCAL ROLE " + role,
+	} {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
