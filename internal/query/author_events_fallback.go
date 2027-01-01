@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sort"
 	"strings"
@@ -140,7 +141,7 @@ func (s Service) maybeAugmentAuthorEventsFromRelays(
 				return local
 			}
 			lastErr = fetchErr
-			if budgetCtx.Err() != nil {
+			if budgetCtx.Err() != nil || errors.Is(fetchErr, readmodel.ErrAuthorVisibilityUnavailable) {
 				break
 			}
 			continue
@@ -152,7 +153,11 @@ func (s Service) maybeAugmentAuthorEventsFromRelays(
 	fallbackSpan.End(lastErr)
 	if lastErr != nil {
 		observeFallbackResultByEntity(fallbackEntityEvent, fallbackResultError, time.Since(started))
-		logFallbackInfraFailure(ctx, "author_events", fallbackEntityEvent, pubkey, lastErr, false)
+		if errors.Is(lastErr, readmodel.ErrAuthorVisibilityUnavailable) {
+			slog.Warn("author_events_visibility_unavailable")
+		} else {
+			logFallbackInfraFailure(ctx, "author_events", fallbackEntityEvent, pubkey, lastErr, false)
+		}
 		return local
 	}
 	if len(fetched) == 0 {

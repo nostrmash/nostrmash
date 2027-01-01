@@ -17,7 +17,8 @@ import (
 
 type guardedFallbackReader struct {
 	*relaylookup.Client
-	store *store.PostgresStore
+	store       guardedNoteReader
+	checkBridge func(context.Context) error
 }
 
 // FetchEventsByIDs keeps batched lookup read-only while enforcing the same
