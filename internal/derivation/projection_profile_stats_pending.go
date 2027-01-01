@@ -12,6 +12,14 @@ import (
 	"github.com/nostrmash/nostrmash/internal/metrics"
 )
 
+const markProfileStatsSQL = `
+		INSERT INTO pending_profile_stats_recomputes (pubkey)
+		SELECT unnest($1::text[])
+		ON CONFLICT (pubkey) DO UPDATE
+		SET marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
+		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
+	`
+
 // MarkProfileStatsDirty replaces the in-bundle ProjectProfilePublicStats
 // and ProjectProfileDiscoveryStats calls with a cheap upsert into
 // pending_profile_stats_recomputes for every pubkey whose profile-stats
@@ -117,13 +125,7 @@ func (h *Handlers) MarkProfileStatsDirty(ctx context.Context, eventID string) er
 		return nil
 	}
 
-	tag, err := h.pool.Exec(ctx, `
-		INSERT INTO pending_profile_stats_recomputes (pubkey)
-		SELECT unnest($1::text[])
-		ON CONFLICT (pubkey) DO UPDATE
-		SET marked_at = GREATEST(clock_timestamp(), pending_profile_stats_recomputes.marked_at + interval '1 microsecond')
-		WHERE pending_profile_stats_recomputes.claim_token IS NOT NULL
-	`, pubkeys)
+	tag, err := h.pool.Exec(ctx, markProfileStatsSQL, pubkeys)
 	if err != nil {
 		return fmt.Errorf("mark profile stats dirty: %w", err)
 	}
