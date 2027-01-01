@@ -138,8 +138,10 @@ func TestContactCrawlImportCommitsOnlyBoundedFirstLists(t *testing.T) {
 			       (SELECT count(*) FROM follower_gain_events WHERE source_event_id = $1)
 		`, event.ID, event.Pubkey).Scan(&accepted, &current, &marked, &edges, &delayed, &gains)
 		if err != nil || accepted != want || current != want || marked != want || edges != wantEdges || delayed != 0 || gains != 0 {
-			t.Fatalf("event=%v current=%v marked=%v edges=%d delayed=%d gains=%d err=%v",
-				accepted, current, marked, edges, delayed, gains, err)
+			var reason string
+			readErr := pool.QueryRow(ctx, `SELECT coalesce(last_error,'') FROM contact_list_crawl WHERE pubkey=$1`, event.Pubkey).Scan(&reason)
+			t.Fatalf("event=%v current=%v marked=%v edges=%d delayed=%d gains=%d err=%v settlement=%q settlement_read_error=%v",
+				accepted, current, marked, edges, delayed, gains, err, reason, readErr)
 		}
 	}
 	finish := func(t *testing.T, work jobs.Job) {
