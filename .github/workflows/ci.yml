@@ -364,7 +364,17 @@ jobs:
           git fetch --no-tags --depth=1 origin cfd1bd8041a9e5f9f0057b6d74d5411211ea567c
           python3 -B scripts/ops/probe-v2-projection-work.py
 
+      - name: Qualify the 15000-target disjoint refresh and ordinary publication drain
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/crawl-large-disjoint.log"
+          go test -race -p 1 ./internal/worker/runtime -run '^TestContactCrawlRefreshRetirement$/^balanced_disjoint$' -count=1 -v -timeout=90s | tee "$log"
+          grep -Fq 'balanced targets=15000 ' "$log"
+          grep -Fq 'normal publisher reconciled=15360 ' "$log"
+
       - name: Run tests with coverage profile
+        env:
+          TEST_CRAWL_RETIREMENT_CONCURRENT_SUITE: "1"
         run: |
           mkdir -p .tmp/ci
           COVERAGE_PROFILE=.tmp/ci/coverage.out make cover
@@ -381,6 +391,8 @@ jobs:
         run: COVERAGE_PROFILE=.tmp/ci/coverage.out make coverage-policy
 
       - name: Run full race suite
+        env:
+          TEST_CRAWL_RETIREMENT_CONCURRENT_SUITE: "1"
         run: make test-race-policy
 
       - name: Verify route contract drift

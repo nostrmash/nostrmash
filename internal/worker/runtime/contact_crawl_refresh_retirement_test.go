@@ -91,10 +91,12 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				if disjoint {
 					currentTags[0][1] = strings.Repeat("6", 64)
 				}
-				// Always cross the 15,360 dirty threshold. Exercise the
-				// largest timed stress case on the dedicated database.
+				// Both cases cross the 15,360 dirty threshold. Run the
+				// largest disjoint fixture on the dedicated database
+				// outside the repository-wide concurrent suites.
 				size := 15000
-				if disjoint && os.Getenv("TEST_CRAWL_RETIREMENT_DATABASE_URL") == "" {
+				if disjoint && (os.Getenv("TEST_CRAWL_RETIREMENT_DATABASE_URL") == "" ||
+					os.Getenv("TEST_CRAWL_RETIREMENT_CONCURRENT_SUITE") == "1") {
 					size = 8000
 				}
 				for i := range size - 2 {

@@ -49,8 +49,13 @@ jobs:
         with:
           go-version: '1.26.12'
       - name: Qualify scoped refresh, transport, settlement and the separate retirement guard
-        run: >-
-          go test -race -p 1 ./internal/ingestor/runtime ./internal/jobs ./internal/store ./internal/store/retention
-          ./internal/worker/runtime ./cmd/worker -run 'Contact|Crawl|Refresh|Autonomous|GraphWindow|PartialOrRejected' -v -count=1 -timeout=8m
+        env:
+          TEST_CRAWL_RETIREMENT_DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/crawl-scoped.log"
+          go test -race -p 1 ./internal/ingestor/runtime ./internal/jobs ./internal/store ./internal/store/retention             ./internal/worker/runtime ./cmd/worker -run 'Contact|Crawl|Refresh|Autonomous|GraphWindow|PartialOrRejected' -v -count=1 -timeout=8m | tee "$log"
+          grep -Fq 'balanced targets=15000 ' "$log"
+          grep -Fq 'normal publisher reconciled=15360 ' "$log"
       - name: Validate aggregate pressure, live observation and rollback utilities
         run: python3 -B -m unittest discover -s scripts/ops
