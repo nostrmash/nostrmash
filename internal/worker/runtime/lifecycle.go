@@ -90,9 +90,9 @@ func RunLifecycle(ctx context.Context, log Logger, cfg config.WorkerConfig, boot
 				}
 				result, err := retireContactAfterDrain(ctx, bootstrap.Store, "/run/nostrmash/continuous", cfg, age, grace)
 				if err != nil {
-					log.Error("contact_retirement_stopped", "error", err, "wal_bytes", result.WALBytes)
+					log.Error("contact_retirement_stopped", "error", err, "settled", result.Settled, "observed_wal_bytes", result.WALBytes)
 				} else if result.Deleted {
-					log.Info("contact_retirement_complete", "wal_bytes", result.WALBytes)
+					log.Info("contact_retirement_complete", "settled", result.Settled, "wal_bytes", result.WALBytes)
 				}
 			},
 		})

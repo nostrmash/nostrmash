@@ -193,23 +193,26 @@ func seedCrawlKeyWindow(ctx context.Context, tx pgx.Tx, limit int) (int, error) 
 	}
 	// The table and cursor identifiers come exclusively from the two fixed
 	// lanes above. Bound the raw key scan before probing queue membership.
-	tag, err := tx.Exec(ctx, `
+	var inserted int
+	err := tx.QueryRow(ctx, `
 		WITH key_window AS MATERIALIZED (
 			SELECT pubkey FROM `+table+`
 			WHERE pubkey > (SELECT `+cursor+` FROM contact_list_crawl_cursor WHERE id = 1)
-			ORDER BY pubkey LIMIT $1
-		), advanced AS (
-			UPDATE contact_list_crawl_cursor
-			SET `+cursor+` = COALESCE((SELECT max(pubkey) FROM key_window), '') WHERE id = 1
+			ORDER BY pubkey LIMIT greatest(128,$1)
+		), enrolled AS (
+			INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at)
+			SELECT k.pubkey, 4, now() FROM key_window k
+			WHERE NOT EXISTS (SELECT FROM contact_list_crawl q WHERE q.pubkey=k.pubkey)
+			  AND NOT EXISTS (SELECT FROM spam_accounts b WHERE b.pubkey=k.pubkey)
+			  AND NOT EXISTS (SELECT FROM account_states a WHERE a.pubkey=k.pubkey AND state='blocked')
+			ORDER BY k.pubkey LIMIT $1
+			ON CONFLICT (pubkey) DO NOTHING RETURNING pubkey
 		)
-		INSERT INTO contact_list_crawl (pubkey, hop, next_eligible_at)
-		SELECT pubkey, 4, now() FROM key_window
-		ON CONFLICT (pubkey) DO NOTHING
-	`, limit)
-	if err != nil {
-		return 0, err
-	}
-	return int(tag.RowsAffected()), nil
+		UPDATE contact_list_crawl_cursor
+		SET `+cursor+` = coalesce((SELECT max(pubkey) FROM enrolled),(SELECT max(pubkey) FROM key_window),'')
+		WHERE id = 1 RETURNING (SELECT count(*) FROM enrolled)
+	`, limit).Scan(&inserted)
+	return inserted, err
 }
 
 // queryContactListSeedCandidates walks profile_public_stats in

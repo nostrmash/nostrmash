@@ -50,6 +50,49 @@ func TestContinuousRelayEnvelopeIncludesConfiguredFloor(t *testing.T) {
 	}
 }
 
+func TestContinuousCrawlerRequiresSharedAuthorityAndRoute(t *testing.T) {
+	dir := t.TempDir()
+	const live = "wss://ingestion.example"
+	const shared = "wss://crawler.example"
+	cfg := config.IngestorConfig{
+		Shared: config.SharedConfig{LifecyclePin: "pinned"},
+		Runtime: config.IngestorRuntimeConfig{
+			Mode: "live", ContinuousAdmission: filepath.Join(dir, "admission.json"),
+			ContinuousRate: 10, ContinuousWrites: 1,
+			DatasetEpoch: "new", AdmissionMount: dir, AdmissionMountID: "8:1", AdmissionPGSystemID: "42",
+		},
+		TrustGate: config.IngestorTrustGateConfig{Mode: "trusted_only"},
+		Relay:     config.RelayConfig{RequireTLS: true, URLs: []string{live, shared}, Allowlist: []string{live, shared}},
+		ContactCrawl: config.IngestorContactCrawlConfig{
+			Enabled: true, BatchSize: 1, MaxRelaysPerPubkey: 3, MaxPending: 100,
+			RelayAllowlist: []string{shared}, PressureFile: filepath.Join(dir, "graph.json"),
+		},
+	}
+	check := func(cfg config.IngestorConfig, admitted bool) {
+		t.Helper()
+		_, stop, err := openContinuousAdmission(cfg)
+		if stop != nil {
+			stop()
+		}
+		if (err == nil) != admitted {
+			t.Fatalf("admitted=%v, got %v", admitted, err)
+		}
+	}
+	check(cfg, true)
+	disabled := cfg
+	disabled.Relay.Disabled = []string{shared}
+	check(disabled, false)
+	disjoint := cfg
+	disjoint.ContactCrawl.RelayAllowlist = []string{"wss://outside.example"}
+	check(disjoint, false)
+	noLiveFallback := cfg
+	noLiveFallback.Relay.URLs = []string{live}
+	check(noLiveFallback, false)
+	differentMount := cfg
+	differentMount.ContactCrawl.PressureFile = filepath.Join(t.TempDir(), "graph.json")
+	check(differentMount, false)
+}
+
 func writeContinuousLease(t *testing.T, path string, lease continuousLease) {
 	t.Helper()
 	data, err := json.Marshal(lease)

@@ -204,6 +204,12 @@ func expandCrawlSource(ctx context.Context, tx pgx.Tx, source crawlExpansionSour
 	return inserted, removed, err
 }
 
+const coldContactResident = `(
+	(q.last_complete_at < now() - interval '1 day' AND q.last_error IS NULL)
+	OR (q.last_error='no_candidate' AND q.consecutive_failures>=2
+	    AND q.updated_at<now()-interval '1 day' AND q.next_eligible_at>now())
+)`
+
 // Cold completed residents can yield an admission slot to an expanding
 // parent. A locally known list remains intact and its author can re-enter
 // through the bounded refresh seed window. Protect recent work and deferred
@@ -212,8 +218,9 @@ func recycleCrawlResidents(ctx context.Context, tx pgx.Tx, source string, candid
 	tag, err := tx.Exec(ctx, `
 		WITH cold AS (
 			SELECT pubkey FROM contact_list_crawl q
-			WHERE q.last_complete_at < now() - interval '1 day'
+			WHERE `+coldContactResident+`
 			  AND q.expansion_done
+			  AND (q.deferred_id IS NULL OR q.deferred_expires_at<=extract(epoch FROM statement_timestamp()))
 			  AND (q.lease_until IS NULL OR q.lease_until <= now())
 			  AND q.pubkey <> $1 AND q.pubkey <> ALL($2::text[])
 			  AND NOT EXISTS (SELECT 1 FROM trust_seeds ts WHERE ts.pubkey = q.pubkey AND ts.is_active)

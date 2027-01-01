@@ -46,6 +46,7 @@ type CrawlRetirementPermit struct {
 }
 
 type CrawlRetirementResult struct {
+	Settled    int
 	Deleted    bool
 	Trimmed    int64
 	ChildRows  int64
@@ -267,6 +268,7 @@ func (s *Retention) purgeCrawlRefreshPredecessor(
 	result.Deleted = !permit.TrimOversized
 	result.Trimmed = trimmed
 	if result.Deleted {
+		result.Settled = 1
 		metrics.IncContactListCrawlPubkey("retirement_completed")
 	} else {
 		metrics.IncContactListCrawlPubkey("retirement_trimmed")
