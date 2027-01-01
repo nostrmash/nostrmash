@@ -220,6 +220,7 @@ jobs:
           ANALYTICS_WEEKLY_COVERAGE_START: '2026-12-16T08:22:00Z'
           WORKER_CONCURRENCY: '12'
           INGESTOR_CONTACT_CRAWL_ENABLED: 'true'
+          INGESTOR_CONTACT_CRAWL_BATCH_SIZE: '20'
           INGESTOR_BACKFILL_ENABLED: 'true'
           NOSTRMASH_BOUNDED_RELAY_FALLBACK: 'true'
           INGESTOR_DYNAMIC_RELAY_SLOTS: '1'
@@ -284,6 +285,10 @@ jobs:
           assert portable_ingest['INGESTOR_CONTACT_CRAWL_ENABLED'] == 'false'
           assert portable_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'] == ''
           assert production_ingest['INGESTOR_CONTACT_CRAWL_ENABLED'] == 'true'
+          assert services['ingestor']['environment']['INGESTOR_CONTACT_CRAWL_BATCH_SIZE'] == '1'
+          assert production_ingest['INGESTOR_CONTACT_CRAWL_BATCH_SIZE'] == '1'
+          base_ingest = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-base.json').read_text())['services']['ingestor']['environment']
+          assert base_ingest['INGESTOR_CONTACT_CRAWL_BATCH_SIZE'] == '20'
           assert production_ingest['INGESTOR_CONTACT_CRAWL_RELAY_ALLOWLIST'].split(',') == [
               'wss://relay.primal.net', 'wss://nos.lol', 'wss://nostr.mom']
           disabled = json.loads((Path(os.environ['RUNNER_TEMP']) / 'compose-crawl-disabled.json').read_text())

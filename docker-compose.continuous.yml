@@ -81,6 +81,8 @@ services:
       INGESTOR_TRUST_GATE_MODE: trusted_only
       INGESTOR_BACKFILL_ENABLED: "false"
       INGESTOR_CONTACT_CRAWL_ENABLED: ${NOSTRMASH_EPOCH_GRAPH_ENABLED:-false}
+      # Shared graph admission funds one acquisition at a time.
+      INGESTOR_CONTACT_CRAWL_BATCH_SIZE: "1"
       INGESTOR_TRUST_FETCH_ENABLED: "false"
       INGESTOR_AUTHOR_METADATA_DISCOVERY_ENABLED: "false"
       INGESTOR_ACCOUNT_OBSERVATION_ENABLED: "false"

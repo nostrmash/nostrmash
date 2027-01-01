@@ -79,6 +79,9 @@ func TestContinuousCrawlerRequiresSharedAuthorityAndRoute(t *testing.T) {
 		}
 	}
 	check(cfg, true)
+	legacyBatch := cfg
+	legacyBatch.ContactCrawl.BatchSize = 20
+	check(legacyBatch, false)
 	disabled := cfg
 	disabled.Relay.Disabled = []string{shared}
 	check(disabled, false)
