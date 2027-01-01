@@ -62,7 +62,7 @@ func TestContinuousCrawlerRequiresSharedAuthorityAndRoute(t *testing.T) {
 			DatasetEpoch: "new", AdmissionMount: dir, AdmissionMountID: "8:1", AdmissionPGSystemID: "42",
 		},
 		TrustGate: config.IngestorTrustGateConfig{Mode: "trusted_only"},
-		Relay:     config.RelayConfig{RequireTLS: true, URLs: []string{live}, Allowlist: []string{live, shared}},
+		Relay:     config.RelayConfig{RequireTLS: true, URLs: []string{live, shared}, Allowlist: []string{live, shared}},
 		ContactCrawl: config.IngestorContactCrawlConfig{
 			Enabled: true, BatchSize: 1, MaxRelaysPerPubkey: 3, MaxPending: 100,
 			RelayAllowlist: []string{shared}, PressureFile: filepath.Join(dir, "graph.json"),
@@ -85,6 +85,9 @@ func TestContinuousCrawlerRequiresSharedAuthorityAndRoute(t *testing.T) {
 	disjoint := cfg
 	disjoint.ContactCrawl.RelayAllowlist = []string{"wss://outside.example"}
 	check(disjoint, false)
+	noLiveFallback := cfg
+	noLiveFallback.Relay.URLs = []string{live}
+	check(noLiveFallback, false)
 	differentMount := cfg
 	differentMount.ContactCrawl.PressureFile = filepath.Join(t.TempDir(), "graph.json")
 	check(differentMount, false)

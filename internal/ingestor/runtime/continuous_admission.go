@@ -71,7 +71,7 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 			filepath.Clean(crawl.PressureFile) != filepath.Join(p.AdmissionMount, "graph.json") {
 			return nil, nil, errors.New("continuous admission requires a pinned crawler using the shared graph authority")
 		}
-		if len(selectContactCrawlRelays(nil, crawl.RelayAllowlist, cfg.Relay.Allowlist, cfg.Relay.Disabled, cfg.Relay.RequireTLS, 1)) == 0 {
+		if len(selectContactCrawlRelays(nil, cfg.Relay.URLs, crawl.RelayAllowlist, cfg.Relay.Disabled, cfg.Relay.RequireTLS, 1)) == 0 {
 			return nil, nil, errors.New("continuous contact crawl requires an approved TLS relay shared with ingestion")
 		}
 	}

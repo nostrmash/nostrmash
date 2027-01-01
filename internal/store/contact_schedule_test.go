@@ -184,7 +184,8 @@ func TestContactDispatchRotatesFullFrontierWhenResidentsAreWaiting(t *testing.T)
 		UPDATE contact_list_crawl SET last_complete_at=NULL,last_error='no_candidate',
 		  consecutive_failures=2,updated_at=now()-interval '2 days',lease_token=NULL,lease_until=NULL
 		  WHERE pubkey=repeat('d',64);
-		UPDATE contact_list_crawl SET last_error='partial',updated_at=now()
+		UPDATE contact_list_crawl SET last_error='partial',updated_at=now(),
+		  deferred_id=NULL,deferred_created_at=NULL,deferred_expires_at=NULL
 		  WHERE pubkey=repeat('c',64);
 		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json,first_seen_at)
 		SELECT 'profile-'||k,repeat(k,64),0,1,'fixture','','{}',now() FROM (VALUES ('a'),('b')) AS keys(k);
@@ -199,6 +200,21 @@ func TestContactDispatchRotatesFullFrontierWhenResidentsAreWaiting(t *testing.T)
 	}
 	if crawlExists(t, ctx, pool, strings.Repeat("d", 64)) || !crawlExists(t, ctx, pool, strings.Repeat("c", 64)) {
 		t.Fatal("rotation retained a cold miss or displaced a recent retry")
+	}
+
+	if _, err := pool.Exec(ctx, `
+		UPDATE contact_list_crawl SET last_error=NULL WHERE pubkey=repeat('c',64);
+		INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json,first_seen_at)
+		SELECT 'list-'||k,repeat(k,64),3,1,'fixture','','{}',now() FROM (VALUES ('a'),('d')) AS keys(k);
+		INSERT INTO contact_lists_latest(pubkey,event_id,created_at,contacts_json,derivation_version)
+		SELECT pubkey,id,1,'[]',1 FROM events WHERE id IN ('list-a','list-d');
+		UPDATE contact_list_crawl_cursor SET dispatch_after=NULL,next_lane=5;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if work := dispatch(4); work.Pubkey != strings.Repeat("d", 64) || work.Resident != 4 ||
+		work.Tier != 4 || work.Predecessor != "list-d" || work.Lane != "bounded_refresh" {
+		t.Fatalf("known list behind occupied prefix did not enter the refresh lane: %+v", work)
 	}
 }
 
