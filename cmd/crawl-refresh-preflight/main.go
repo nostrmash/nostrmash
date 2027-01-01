@@ -14,11 +14,14 @@ import (
 
 	"github.com/nostrmash/nostrmash/internal/contactlist"
 	"github.com/nostrmash/nostrmash/internal/ingestor/backfill"
-	"github.com/nostrmash/nostrmash/internal/jobs"
 	"github.com/nostrmash/nostrmash/internal/nostr"
 )
 
 const relay = "wss://relay.primal.net"
+
+// This preflight issues a legacy one-author pilot permit. Its wire budget
+// is independent of the autonomous kind-3 worker's processing envelope.
+const maxPilotSignedBytes = 24 << 10
 
 type selection struct {
 	Candidate *struct {
@@ -54,7 +57,7 @@ func choose(predecessor *nostr.Event, page backfill.PageResult) (*nostr.Event, s
 	}
 	attrs := nostr.ParseEventAttributes(latest.ID, latest.Tags)
 	targets := contactlist.Targets(latest.Pubkey, latest.Tags)
-	if latestBytes > jobs.ContactCrawlImportMaxBytes || attrs.ExpiresAt != nil || attrs.Bridged() ||
+	if latestBytes > maxPilotSignedBytes || attrs.ExpiresAt != nil || attrs.Bridged() ||
 		len(targets) == 0 || len(targets)+len(contactlist.Targets(predecessor.Pubkey, predecessor.Tags)) > 64 {
 		return nil, "successor_outside_budget"
 	}
@@ -89,7 +92,7 @@ func run(input io.Reader, output io.Writer) error {
 	proof := nostr.ParseAndValidate(candidate.Raw, nostr.Options{})
 	if !proof.Valid() || proof.Event.Kind != 3 || proof.Event.Pubkey != candidate.Pubkey ||
 		proof.Event.ID != candidate.EventID || proof.Event.CreatedAt != candidate.Created ||
-		len(candidate.Raw) > jobs.ContactCrawlImportMaxBytes ||
+		len(candidate.Raw) > maxPilotSignedBytes ||
 		nostr.ParseEventAttributes(proof.Event.ID, proof.Event.Tags).ExpiresAt != nil ||
 		candidate.Edges < 1 || candidate.Edges >= 64 ||
 		len(contactlist.Targets(candidate.Pubkey, proof.Event.Tags)) != candidate.Edges {
