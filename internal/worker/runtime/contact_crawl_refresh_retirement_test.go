@@ -314,7 +314,9 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					t.Fatalf("worker accepted a legacy refresh payload without a grant: %v", err)
 				}
 			}
-			if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" || disjoint {
+			// The near-envelope case checks stale generation at the same event size.
+			// Keep that negative attempt out of the disjoint case's live grant.
+			if fixture.name == "balanced" || fixture.name == "balanced_near_envelope" {
 				var reserved jobs.ContactCrawlImportPayload
 				if err := json.Unmarshal(work[0].Payload, &reserved); err != nil {
 					t.Fatal(err)
@@ -373,6 +375,9 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 				}
 			}
 			refreshWAL, refreshStart := walPosition(), time.Now()
+			if disjoint {
+				t.Logf("disjoint worker grant remaining=%v", payload.ValidUntil.Sub(refreshStart))
+			}
 			if err := processCrawlWithControl(ctx, st, handlers, work[0], controlDir); err != nil {
 				t.Fatal(err)
 			}
