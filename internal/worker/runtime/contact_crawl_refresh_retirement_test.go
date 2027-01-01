@@ -403,6 +403,19 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					if err := pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE c.follower_count=1 AND e.source_event_id=$1),count(*) FILTER(WHERE e.source_event_id IS NULL),(SELECT count(*) FROM qualified_audience_dirty_targets WHERE pubkey<>repeat('f',64)) FROM qualified_audience_counts c LEFT JOIN follower_edges e ON c.pubkey=e.followed_pubkey`, current.ID).Scan(&positive, &negative, &left); err != nil || positive != len(currentTags) || negative != 0 || left != 0 {
 						t.Fatalf("repair %d %d %d %v", positive, negative, left, err)
 					}
+					before := contactlist.Targets(previous.Pubkey, previousTags)
+					after := contactlist.Targets(current.Pubkey, currentTags)
+					var countersMatch bool
+					err := pool.QueryRow(ctx, `
+						SELECT (SELECT count(*) FROM profile_public_stats WHERE pubkey=ANY($1) AND follower_count=0)=cardinality($1)
+						   AND (SELECT count(*) FROM profile_public_stats WHERE pubkey=ANY($2) AND follower_count=1)=cardinality($2)
+						   AND EXISTS (SELECT FROM profile_public_stats WHERE pubkey=$3 AND following_count=cardinality($2))
+						   AND (SELECT count(*) FROM follower_edges WHERE follower_pubkey=$3)=cardinality($2)
+						   AND (SELECT count(*) FROM follower_edges WHERE follower_pubkey=$3 AND source_event_id=$4 AND followed_pubkey=ANY($2))=cardinality($2)
+						`, before, after, current.Pubkey, current.ID).Scan(&countersMatch)
+					if err != nil || !countersMatch {
+						t.Fatalf("full disjoint edge or profile counters differ: %t %v", countersMatch, err)
+					}
 				} else if !accepted || dirty != 2 {
 					t.Fatalf("expected signed swap to dirty only changed targets: accepted=%t dirty=%d", accepted, dirty)
 				}
