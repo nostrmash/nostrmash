@@ -475,7 +475,8 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 					cfg.Shared.LifecyclePin = authority.Digest
 					cfg.ReplaceableRetention.RunInterval = time.Minute
 					attempt := func() (retention.CrawlRetirementResult, error) {
-						return retireContactAfterDrain(ctx, st, controlDir, cfg, due, now)
+						result, _, err := retireContactAfterDrain(ctx, st, controlDir, cfg, due, now)
+						return result, err
 					}
 					if result, err := attempt(); err != nil || result.Deleted || result.WALBytes != 0 {
 						t.Fatalf("unapproved disposal %+v %v", result, err)
@@ -577,7 +578,7 @@ func TestContactCrawlRefreshRetirement(t *testing.T) {
 						}
 						reopened := store.NewPostgresStore(pool)
 						reopened.Retention.SetIncrementalStatsReverser(handlers)
-						second, e := retireContactAfterDrain(ctx, reopened, controlDir, cfg, due, now)
+						second, _, e := retireContactAfterDrain(ctx, reopened, controlDir, cfg, due, now)
 						if e != nil || second.Settled != 3 {
 							t.Fatalf("restart %+v %v", second, e)
 						}
@@ -922,4 +923,50 @@ func TestWaitForContactRetirement(t *testing.T) {
 			t.Fatalf("opt-out must stop after one check, checks=%d", calls)
 		}
 	})
+}
+
+func TestWorkerGraphAdmissionReasons(t *testing.T) {
+	now := time.Now().UTC()
+	allow, deny, tier := true, false, 0
+	live := contactlist.Lease{
+		Allow: &allow, Epoch: "test", MountID: "1:2", PGSystemID: "3", ObservedAt: now,
+	}
+	graph := contactlist.GraphPressure{
+		Lease: live, Generation: 1, Digest: strings.Repeat("a", 64),
+		Tier: &tier, Mutate: true, Maintenance: &deny,
+	}
+	tests := []struct {
+		name, reason string
+		alter        func(*contactlist.Lease, *contactlist.GraphPressure)
+	}{
+		{name: "ready"},
+		{name: "live hold", reason: "live_pressure_hold", alter: func(l *contactlist.Lease, _ *contactlist.GraphPressure) { l.Allow = &deny }},
+		{name: "graph hold", reason: "graph_mutation_hold", alter: func(_ *contactlist.Lease, g *contactlist.GraphPressure) { g.Mutate = false }},
+		{name: "stale graph", reason: "lease_not_fresh", alter: func(_ *contactlist.Lease, g *contactlist.GraphPressure) { g.ObservedAt = now.Add(-15 * time.Second) }},
+		{name: "wrong mount", reason: "lease_identity_mismatch", alter: func(_ *contactlist.Lease, g *contactlist.GraphPressure) { g.MountID = "7:1" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			l, g := live, graph
+			if tt.alter != nil {
+				tt.alter(&l, &g)
+			}
+			for name, control := range map[string]any{"admission.json": l, "graph.json": g} {
+				raw, err := json.Marshal(control)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(dir+"/"+name, raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, reason := workerGraphAdmission(dir, now); reason != tt.reason {
+				t.Fatalf("admission reason = %q, want %q", reason, tt.reason)
+			}
+			if _, allowed := workerGraphWindow(dir, now); allowed != (tt.reason == "") {
+				t.Fatalf("worker admission disagreed with the observed reason %q", tt.reason)
+			}
+		})
+	}
 }
