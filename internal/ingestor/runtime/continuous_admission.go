@@ -65,9 +65,15 @@ func openContinuousAdmission(cfg config.IngestorConfig) (*continuousAdmission, f
 			return nil, nil, errors.New("continuous admission relay is disabled or absent from its allowlist")
 		}
 	}
-	if crawl := cfg.ContactCrawl; crawl.Enabled && (cfg.Shared.LifecyclePin == "" ||
-		crawl.BatchSize != 1 || len(crawl.RelayAllowlist) == 0 || !filepath.IsAbs(crawl.PressureFile) || crawl.MaxHops > 2 || crawl.MaxRelaysPerPubkey > 3 || crawl.MaxPending > 100000) {
-		return nil, nil, errors.New("continuous admission permits only a pinned crawler with bounded work and aggregate pressure checks")
+	if crawl := cfg.ContactCrawl; crawl.Enabled {
+		if cfg.Shared.LifecyclePin == "" || crawl.BatchSize != 1 || crawl.MaxHops > 2 ||
+			crawl.MaxRelaysPerPubkey > 3 || crawl.MaxPending > 100000 ||
+			filepath.Clean(crawl.PressureFile) != filepath.Join(p.AdmissionMount, "graph.json") {
+			return nil, nil, errors.New("continuous admission requires a pinned crawler using the shared graph authority")
+		}
+		if len(selectContactCrawlRelays(nil, crawl.RelayAllowlist, cfg.Relay.Allowlist, cfg.Relay.Disabled, cfg.Relay.RequireTLS, 1)) == 0 {
+			return nil, nil, errors.New("continuous contact crawl requires an approved TLS relay shared with ingestion")
+		}
 	}
 	mount := bootstrapPlan{MountPath: p.AdmissionMount, MountID: p.AdmissionMountID}
 	ticker := time.NewTicker(time.Second / time.Duration(p.ContinuousRate))
