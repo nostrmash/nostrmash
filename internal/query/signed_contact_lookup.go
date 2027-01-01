@@ -87,10 +87,7 @@ func (l *signedContactLookup) finish(ctx context.Context, active *signedContactO
 			case deleted || version.expired(time.Now().Unix()):
 				active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
 			default:
-				l.mu.Lock()
-				err = l.retainVersionLocked(active.author, version, time.Now().Unix())
-				l.mu.Unlock()
-				if err != nil {
+				if err := l.checkVersion(ctx, guard, active.author, version, false); err != nil {
 					active.raw, active.err = nil, err
 				}
 			}

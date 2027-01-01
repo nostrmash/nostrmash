@@ -15,6 +15,7 @@ import (
 type contactFallbackFixture struct {
 	local     func() (json.RawMessage, error)
 	candidate func(author, id string, createdAt int64) (bool, error)
+	deleted   func(id string) bool
 }
 
 func (f contactFallbackFixture) LocalSignedContactList(context.Context, string) (json.RawMessage, error) {
@@ -25,8 +26,8 @@ func (f contactFallbackFixture) RemoteContactCandidateAllowed(_ context.Context,
 	return f.candidate(author, id, createdAt)
 }
 
-func (f contactFallbackFixture) ContactVersionDeleted(context.Context, string, string, int64) (bool, error) {
-	return false, nil
+func (f contactFallbackFixture) ContactVersionDeleted(_ context.Context, _, id string, _ int64) (bool, error) {
+	return f.deleted != nil && f.deleted(id), nil
 }
 
 func TestSignedContactListFallback(t *testing.T) {
@@ -102,4 +103,54 @@ func TestSignedContactListFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSignedContactFallbackRetainsPartialVersionAfterDeletion(t *testing.T) {
+	raw, err := os.ReadFile("../ingestor/runtime/testdata/contact-crawl-events.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct{ Synthetic map[string]json.RawMessage }
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	latest := nostr.ValidateContactList(fixture.Synthetic["later"], nostr.Options{})
+	middle := nostr.ValidateContactList(fixture.Synthetic["tie"], nostr.Options{})
+	older := nostr.ValidateContactList(fixture.Synthetic["prior"], nostr.Options{})
+	if !latest.Valid() || !middle.Valid() || !older.Valid() {
+		t.Fatal("invalid contact fixtures")
+	}
+	if contactVersion(older.Event).newerThan(contactVersion(middle.Event)) {
+		older, middle = middle, older
+	}
+	author := latest.Event.Pubkey
+	var local json.RawMessage
+	var deleted bool
+	var remoteErr error
+	remote := latest.RawJSON
+	var service Service
+	service.capabilities.replaceable.contact = contactFallbackFixture{
+		local:     func() (json.RawMessage, error) { return local, nil },
+		candidate: func(string, string, int64) (bool, error) { return true, nil },
+		deleted:   func(id string) bool { return deleted && id == latest.Event.ID },
+	}
+	service.contactListFallback = newSignedContactLookup(func(context.Context, string) (json.RawMessage, error) {
+		return remote, remoteErr
+	})
+	check := func(expected []byte, expectedErr error) {
+		t.Helper()
+		out, _, err := service.SignedContactList(t.Context(), author)
+		if !errors.Is(err, expectedErr) {
+			t.Fatalf("signed result error = %v, want %v", err, expectedErr)
+		}
+		if expected == nil && len(out) != 0 || expected != nil && (len(out) != 1 || !bytes.Equal(out[0], expected)) {
+			t.Fatal("unexpected signed result")
+		}
+	}
+	check(latest.RawJSON, nil)
+	deleted = true
+	remote, remoteErr = middle.RawJSON, readmodel.ErrFallbackLookupIncomplete
+	check(nil, readmodel.ErrFallbackLookupIncomplete)
+	local = older.RawJSON
+	check(nil, readmodel.ErrFallbackLookupIncomplete)
 }
