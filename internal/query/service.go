@@ -113,7 +113,7 @@ type Service struct {
 	fallback                        FallbackReader
 	fallbackPersister               FallbackProfilePersister
 	fallbackEventPersister          FallbackEventPersister
-	contactListFallback             func(context.Context, string) (json.RawMessage, error)
+	contactListFallback             *signedContactLookup
 	guardedEventLookup              func(context.Context, string) (json.RawMessage, error)
 	observeNoteLocalLookup          func(context.Context, string, error)
 	threadAdmissionEnabled          bool
@@ -362,7 +362,7 @@ func buildService(nativeReader Reader, probeSource any, options ServiceOptions) 
 		fallback:               adaptedFallback,
 		fallbackPersister:      options.FallbackProfilePersister,
 		fallbackEventPersister: options.FallbackEventPersister,
-		contactListFallback:    options.ContactListFallback,
+		contactListFallback:    newSignedContactLookup(options.ContactListFallback),
 		guardedEventLookup:     options.GuardedEventLookup,
 		observeNoteLocalLookup: options.ObserveNoteLocalLookup,
 		threadAdmissionEnabled: options.ThreadAdmissionEnabled,

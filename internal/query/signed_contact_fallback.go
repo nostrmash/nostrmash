@@ -29,7 +29,7 @@ func (s Service) SignedContactList(ctx context.Context, author string) ([]json.R
 		checked, err := checkObservedContact(ctx, guard, author, validateObservedContact(local[0], author))
 		return checked, false, err
 	}
-	raw, fetchErr := s.contactListFallback(ctx, author)
+	raw, fetchErr := s.contactListFallback.observe(ctx, author)
 	// Compare a canonical write that completed during the network lookup
 	// with the observed candidate before applying the current version fences.
 	local, err = s.LocalContactList(ctx, author)

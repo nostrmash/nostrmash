@@ -53,9 +53,10 @@ type Client struct {
 	// every profile fallback stuck at the timeout ceiling. Relays in
 	// cooldown are skipped (freeing their fanout slot for a healthy
 	// relay) and re-probed after the cooldown expires.
-	cooldownMu        sync.Mutex
-	dialCooldownUntil map[string]time.Time
-	now               func() time.Time
+	cooldownMu           sync.Mutex
+	dialCooldownUntil    map[string]time.Time
+	contactCooldownUntil map[string]time.Time
+	now                  func() time.Time
 }
 
 // dialFailureCooldown is how long a relay is skipped after a failed

@@ -81,10 +81,10 @@ func TestSignedContactListFallback(t *testing.T) {
 					return tt.allow, nil
 				},
 			}
-			service.contactListFallback = func(context.Context, string) (json.RawMessage, error) {
+			service.contactListFallback = newSignedContactLookup(func(context.Context, string) (json.RawMessage, error) {
 				fetches++
 				return tt.remote, nil
-			}
+			})
 			ret, _, err := service.SignedContactList(t.Context(), remote.Event.Pubkey)
 			if !errors.Is(err, tt.wantErr) || (fetches == 1) != tt.wantFetch {
 				t.Fatalf("unexpected lookup outcome: fetches %d, error %v", fetches, err)

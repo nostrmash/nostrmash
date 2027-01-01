@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/btcsuite/btcd/btcec/v2"
 	"github.com/gorilla/websocket"
@@ -113,5 +114,24 @@ func TestBoundedContactListRejectsUnapprovedRoute(t *testing.T) {
 		if raw != nil || !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
 			t.Fatalf("unapproved route was accepted: %s", route)
 		}
+	}
+}
+
+func TestContactRouteBackoffDoesNotHoldDirectLookups(t *testing.T) {
+	now := time.Now()
+	client := &Client{now: func() time.Time { return now }}
+	routes := []string{"wss://public-relay.example"}
+	if !client.contactRoutesReady(routes) {
+		t.Fatal("configured route was initially held")
+	}
+	client.deferContactRoute(routes[0], 10*time.Minute)
+	client.deferContactRoute(routes[0], time.Minute)
+	now = now.Add(5 * time.Minute)
+	if client.contactRoutesReady(routes) || len(client.readyRelays(routes)) != 1 {
+		t.Fatal("contact hold shortened or changed unrelated fallback")
+	}
+	now = now.Add(5 * time.Minute)
+	if !client.contactRoutesReady(routes) || len(client.contactCooldownUntil) != 0 {
+		t.Fatal("due route did not recover and release cooldown accounting")
 	}
 }

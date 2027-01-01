@@ -36,7 +36,7 @@ func (c *Client) FetchBoundedContactList(ctx context.Context, author string, app
 		}
 		relays = append(relays, normalized)
 	}
-	if len(c.readyRelays(relays)) != len(relays) {
+	if len(c.readyRelays(relays)) != len(relays) || !c.contactRoutesReady(relays) {
 		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
 	ctx = readmodel.WithFallbackSurface(ctx, readmodel.FallbackContactList)
@@ -51,7 +51,39 @@ func (c *Client) FetchBoundedContactList(ctx context.Context, author string, app
 	ctx, cancel := context.WithTimeout(ctx, min(c.timeout, 5*time.Second))
 	defer cancel()
 	fetcher := backfill.WebsocketFetcher{ConnectTimeout: min(c.timeout, 2*time.Second), PublicOnly: true}
-	return readContactListPages(ctx, author, relays, fetcher.FetchBoundedPage)
+	return readContactListPages(ctx, author, relays, func(ctx context.Context, route string, requests []backfill.PageRequest, limits backfill.PageLimits) (backfill.PageResult, error) {
+		page, err := fetcher.FetchBoundedPage(ctx, route, requests, limits)
+		if !errors.Is(ctx.Err(), context.Canceled) && (err != nil || !page.EOSESeen) {
+			c.deferContactRoute(route, max(dialFailureCooldown, page.RetryAfter))
+		}
+		return page, err
+	})
+}
+
+// Keep contact-only cooldowns off the existing event and profile lookup paths.
+func (c *Client) contactRoutesReady(routes []string) bool {
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
+	now := c.now()
+	for _, route := range routes {
+		if now.Before(c.contactCooldownUntil[route]) {
+			return false
+		}
+		delete(c.contactCooldownUntil, route)
+	}
+	return true
+}
+
+func (c *Client) deferContactRoute(route string, delay time.Duration) {
+	c.cooldownMu.Lock()
+	defer c.cooldownMu.Unlock()
+	if c.contactCooldownUntil == nil {
+		c.contactCooldownUntil = make(map[string]time.Time)
+	}
+	until := c.now().Add(delay)
+	if c.contactCooldownUntil[route].Before(until) {
+		c.contactCooldownUntil[route] = until
+	}
 }
 
 type contactPageFetch func(context.Context, string, []backfill.PageRequest, backfill.PageLimits) (backfill.PageResult, error)
