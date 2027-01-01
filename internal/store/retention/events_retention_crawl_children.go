@@ -55,12 +55,25 @@ func checkCrawlRetirementChildren(ctx context.Context, tx pgx.Tx, eventID string
 		if !fk.indexed {
 			return count, bytes, fmt.Errorf("%w: no bounded probe for %s.%s", ErrCrawlRetirementDeferred, fk.table, fk.column)
 		}
-		cap := int64(crawlRetireMaxChildren) - count
-		if !fk.leafCascade {
-			cap = 0
-		}
 		table := pgx.Identifier{fk.schema, fk.table}.Sanitize()
 		column := pgx.Identifier{fk.column}.Sanitize()
+		if !fk.leafCascade {
+			// The predecessor is already locked FOR UPDATE. An FK insert
+			// cannot finish while that lock is held, and this new READ
+			// COMMITTED statement sees references committed before the lock.
+			// A reference owned elsewhere only requires an existence check.
+			var exists bool
+			err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM "+table+" WHERE "+column+"=$1)", eventID).Scan(&exists)
+			if err != nil {
+				return count, bytes, fmt.Errorf("probe crawl predecessor dependents in %s.%s: %w", fk.table, fk.column, err)
+			}
+			if exists {
+				return count, bytes, fmt.Errorf("%w: dependent state in %s.%s needs its owning retention path", ErrCrawlRetirementDeferred, fk.table, fk.column)
+			}
+			continue
+		}
+
+		cap := int64(crawlRetireMaxChildren) - count
 		var childCount, childBytes int64
 		err := tx.QueryRow(ctx, `
 			SELECT count(*), coalesce(sum(bytes),0) FROM (
@@ -72,9 +85,6 @@ func checkCrawlRetirementChildren(ctx context.Context, tx pgx.Tx, eventID string
 		bytes += childBytes
 		if err != nil {
 			return count, bytes, fmt.Errorf("probe crawl predecessor dependents in %s.%s: %w", fk.table, fk.column, err)
-		}
-		if !fk.leafCascade && childCount > 0 {
-			return count, bytes, fmt.Errorf("%w: dependent state in %s.%s needs its owning retention path", ErrCrawlRetirementDeferred, fk.table, fk.column)
 		}
 		if childCount > cap || bytes > crawlRetireMaxChildBytes {
 			return count, bytes, fmt.Errorf("%w: %w at %s.%s", ErrCrawlRetirementDeferred, ErrCrawlRetirementOversized, fk.table, fk.column)
