@@ -40,7 +40,12 @@ func (a *LiveLifecycle) ClaimContactDispatch(ctx context.Context, tier, cap, hop
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	err := pgx.BeginFunc(ctx, a.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='350ms'; SET LOCAL lock_timeout='125ms'`); err != nil {
+		// The single cursor owner joins the bounded frontier to current
+		// reachability. Below 8 MiB of work_mem the normal 100k-row hash
+		// spills, leaving little of the statement window for selection.
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout='350ms'; SET LOCAL lock_timeout='125ms';
+            SELECT set_config('work_mem','8MB',true)
+            WHERE pg_size_bytes(current_setting('work_mem')) < 8388608`); err != nil {
 			return err
 		}
 		if err := FenceContactCrawl(ctx, tx, a.expected); err != nil {
