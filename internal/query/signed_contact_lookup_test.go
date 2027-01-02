@@ -4,31 +4,46 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/nostrmash/nostrmash/internal/nostr"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
+	encoded, err := os.ReadFile("../ingestor/runtime/testdata/contact-crawl-events.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct{ Synthetic map[string]json.RawMessage }
+	if err := json.Unmarshal(encoded, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	candidate := nostr.ValidateContactList(fixture.Synthetic["later"], nostr.Options{})
+	if !candidate.Valid() {
+		t.Fatal("invalid contact fixture")
+	}
+	author := candidate.Event.Pubkey
 	started := make(chan struct{})
 	unblock := make(chan struct{})
 	networkCanceled := make(chan struct{})
-	lookup := newSignedContactLookup(func(ctx context.Context, author string) (json.RawMessage, error) {
+	lookup := newSignedContactLookup(func(ctx context.Context, _ string) ([]json.RawMessage, error) {
 		close(started)
 		select {
 		case <-ctx.Done():
 			close(networkCanceled)
 			return nil, ctx.Err()
 		case <-unblock:
-			return json.RawMessage(author), nil
+			return []json.RawMessage{candidate.RawJSON}, nil
 		}
 	})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	leader := make(chan error, 1)
 	go func() {
-		_, err := lookup.observe(ctx, "true", nil)
+		_, err := lookup.observe(ctx, author, nil)
 		leader <- err
 	}()
 	select {
@@ -45,7 +60,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	}
 	follower := make(chan result, 1)
 	go func() {
-		raw, err := lookup.observe(t.Context(), "true", nil)
+		raw, err := lookup.observe(t.Context(), author, nil)
 		follower <- result{raw, err}
 	}()
 	deadline := time.Now().Add(time.Second)
@@ -68,7 +83,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	close(unblock)
 	select {
 	case observed := <-follower:
-		if observed.err != nil || string(observed.raw) != "true" {
+		if observed.err != nil || string(observed.raw) != string(candidate.RawJSON) {
 			t.Fatalf("wrong shared observation: %+v", observed)
 		}
 	case <-networkCanceled:
@@ -80,7 +95,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	abandoned := make(chan struct{})
 	abandonStarted := make(chan struct{})
 	draining := make(chan struct{})
-	lookup = newSignedContactLookup(func(ctx context.Context, _ string) (json.RawMessage, error) {
+	lookup = newSignedContactLookup(func(ctx context.Context, _ string) ([]json.RawMessage, error) {
 		close(abandonStarted)
 		<-ctx.Done()
 		close(abandoned)
@@ -91,7 +106,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	ctx, cancel = context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		_, err := lookup.observe(ctx, "true", nil)
+		_, err := lookup.observe(ctx, author, nil)
 		leader <- err
 	}()
 	select {
@@ -105,7 +120,7 @@ func TestSignedContactLookupSharesObservationAndDrains(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("last caller did not cancel relay work")
 	}
-	if _, err := lookup.observe(t.Context(), "true", nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+	if _, err := lookup.observe(t.Context(), author, nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
 		t.Fatalf("abandoned relay observation was shared: %v", err)
 	}
 }

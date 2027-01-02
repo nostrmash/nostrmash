@@ -14,7 +14,7 @@ import (
 const maxSignedContactWaiters = 16
 
 type signedContactLookup struct {
-	fetch        func(context.Context, string) (json.RawMessage, error)
+	fetch        func(context.Context, string) ([]json.RawMessage, error)
 	mu           sync.Mutex
 	active       *signedContactObservation
 	versions     map[string][]signedContactVersion
@@ -30,7 +30,7 @@ type signedContactObservation struct {
 	err     error
 }
 
-func newSignedContactLookup(fetch func(context.Context, string) (json.RawMessage, error)) *signedContactLookup {
+func newSignedContactLookup(fetch func(context.Context, string) ([]json.RawMessage, error)) *signedContactLookup {
 	if fetch == nil {
 		return nil
 	}
@@ -44,7 +44,7 @@ func (l *signedContactLookup) observe(ctx context.Context, author string, guard 
 	l.mu.Lock()
 	active := l.active
 	if active == nil {
-		if !l.roomForVersionLocked(time.Now().Unix()) {
+		if !l.roomForVersionsLocked(time.Now().Unix(), readmodel.MaxContactLookupFrames) {
 			l.mu.Unlock()
 			return nil, readmodel.ErrFallbackLookupBusy
 		}
@@ -76,37 +76,66 @@ func (l *signedContactLookup) observe(ctx context.Context, author string, guard 
 
 func (l *signedContactLookup) finish(ctx context.Context, active *signedContactObservation, guard remoteContactCandidateGuard) {
 	defer active.cancel()
-	active.raw, active.err = l.fetch(ctx, active.author)
-	if guard != nil && len(active.raw) != 0 {
-		evidence := validateObservedContact(active.raw, active.author)
-		if evidence.Valid() {
-			version := contactVersion(evidence.Event)
-			l.mu.Lock()
-			retained := l.retainVersionLocked(active.author, version, time.Now().Unix())
-			l.mu.Unlock()
-			if retained != nil {
-				active.raw, active.err = nil, retained
-			} else {
-				deleted, err := guard.ContactVersionDeleted(ctx, active.author, version.id, version.createdAt)
-				switch {
-				case err != nil:
-					// The observation remains a fence while its deletion is unverified.
-					active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
-				case deleted || version.expired(time.Now().Unix()):
-					l.mu.Lock()
-					l.forgetVersionLocked(active.author, version)
-					l.mu.Unlock()
-					active.raw, active.err = nil, readmodel.ErrFallbackLookupIncomplete
-				default:
-					if err := l.checkVersion(ctx, guard, active.author, version, false); err != nil {
-						active.raw, active.err = nil, err
-					}
-				}
-			}
-		}
-	}
+	active.raw, active.err = l.resolve(ctx, active.author, guard)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.active = nil
 	close(active.done)
+}
+
+func (l *signedContactLookup) resolve(ctx context.Context, author string, guard remoteContactCandidateGuard) (json.RawMessage, error) {
+	payloads, err := l.fetch(ctx, author)
+	if len(payloads) > readmodel.MaxContactLookupFrames {
+		return nil, readmodel.ErrFallbackLookupIncomplete
+	}
+	seen := make(map[signedContactVersion]struct{}, len(payloads))
+	var newest signedContactVersion
+	var raw json.RawMessage
+	for _, payload := range payloads {
+		candidate := validateObservedContact(payload, author)
+		if !candidate.Valid() {
+			if err == nil {
+				err = readmodel.ErrFallbackLookupIncomplete
+			}
+			continue
+		}
+		version := contactVersion(candidate.Event)
+		seen[version] = struct{}{}
+		if version.newerThan(newest) {
+			newest, raw = version, candidate.RawJSON
+		}
+	}
+	if len(seen) == 0 || guard == nil {
+		return raw, err
+	}
+
+	// One flight owns the reserved version capacity. Publish its evidence
+	// together before checking deletion or waking any of the shared readers.
+	l.mu.Lock()
+	now := time.Now().Unix()
+	for version := range seen {
+		if !version.expired(now) {
+			if retained := l.retainVersionLocked(author, version, now); retained != nil {
+				l.mu.Unlock()
+				return nil, retained
+			}
+		}
+	}
+	l.mu.Unlock()
+
+	deleted, guardErr := guard.ContactVersionDeleted(ctx, author, newest.id, newest.createdAt)
+	if guardErr != nil {
+		// The observation remains a fence while its deletion is unverified.
+		return nil, readmodel.ErrFallbackLookupIncomplete
+	}
+	if deleted || newest.expired(time.Now().Unix()) {
+		l.mu.Lock()
+		l.forgetVersionLocked(author, newest)
+		l.mu.Unlock()
+		return nil, readmodel.ErrFallbackLookupIncomplete
+	}
+	if guardErr := l.checkVersion(ctx, guard, author, newest, false); guardErr != nil {
+		return nil, guardErr
+	}
+	return raw, err
 }

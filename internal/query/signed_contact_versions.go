@@ -36,14 +36,14 @@ func (v signedContactVersion) expired(now int64) bool {
 
 // A previously observed lower version can still be current if a newer
 // version is later deleted. Track distinct observations under one shared bound.
-func (l *signedContactLookup) roomForVersionLocked(now int64) bool {
-	if l.versionCount < maxSignedContactVersions {
+func (l *signedContactLookup) roomForVersionsLocked(now int64, count int) bool {
+	if l.versionCount+count <= maxSignedContactVersions {
 		return true
 	}
 	for author := range l.versions {
 		l.pruneVersionsLocked(author, signedContactVersion{}, now)
 	}
-	return l.versionCount < maxSignedContactVersions
+	return l.versionCount+count <= maxSignedContactVersions
 }
 
 func (l *signedContactLookup) retainVersionLocked(author string, version signedContactVersion, now int64) error {
@@ -55,7 +55,7 @@ func (l *signedContactLookup) retainVersionLocked(author string, version signedC
 			return nil
 		}
 	}
-	if !l.roomForVersionLocked(now) {
+	if !l.roomForVersionsLocked(now, 1) {
 		return readmodel.ErrFallbackLookupBusy
 	}
 	l.versions[author] = append(l.versions[author], version)

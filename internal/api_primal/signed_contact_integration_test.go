@@ -28,10 +28,10 @@ func TestSignedContactGateway(t *testing.T) {
 	var incomplete atomic.Bool
 	gateway := mustNewWSGateway(t, store.NewPostgresStore(pool), WSGatewayOptions{
 		Dialect: WSDialectPrimalV1,
-		QueryOptions: query.ServiceOptions{ContactListFallback: func(context.Context, string) (json.RawMessage, error) {
-			var raw json.RawMessage
+		QueryOptions: query.ServiceOptions{ContactListFallback: func(context.Context, string) ([]json.RawMessage, error) {
+			var raw []json.RawMessage
 			if observed := remote.Load(); observed != nil {
-				raw = *observed
+				raw = []json.RawMessage{*observed}
 			}
 			if incomplete.Load() {
 				return raw, readmodel.ErrFallbackLookupIncomplete

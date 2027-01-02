@@ -53,19 +53,31 @@ func TestSignedContactVersionRecheckAfterDeletion(t *testing.T) {
 }
 
 func TestSignedContactVersionBudgetAdmission(t *testing.T) {
-	lookup := newSignedContactLookup(func(context.Context, string) (json.RawMessage, error) {
-		t.Error("version budget did not stop relay I/O")
+	calls := 0
+	lookup := newSignedContactLookup(func(context.Context, string) ([]json.RawMessage, error) {
+		calls++
 		return nil, nil
 	})
-	for i := range maxSignedContactVersions {
-		if err := lookup.retainVersionLocked("same-author", signedContactVersion{id: strconv.Itoa(i), createdAt: int64(i)}, time.Now().Unix()); err != nil {
+	now := time.Now().Unix()
+	resident := maxSignedContactVersions - readmodel.MaxContactLookupFrames
+	for i := range resident {
+		if err := lookup.retainVersionLocked("same-author", signedContactVersion{id: strconv.Itoa(i), createdAt: int64(i)}, now); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := lookup.observe(t.Context(), "untracked", nil); err != nil || calls != 1 {
+		t.Fatalf("one available observation was withheld: calls %d, error %v", calls, err)
+	}
+	if err := lookup.retainVersionLocked("same-author", signedContactVersion{id: "extra"}, now); err != nil {
+		t.Fatal(err)
 	}
 	for _, author := range []string{"same-author", "untracked"} {
 		if _, err := lookup.observe(t.Context(), author, nil); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
 			t.Fatalf("unexpected full version budget outcome: %v", err)
 		}
+	}
+	if calls != 1 {
+		t.Fatal("version budget did not stop relay I/O")
 	}
 }
 

@@ -90,18 +90,23 @@ func TestBoundedSignedContactListRelayPages(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		routes []string
-		want   []byte
+		want   [][]byte
 		err    error
 	}{
-		{name: "complete large signed list", routes: []string{relay(largeRaw, true)}, want: largeRaw},
-		{name: "newer signed empty wins", routes: []string{relay(largeRaw, true), relay(emptyRaw, true)}, want: emptyRaw},
+		{name: "complete large signed list", routes: []string{relay(largeRaw, true)}, want: [][]byte{largeRaw}},
+		{name: "both signed versions survive", routes: []string{relay(largeRaw, true), relay(emptyRaw, true)}, want: [][]byte{largeRaw, emptyRaw}},
 		{name: "completed misses stay empty", routes: []string{relay(nil, true), relay(nil, true)}},
-		{name: "partial relays return only version evidence", routes: []string{relay(largeRaw, true), relay(emptyRaw, false)}, want: emptyRaw, err: readmodel.ErrFallbackLookupIncomplete},
+		{name: "partial relays return only version evidence", routes: []string{relay(largeRaw, true), relay(emptyRaw, false)}, want: [][]byte{largeRaw, emptyRaw}, err: readmodel.ErrFallbackLookupIncomplete},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			raw, err := readContactListPages(t.Context(), author, test.routes, fetch)
-			if !errors.Is(err, test.err) || !bytes.Equal(raw, test.want) {
-				t.Fatalf("got %d bytes, error %v, want %d bytes, error %v", len(raw), err, len(test.want), test.err)
+			raws, err := readContactListPages(t.Context(), author, test.routes, fetch)
+			if !errors.Is(err, test.err) || len(raws) != len(test.want) {
+				t.Fatalf("got %d frames, error %v, want %d frames, error %v", len(raws), err, len(test.want), test.err)
+			}
+			for i, raw := range raws {
+				if !bytes.Equal(raw, test.want[i]) {
+					t.Fatalf("frame %d changed", i)
+				}
 			}
 		})
 	}

@@ -169,7 +169,7 @@ type ServiceOptions struct {
 	FallbackReader           FallbackReader
 	FallbackProfilePersister FallbackProfilePersister
 	FallbackEventPersister   FallbackEventPersister
-	ContactListFallback      func(context.Context, string) (json.RawMessage, error)
+	ContactListFallback      func(context.Context, string) ([]json.RawMessage, error)
 	// GuardedEventLookup applies to direct single-event and opted-in first-page
 	// thread requests.
 	GuardedEventLookup             func(context.Context, string) (json.RawMessage, error)

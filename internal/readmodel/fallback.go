@@ -6,6 +6,14 @@ import (
 	"time"
 )
 
+// Contact lookup can receive more EVENT frames than the relay request limit.
+// Reserve evidence space for every frame across one bounded observation.
+const (
+	MaxContactLookupRoutes         = 3
+	MaxContactLookupFramesPerRoute = 16
+	MaxContactLookupFrames         = MaxContactLookupRoutes * MaxContactLookupFramesPerRoute
+)
+
 // ErrFallbackLookupBusy reports that lookup capacity was exhausted before relay I/O.
 var ErrFallbackLookupBusy = errors.New("relay fallback lookup capacity exhausted")
 

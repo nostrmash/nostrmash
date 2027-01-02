@@ -19,12 +19,12 @@ import (
 const contactPageLimit = 2
 
 // FetchBoundedContactList reads one author's current list from an explicit
-// subset of the configured event routes. A result represents the selected
-// relays' observations. If an error accompanies a signed candidate, use it
-// only as version evidence. This method has no persistence authority.
-func (c *Client) FetchBoundedContactList(ctx context.Context, author string, approved []string) (json.RawMessage, error) {
+// subset of the configured event routes. It returns the original observed
+// frames for validation. A partial response may be used for version evidence
+// only. This method has no persistence authority.
+func (c *Client) FetchBoundedContactList(ctx context.Context, author string, approved []string) ([]json.RawMessage, error) {
 	if c == nil || c.lookupSlots == nil || !isLookupKey(author) ||
-		len(approved) == 0 || len(approved) > min(c.maxFanout, 3) {
+		len(approved) == 0 || len(approved) > min(c.maxFanout, readmodel.MaxContactLookupRoutes) {
 		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
 	configured := c.EventRelays()
@@ -89,7 +89,7 @@ func (c *Client) deferContactRoute(route string, delay time.Duration) {
 
 type contactPageFetch func(context.Context, string, []backfill.PageRequest, backfill.PageLimits) (backfill.PageResult, error)
 
-func readContactListPages(ctx context.Context, author string, relays []string, fetch contactPageFetch) (json.RawMessage, error) {
+func readContactListPages(ctx context.Context, author string, relays []string, fetch contactPageFetch) ([]json.RawMessage, error) {
 	var group errgroup.Group
 	pages := make([]backfill.PageResult, len(relays))
 	for i, relay := range relays {
@@ -97,7 +97,7 @@ func readContactListPages(ctx context.Context, author string, relays []string, f
 			requests := []backfill.PageRequest{{Kinds: []int{3}, Authors: []string{author}, Limit: contactPageLimit}}
 			limits := backfill.PageLimits{
 				Timeout: 5 * time.Second, FrameBytes: nostr.ContactListWireBytes + 1024,
-				TotalBytes: 2 << 20, Frames: 16, WireReadBytes: 3 << 20, WireWriteBytes: 64 << 10,
+				TotalBytes: 2 << 20, Frames: readmodel.MaxContactLookupFramesPerRoute, WireReadBytes: 3 << 20, WireWriteBytes: 64 << 10,
 			}
 			page, err := fetch(ctx, relay, requests, limits)
 			pages[i] = page
@@ -114,22 +114,11 @@ func readContactListPages(ctx context.Context, author string, relays []string, f
 	if err := ctx.Err(); err != nil {
 		observationErr = errors.Join(readmodel.ErrFallbackLookupIncomplete, err)
 	}
-	var winner *nostr.Event
-	var raw json.RawMessage
+	var observed []json.RawMessage
 	for _, page := range pages {
-		for _, payload := range page.Events {
-			candidate := nostr.ValidateContactList(payload, nostr.Options{})
-			if !candidate.Valid() || candidate.Event.Pubkey != author {
-				observationErr = errors.Join(observationErr, readmodel.ErrFallbackLookupIncomplete)
-				continue
-			}
-			evt := candidate.Event
-			if winner == nil || evt.CreatedAt > winner.CreatedAt || evt.CreatedAt == winner.CreatedAt && evt.ID < winner.ID {
-				winner, raw = evt, candidate.RawJSON
-			}
+		for _, raw := range page.Events {
+			observed = append(observed, raw)
 		}
 	}
-	// A signed candidate from a partial observation is only version evidence.
-	// Callers must never serve it when observationErr is non-nil.
-	return raw, observationErr
+	return observed, observationErr
 }
