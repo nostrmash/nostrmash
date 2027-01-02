@@ -19,13 +19,10 @@ func TestGetTrendingAndRisingProfiles_WindowsAndOrdering(t *testing.T) {
 
 	pgStore := NewPostgresStore(pool)
 	handlers := derivation.NewHandlers(pool)
-	now := time.Now().UTC()
+	// Put the recent activity in the last complete UTC hour. A rolling
+	// hour can straddle midnight and inflate the active-day multiplier.
+	now := time.Now().UTC().Truncate(time.Hour)
 
-	// Recent seeds are compressed into the last hour so the whole "today"
-	// timeline stays inside a single UTC day: with hour-scale offsets the test
-	// failed when run shortly after UTC midnight, because small_author's
-	// activity spanned two UTC days and the consistency multiplier flipped the
-	// expected rising ranking.
 	events := []model.Event{
 		newDiscoveryEvent("meta_small", "small_author", now.Add(-55*time.Minute), 0, nil, `{"name":"small"}`),
 		newDiscoveryEvent("meta_big", "big_author", now.Add(-55*time.Minute), 0, nil, `{"name":"big"}`),
