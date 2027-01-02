@@ -2,6 +2,8 @@ package query
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/nostr"
@@ -44,6 +46,80 @@ func (l *signedContactLookup) roomForVersionsLocked(now int64, count int) bool {
 		l.pruneVersionsLocked(author, signedContactVersion{}, now)
 	}
 	return l.versionCount+count <= maxSignedContactVersions
+}
+
+// A full budget can contain non-expiring observations whose signed deletion
+// has since been accepted. The single observation flight can reconcile one
+// page before doing network I/O. Rotate through authors and versions so an
+// unresolved author or full page does not pin the reconciliation cursor.
+func (l *signedContactLookup) reserveVersionRoom(ctx context.Context, guard remoteContactCandidateGuard) error {
+	l.mu.Lock()
+	now := time.Now()
+	if l.roomForVersionsLocked(now.Unix(), readmodel.MaxContactLookupFrames) {
+		l.mu.Unlock()
+		return nil
+	}
+	if guard == nil || now.Before(l.reconcileAfter) {
+		l.mu.Unlock()
+		return readmodel.ErrFallbackLookupBusy
+	}
+	l.reconcileAfter = now.Add(time.Second)
+	author, page := l.nextVersionPageLocked()
+	l.mu.Unlock()
+
+	if len(page) == 0 {
+		return readmodel.ErrFallbackLookupBusy
+	}
+	ids := make([]string, len(page))
+	createdAt := make([]int64, len(page))
+	for i, known := range page {
+		ids[i], createdAt[i] = known.id, known.createdAt
+	}
+	deleted, err := guard.DeletedContactVersions(ctx, author, ids, createdAt)
+	if err != nil {
+		return readmodel.ErrFallbackLookupIncomplete
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, known := range page {
+		if slices.Contains(deleted, known.id) {
+			l.forgetVersionLocked(author, known)
+		}
+	}
+	if !l.roomForVersionsLocked(time.Now().Unix(), readmodel.MaxContactLookupFrames) {
+		return readmodel.ErrFallbackLookupBusy
+	}
+	return nil
+}
+
+func (l *signedContactLookup) nextVersionPageLocked() (string, []signedContactVersion) {
+	var next, first string
+	for author, versions := range l.versions {
+		if first == "" || author < first {
+			first = author
+		}
+		after := author > l.reconcileAuthor || author == l.reconcileAuthor &&
+			slices.ContainsFunc(versions, func(v signedContactVersion) bool { return v.id > l.reconcileID })
+		if after && (next == "" || author < next) {
+			next = author
+		}
+	}
+	if next == "" {
+		next = first
+		l.reconcileID = ""
+	}
+	var page []signedContactVersion
+	for _, version := range l.versions[next] {
+		if next != l.reconcileAuthor || version.id > l.reconcileID {
+			page = append(page, version)
+		}
+	}
+	slices.SortFunc(page, func(a, b signedContactVersion) int { return strings.Compare(a.id, b.id) })
+	page = page[:min(len(page), readmodel.MaxContactLookupFrames)]
+	if len(page) != 0 {
+		l.reconcileAuthor, l.reconcileID = next, page[len(page)-1].id
+	}
+	return next, page
 }
 
 func (l *signedContactLookup) retainVersionLocked(author string, version signedContactVersion, now int64) error {

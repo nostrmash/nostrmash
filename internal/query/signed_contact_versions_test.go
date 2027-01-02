@@ -160,3 +160,67 @@ func TestSignedContactRetainsDisplacedVersionAfterDeletionOrExpiry(t *testing.T)
 		}
 	}
 }
+
+type versionCapacityFixture struct {
+	contactDeletionFixture
+	authors []string
+	pages   [][]string
+}
+
+func (f *versionCapacityFixture) DeletedContactVersions(_ context.Context, author string, ids []string, _ []int64) ([]string, error) {
+	f.authors = append(f.authors, author)
+	f.pages = append(f.pages, ids)
+	if author == "later" {
+		return ids, nil
+	}
+	if len(f.authors) == 1 {
+		return nil, errors.New("deletion evidence unavailable")
+	}
+	return nil, nil
+}
+
+func TestSignedContactVersionBudgetReconcilesAcrossAuthors(t *testing.T) {
+	calls := 0
+	lookup := newSignedContactLookup(func(context.Context, string) ([]json.RawMessage, error) {
+		calls++
+		return nil, nil
+	})
+	now := time.Now().Unix()
+	for i := range maxSignedContactVersions {
+		author := "later"
+		if i <= readmodel.MaxContactLookupFrames {
+			author = "first"
+		}
+		v := signedContactVersion{id: strconv.Itoa(i), createdAt: int64(i)}
+		if err := lookup.retainVersionLocked(author, v, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guard := &versionCapacityFixture{}
+	if _, err := lookup.observe(t.Context(), "untracked", guard); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		t.Fatalf("failed deletion check: %v", err)
+	}
+	if lookup.versionCount != maxSignedContactVersions || calls != 0 {
+		t.Fatal("failed deletion verification changed capacity or consumed relay I/O")
+	}
+	if _, err := lookup.observe(t.Context(), "untracked", guard); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+		t.Fatalf("capacity recheck bypassed backoff: %v", err)
+	}
+	lookup.reconcileAfter = time.Time{}
+	if _, err := lookup.observe(t.Context(), "untracked", guard); !errors.Is(err, readmodel.ErrFallbackLookupBusy) {
+		t.Fatalf("unresolved tail allowed relay I/O: %v", err)
+	}
+	lookup.reconcileAfter = time.Time{}
+	if _, err := lookup.observe(t.Context(), "untracked", guard); err != nil {
+		t.Fatalf("verified deletion did not fund a new observation: %v", err)
+	}
+	if len(guard.authors) != 3 || guard.authors[0] != "first" || guard.authors[1] != "first" || guard.authors[2] != "later" {
+		t.Fatalf("reconciliation did not rotate: %v", guard.authors)
+	}
+	if len(guard.pages[0]) != readmodel.MaxContactLookupFrames || len(guard.pages[1]) != 1 || len(guard.pages[2]) != readmodel.MaxContactLookupFrames {
+		t.Fatalf("unexpected page sizes: %d %d %d", len(guard.pages[0]), len(guard.pages[1]), len(guard.pages[2]))
+	}
+	if calls != 1 || lookup.versionCount != maxSignedContactVersions-readmodel.MaxContactLookupFrames {
+		t.Fatalf("network calls %d, retained version count %d", calls, lookup.versionCount)
+	}
+}

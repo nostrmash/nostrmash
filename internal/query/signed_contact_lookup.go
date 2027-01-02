@@ -14,11 +14,14 @@ import (
 const maxSignedContactWaiters = 16
 
 type signedContactLookup struct {
-	fetch        func(context.Context, string) ([]json.RawMessage, error)
-	mu           sync.Mutex
-	active       *signedContactObservation
-	versions     map[string][]signedContactVersion
-	versionCount int
+	fetch           func(context.Context, string) ([]json.RawMessage, error)
+	mu              sync.Mutex
+	active          *signedContactObservation
+	versions        map[string][]signedContactVersion
+	versionCount    int
+	reconcileAfter  time.Time
+	reconcileAuthor string
+	reconcileID     string
 }
 
 type signedContactObservation struct {
@@ -44,7 +47,8 @@ func (l *signedContactLookup) observe(ctx context.Context, author string, guard 
 	l.mu.Lock()
 	active := l.active
 	if active == nil {
-		if !l.roomForVersionsLocked(time.Now().Unix(), readmodel.MaxContactLookupFrames) {
+		if l.versionCount+readmodel.MaxContactLookupFrames > maxSignedContactVersions &&
+			time.Now().Before(l.reconcileAfter) {
 			l.mu.Unlock()
 			return nil, readmodel.ErrFallbackLookupBusy
 		}
@@ -84,6 +88,9 @@ func (l *signedContactLookup) finish(ctx context.Context, active *signedContactO
 }
 
 func (l *signedContactLookup) resolve(ctx context.Context, author string, guard remoteContactCandidateGuard) (json.RawMessage, error) {
+	if err := l.reserveVersionRoom(ctx, guard); err != nil {
+		return nil, err
+	}
 	payloads, err := l.fetch(ctx, author)
 	if len(payloads) > readmodel.MaxContactLookupFrames {
 		return nil, readmodel.ErrFallbackLookupIncomplete
