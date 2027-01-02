@@ -12,6 +12,7 @@ import (
 type remoteContactCandidateGuard interface {
 	RemoteContactCandidateAllowed(ctx context.Context, author, id string, createdAt int64) (bool, error)
 	ContactVersionDeleted(ctx context.Context, author, id string, createdAt int64) (bool, error)
+	DeletedContactVersions(ctx context.Context, author string, ids []string, createdAt []int64) ([]string, error)
 }
 
 // SignedContactList returns at most one original signed list. A configured
@@ -79,18 +80,19 @@ func (l *signedContactLookup) checkObservedContact(ctx context.Context, guard re
 		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
 	event := candidate.Event
-	allowed, err := guard.RemoteContactCandidateAllowed(ctx, author, event.ID, event.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	if !allowed {
-		return nil, readmodel.ErrFallbackLookupIncomplete
-	}
 	version := contactVersion(event)
 	if err := l.checkVersion(ctx, guard, author, version, local); err != nil {
 		return nil, err
 	}
-	if version.expired(time.Now().Unix()) {
+	// Reconcile newer observations first. Deletion evidence that clears a
+	// blocker can also delete this candidate, so validate it after the page.
+	allowed, err := guard.RemoteContactCandidateAllowed(ctx, author, event.ID, event.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !allowed || version.expired(time.Now().Unix()) || l.hasNewerVersionLocked(author, version) {
 		return nil, readmodel.ErrFallbackLookupIncomplete
 	}
 	return []json.RawMessage{candidate.RawJSON}, nil

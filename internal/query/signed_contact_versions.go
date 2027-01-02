@@ -85,43 +85,72 @@ func (l *signedContactLookup) forgetVersionLocked(author string, removed signedC
 }
 
 func (l *signedContactLookup) checkVersion(ctx context.Context, guard remoteContactCandidateGuard, author string, version signedContactVersion, local bool) error {
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		l.mu.Lock()
-		now := time.Now().Unix()
-		if version.expired(now) {
-			l.mu.Unlock()
-			return readmodel.ErrFallbackLookupIncomplete
-		}
-		var canonical signedContactVersion
-		if local {
-			// The database now owns this exact observation. Keep any other
-			// observed version until its own expiry or deletion is established.
-			canonical = version
-		}
-		l.pruneVersionsLocked(author, canonical, now)
-		var newest signedContactVersion
-		for _, known := range l.versions[author] {
-			if known.newerThan(newest) {
-				newest = known
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	now := time.Now().Unix()
+	if version.expired(now) {
+		l.mu.Unlock()
+		return readmodel.ErrFallbackLookupIncomplete
+	}
+	var canonical signedContactVersion
+	if local {
+		// The database now owns this exact observation. Keep any other
+		// observed version until its own expiry or deletion is established.
+		canonical = version
+	}
+	l.pruneVersionsLocked(author, canonical, now)
+	var checked []signedContactVersion
+	for _, known := range l.versions[author] {
+		if known.newerThan(version) {
+			checked = append(checked, known)
+			if len(checked) == readmodel.MaxContactLookupFrames {
+				break
 			}
 		}
-		if newest.id == "" || !newest.newerThan(version) {
-			l.mu.Unlock()
-			return nil
-		}
-		l.mu.Unlock()
-		deleted, err := guard.ContactVersionDeleted(ctx, author, newest.id, newest.createdAt)
-		if err != nil {
-			return err
-		}
-		if !deleted {
-			return readmodel.ErrFallbackLookupIncomplete
-		}
-		l.mu.Lock()
-		l.forgetVersionLocked(author, newest)
-		l.mu.Unlock()
 	}
+	l.mu.Unlock()
+	if len(checked) == 0 {
+		return nil
+	}
+
+	ids := make([]string, len(checked))
+	createdAt := make([]int64, len(checked))
+	for i, known := range checked {
+		ids[i], createdAt[i] = known.id, known.createdAt
+	}
+	deleted, err := guard.DeletedContactVersions(ctx, author, ids, createdAt)
+	if err != nil {
+		return err
+	}
+	deletedIDs := make(map[string]struct{}, len(deleted))
+	for _, id := range deleted {
+		deletedIDs[id] = struct{}{}
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, known := range checked {
+		if _, ok := deletedIDs[known.id]; ok {
+			l.forgetVersionLocked(author, known)
+		}
+	}
+	l.pruneVersionsLocked(author, signedContactVersion{}, time.Now().Unix())
+	if l.hasNewerVersionLocked(author, version) {
+		// Unchecked or newly observed versions keep the response unresolved.
+		// Subsequent reads can reconcile another page without an open loop.
+		return readmodel.ErrFallbackLookupIncomplete
+	}
+	return nil
+}
+
+func (l *signedContactLookup) hasNewerVersionLocked(author string, version signedContactVersion) bool {
+	now := time.Now().Unix()
+	for _, known := range l.versions[author] {
+		if !known.expired(now) && known.newerThan(version) {
+			return true
+		}
+	}
+	return false
 }

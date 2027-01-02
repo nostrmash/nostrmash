@@ -85,6 +85,10 @@ func TestLocalSignedContactListBeforeProjection(t *testing.T) {
 	if deleted, err := s.ContactVersionDeleted(ctx, empty.Pubkey, empty.ID, empty.CreatedAt); err != nil || !deleted {
 		t.Fatalf("known deletion = %t, %v", deleted, err)
 	}
+	if deleted, err := s.DeletedContactVersions(ctx, empty.Pubkey, []string{prior.ID, empty.ID, tie.ID},
+		[]int64{prior.CreatedAt, empty.CreatedAt, tie.CreatedAt}); err != nil || len(deleted) != 1 || deleted[0] != empty.ID {
+		t.Fatalf("batched deletion = %v, %v", deleted, err)
+	}
 	exec(`UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb($1::text)) WHERE id=$2`, strings.Repeat("0", 128), min(tie.ID, prior.ID))
 	if raw, err := s.LocalSignedContactList(ctx, prior.Pubkey); err == nil || raw != nil {
 		t.Fatal("invalid winner downgraded")

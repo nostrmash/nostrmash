@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 )
 
 // LocalSignedContactList reads the accepted source without waiting for a
@@ -78,7 +79,21 @@ func (s *Read) RemoteContactCandidateAllowed(ctx context.Context, author, id str
 
 // ContactVersionDeleted checks applicable local evidence for a remote version.
 func (s *Read) ContactVersionDeleted(ctx context.Context, author, id string, createdAt int64) (bool, error) {
-	var deleted bool
-	err := s.pool.QueryRow(ctx, "SELECT relay_intel_deleted($1,3,'',$2,$3)", author, id, createdAt).Scan(&deleted)
+	deleted, err := s.DeletedContactVersions(ctx, author, []string{id}, []int64{createdAt})
+	return len(deleted) != 0, err
+}
+
+// DeletedContactVersions evaluates one bounded page against a single database
+// snapshot. It uses the same deletion predicate as canonical contact reads.
+func (s *Read) DeletedContactVersions(ctx context.Context, author string, ids []string, createdAt []int64) ([]string, error) {
+	if len(ids) != len(createdAt) || len(ids) > readmodel.MaxContactLookupFrames {
+		return nil, errors.New("invalid contact deletion page")
+	}
+	var deleted []string
+	err := s.pool.QueryRow(ctx, `
+ SELECT ARRAY(SELECT version.id
+ FROM unnest($2::text[], $3::bigint[]) AS version(id, created_at)
+ WHERE relay_intel_deleted($1,3,'',version.id,version.created_at))`,
+		author, ids, createdAt).Scan(&deleted)
 	return deleted, err
 }

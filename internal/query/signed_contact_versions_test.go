@@ -23,6 +23,20 @@ func (f contactDeletionFixture) ContactVersionDeleted(_ context.Context, _, id s
 	return id == f.deleted, nil
 }
 
+func (f contactDeletionFixture) DeletedContactVersions(ctx context.Context, author string, ids []string, createdAt []int64) ([]string, error) {
+	var deleted []string
+	for i, id := range ids {
+		ok, err := f.ContactVersionDeleted(ctx, author, id, createdAt[i])
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			deleted = append(deleted, id)
+		}
+	}
+	return deleted, nil
+}
+
 func TestSignedContactVersionRecheckAfterDeletion(t *testing.T) {
 	lookup := &signedContactLookup{versions: make(map[string][]signedContactVersion)}
 	latest := signedContactVersion{id: "latest", createdAt: 3}
@@ -78,6 +92,38 @@ func TestSignedContactVersionBudgetAdmission(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatal("version budget did not stop relay I/O")
+	}
+}
+
+type deletedContactPageFixture struct {
+	contactDeletionFixture
+	pages []int
+}
+
+func (f *deletedContactPageFixture) DeletedContactVersions(_ context.Context, _ string, ids []string, _ []int64) ([]string, error) {
+	f.pages = append(f.pages, len(ids))
+	return ids, nil
+}
+
+func TestSignedContactDeletionPageBoundsOneRead(t *testing.T) {
+	lookup := &signedContactLookup{versions: make(map[string][]signedContactVersion)}
+	candidate := signedContactVersion{id: "candidate", createdAt: 1}
+	const author = "author"
+	for i := range readmodel.MaxContactLookupFrames + 1 {
+		version := signedContactVersion{id: strconv.Itoa(i), createdAt: int64(i) + 2}
+		if err := lookup.retainVersionLocked(author, version, time.Now().Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	guard := &deletedContactPageFixture{}
+	if err := lookup.checkVersion(t.Context(), guard, author, candidate, false); !errors.Is(err, readmodel.ErrFallbackLookupIncomplete) {
+		t.Fatalf("unchecked newer version did not withhold the candidate: %v", err)
+	}
+	if len(guard.pages) != 1 || guard.pages[0] != readmodel.MaxContactLookupFrames || lookup.versionCount != 1 {
+		t.Fatalf("one call must reconcile one bounded page: pages %v, remaining %d", guard.pages, lookup.versionCount)
+	}
+	if err := lookup.checkVersion(t.Context(), guard, author, candidate, false); err != nil {
+		t.Fatalf("candidate remained withheld after verified deletion of all newer observations: %v", err)
 	}
 }
 
