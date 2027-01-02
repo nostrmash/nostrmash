@@ -61,9 +61,19 @@ func runContactListCrawlLoop(ctx context.Context, log *slog.Logger, st *store.Li
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(cfg.Interval):
+		case <-time.After(contactCrawlNextDelay(cfg.Interval, outcome)):
 		}
 	}
+}
+
+// A pressure result is returned before the queue, database or relay is
+// touched. Recheck that read-only gate while its short grant can still be
+// used, but keep the configured interval after every other dispatch.
+func contactCrawlNextDelay(interval time.Duration, outcome string) time.Duration {
+	if outcome == "pressure" {
+		return min(interval, 5*time.Second)
+	}
+	return interval
 }
 
 func dispatchContact(ctx context.Context, process string, st *store.LiveLifecycle, cfg config.IngestorContactCrawlConfig,

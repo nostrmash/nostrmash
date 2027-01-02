@@ -177,3 +177,15 @@ func TestCappedObservationCannotBecomeAnEmptyList(t *testing.T) {
 		}
 	}
 }
+
+func TestContactCrawlPressureRecheckKeepsDispatchInterval(t *testing.T) {
+	const interval = time.Minute
+	if got := contactCrawlNextDelay(interval, "pressure"); got != 5*time.Second {
+		t.Fatalf("read-only pressure recheck = %s", got)
+	}
+	for _, outcome := range []string{"idle", "queued", "no_candidate", "confirmed", "admission_busy", "available_deferred"} {
+		if got := contactCrawlNextDelay(interval, outcome); got != interval {
+			t.Fatalf("%s changed the dispatch interval to %s", outcome, got)
+		}
+	}
+}
