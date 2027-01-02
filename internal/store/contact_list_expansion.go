@@ -49,15 +49,27 @@ type crawlExpansionSource struct {
 
 func selectExpansionCandidate(ctx context.Context, tx pgx.Tx, maxHops int, adopt bool) (crawlExpansionSource, error) {
 	var source crawlExpansionSource
+	window := `
+		SELECT pubkey, hop, expansion_done, expansion_event_id, expansion_max_hops
+		FROM contact_list_crawl WHERE pubkey > c.expansion_scan_after
+		ORDER BY pubkey LIMIT 256
+	`
+	if adopt && maxHops == 1 {
+		// In first-hop scope only active trust seeds may expand. Select
+		// their rows before limiting the page so unrelated residents
+		// cannot postpone seed expansion for an entire frontier scan.
+		window = `
+			SELECT q.pubkey, q.hop, q.expansion_done, q.expansion_event_id, q.expansion_max_hops
+			FROM trust_seeds s JOIN contact_list_crawl q USING(pubkey)
+			WHERE s.is_active AND s.pubkey > c.expansion_scan_after
+			ORDER BY q.pubkey LIMIT 256
+		`
+	}
 	err := tx.QueryRow(ctx, `
 		WITH candidate_window AS MATERIALIZED (
 			SELECT q.pubkey, q.hop, q.expansion_done, q.expansion_event_id, q.expansion_max_hops
 			FROM contact_list_crawl_cursor c
-			JOIN LATERAL (
-				SELECT pubkey, hop, expansion_done, expansion_event_id, expansion_max_hops
-				FROM contact_list_crawl WHERE pubkey > c.expansion_scan_after
-				ORDER BY pubkey LIMIT 256
-			) q ON true WHERE c.id = 1
+			JOIN LATERAL (`+window+`) q ON true WHERE c.id = 1
 		), picked AS (
             SELECT w.pubkey FROM candidate_window w
             LEFT JOIN contact_lists_latest l ON $2 AND w.pubkey=l.pubkey

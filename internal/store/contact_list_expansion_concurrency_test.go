@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nostrmash/nostrmash/internal/model"
@@ -159,4 +160,54 @@ func awaitContactListLock(t *testing.T, ctx context.Context, observer *pgxpool.P
 		case <-ticker.C:
 		}
 	}
+}
+
+func TestContactListFirstHopExpansionSkipsUnrelatedFrontier(t *testing.T) {
+	ctx := t.Context()
+	pool := setupSchemaPool(t, ctx, testDatabaseURL(t))
+	mustMigrateAndSeedDerivations(t, ctx, pool, "test-v1")
+	active, inactive, target := strings.Repeat("f", 64), strings.Repeat("a", 64), strings.Repeat("e", 64)
+	seedExpansionRace(t, ctx, pool, active, target)
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_list_crawl (pubkey, hop, expansion_done)
+		SELECT lpad(i::text,64,'0'), 2, true FROM generate_series(1,99998) AS rows(i);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO trust_seeds (pubkey, is_active) VALUES ($1,true), ($2,false)
+	`, active, inactive); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO contact_list_crawl (pubkey,hop,expansion_event_id,expansion_done)
+		VALUES ($1,0,'prior-list',false)
+	`, inactive); err != nil {
+		t.Fatal(err)
+	}
+
+	pick := func(want string) {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='350ms'"); err != nil {
+				return err
+			}
+			got, err := selectExpansionCandidate(ctx, tx, 1, true)
+			if err == nil && got.pubkey != want {
+				return fmt.Errorf("expansion candidate %q, want %q", got.pubkey, want)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick(active)
+	pick("") // A separate transaction at the end of the page wraps the cursor.
+	pick(active)
+	if _, err := pool.Exec(ctx, "UPDATE trust_seeds SET is_active=false WHERE pubkey=$1", active); err != nil {
+		t.Fatal(err)
+	}
+	pick("")
+	pick("") // Verify the deactivated seed is absent after wrapping.
 }
