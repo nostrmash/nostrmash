@@ -117,7 +117,7 @@ func (g WSGateway) primalV1ContactList(ctx context.Context, kwargs map[string]an
 	if err := validatePubkeyHex(pubkey); err != nil {
 		return nil, errors.New("error")
 	}
-	raws, err := g.query.LocalContactList(ctx, pubkey)
+	raws, remote, err := g.query.SignedContactList(ctx, pubkey)
 	if err != nil {
 		return nil, errors.New("error")
 	}
@@ -129,7 +129,7 @@ func (g WSGateway) primalV1ContactList(ctx context.Context, kwargs map[string]an
 		extended = boolValue(kwargs["extended_response"], true)
 	}
 	out := []any{raws[0]}
-	if !extended {
+	if !extended || remote {
 		return out, nil
 	}
 	follows := tagValuesFromRawEvent(raws[0], "p")

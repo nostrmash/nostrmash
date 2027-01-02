@@ -113,6 +113,7 @@ type Service struct {
 	fallback                        FallbackReader
 	fallbackPersister               FallbackProfilePersister
 	fallbackEventPersister          FallbackEventPersister
+	contactListFallback             *signedContactLookup
 	guardedEventLookup              func(context.Context, string) (json.RawMessage, error)
 	observeNoteLocalLookup          func(context.Context, string, error)
 	threadAdmissionEnabled          bool
@@ -168,6 +169,7 @@ type ServiceOptions struct {
 	FallbackReader           FallbackReader
 	FallbackProfilePersister FallbackProfilePersister
 	FallbackEventPersister   FallbackEventPersister
+	ContactListFallback      func(context.Context, string) ([]json.RawMessage, error)
 	// GuardedEventLookup applies to direct single-event and opted-in first-page
 	// thread requests.
 	GuardedEventLookup             func(context.Context, string) (json.RawMessage, error)
@@ -360,6 +362,7 @@ func buildService(nativeReader Reader, probeSource any, options ServiceOptions) 
 		fallback:               adaptedFallback,
 		fallbackPersister:      options.FallbackProfilePersister,
 		fallbackEventPersister: options.FallbackEventPersister,
+		contactListFallback:    newSignedContactLookup(options.ContactListFallback),
 		guardedEventLookup:     options.GuardedEventLookup,
 		observeNoteLocalLookup: options.ObserveNoteLocalLookup,
 		threadAdmissionEnabled: options.ThreadAdmissionEnabled,

@@ -41,6 +41,13 @@ func TestLocalSignedContactListBeforeProjection(t *testing.T) {
 		return e
 	}
 	s := New(pool)
+	guard := func(candidate *nostr.Event, allowed bool) {
+		t.Helper()
+		value, err := s.RemoteContactCandidateAllowed(ctx, candidate.Pubkey, candidate.ID, candidate.CreatedAt)
+		if err != nil || value != allowed {
+			t.Fatalf("remote candidate admission = %t, %v, want %t", value, err, allowed)
+		}
+	}
 	prior := add("prior")
 	check := func(id string) {
 		t.Helper()
@@ -61,10 +68,27 @@ func TestLocalSignedContactListBeforeProjection(t *testing.T) {
 	check(min(tie.ID, prior.ID))
 	empty := add("later")
 	check(empty.ID)
+	guard(prior, false)
+	guard(empty, true)
+	exec(`INSERT INTO replaceable_state(pubkey,kind,d_tag,event_id,created_at,derivation_version)
+ VALUES($1,3,'',$2,$3,1)`, empty.Pubkey, empty.ID, empty.CreatedAt)
 	exec(`INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json) VALUES('deletion',$1,5,1700000005,'fixture','','{}')`, prior.Pubkey)
 	exec(`INSERT INTO deletion_events(event_id,deleter_pubkey,target_event_id,created_at,derivation_version)
  VALUES('deletion',$1,$2,1700000005,1)`, prior.Pubkey, empty.ID)
 	check(min(tie.ID, prior.ID))
+	guard(empty, false)
+	winner := tie
+	if prior.ID < tie.ID {
+		winner = prior
+	}
+	guard(winner, true)
+	if deleted, err := s.ContactVersionDeleted(ctx, empty.Pubkey, empty.ID, empty.CreatedAt); err != nil || !deleted {
+		t.Fatalf("known deletion = %t, %v", deleted, err)
+	}
+	if deleted, err := s.DeletedContactVersions(ctx, empty.Pubkey, []string{prior.ID, empty.ID, tie.ID},
+		[]int64{prior.CreatedAt, empty.CreatedAt, tie.CreatedAt}); err != nil || len(deleted) != 1 || deleted[0] != empty.ID {
+		t.Fatalf("batched deletion = %v, %v", deleted, err)
+	}
 	exec(`UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb($1::text)) WHERE id=$2`, strings.Repeat("0", 128), min(tie.ID, prior.ID))
 	if raw, err := s.LocalSignedContactList(ctx, prior.Pubkey); err == nil || raw != nil {
 		t.Fatal("invalid winner downgraded")

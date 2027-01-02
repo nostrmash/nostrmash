@@ -1,16 +1,20 @@
 package api_primal
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/nostrmash/nostrmash/internal/nostr"
+	"github.com/nostrmash/nostrmash/internal/query"
+	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 	"github.com/nostrmash/nostrmash/internal/testutil/dbtest"
 	"github.com/nostrmash/nostrmash/internal/testutil/derivationbootstrap"
@@ -20,7 +24,21 @@ func TestSignedContactGateway(t *testing.T) {
 	ctx := t.Context()
 	pool := dbtest.SetupSchemaPool(t, ctx, dbtest.DatabaseURL(t, "signed_contact_ws"), "signed_contact_ws")
 	derivationbootstrap.MustMigrate(t, ctx, pool, "test")
-	gateway := mustNewWSGateway(t, store.NewPostgresStore(pool), WSGatewayOptions{Dialect: WSDialectPrimalV1})
+	var remote atomic.Pointer[json.RawMessage]
+	var incomplete atomic.Bool
+	gateway := mustNewWSGateway(t, store.NewPostgresStore(pool), WSGatewayOptions{
+		Dialect: WSDialectPrimalV1,
+		QueryOptions: query.ServiceOptions{ContactListFallback: func(context.Context, string) ([]json.RawMessage, error) {
+			var raw []json.RawMessage
+			if observed := remote.Load(); observed != nil {
+				raw = []json.RawMessage{*observed}
+			}
+			if incomplete.Load() {
+				return raw, readmodel.ErrFallbackLookupIncomplete
+			}
+			return raw, nil
+		}},
+	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /primal/ws/v1", gateway.Handle)
 	server := httptest.NewServer(mux)
@@ -102,10 +120,24 @@ func TestSignedContactGateway(t *testing.T) {
 		t.Fatal(sub, "missing EOSE")
 	}
 	check("missing", "", false)
+	signedEmpty := data.Synthetic["later"]
+	emptyResult := nostr.ValidateContactList(signedEmpty, nostr.Options{})
+	if !emptyResult.Valid() {
+		t.Fatal("invalid signed empty fixture")
+	}
+	remote.Store(&signedEmpty)
+	incomplete.Store(true)
+	check("remote-partial", "", true)
+	remote.Store(nil)
+	incomplete.Store(false)
+	check("known-newer-withholds-negative", "", true)
+	remote.Store(&signedEmpty)
+	check("remote-signed-empty", emptyResult.Event.ID, false)
+	remote.Store(nil)
 	add("prior")
-	check("unprojected", prior.ID, false)
+	check("known-newer-withholds-prior", "", true)
 	tie := add("tie")
-	check("tie", min(tie.ID, prior.ID), false)
+	check("known-newer-withholds-tie", "", true)
 	empty := add("later")
 	check("empty", empty.ID, false)
 	exec(`UPDATE events SET raw_json=jsonb_set(raw_json,'{sig}',to_jsonb($1::text)) WHERE id=$2`, strings.Repeat("0", 128), empty.ID)
@@ -115,6 +147,9 @@ func TestSignedContactGateway(t *testing.T) {
 	check("deleted", min(tie.ID, prior.ID), false)
 	exec(`INSERT INTO deletion_addresses(event_id,pubkey,kind,d_tag,created_at) VALUES('deletion',$1,3,'',1700000005)`, prior.Pubkey)
 	check("coordinate", "", false)
+	remote.Store(&signedEmpty)
+	check("remote-deleted-coordinate", "", true)
+	remote.Store(nil)
 	exec(`INSERT INTO events(id,pubkey,kind,created_at,sig,content,raw_json) SELECT lpad(to_hex(i),64,'f'),$1,3,1700000100,'fixture','','{}' FROM generate_series(1,65) i`, prior.Pubkey)
 	check("overflow", "", true)
 }

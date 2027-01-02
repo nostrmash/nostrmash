@@ -3,8 +3,12 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/nostrmash/nostrmash/internal/relaylookup"
+	"github.com/nostrmash/nostrmash/internal/relayurl"
 )
 
 type APIConfig struct {
@@ -112,6 +116,7 @@ type APIRelayFallbackConfig struct {
 	ThreadAdmission    bool
 	URLs               []string
 	ProfileURLs        []string
+	ContactListURLs    []string
 	ProfileRefreshURLs []string
 	ProfileHedge       bool
 	AdaptiveRanking    bool
@@ -283,6 +288,10 @@ func LoadAPI() (APIConfig, error) {
 	if err != nil {
 		return APIConfig{}, err
 	}
+	contactListURLs, err := normalizeFallbackRelayURLs(parseCSVEnv("API_RELAY_FALLBACK_CONTACT_LIST_URLS"))
+	if err != nil {
+		return APIConfig{}, fmt.Errorf("API_RELAY_FALLBACK_CONTACT_LIST_URLS: %w", err)
+	}
 	profileRefreshURLs, err := normalizeFallbackRelayURLs(parseCSVEnv("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS"))
 	if err != nil {
 		return APIConfig{}, fmt.Errorf("API_RELAY_FALLBACK_PROFILE_REFRESH_URLS: %w", err)
@@ -356,6 +365,7 @@ func LoadAPI() (APIConfig, error) {
 			ThreadAdmission:    getEnvBool("NOSTRMASH_THREAD_ADMISSION_ENABLED", false),
 			URLs:               normalizedFallbackURLs,
 			ProfileURLs:        normalizedProfileFallbackURLs,
+			ContactListURLs:    contactListURLs,
 			ProfileRefreshURLs: profileRefreshURLs,
 			ProfileHedge:       getEnvBool("API_RELAY_FALLBACK_PROFILE_HEDGE", false),
 			AdaptiveRanking:    getEnvBool("API_RELAY_FALLBACK_ADAPTIVE_RANKING", false),
@@ -441,6 +451,27 @@ func validateAPIConfig(cfg APIConfig) error {
 	}
 	if cfg.RelayFallback.Enabled && cfg.RelayFallback.MaxFanout <= 0 {
 		return fmt.Errorf("API_RELAY_FALLBACK_MAX_FANOUT must be > 0")
+	}
+	if len(cfg.RelayFallback.ContactListURLs) != 0 {
+		fallback := cfg.RelayFallback
+		fanout := min(fallback.MaxFanout, 3)
+		if policyMax := cfg.Shared.TrustPolicy.FallbackFetchMaxRelaysPerAttempt; policyMax > 0 {
+			fanout = min(fanout, policyMax)
+		}
+		if !fallback.Enabled || !fallback.ReadOnly || fallback.UseRegistry || len(fallback.ContactListURLs) > fanout {
+			return fmt.Errorf("API_RELAY_FALLBACK_CONTACT_LIST_URLS requires bounded configured-only read-only fallback")
+		}
+		disabled, err := normalizeFallbackRelayURLs(cfg.Relay.Disabled)
+		if err != nil {
+			return err
+		}
+		for _, route := range fallback.ContactListURLs {
+			public, err := relayurl.NormalizePublic(route)
+			if err != nil || public != route || !strings.HasPrefix(route, "wss://") ||
+				!slices.Contains(fallback.URLs, route) || slices.Contains(disabled, route) || relaylookup.IsDirectoryRelay(route) {
+				return fmt.Errorf("API_RELAY_FALLBACK_CONTACT_LIST_URLS must use active public TLS routes from the configured fallback pool")
+			}
+		}
 	}
 	if cfg.Shared.EventAdmissionEnabled && (cfg.Shared.ProfileAdmissionSocket == "" ||
 		!cfg.RelayFallback.Enabled || !cfg.RelayFallback.ReadOnly || cfg.RelayFallback.UseRegistry) {

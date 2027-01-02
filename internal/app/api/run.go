@@ -294,8 +294,16 @@ func Run(ctx context.Context, log *slog.Logger, build BuildInfo, stop func()) er
 		profilePersister = queryStore
 		eventPersister = newMeiliSyncEventPersister(query.AdaptFallbackEventPersister(queryStore), meiliClient, pool)
 	}
+	var contactListFallback func(context.Context, string) ([]json.RawMessage, error)
+	if lookupClient != nil && len(cfg.RelayFallback.ContactListURLs) != 0 {
+		routes := cfg.RelayFallback.ContactListURLs
+		contactListFallback = func(ctx context.Context, author string) ([]json.RawMessage, error) {
+			return lookupClient.FetchBoundedContactList(ctx, author, routes)
+		}
+	}
 	queryOptions := query.ServiceOptions{
 		FallbackReader:                  query.AdaptFallbackReader(fallbackReader),
+		ContactListFallback:             contactListFallback,
 		FallbackProfilePersister:        profilePersister,
 		FallbackEventPersister:          eventPersister,
 		GuardedEventLookup:              guardedEventLookup,
