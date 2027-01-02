@@ -8,15 +8,35 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/nostrmash/nostrmash/internal/metrics"
 	"github.com/nostrmash/nostrmash/internal/query"
 	"github.com/nostrmash/nostrmash/internal/readmodel"
 	"github.com/nostrmash/nostrmash/internal/store"
 )
 
+func threadFailureTotal(t *testing.T) int {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	n := 0
+	for line := range strings.SplitSeq(rec.Body.String(), "\n") {
+		if strings.HasPrefix(line, "nostrmash_native_thread_focus_failures_total{") {
+			v, err := strconv.Atoi(strings.Fields(line)[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			n += v
+		}
+	}
+	return n
+}
+
 func TestNativeThreadStatus(t *testing.T) {
+	initial := threadFailureTotal(t)
 	before := surfaceMetrics(t, "thread_focus")
 	for _, tc := range []struct {
 		name      string
@@ -77,6 +97,11 @@ func TestNativeThreadStatus(t *testing.T) {
 		})
 	}
 
+	// Five temporary cases, two explicit and three compatibility requests each.
+	// The other five cases include policy and trust exclusions and contribute zero.
+	if n := threadFailureTotal(t) - initial; n != 25 {
+		t.Errorf("temporary focus decisions = %d, want 25", n)
+	}
 	after := surfaceMetrics(t, "thread_focus")
 	for reason, n := range map[string]int{"compatibility_unavailable": 15, "explicit_unavailable": 10, "not_found": 25, "server_error": 0} {
 		key := `nostrmash_direct_http_finished_total{result="` + reason + `",surface="thread_focus"}`

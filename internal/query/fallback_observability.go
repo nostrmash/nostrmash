@@ -130,6 +130,27 @@ func fallbackFailureResult(err error) string {
 	return result
 }
 
+// Classify a writer failure before considering any wrapped deadline or cancellation.
+// A follow-up receipt can fail after the first receipt has already been accepted.
+func observeNativeThreadFailure(err error) {
+	var write *readmodel.LookupWriteError
+	if !errors.As(err, &write) {
+		metrics.IncNativeThreadFocusFailure(fallbackFailureResult(err))
+		return
+	}
+	cause := "writer_other"
+	switch write.Stage {
+	case "write_follow_up":
+		cause = "writer_follow_up"
+	case "write_admission":
+		switch write.Reason {
+		case "caller_busy", "rate_limited", "timeout":
+			cause = "writer_" + write.Reason
+		}
+	}
+	metrics.IncNativeThreadFocusFailure(cause)
+}
+
 func logFallbackInfraFailure(
 	ctx context.Context,
 	surface string,

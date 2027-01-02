@@ -70,6 +70,10 @@ func TestGetThreadReturnsThreadEventNotFoundForMissingRoot(t *testing.T) {
 }
 
 func TestThreadStatusKeepsSecondReadAndPrimalSemantics(t *testing.T) {
+	busy := func() float64 {
+		return fallbackMetricValue(t, "nostrmash_native_thread_focus_failures_total", `cause="busy"`)
+	}
+	before := busy()
 	raw := json.RawMessage(`{"id":"focus","kind":1}`)
 	dbErr := errors.New("read error")
 	for _, tc := range []struct {
@@ -102,6 +106,48 @@ func TestThreadStatusKeepsSecondReadAndPrimalSemantics(t *testing.T) {
 				t.Fatalf("reads=%d event=%s err=%v", reads, view.Event, err)
 			}
 		})
+	}
+	if d := busy() - before; d != 1 {
+		t.Fatalf("unresolved native busy increment = %v, want 1", d)
+	}
+}
+
+func TestThreadFailureAttribution(t *testing.T) {
+	const name = "nostrmash_native_thread_focus_failures_total"
+	ctx := readmodel.WithLookupOrigin(t.Context(), readmodel.LookupOriginNative)
+	write := func(reason string) error {
+		return &readmodel.LookupWriteError{Err: context.DeadlineExceeded, Stage: "write_admission", Reason: reason}
+	}
+	for _, tc := range []struct {
+		label   string
+		failure error
+	}{
+		{"incomplete", fmt.Errorf("wrapped: %w", readmodel.ErrFallbackLookupIncomplete)},
+		{"timeout", context.DeadlineExceeded},
+		{"canceled", context.Canceled},
+		{"other", errors.New("private reason")},
+		{"writer_caller_busy", write("caller_busy")},
+		{"writer_rate_limited", write("rate_limited")},
+		{"writer_timeout", write("timeout")},
+		{"writer_other", write("private reason")},
+		{"writer_follow_up", &readmodel.LookupWriteError{Err: context.Canceled, Stage: "write_follow_up", Reason: "timeout"}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			count := func() float64 { return fallbackMetricValue(t, name, `cause="`+tc.label+`"`) }
+			before := count()
+			svc := threadService{reader: fakeThreadReader{getEventRawByIDFn: func(context.Context, string) (json.RawMessage, error) {
+				return nil, store.ErrNotFound
+			}}, hydrate: func(context.Context, string) (json.RawMessage, error) {
+				return nil, fmt.Errorf("wrapped: %w", tc.failure)
+			}}
+			_, err := svc.loadHead(ctx, "focus", 1)
+			if err != readmodel.ErrDirectLookupUnavailable || count()-before != 1 {
+				t.Fatalf("wrong failure or attribution: %v", err)
+			}
+		})
+	}
+	if strings.Contains(fallbackMetricsBody(t), "private reason") {
+		t.Fatal("unbounded failure label")
 	}
 }
 
